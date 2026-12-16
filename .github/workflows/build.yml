@@ -1,0 +1,106 @@
+name: Build Skink Gecko
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish the signed app as a pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build, sign and notarize (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 360
+    env:
+      SIGNED: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Make room for a Firefox build
+        run: |
+          df -h /
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet /usr/local/lib/node_modules /opt/hostedtoolcache || true
+          df -h /
+
+      - name: Fetch Firefox
+        run: scripts/fetch.sh
+
+      - name: Apply Skink
+        run: scripts/apply.sh
+
+      - name: Build and package
+        run: |
+          start=$(date +%s)
+          scripts/build.sh
+          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" >> "$GITHUB_STEP_SUMMARY"
+          df -h / >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the app
+        run: scripts/check.sh "dist/Skink Gecko.app"
+
+      - name: Import the Developer ID
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -e
+          cert="$RUNNER_TEMP/certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          pass="$(openssl rand -hex 16)"
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$pass" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$pass" "$KEYCHAIN_PATH"
+          security import "$cert" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$cert"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+      - name: Sign, notarize and staple
+        if: env.SIGNED == 'true'
+        env:
+          SIGNING_IDENTITY: Developer ID Application
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/sign.sh
+
+      - name: Check the signed app
+        if: env.SIGNED == 'true'
+        run: scripts/check.sh "dist/Skink Gecko.app" --signed
+
+      - name: Zip the unsigned app
+        if: env.SIGNED != 'true'
+        run: ditto -c -k --sequesterRsrc --keepParent "dist/Skink Gecko.app" dist/Skink-Gecko-unsigned.zip
+
+      - name: Clean up the signing keychain
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skink-gecko
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish a pre-release
+        if: env.SIGNED == 'true' && inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}"
+          source firefox.txt
+          gh release create "$tag" dist/Skink-Gecko.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Skink Gecko ${tag#build-}" \
+            --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes. Needs the Skink app installed and signed in to a model."

@@ -1,0 +1,12 @@
+ac_add_options --enable-application=browser
+ac_add_options --with-branding=browser/branding/skink
+ac_add_options --with-app-name=skink
+ac_add_options --with-distribution-id=io.github.samuelcole
+ac_add_options --disable-updater
+ac_add_options --disable-crashreporter
+ac_add_options --disable-tests
+ac_add_options --disable-debug
+ac_add_options --enable-optimize
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-skink
+ac_add_options --enable-bootstrap
+export SKINK_APP_PROFILE="Skink Gecko"

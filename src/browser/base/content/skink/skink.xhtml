@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<!-- Path 1: Skink's own window on Gecko. The chat is the app; web pages are
+     remote <browser> panes in content processes, as in Firefox's tabs. -->
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        xmlns:xul="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        windowtype="skink:app" title="Skink" width="1280" height="820"
+        persist="screenX screenY width height sizemode">
+  <hbox flex="1">
+    <html:div id="chat" style="width:380px;border-inline-end:1px solid #ccc;background:#fbfaf7"/>
+    <vbox flex="1">
+      <html:div id="strip" style="display:flex;gap:4px;padding:6px;font:13px system-ui;background:#eee"/>
+      <stack id="panes" flex="1"/>
+      <findbar id="findbar" hidden="true"/>
+    </vbox>
+  </hbox>
+  <linkset>
+    <html:link rel="localization" href="branding/brand.ftl"/>
+    <html:link rel="localization" href="browser/browser.ftl"/>
+    <html:link rel="localization" href="browser/permissions.ftl"/>
+    <html:link rel="localization" href="browser/webrtcIndicator.ftl"/>
+    <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
+    <html:link rel="localization" href="browser/firefoxRelay.ftl"/>
+  </linkset>
+  <popupset id="mainPopupSet">
+    <tooltip id="aHTMLTooltip" page="true"/>
+#include ../popup-notifications.inc.xhtml
+  </popupset>
+#include ../fullscreen-and-pointerlock.inc.xhtml
+  <!-- Firefox's reader-view actor updates these on every page load; Skink has no reader view yet. -->
+  <box hidden="true"><box id="reader-mode-button"/><menuitem id="menu_readerModeItem"/><key id="key_toggleReaderMode"/></box>
+  <!-- FullScreen.toggle() updates Firefox's View menu and the strip that reveals its toolbars; Skink has neither. -->
+  <box hidden="true"><command id="View:FullScreen"/><menuitem id="enterFullScreenItem"/><menuitem id="exitFullScreenItem"/><box id="fullscr-toggler"/></box>
+  <!-- PopupNotifications' icon box: Skink shows no address bar, so prompts anchor to the pane strip. -->
+  <box id="notification-popup-box" hidden="true"/>
+  <html:script type="module" src="chrome://browser/content/skink/app.mjs"/>
+</window>

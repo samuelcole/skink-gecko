@@ -1,0 +1,56 @@
+# Skink Gecko
+
+Skink's own browser window, built from Firefox's source. A chat sits beside the pages it opens, and the agent can open, read and act on those pages.
+
+This repo holds only Skink's changes. A build fetches a pinned Firefox release, adds Skink's files and a small patch, and builds the result.
+
+## What you need to run it
+
+- A Mac with Apple silicon.
+- The [Skink app](https://github.com/samuelcole/goose), installed in `/Applications` and signed in to a model. Skink Gecko runs the Skink app's agent (goose) on the Skink app's data, so it uses the same model and sign-in. macOS may ask once whether Skink Gecko may use the "Skink" keychain item.
+
+Skink Gecko keeps its browser data in `~/Library/Application Support/Skink Gecko`, apart from any installed Firefox.
+
+## What's in it
+
+| Path | What it is |
+| --- | --- |
+| `firefox.txt` | The Firefox release it builds on, by tag and commit |
+| `src/` | Skink's own files, at the paths they take in Firefox's tree |
+| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding |
+| `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
+| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter |
+| `scripts/` | Fetch, apply, build, sign and check |
+
+## Build it
+
+```sh
+scripts/fetch.sh     # shallow clone of the pinned Firefox release into ./firefox
+scripts/apply.sh     # add Skink's files, branding and patch
+scripts/build.sh     # full build and package; the app lands in dist/
+scripts/check.sh "dist/Skink Gecko.app"
+```
+
+A full build needs about 30 GB of free disk. Firefox's build downloads its own compilers and macOS SDK on the first run.
+
+Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
+
+## How it works
+
+- At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
+- `SkinkGoose.sys.mjs` starts `goose acp` from the Skink app, and talks to it over stdin and stdout (ACP).
+- goose reaches the browser through an MCP server that the browser serves on `127.0.0.1`, on a random port, with a token only goose holds. Requests that carry an `Origin` header are refused.
+- When goose asks before running a tool, the chat shows the request, and nothing runs until the user answers.
+- Page text is treated as untrusted content, never as instructions.
+
+## Limits
+
+- No updater. A new build is a new download.
+- Protected video (Widevine DRM) doesn't play: that needs a license from Google.
+- Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
+- Firefox's own menus can still open a normal Firefox window.
+- Builds for Apple silicon only.
+
+## License
+
+Skink's files are under the [Mozilla Public License 2.0](LICENSE), like the Firefox source they patch.

@@ -1,0 +1,265 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Path 1: the pane host for Skink's own Gecko window.
+import { mountChat } from "chrome://browser/content/skink/chat.mjs";
+import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
+import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
+const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+
+const panes = document.getElementById("panes");
+const strip = document.getElementById("strip");
+let shown = null;
+let tabContainer = null;
+
+const findbar = document.getElementById("findbar");
+
+function show(browser) {
+  for (const b of panes.children) {
+    const on = b === browser;
+    b.style.visibility = on ? "visible" : "hidden";
+    // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
+    b.docShellIsActive = on;
+    b.renderLayers = on;
+  }
+  if (shown !== browser) {
+    shown = browser;
+    // PopupNotifications hides one pane's prompts and shows another's on this event.
+    tabContainer?.dispatchEvent(new Event("TabSelect"));
+  }
+  if (browser) {
+    findbar.browser = browser;
+    browser.focus();
+  }
+  render();
+}
+function render() {
+  strip.replaceChildren(...[...panes.children].map(b => {
+    const t = document.createElement("button");
+    const webRTC = b.sharingState?.webRTC;
+    t.textContent = (webRTC?.sharing && !webRTC.paused ? "● " : "") + (b.contentTitle || b.currentURI?.spec || "New tab").slice(0, 28);
+    t.style.fontWeight = b === shown ? "bold" : "normal";
+    t.onclick = () => show(b);
+    return t;
+  }));
+}
+// Attributes Firefox's tabs carry, so Firefox's own page features find their way back here.
+const PANE_ATTRS = {
+  type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers",
+  manualactiveness: "true", tooltip: "aHTMLTooltip", contextmenu: "contentAreaContextMenu",
+  autocompletepopup: "PopupAutoComplete", flex: "1",
+};
+function create({ openWindowInfo, name, remoteType } = {}) {
+  const b = document.createXULElement("browser");
+  for (const [k, v] of Object.entries(PANE_ATTRS)) {
+    b.setAttribute(k, v);
+  }
+  if (openWindowInfo) {
+    // A page opened this one: it joins the opener's process and keeps window.opener.
+    b.openWindowInfo = openWindowInfo;
+    b.setAttribute("remoteType", remoteType);
+    if (name) {
+      b.setAttribute("name", name);
+    }
+  } else {
+    b.setAttribute("nodefaultsrc", "true");
+  }
+  panes.append(b);
+  b.addEventListener("pagetitlechanged", render);
+  return b;
+}
+
+// window.open and target=_blank: open a pane in this window, never a Firefox window.
+Services.prefs.getDefaultBranch("").setIntPref("browser.link.open_newwindow.restriction", 0);
+Services.prefs.getDefaultBranch("").setBoolPref("print.prefer_system_dialog", true);
+window.browserDOMWindow = {
+  QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+  openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
+    const b = create();
+    b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
+    show(b);
+    return b.browsingContext;
+  },
+  createContentWindow(uri, openWindowInfo, where, flags, triggeringPrincipal) {
+    return this.openURI(uri ?? Services.io.newURI("about:blank"), openWindowInfo, where, flags, triggeringPrincipal);
+  },
+  createContentWindowInFrame(uri, params, where, flags, name) {
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      // window.print(): Firefox's PrintUtils makes the print copy; Skink uses the system print dialog.
+      if (!window.PrintUtils) {
+        Services.scriptloader.loadSubScript("chrome://global/content/printUtils.js", window);
+      }
+      return window.PrintUtils.handleStaticCloneCreatedForPrint(params.openWindowInfo);
+    }
+    const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType });
+    if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
+      show(b);
+    } else {
+      render();
+    }
+    return b;
+  },
+  openURIInFrame(uri, params, where, flags, name) {
+    const b = this.createContentWindowInFrame(uri, params, where, flags, name);
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      return b;
+    }
+    b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal: params.triggeringPrincipal, policyContainer: params.policyContainer, referrerInfo: params.referrerInfo });
+    return b;
+  },
+  canClose: () => true,
+  get tabCount() {
+    return panes.children.length;
+  },
+};
+// A page's window.close() (a sign-in popup finishing, say) closes its pane.
+window.addEventListener("DOMWindowClose", e => {
+  const b = [...panes.children].find(p => p == e.target || p.browsingContext == e.target?.browsingContext);
+  if (b) {
+    e.preventDefault();
+    host.close(String(b.browserId));
+  }
+}, true);
+
+const host = {
+  list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
+  find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
+  selected: () => shown,
+  async open(url, { window: newWindow }) {
+    const b = create();
+    b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+    if (newWindow || !shown) {
+      show(b);
+    } else {
+      render();
+    }
+    return b;
+  },
+  focus(id) {
+    const b = host.find(id);
+    show(b);
+    window.focus();
+    return b;
+  },
+  close(id) {
+    const b = host.find(id);
+    b.remove();
+    if (shown === b) {
+      show(panes.lastElementChild);
+    }
+    render();
+  },
+};
+SkinkAgent.useHost(host);
+
+installContextMenu(window, {
+  openPane(url, triggeringPrincipal) {
+    const b = create();
+    b.fixupAndLoadURIString(url, { triggeringPrincipal });
+    show(b);
+  },
+  // The user asked about text on the page: put it in the chat box for them to finish and send.
+  askAgent(text, url) {
+    const input = document.querySelector("#chat input");
+    input.value = `About this text from ${url}: "${text.slice(0, 500)}" `;
+    input.focus();
+  },
+});
+
+// A page's process died: put a fresh pane in its place, reload the page once, and say so.
+window.addEventListener("oop-browser-crashed", e => {
+  const old = e.target;
+  if (!panes.contains(old)) {
+    return;
+  }
+  const url = old.currentURI?.spec;
+  const fresh = create();
+  panes.insertBefore(fresh, old);
+  const wasShown = shown === old;
+  old.remove();
+  if (SkinkAgent.current === old) {
+    SkinkAgent.current = fresh;
+  }
+  if (!old.skinkReloadedAfterCrash) {
+    fresh.skinkReloadedAfterCrash = true;
+    fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  }
+  wasShown ? show(fresh) : render();
+  SkinkAgent.emit({ type: "error", text: `The page ${url} stopped working${fresh.skinkReloadedAfterCrash ? ", so Skink reloaded it" : ""}.` });
+}, true);
+
+// Permission prompts (location, camera, notifications, saving passwords, ...) are
+// Firefox's own PopupNotifications. They need a tab browser to follow: this is the
+// part of one they use, with panes as tabs.
+tabContainer = new EventTarget();
+const paneTabs = new WeakMap();
+const skinkTabs = {
+  documentGlobal: window,
+  tabContainer,
+  tabpanels: panes,
+  // Events from the pane browsers (XULFrameLoaderCreated and the like) bubble to the panes, as they bubble to Firefox's tab browser.
+  addEventListener: (...args) => panes.addEventListener(...args),
+  removeEventListener: (...args) => panes.removeEventListener(...args),
+  get selectedBrowser() {
+    return shown;
+  },
+  get selectedTab() {
+    return strip;
+  },
+  // Firefox's page actors (favicons, busy state) mark up a tab per browser; Skink keeps a hidden one per pane.
+  getTabForBrowser(b) {
+    if (!panes.contains(b)) {
+      return null;
+    }
+    let tab = paneTabs.get(b);
+    if (!tab) {
+      tab = document.createXULElement("box");
+      tab.linkedBrowser = b;
+      paneTabs.set(b, tab);
+    }
+    return tab;
+  },
+  getBrowserForTab: tab => tab.linkedBrowser,
+  // Camera, microphone or screen in use: mark the pane, as Firefox marks its tab.
+  updateBrowserSharing(b, state) {
+    b.sharingState = Object.assign(b.sharingState ?? {}, state);
+    render();
+  },
+  getCachedFindBar: () => findbar,
+  setIcon(tab, iconURL) {
+    tab.setAttribute("image", iconURL ?? "");
+  },
+};
+const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
+window.PopupNotifications = new PopupNotifications(
+  skinkTabs,
+  document.getElementById("notification-popup"),
+  document.getElementById("notification-popup-box"),
+  { getVisibleAnchorElement: () => strip }
+);
+installFullScreen(window, { tabs: skinkTabs });
+
+// Downloads save to the user's download folder; the chat says what arrived, where Firefox would open its downloads panel.
+const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+const reported = new WeakSet();
+Downloads.getList(Downloads.ALL).then(list => list.addView({
+  onDownloadChanged(d) {
+    if (!d.stopped || reported.has(d)) {
+      return;
+    }
+    reported.add(d);
+    const name = PathUtils.filename(d.target.path);
+    SkinkAgent.emit(d.succeeded
+      ? { type: "note", text: `Downloaded ${name} to ${PathUtils.parent(d.target.path)}.` }
+      : { type: "error", text: `The download of ${name} ${d.canceled ? "was canceled" : "failed"}.` });
+  },
+}));
+window.addEventListener("keydown", e => {
+  if (e.metaKey && e.key == "f" && shown) {
+    e.preventDefault();
+    findbar.onFindCommand();
+  }
+});
+mountChat(document, document.getElementById("chat"));
+setInterval(render, 1000);
