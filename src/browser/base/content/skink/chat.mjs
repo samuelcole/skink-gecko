@@ -7,21 +7,29 @@ const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent
 
 export function mountChat(doc, root) {
   const el = (tag, css, props = {}) => Object.assign(doc.createElementNS("http://www.w3.org/1999/xhtml", tag), props, { style: css });
-  const logBox = el("div", "flex:1;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", { className: "log" });
-  const form = el("form", "display:flex;gap:6px;padding:8px;border-top:1px solid #ccc");
+  // min-height:0 lets the log shrink and scroll; a flex item otherwise grows with its content and pushes the input out of view.
+  const logBox = el("div", "flex:1;min-height:0;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", { className: "log" });
+  const form = el("form", "flex:none;display:flex;gap:6px;padding:8px;border-top:1px solid #ccc");
   const input = el("input", "flex:1;font:14px system-ui;padding:6px", { name: "q", placeholder: "Ask Skink", autocomplete: "off" });
   const stop = el("button", "", { type: "button", className: "stop", textContent: "Stop" });
   form.append(input, stop);
   root.append(logBox, form);
-  root.style.cssText += ";display:flex;flex-direction:column;height:100%;color:#222;background:#fbfaf7";
+  root.style.cssText += ";display:flex;flex-direction:column;min-height:0;overflow:hidden;color:#222;background:#fbfaf7";
   const log = root.querySelector(".log");
   let reply = null;
+  // Follow new text only while the user is at the bottom, so reading back isn't interrupted.
+  const follow = change => {
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    change();
+    if (atBottom) {
+      log.scrollTop = log.scrollHeight;
+    }
+  };
   const line = (text, color = "inherit") => {
     const p = doc.createElement("p");
     p.style.cssText = `margin:6px 0;white-space:pre-wrap;color:${color}`;
     p.textContent = text;
-    log.append(p);
-    log.scrollTop = log.scrollHeight;
+    follow(() => log.append(p));
     return p;
   };
   const view = e => {
@@ -33,7 +41,7 @@ export function mountChat(doc, root) {
       reply = null;
     } else if (e.type === "chunk") {
       reply ??= line("");
-      reply.textContent += e.text;
+      follow(() => (reply.textContent += e.text));
     } else if (e.type === "end") {
       reply = null;
     } else if (e.type === "error") {
@@ -62,8 +70,7 @@ export function mountChat(doc, root) {
       });
       card.append(b);
     }
-    log.append(card);
-    log.scrollTop = log.scrollHeight;
+    follow(() => log.append(card));
   };
   SkinkAgent.views.add(view);
   doc.defaultView.addEventListener("unload", () => SkinkAgent.views.delete(view));
