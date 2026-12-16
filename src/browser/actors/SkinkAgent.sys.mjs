@@ -306,6 +306,9 @@ export const SkinkAgent = {
           this.agentActingUntil = Date.now() + 300;
           return { tab: String(this.current.browserId), opened: this.current.currentURI.spec, inBackground: !args.window, ms: Date.now() - t0, pageTools: (this.page(this.current)?.tools ?? []).map(t => t.name) };
         }
+        if (args.action !== "focus" && args.action !== "close") {
+          return { error: `Unknown action "${args.action}". Use list, open, focus or close.` };
+        }
         if (!this.host.find(args.tab)) {
           return { error: "No such tab. List them first." };
         }

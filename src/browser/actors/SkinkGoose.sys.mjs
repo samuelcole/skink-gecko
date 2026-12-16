@@ -130,6 +130,14 @@ export class SkinkGoose {
         w.reject(new Error(`goose stopped (exit ${exitCode})`));
       }
       this.waiting.clear();
+      // Nobody is left to answer: close the cards, so a click can't go to the next goose.
+      if (this.permissions.size) {
+        for (const id of this.permissions.keys()) {
+          this.agent.emit({ type: "permission-done", id });
+        }
+        this.permissions.clear();
+        this.agent.emit({ type: "error", text: "Skink's agent stopped before it got your answer. Ask again to retry." });
+      }
       this._stopServer();
     });
 
