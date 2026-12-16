@@ -6,7 +6,7 @@
 // Built on Firefox's own moz-* components, so dark mode, high contrast and
 // focus handling come from them, not from hand-built CSS. Strings are in
 // browser/skink.ftl.
-const { SkinkAgent, OLLAMA_HOST } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { SkinkAgent, OLLAMA_HOST, CHATGPT_MODEL } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 // Smart Window's own markdown-it build, shared so replies render the same way.
 import { parseMarkdownBlocks } from "chrome://browser/content/aiwindow/modules/ChatMarkdownParser.mjs";
 // eslint-disable-next-line import-x/no-unassigned-import
@@ -179,7 +179,7 @@ export function mountChat(doc, root) {
       log.querySelector(`[data-permission="${e.id}"]`)?.querySelectorAll("moz-button").forEach(b => (b.disabled = true));
     }
   };
-  // First launch: no model yet. Offer the models Ollama has on this computer.
+  // First launch: no model yet. Offer a ChatGPT sign-in, then the models Ollama has on this computer.
   const showOnboarding = async () => {
     if (log.querySelector("[data-onboarding]")) {
       return;
@@ -188,8 +188,45 @@ export function mountChat(doc, root) {
     card.dataset.onboarding = "true";
     const heading = el("div", "font-weight:600;margin-bottom:6px");
     doc.l10n.setAttributes(heading, "skink-onboard-heading");
+    // An account goose signs in to itself, offered first, as in the Skink app.
+    const account = el("div", "margin-bottom:8px");
+    const signIn = el("moz-button", "", { type: "primary" });
+    signIn.dataset.l10nId = "skink-onboard-chatgpt";
+    const status = el("div", "margin-top:4px");
+    account.append(signIn, status);
+    // Every choice on the card, one at a time. A button added while one is in
+    // progress (the model list can arrive after a click) starts disabled.
+    const choices = [];
+    let busy = false;
+    const setBusy = on => {
+      busy = on;
+      choices.forEach(x => (x.disabled = on));
+    };
+    const choice = b => {
+      b.disabled = busy;
+      choices.push(b);
+      return b;
+    };
+    choice(signIn);
+    signIn.addEventListener("click", async () => {
+      if (busy) {
+        return;
+      }
+      setBusy(true);
+      status.style.color = "";
+      doc.l10n.setAttributes(status, "skink-onboard-chatgpt-waiting");
+      announce(doc.l10n.formatValue("skink-onboard-chatgpt-waiting"));
+      try {
+        await SkinkAgent.useAccount("chatgpt_codex", CHATGPT_MODEL);
+      } catch (err) {
+        setBusy(false);
+        status.style.color = "var(--text-color-error)";
+        doc.l10n.setAttributes(status, "skink-onboard-chatgpt-failed");
+        announce(doc.l10n.formatValue("skink-onboard-chatgpt-failed"));
+      }
+    });
     const body = el("div", "margin-bottom:6px");
-    card.append(heading, body);
+    card.append(heading, account, body);
     follow(() => log.append(card));
     const models = await SkinkAgent.localModels();
     const say = models === null ? "skink-onboard-no-ollama" : models.length ? "skink-onboard-local" : "skink-onboard-no-models";
@@ -198,32 +235,36 @@ export function mountChat(doc, root) {
     announce(doc.l10n.formatValue(say));
     if (!models?.length) {
       // Installing Ollama or downloading a model happens outside Skink: look again when asked.
-      const again = el("moz-button", "margin-top:4px", { type: "default" });
+      const again = choice(el("moz-button", "margin-top:4px", { type: "default" }));
       again.dataset.l10nId = "skink-onboard-check-again";
       again.addEventListener("click", () => {
+        if (busy) {
+          return;
+        }
         card.remove();
         showOnboarding();
       });
       card.append(again);
       return;
     }
-    const buttons = [];
     for (const model of models) {
       const b = el("moz-button", "margin:4px 6px 0 0", { type: "default" });
       doc.l10n.setAttributes(b, "skink-onboard-use-model", { model });
       b.addEventListener("click", async () => {
-        buttons.forEach(x => (x.disabled = true));
+        if (busy) {
+          return;
+        }
+        setBusy(true);
         try {
           await SkinkAgent.useModel("ollama", model, [{ key: "OLLAMA_HOST", value: OLLAMA_HOST }]);
         } catch (err) {
-          buttons.forEach(x => (x.disabled = false));
+          setBusy(false);
           const args = { model, error: String(err?.message ?? err) };
           doc.l10n.setAttributes(line("", "var(--text-color-error)"), "skink-onboard-failed", args);
           announce(doc.l10n.formatValue("skink-onboard-failed", args));
         }
       });
-      buttons.push(b);
-      card.append(b);
+      card.append(choice(b));
     }
   };
   // goose waits here for the user before running a tool it may not run on its own.

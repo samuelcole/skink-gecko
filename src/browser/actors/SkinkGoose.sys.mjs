@@ -178,8 +178,37 @@ export class SkinkGoose {
    */
   async useModel(providerId, modelId, fields = []) {
     await this._rpc("_goose/unstable/providers/config/save", { providerId, fields });
+    await this._useDefault(providerId, modelId);
+  }
+
+  /**
+   * Onboarding: sign in to an account goose signs in to itself (ChatGPT opens
+   * the browser and waits for it), then use `modelId`, or the provider's own
+   * default model when none is given.
+   *
+   * @param {string} providerId  e.g. "chatgpt_codex"
+   * @param {string} [modelId]
+   */
+  async useAccount(providerId, modelId) {
+    await this._rpc("_goose/unstable/providers/config/authenticate", { providerId });
+    if (!modelId) {
+      const { entries } = await this._rpc("_goose/unstable/providers/list", { providerIds: [providerId] });
+      modelId = entries?.[0]?.defaultModel ?? null;
+    }
+    await this._useDefault(providerId, modelId);
+  }
+
+  async _useDefault(providerId, modelId) {
     await this._rpc("_goose/unstable/defaults/save", { providerId, modelId });
-    await this._newSession();
+    try {
+      await this._newSession();
+    } catch (e) {
+      // Undo the choice, or the next launch would skip onboarding and fail the same way.
+      await this._rpc("_goose/unstable/defaults/clear", {}).catch(clearErr =>
+        console.error("Skink couldn't undo a model choice whose chat failed to start:", clearErr)
+      );
+      throw e;
+    }
     this.needsModel = false;
     this.agent.emit({ type: "ready", providerId, modelId });
   }
