@@ -17,12 +17,16 @@
 //     the goose repo) and connects to it over a pinned WebSocket, instead of
 //     starting a second goose. See AcpSharedServiceConnection.sys.mjs.
 //
-// SKK-301 unit 1: this file does not yet bind the agent to a browser tab
-// (that's AcpTabTools.sys.mjs's job, a later unit), so mcpServers is always
-// empty and a tool-call permission request refuses rather than showing a
-// tab-modal dialog with nothing to bind it to. Firefox never answers a
-// permission request on the user's behalf; it only ever shows the agent's
-// own request to the user, or refuses when it has nowhere to show it.
+// SKK-301 unit 3: the agent is bound to the tab beside its chat through
+// AcpTabTools.sys.mjs, an MCP server Firefox hosts on loopback and offers in
+// session/new's mcpServers (only when the agent's own capabilities say it
+// can reach an http MCP server). Without a tab to bind — the browsing
+// context has no window, or the window has no selected tab — there's
+// nothing to offer, and a tool-call permission request refuses rather than
+// showing a tab-modal dialog with nothing to bind it to. Firefox never
+// answers a permission request on the user's behalf; it only ever shows the
+// agent's own request to the user, or refuses when it has nowhere to show
+// it.
 
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
@@ -30,6 +34,8 @@ const lazy = XPCOMUtils.declareLazy({
   Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
   SharedServiceConnection:
     "moz-src:///browser/components/aiwindow/models/acp/AcpSharedServiceConnection.sys.mjs",
+  AcpTabTools:
+    "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs",
   ChatStore:
     "moz-src:///browser/components/aiwindow/ui/modules/ChatStore.sys.mjs",
   console: () =>
@@ -259,22 +265,34 @@ async function sessionFor(conversation, browsingContext) {
     return session;
   }
   const conn = await ensureConnection();
-  // SKK-301 unit 1: no Firefox-side tool server yet (AcpTabTools, a later
-  // unit), so the agent gets no mcpServers and no bound tab; it can still
-  // use whatever tools its own backend already offers (its built-in
-  // extensions, or an MCP server configured directly on the agent side).
+  // AcpTabTools binds a fresh token to the tab beside the chat (null when
+  // there is no such tab) and hosts the MCP server Firefox offers the agent
+  // for it. The agent only gets it when its own capabilities say it can
+  // reach an http MCP server; otherwise it keeps whatever tools its own
+  // backend already offers (its built-in extensions, or an MCP server
+  // configured directly on the agent side), with no way to reach this tab.
   const browser = tabBeside(browsingContext);
+  const tools = lazy.AcpTabTools.bind(browser, conversation);
+  const mcpServers = [];
+  if (tools && conn.agentCapabilities.mcpCapabilities?.http) {
+    mcpServers.push({
+      type: "http",
+      name: "firefox",
+      url: tools.url,
+      headers: [{ name: "Authorization", value: `Bearer ${tools.token}` }],
+    });
+  }
   const cwd = PathUtils.join(PathUtils.profileDir, "acp");
   await IOUtils.makeDirectory(cwd, { ignoreExisting: true });
   const { sessionId, modes } = await conn.request("session/new", {
     cwd,
-    mcpServers: [],
+    mcpServers,
   });
   session = {
     sessionId,
     conversationId: conversation.id,
     connection: conn,
-    tools: browser ? { browser } : null,
+    tools,
     modes: modes ?? null,
     queue: null,
     permission: null,
@@ -334,11 +352,11 @@ function announceStatus(session) {
  * The agent's own approval request (from its permission mode). Spike: a
  * browser-owned tab-modal dialog on the bound tab, as approach 4 used, since
  * Smart Window's confirmation cards are specific to its own tools. Without a
- * bound tab (SKK-301 unit 1, before AcpTabTools lands) there's nothing to
- * show a tab-modal dialog on, and Firefox never answers on the user's
- * behalf, so a request refuses: the reject option if the agent offered one,
- * otherwise a plain cancellation. A later unit should replace this once
- * there's a tab to show the dialog on.
+ * bound tab — the browsing context had no window, or the window had no
+ * selected tab, when the session started — there's nothing to show a
+ * tab-modal dialog on, and Firefox never answers on the user's behalf, so a
+ * request refuses: the reject option if the agent offered one, otherwise a
+ * plain cancellation.
  */
 async function askPermission(session, { toolCall, options }) {
   const allow =
