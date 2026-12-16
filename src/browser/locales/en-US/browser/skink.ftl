@@ -25,16 +25,27 @@ skink-chat-deny-always = Always deny
 
 ## First launch: choosing a model.
 
-skink-onboard-heading = Choose a model
+skink-onboard-heading = Choose how Skink thinks
+skink-onboard-account-title = Your account
+skink-onboard-account-private = Uses your ChatGPT plan. What you ask goes to OpenAI.
 skink-onboard-chatgpt = Sign in with ChatGPT
 skink-onboard-chatgpt-waiting = Finish signing in in your browser…
 skink-onboard-chatgpt-failed = Signing in didn't work. Try again.
-skink-onboard-local = Or use a model on this computer, through Ollama:
-skink-onboard-check-again = Check again
-# $model (String) - a model's name, for example: gemma4:e4b
-skink-onboard-use-model = Use { $model }
-skink-onboard-no-ollama = Or use a model on this computer. Install Ollama from ollama.com, download a model, then choose Check again.
-skink-onboard-no-models = Ollama is running but has no models yet. Download one, for example with: ollama pull gemma4:e4b. Then choose Check again.
+skink-onboard-local-title = On this computer
+skink-onboard-local-private = Private: what you ask stays on this Mac. Slower than an account.
+# $model (String) - a model's plain name, for example: Nemotron 3.5
+# $size (String) - the download size in GB, for example: 4.7
+skink-onboard-local-use = Use { $model } ({ $size } GB download)
+skink-onboard-local-starting = Starting the download…
+# $percent (Number) - how much has downloaded, 0 to 100
+# $size (String) - the download size in GB
+skink-onboard-local-progress = Downloading… { $percent }% of { $size } GB
+skink-onboard-local-cancel = Cancel
+skink-onboard-local-cancelled = Download stopped.
+skink-onboard-local-too-small = This Mac doesn't have enough memory to run a model itself. Sign in instead.
+# $model (String) - a model's plain name
+# $size (String) - free space needed, in GB
+skink-onboard-local-low-disk = { $model } needs { $size } GB free on this Mac. Free up space, or sign in instead.
 # $model (String) - the model chosen
 skink-onboard-ready = Ready. { $model } will answer.
 # $model (String) - the model chosen

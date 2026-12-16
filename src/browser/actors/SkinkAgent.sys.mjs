@@ -16,7 +16,14 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const HOLD_MS = 10000;
-export const OLLAMA_HOST = "http://127.0.0.1:11434";
+const GiB = 1024 ** 3;
+// Models Skink suggests for goose's own engine, largest first; the same list
+// and rule as the Skink app (skink/localModels/catalog.ts).
+export const LOCAL_MODELS = [
+  { spec: "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF:Q4_K_XL", name: "Nemotron 3.5", downloadBytes: 5_060_482_240, minMemoryBytes: 15 * GiB },
+];
+// Free space to leave after a download.
+const DOWNLOAD_HEADROOM_BYTES = 10 * GiB;
 // goose's built-in list of ChatGPT models lags behind (its default is gpt-5.5);
 // Skink uses the maintainer's choice after a ChatGPT sign-in.
 export const CHATGPT_MODEL = "gpt-6.3-astra";
@@ -181,12 +188,6 @@ export const SkinkAgent = {
     // Sent, not awaited: the turn streams into the chat while the next message waits here.
     this.goose?.prompt(text);
   },
-  /** Onboarding: the user chose a model. */
-  async useModel(providerId, modelId, fields = []) {
-    await this.gooseReady;
-    await this.goose.useModel(providerId, modelId, fields);
-  },
-
   /** Onboarding: the user signs in to an account goose signs in to itself. */
   async useAccount(providerId, modelId) {
     await this.gooseReady;
@@ -194,21 +195,36 @@ export const SkinkAgent = {
   },
 
   /**
-   * Models Ollama has on this computer, or null when Ollama isn't running.
+   * The model to suggest for this computer: the largest that fits its memory
+   * and still leaves room on disk.
    *
-   * @returns {Promise<string[]|null>}
+   * @returns {{kind: "suggest", model: object} | {kind: "too-small"} | {kind: "low-disk", model: object, neededBytes: number}}
    */
-  async localModels() {
-    try {
-      const res = await Promise.race([
-        fetch(`${OLLAMA_HOST}/api/tags`),
-        new Promise((_, reject) => lazy.setTimeout(() => reject(new Error("Ollama didn't answer")), 2000)),
-      ]);
-      const { models } = await res.json();
-      return (models ?? []).map(m => m.name).sort();
-    } catch (e) {
-      return null;
+  localSuggestion(catalog = LOCAL_MODELS) {
+    const memory = Services.sysinfo.getProperty("memsize");
+    // goose keeps downloads in the Hugging Face cache, under the home folder.
+    const freeDisk = Services.dirsvc.get("Home", Ci.nsIFile).diskSpaceAvailable;
+    const fitting = catalog.filter(m => m.minMemoryBytes <= memory).sort((a, b) => b.minMemoryBytes - a.minMemoryBytes);
+    if (!fitting.length) {
+      return { kind: "too-small" };
     }
+    const needed = m => m.downloadBytes + DOWNLOAD_HEADROOM_BYTES;
+    const model = fitting.find(m => freeDisk >= needed(m));
+    if (model) {
+      return { kind: "suggest", model };
+    }
+    const smallest = fitting[fitting.length - 1];
+    return { kind: "low-disk", model: smallest, neededBytes: needed(smallest) };
+  },
+
+  /** Onboarding: download a model for this computer and use it. */
+  async useLocalModel(spec, onProgress) {
+    await this.gooseReady;
+    await this.goose.useLocalModel(spec, onProgress);
+  },
+
+  async cancelDownload() {
+    await this.goose?.cancelDownload();
   },
 
   cancel() {

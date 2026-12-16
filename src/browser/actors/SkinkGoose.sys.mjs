@@ -12,6 +12,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   HttpServer: "chrome://remote/content/server/httpd.sys.mjs",
   NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
   Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 // goose's shell and code analysis: off for a new install, as in the Skink app (developerMode.tsx).
@@ -127,7 +128,13 @@ export class SkinkGoose {
         HOME: home(),
         PATH: `${PathUtils.join(appDir(), "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
         GOOSE_PATH_ROOT: this.dataRoot,
-        ...(this.dataRootOverride ? { GOOSE_DISABLE_KEYRING: "1" } : { GOOSE_KEYRING_SERVICE: this.keyringService }),
+        // Caps how long a model on this computer thinks before answering, as the Skink app does.
+        GOOSE_LOCAL_THINKING_BUDGET: "2048",
+        // With a test data root, nothing goes to the keychain or the shared model
+        // cache; a real install shares ~/.cache/huggingface with the Skink app.
+        ...(this.dataRootOverride
+          ? { GOOSE_DISABLE_KEYRING: "1", HF_HOME: PathUtils.join(this.dataRoot, "huggingface") }
+          : { GOOSE_KEYRING_SERVICE: this.keyringService }),
       },
       environmentAppend: false,
       stderr: "pipe",
@@ -169,19 +176,6 @@ export class SkinkGoose {
   }
 
   /**
-   * The user's choice of model during onboarding: save the provider's settings
-   * and make it goose's default, then start the chat.
-   *
-   * @param {string} providerId  goose's provider, e.g. "ollama"
-   * @param {string} modelId
-   * @param {{key: string, value: string}[]} fields  the provider's settings
-   */
-  async useModel(providerId, modelId, fields = []) {
-    await this._rpc("_goose/unstable/providers/config/save", { providerId, fields });
-    await this._useDefault(providerId, modelId);
-  }
-
-  /**
    * Onboarding: sign in to an account goose signs in to itself (ChatGPT opens
    * the browser and waits for it), then use `modelId`, or the provider's own
    * default model when none is given.
@@ -196,6 +190,46 @@ export class SkinkGoose {
       modelId = entries?.[0]?.defaultModel ?? null;
     }
     await this._useDefault(providerId, modelId);
+  }
+
+  /**
+   * Onboarding: download a model for goose's own engine on this computer, then
+   * use it. Calls `onProgress` with {bytesDownloaded, totalBytes} as it goes.
+   *
+   * @param {string} spec  a Hugging Face model, e.g. "unsloth/x-GGUF:Q4_K_M"
+   * @param {(p: {bytesDownloaded: number, totalBytes: number}) => void} onProgress
+   */
+  async useLocalModel(spec, onProgress) {
+    const { models } = await this._rpc("_goose/unstable/local-inference/models/list", {});
+    // goose spells the state "Downloaded" (its enum's own name).
+    let modelId = models?.find(m => m.id === spec && m.status?.state === "Downloaded")?.id;
+    if (!modelId) {
+      ({ modelId } = await this._rpc("_goose/unstable/local-inference/models/download", { spec }));
+      this.downloading = modelId;
+      try {
+        for (;;) {
+          const { progress } = await this._rpc("_goose/unstable/local-inference/models/download/progress", { modelId });
+          if (progress?.status === "completed") {
+            break;
+          }
+          if (!progress || progress.status === "failed" || progress.status === "cancelled") {
+            throw new Error(progress?.status === "cancelled" ? "cancelled" : progress?.error || "download failed");
+          }
+          onProgress({ bytesDownloaded: progress.bytesDownloaded, totalBytes: progress.totalBytes });
+          await new Promise(r => lazy.setTimeout(r, 1000));
+        }
+      } finally {
+        this.downloading = null;
+      }
+    }
+    await this._useDefault("local", modelId);
+  }
+
+  /** Stops a model download onboarding started. */
+  async cancelDownload() {
+    if (this.downloading) {
+      await this._rpc("_goose/unstable/local-inference/models/download/cancel", { modelId: this.downloading });
+    }
   }
 
   async _useDefault(providerId, modelId) {
