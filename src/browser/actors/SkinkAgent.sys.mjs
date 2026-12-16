@@ -76,6 +76,11 @@ export const SkinkAgent = {
     this.host = host;
   },
 
+  /** A link the user clicked in a chat reply: open it in a pane, in the background. */
+  openLink(url) {
+    this.host.open(url, { window: false });
+  },
+
   start() {
     if (this.started) {
       return;

@@ -291,7 +291,9 @@ export class SkinkGoose {
       if (u.sessionUpdate === "agent_message_chunk") {
         this.agent.emit({ type: "chunk", text: u.content?.text ?? "" });
       } else if (u.sessionUpdate === "tool_call") {
-        this.agent.emit({ type: "tool", title: this.describe(u.title, u.rawInput) });
+        this.agent.emit({ type: "tool", id: u.toolCallId, title: this.describe(u.title, u.rawInput) });
+      } else if (u.sessionUpdate === "tool_call_update" && u.status === "failed") {
+        this.agent.emit({ type: "tool-failed", id: u.toolCallId });
       }
       return;
     }
