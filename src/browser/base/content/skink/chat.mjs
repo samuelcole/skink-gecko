@@ -4,9 +4,8 @@
 
 // Skink's chat view. The agent runs in goose (see SkinkAgent and SkinkGoose).
 // Built on Firefox's own moz-* components, so dark mode, high contrast and
-// focus handling come from them, not from hand-built CSS. Their strings stay
-// literal here: this window's Fluent wiring doesn't resolve any message yet,
-// not even Firefox's own (SKK-321), so a data-l10n-id would just show blank.
+// focus handling come from them, not from hand-built CSS. Strings are in
+// browser/skink.ftl.
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 // Smart Window's own markdown-it build, shared so replies render the same way.
 import { parseMarkdownBlocks } from "chrome://browser/content/aiwindow/modules/ChatMarkdownParser.mjs";
@@ -19,12 +18,17 @@ import "chrome://global/content/elements/moz-card.mjs";
 
 export function mountChat(doc, root) {
   const el = (tag, css, props = {}) => Object.assign(doc.createElementNS("http://www.w3.org/1999/xhtml", tag), props, { style: css });
+  const loc = (tag, css, l10nId, props = {}) => {
+    const e = el(tag, css, props);
+    e.dataset.l10nId = l10nId;
+    return e;
+  };
   // min-height:0 lets the log shrink and scroll; a flex item otherwise grows with its content and pushes the input out of view.
   const logBox = el("div", "flex:1;min-height:0;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", { className: "log" });
   const form = el("form", "flex:none;display:flex;align-items:flex-end;gap:6px;padding:8px;border-top:1px solid var(--border-color-deemphasized)");
-  const input = el("moz-input-text", "flex:1", { name: "q", placeholder: "Ask Skink" });
-  const send = el("moz-button", "", { type: "primary", label: "Send" });
-  const stop = el("moz-button", "", { className: "stop", label: "Stop" });
+  const input = loc("moz-input-text", "flex:1", "skink-chat-input", { name: "q" });
+  const send = loc("moz-button", "", "skink-chat-send", { type: "primary" });
+  const stop = loc("moz-button", "", "skink-chat-stop", { className: "stop" });
   form.append(input, send, stop);
   root.append(logBox, form);
   root.style.cssText += ";display:flex;flex-direction:column;min-height:0;overflow:hidden";
@@ -82,7 +86,8 @@ export function mountChat(doc, root) {
       follow(() => draw(reply));
     }
     if (e.type === "turn") {
-      line((e.who === "timer" ? "⏰ " : "You: ") + e.text, "var(--text-color-deemphasized)");
+      const p = line("", "var(--text-color-deemphasized)");
+      doc.l10n.setAttributes(p, e.who === "timer" ? "skink-chat-timer-said" : "skink-chat-you-said", { text: e.text });
       reply = null;
     } else if (e.type === "tool") {
       const p = line("→ " + e.title[0].toUpperCase() + e.title.slice(1), "var(--text-color-deemphasized)");
@@ -121,19 +126,32 @@ export function mountChat(doc, root) {
   const permissionCard = e => {
     const card = el("moz-card", "margin:8px 0");
     card.dataset.permission = String(e.id);
-    card.append(el("div", "margin-bottom:6px", { textContent: "Skink wants to " + e.title + "." }));
+    const ask = el("div", "margin-bottom:6px");
+    doc.l10n.setAttributes(ask, "skink-chat-permission-wants", { action: e.title });
+    card.append(ask);
     // allow_* reads as this session's own safe default (primary); reject_* as
     // the one that undoes it (destructive). "Always" variants are plain so the
     // one-time choice stays visually the main action.
     const ORDER = { allow_once: 0, allow_always: 1, reject_once: 2, reject_always: 3 };
-    const LABEL = { allow_once: "Allow once", allow_always: "Always allow", reject_once: "Deny", reject_always: "Always deny" };
+    const L10N = { allow_once: "skink-chat-allow-once", allow_always: "skink-chat-allow-always", reject_once: "skink-chat-deny", reject_always: "skink-chat-deny-always" };
     const TYPE = { allow_once: "primary", allow_always: "default", reject_once: "destructive", reject_always: "default" };
     for (const o of [...e.options].sort((a, b) => (ORDER[a.kind] ?? 9) - (ORDER[b.kind] ?? 9))) {
-      const b = el("moz-button", "margin-inline-end:6px", { type: TYPE[o.kind] ?? "default", label: LABEL[o.kind] ?? o.name });
+      const b = el("moz-button", "margin-inline-end:6px", { type: TYPE[o.kind] ?? "default" });
+      if (L10N[o.kind]) {
+        b.dataset.l10nId = L10N[o.kind];
+      } else {
+        // An option goose added that Skink doesn't know: show goose's own name for it.
+        b.label = o.name;
+      }
       b.addEventListener("click", () => {
-        // moz-button renders its own shadow DOM from the `label` property;
-        // setting textContent, as a plain <button> would take, has no effect.
-        b.label = "✓ " + b.label;
+        // Fluent puts a moz-button's text in its slot, not its label; drop the
+        // id first so a later translation pass can't take the tick back off.
+        delete b.dataset.l10nId;
+        if (b.label) {
+          b.label = "✓ " + b.label;
+        } else {
+          b.textContent = "✓ " + b.textContent;
+        }
         SkinkAgent.answer(e.id, o.id);
       });
       card.append(b);
