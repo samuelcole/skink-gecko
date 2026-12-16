@@ -5,7 +5,7 @@
 // Skink's agent, from the browser's side. One per browser process, shared by
 // every window. Carries the user's messages to goose, streams its replies into
 // the chat views, and carries out goose's browser commands on a "host": the
-// normal tabbed browser or Skink's own window. goose is the Skink app's, run by
+// normal tabbed browser or Skink's own window. goose ships in this app, run by
 // SkinkGoose.sys.mjs; with SKINK_AGENTD set, a test harness runs it instead.
 
 const lazy = {};
@@ -16,6 +16,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const HOLD_MS = 10000;
+export const OLLAMA_HOST = "http://127.0.0.1:11434";
 
 /** Tabs in normal browser windows (Path 3b). */
 const tabbedHost = {
@@ -162,6 +163,11 @@ export const SkinkAgent = {
 
   async _promptGoose(text) {
     await this.gooseReady;
+    if (this.goose?.needsModel) {
+      // No model chosen yet: show the choice again rather than restart goose.
+      this.emit({ type: "onboarding" });
+      return;
+    }
     if (!this.goose?.running) {
       // goose stopped, or never started: start it again for this message.
       this.goose?.shutdown();
@@ -172,6 +178,30 @@ export const SkinkAgent = {
     // Sent, not awaited: the turn streams into the chat while the next message waits here.
     this.goose?.prompt(text);
   },
+  /** Onboarding: the user chose a model. */
+  async useModel(providerId, modelId, fields = []) {
+    await this.gooseReady;
+    await this.goose.useModel(providerId, modelId, fields);
+  },
+
+  /**
+   * Models Ollama has on this computer, or null when Ollama isn't running.
+   *
+   * @returns {Promise<string[]|null>}
+   */
+  async localModels() {
+    try {
+      const res = await Promise.race([
+        fetch(`${OLLAMA_HOST}/api/tags`),
+        new Promise((_, reject) => lazy.setTimeout(() => reject(new Error("Ollama didn't answer")), 2000)),
+      ]);
+      const { models } = await res.json();
+      return (models ?? []).map(m => m.name).sort();
+    } catch (e) {
+      return null;
+    }
+  },
+
   cancel() {
     if (!this.base) {
       this.goose?.cancel();
