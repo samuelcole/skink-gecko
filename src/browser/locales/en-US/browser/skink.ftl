@@ -22,3 +22,18 @@ skink-chat-allow-once = Allow once
 skink-chat-allow-always = Always allow
 skink-chat-deny = Deny
 skink-chat-deny-always = Always deny
+
+## First launch: choosing a model.
+
+skink-onboard-heading = Choose a model
+skink-onboard-local = Skink can use a model on this computer, through Ollama:
+skink-onboard-check-again = Check again
+# $model (String) - a model's name, for example: gemma4:e4b
+skink-onboard-use-model = Use { $model }
+skink-onboard-no-ollama = Skink can use a model on this computer. Install Ollama from ollama.com, download a model, then choose Check again.
+skink-onboard-no-models = Ollama is running but has no models yet. Download one, for example with: ollama pull gemma4:e4b. Then choose Check again.
+# $model (String) - the model chosen
+skink-onboard-ready = Ready. { $model } will answer.
+# $model (String) - the model chosen
+# $error (String) - what went wrong
+skink-onboard-failed = Couldn't set up { $model }: { $error }

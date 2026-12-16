@@ -27,6 +27,9 @@ for f in $links; do
     echo "FAIL skink.xhtml links $f, which isn't packaged"; fail=1
   fi
 done
+# Skink's agent ships in the app; nothing outside it is needed.
+goose="$app/Contents/Resources/bin/goose"
+if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled goose runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/goose"; fail=1; fi
 if [ "$signed" = "--signed" ]; then
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')

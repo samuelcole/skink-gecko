@@ -6,7 +6,7 @@
 // Built on Firefox's own moz-* components, so dark mode, high contrast and
 // focus handling come from them, not from hand-built CSS. Strings are in
 // browser/skink.ftl.
-const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { SkinkAgent, OLLAMA_HOST } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 // Smart Window's own markdown-it build, shared so replies render the same way.
 import { parseMarkdownBlocks } from "chrome://browser/content/aiwindow/modules/ChatMarkdownParser.mjs";
 // eslint-disable-next-line import-x/no-unassigned-import
@@ -167,8 +167,63 @@ export function mountChat(doc, root) {
       permissionCard(e);
       announce(doc.l10n.formatValue("skink-chat-permission-wants", { action: e.title }));
       reply = null;
+    } else if (e.type === "onboarding") {
+      showOnboarding();
+      reply = null;
+    } else if (e.type === "ready") {
+      log.querySelector("[data-onboarding]")?.remove();
+      const p = line("", "var(--text-color-deemphasized)");
+      doc.l10n.setAttributes(p, "skink-onboard-ready", { model: e.modelId });
+      announce(doc.l10n.formatValue("skink-onboard-ready", { model: e.modelId }));
     } else if (e.type === "permission-done") {
       log.querySelector(`[data-permission="${e.id}"]`)?.querySelectorAll("moz-button").forEach(b => (b.disabled = true));
+    }
+  };
+  // First launch: no model yet. Offer the models Ollama has on this computer.
+  const showOnboarding = async () => {
+    if (log.querySelector("[data-onboarding]")) {
+      return;
+    }
+    const card = el("moz-card", "margin:8px 0");
+    card.dataset.onboarding = "true";
+    const heading = el("div", "font-weight:600;margin-bottom:6px");
+    doc.l10n.setAttributes(heading, "skink-onboard-heading");
+    const body = el("div", "margin-bottom:6px");
+    card.append(heading, body);
+    follow(() => log.append(card));
+    const models = await SkinkAgent.localModels();
+    const say = models === null ? "skink-onboard-no-ollama" : models.length ? "skink-onboard-local" : "skink-onboard-no-models";
+    doc.l10n.setAttributes(body, say);
+    announce(doc.l10n.formatValue("skink-onboard-heading"));
+    announce(doc.l10n.formatValue(say));
+    if (!models?.length) {
+      // Installing Ollama or downloading a model happens outside Skink: look again when asked.
+      const again = el("moz-button", "margin-top:4px", { type: "default" });
+      again.dataset.l10nId = "skink-onboard-check-again";
+      again.addEventListener("click", () => {
+        card.remove();
+        showOnboarding();
+      });
+      card.append(again);
+      return;
+    }
+    const buttons = [];
+    for (const model of models) {
+      const b = el("moz-button", "margin:4px 6px 0 0", { type: "default" });
+      doc.l10n.setAttributes(b, "skink-onboard-use-model", { model });
+      b.addEventListener("click", async () => {
+        buttons.forEach(x => (x.disabled = true));
+        try {
+          await SkinkAgent.useModel("ollama", model, [{ key: "OLLAMA_HOST", value: OLLAMA_HOST }]);
+        } catch (err) {
+          buttons.forEach(x => (x.disabled = false));
+          const args = { model, error: String(err?.message ?? err) };
+          doc.l10n.setAttributes(line("", "var(--text-color-error)"), "skink-onboard-failed", args);
+          announce(doc.l10n.formatValue("skink-onboard-failed", args));
+        }
+      });
+      buttons.push(b);
+      card.append(b);
     }
   };
   // goose waits here for the user before running a tool it may not run on its own.

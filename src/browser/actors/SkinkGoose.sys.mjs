@@ -2,9 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Skink's link to goose, inside the browser. Runs the installed Skink app's
-// goose over ACP (stdio), on Skink's own goose data, so the Gecko window shares
-// Skink's model sign-in. goose reaches the browser through an MCP server this
+// Skink's link to goose, inside the browser. Runs the goose this app ships
+// (Contents/Resources/bin/goose) over ACP (stdio), on this app's own goose data
+// and keychain item, so it needs no other Skink app. goose reaches the browser through an MCP server this
 // module serves on loopback, behind a per-run token.
 
 const lazy = {};
@@ -14,7 +14,14 @@ ChromeUtils.defineESModuleGetters(lazy, {
   Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
 });
 
-const SKINK_APP = "/Applications/Skink.app";
+// goose's shell and code analysis: off for a new install, as in the Skink app (developerMode.tsx).
+const FIRST_RUN_OFF = [
+  { type: "builtin", name: "developer", description: "General development tools useful for software engineering.", display_name: "Developer", timeout: 300, bundled: true },
+  { type: "platform", name: "analyze", description: "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs", display_name: "Analyze", bundled: true },
+];
+
+// The app's own folder (Contents/Resources on macOS), where its goose ships.
+const appDir = () => Services.dirsvc.get("GreD", Ci.nsIFile).path;
 
 const NO_INPUT = { type: "object", properties: {} };
 const TOOLS = {
@@ -85,11 +92,12 @@ export class SkinkGoose {
     this.nextId = 0;
     this.waiting = new Map();
     this.permissions = new Map();
+    this.needsModel = false;
     this.turns = Promise.resolve();
   }
 
   get gooseBinary() {
-    return Services.prefs.getStringPref("skink.goose.path", `${SKINK_APP}/Contents/Resources/bin/goose`);
+    return Services.prefs.getStringPref("skink.goose.path", PathUtils.join(appDir(), "bin", "goose"));
   }
 
   /** Another goose data folder, for checks that mustn't touch the user's Skink data. Its secrets aren't in the keychain. */
@@ -98,15 +106,18 @@ export class SkinkGoose {
   }
 
   get dataRoot() {
-    return this.dataRootOverride || PathUtils.join(home(), "Library", "Application Support", "Skink", "goose");
+    // Beside the app's browser profiles: ~/Library/Application Support/Skink Gecko/goose.
+    return this.dataRootOverride || PathUtils.join(Services.dirsvc.get("UAppData", Ci.nsIFile).path, "goose");
+  }
+
+  /** goose's keychain item for this app's secrets, apart from any other Skink app's. */
+  get keyringService() {
+    return "Skink Gecko";
   }
 
   async start() {
     if (!(await IOUtils.exists(this.gooseBinary))) {
-      throw new Error("Skink isn't installed. Install the Skink app, sign in to a model there, then reopen this window.");
-    }
-    if (!(await IOUtils.exists(PathUtils.join(this.dataRoot, "config", "config.yaml")))) {
-      throw new Error("Skink hasn't been set up yet. Open the Skink app, choose a model, then reopen this window.");
+      throw new Error("Skink's agent is missing from this app. Download Skink again.");
     }
     this._serve();
     this.proc = await lazy.Subprocess.call({
@@ -114,9 +125,9 @@ export class SkinkGoose {
       arguments: ["acp"],
       environment: {
         HOME: home(),
-        PATH: `${SKINK_APP}/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PATH: `${PathUtils.join(appDir(), "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
         GOOSE_PATH_ROOT: this.dataRoot,
-        ...(this.dataRootOverride ? { GOOSE_DISABLE_KEYRING: "1" } : { GOOSE_KEYRING_SERVICE: "Skink" }),
+        ...(this.dataRootOverride ? { GOOSE_DISABLE_KEYRING: "1" } : { GOOSE_KEYRING_SERVICE: this.keyringService }),
       },
       environmentAppend: false,
       stderr: "pipe",
@@ -146,6 +157,58 @@ export class SkinkGoose {
       clientCapabilities: {},
       clientInfo: { name: "skink-gecko", version: Services.appinfo.version },
     });
+    await this._applyFirstRunDefaults();
+    // A first launch has no model: goose runs, but the chat waits for the user to choose one.
+    const defaults = await this._rpc("_goose/unstable/defaults/read", {});
+    if (!defaults?.providerId) {
+      this.needsModel = true;
+      this.agent.emit({ type: "onboarding" });
+      return;
+    }
+    await this._newSession();
+  }
+
+  /**
+   * The user's choice of model during onboarding: save the provider's settings
+   * and make it goose's default, then start the chat.
+   *
+   * @param {string} providerId  goose's provider, e.g. "ollama"
+   * @param {string} modelId
+   * @param {{key: string, value: string}[]} fields  the provider's settings
+   */
+  async useModel(providerId, modelId, fields = []) {
+    await this._rpc("_goose/unstable/providers/config/save", { providerId, fields });
+    await this._rpc("_goose/unstable/defaults/save", { providerId, modelId });
+    await this._newSession();
+    this.needsModel = false;
+    this.agent.emit({ type: "ready", providerId, modelId });
+  }
+
+  /**
+   * The first time this app's goose runs: Skink's defaults for people who
+   * aren't developers. Developer mode is off, so goose's shell ("developer")
+   * and code analysis ("analyze") are off, as in the Skink app; telemetry is
+   * off; and goose asks before acting (smart approve). Done before any
+   * session, so none starts with a shell or without asking.
+   */
+  async _applyFirstRunDefaults() {
+    const { value } = await this._rpc("_goose/unstable/config/read", { key: "SKINK_DEVELOPER_MODE" });
+    if (value !== null && value !== undefined) {
+      return;
+    }
+    // Added, not toggled: on a fresh data root these entries don't exist yet,
+    // and goose would otherwise add them enabled. The entries are the Skink app's.
+    for (const extension of FIRST_RUN_OFF) {
+      await this._rpc("_goose/unstable/config/extensions/add", { extension, enabled: false });
+    }
+    // goose's own default is "auto", which approves every tool. Smart approve lets
+    // read-only tools run and asks before the rest, through the chat's permission card.
+    await this._rpc("_goose/unstable/config/upsert", { key: "GOOSE_MODE", value: "smart_approve" });
+    await this._rpc("_goose/unstable/config/upsert", { key: "GOOSE_TELEMETRY_ENABLED", value: false });
+    await this._rpc("_goose/unstable/config/upsert", { key: "SKINK_DEVELOPER_MODE", value: false });
+  }
+
+  async _newSession() {
     const cwd = PathUtils.join(PathUtils.profileDir, "skink-cwd");
     await IOUtils.makeDirectory(cwd, { ignoreExisting: true });
     const { sessionId } = await this._rpc("session/new", {
