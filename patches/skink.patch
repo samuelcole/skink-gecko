@@ -136,3 +136,35 @@ index 8979a2e4e8..70289fbc6e 100644
  # Include the DevTools client, not just the server (which is the default)
  imply_option("MOZ_DEVTOOLS", "all")
  imply_option("BROWSER_CHROME_URL", "chrome://browser/content/browser.xhtml")
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -2471,6 +2471,19 @@
+ pref("browser.smartwindow.sidebar.openByDefault", true);
+ pref("browser.smartwindow.isDefaultWindow", false);
+ pref("browser.smartwindow.firstrun.explainerURL", "https://www.firefox.com/smart-window/?v=product");
++// SKK-301 unit 1: Smart Window reaches an ACP agent instead of its own
++// model loop. sharedService, when enabled, connects to Skink's already
++// running shared goose agent service (distro/agent-service in the goose
++// repo) over a pinned WebSocket, instead of the command/args/env
++// subprocess transport.
++pref("browser.smartwindow.acp.enabled", false);
++pref("browser.smartwindow.acp.command", "");
++pref("browser.smartwindow.acp.args", "[]");
++pref("browser.smartwindow.acp.env", "{}");
++pref("browser.smartwindow.acp.agentName", "Agent");
++pref("browser.smartwindow.acp.logLevel", "Warn");
++pref("browser.smartwindow.acp.sharedService", false);
++pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
+ pref("places.semanticHistory.smartwindow.featureGate", false);
+ 
+ // Semantic distance threshold for Smart Window history search only.
+--- a/browser/components/aiwindow/models/moz.build
++++ b/browser/components/aiwindow/models/moz.build
+@@ -6,6 +6,7 @@
+     BUG_COMPONENT = ("Core", "Machine Learning: General")
+ 
+ DIRS += [
++    "acp",
+     "aitab",
+     "auth",
+     "memories",

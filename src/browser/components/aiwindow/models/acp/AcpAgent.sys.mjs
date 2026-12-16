@@ -1,0 +1,555 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Smart Window as an Agent Client Protocol (ACP) client. With
+// browser.smartwindow.acp.enabled, a chat turn goes to an external agent
+// instead of Smart Window's own model loop. The agent owns the loop, the
+// model and its memory; Smart Window keeps the composer, the conversation
+// view and the tab.
+//
+// Two transports speak the same ACP JSON-RPC to the agent, behind one small
+// interface (start/request/notify/respond/register/closed/kill):
+//   - Connection: spawns `browser.smartwindow.acp.command` as a subprocess
+//     and talks to it over stdin/stdout. Any ACP agent works here.
+//   - SharedServiceConnection (browser.smartwindow.acp.sharedService): finds
+//     Skink's already-running shared goose instance (distro/agent-service in
+//     the goose repo) and connects to it over a pinned WebSocket, instead of
+//     starting a second goose. See AcpSharedServiceConnection.sys.mjs.
+//
+// SKK-301 unit 1: this file does not yet bind the agent to a browser tab
+// (that's AcpTabTools.sys.mjs's job, a later unit), so mcpServers is always
+// empty and a tool-call permission request auto-approves rather than
+// showing a tab-modal dialog with nothing to bind it to.
+
+import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+
+const lazy = XPCOMUtils.declareLazy({
+  Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
+  SharedServiceConnection:
+    "moz-src:///browser/components/aiwindow/models/acp/AcpSharedServiceConnection.sys.mjs",
+  ChatStore:
+    "moz-src:///browser/components/aiwindow/ui/modules/ChatStore.sys.mjs",
+  console: () =>
+    console.createInstance({
+      prefix: "AcpAgent",
+      maxLogLevelPref: "browser.smartwindow.acp.logLevel",
+    }),
+});
+
+export const ACP_PREF = "browser.smartwindow.acp.enabled";
+const COMMAND_PREF = "browser.smartwindow.acp.command";
+const ARGS_PREF = "browser.smartwindow.acp.args";
+const ENV_PREF = "browser.smartwindow.acp.env";
+const NAME_PREF = "browser.smartwindow.acp.agentName";
+export const SHARED_SERVICE_PREF = "browser.smartwindow.acp.sharedService";
+export const ACP_TOOL = "acp_tool";
+const MAX_TOOL_TEXT = 2000;
+
+function agentName() {
+  if (Services.prefs.getBoolPref(SHARED_SERVICE_PREF, false)) {
+    return "Skink";
+  }
+  return Services.prefs.getStringPref(NAME_PREF, "the agent");
+}
+
+/** One agent process, speaking JSON-RPC over its stdin and stdout. */
+class Connection {
+  #proc = null;
+  #nextId = 0;
+  #waiting = new Map();
+  #sessions = new Map();
+  closed = false;
+
+  static async start() {
+    const command = Services.prefs.getStringPref(COMMAND_PREF, "");
+    if (!command) {
+      throw new Error(`${COMMAND_PREF} is not set`);
+    }
+    const conn = new Connection();
+    conn.#proc = await lazy.Subprocess.call({
+      command,
+      arguments: JSON.parse(Services.prefs.getStringPref(ARGS_PREF, "[]")),
+      environment: JSON.parse(Services.prefs.getStringPref(ENV_PREF, "{}")),
+      stderr: "pipe",
+    });
+    conn.#readLoop();
+    conn.#drain(conn.#proc.stderr, line => lazy.console.debug("stderr", line));
+    conn.#proc.wait().then(() => conn.#onExit());
+    const init = await conn.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+      clientInfo: { name: "firefox-smart-window", version: "0" },
+    });
+    conn.agentCapabilities = init.agentCapabilities ?? {};
+    return conn;
+  }
+
+  async #drain(pipe, onLine) {
+    let buffer = "";
+    for (;;) {
+      const chunk = await pipe.readString();
+      if (!chunk) {
+        return;
+      }
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) {
+          onLine(line);
+        }
+      }
+    }
+  }
+
+  #readLoop() {
+    this.#drain(this.#proc.stdout, line => {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        lazy.console.warn("not JSON from agent", line.slice(0, 200));
+        return;
+      }
+      lazy.console.debug("<", line.slice(0, 600));
+      if (msg.method) {
+        this.#onAgentMessage(msg);
+      } else if (this.#waiting.has(msg.id)) {
+        const { resolve, reject } = this.#waiting.get(msg.id);
+        this.#waiting.delete(msg.id);
+        if (msg.error) {
+          reject(Object.assign(new Error(msg.error.message), { acp: msg.error }));
+        } else {
+          resolve(msg.result);
+        }
+      }
+    });
+  }
+
+  #onExit() {
+    this.closed = true;
+    for (const { reject } of this.#waiting.values()) {
+      reject(new Error(`${agentName()} stopped`));
+    }
+    this.#waiting.clear();
+    for (const session of this.#sessions.values()) {
+      session.onUpdate({ sessionUpdate: "_agent_exited" });
+    }
+  }
+
+  #write(obj) {
+    const line = JSON.stringify({ jsonrpc: "2.0", ...obj });
+    lazy.console.debug(">", line.replace(/Bearer [\w-]+/g, "Bearer <redacted>").slice(0, 600));
+    this.#proc.stdin.write(line + "\n");
+  }
+
+  request(method, params) {
+    if (this.closed) {
+      return Promise.reject(new Error(`${agentName()} is not running`));
+    }
+    const id = ++this.#nextId;
+    this.#write({ id, method, params });
+    return new Promise((resolve, reject) =>
+      this.#waiting.set(id, { resolve, reject })
+    );
+  }
+
+  notify(method, params) {
+    if (!this.closed) {
+      this.#write({ method, params });
+    }
+  }
+
+  respond(id, result) {
+    this.#write({ id, result });
+  }
+
+  register(sessionId, session) {
+    this.#sessions.set(sessionId, session);
+  }
+
+  async #onAgentMessage(msg) {
+    const session = this.#sessions.get(msg.params?.sessionId);
+    if (msg.method === "session/update") {
+      session?.onUpdate(msg.params.update);
+      return;
+    }
+    if (msg.method === "session/request_permission" && session) {
+      const outcome = await session.onPermission(msg.params);
+      this.respond(msg.id, { outcome });
+      return;
+    }
+    if (msg.id != null) {
+      // The client advertised no fs or terminal capability, so nothing else
+      // the agent asks of Firefox is offered.
+      this.#write({
+        id: msg.id,
+        error: { code: -32601, message: `Not offered: ${msg.method}` },
+      });
+    }
+  }
+
+  kill() {
+    this.#proc?.kill();
+  }
+}
+
+/**
+ * Turns an event callback into an async iterator the turn can await, so
+ * agent updates are handled in order on one path.
+ */
+class Queue {
+  #items = [];
+  #wake = null;
+  push(item) {
+    this.#items.push(item);
+    this.#wake?.();
+  }
+  async next() {
+    while (!this.#items.length) {
+      await new Promise(r => (this.#wake = r));
+      this.#wake = null;
+    }
+    return this.#items.shift();
+  }
+}
+
+function toolText(content) {
+  const text = (content ?? [])
+    .map(c => c?.content?.text ?? c?.text ?? (c?.type === "diff" ? "(diff)" : ""))
+    .join("\n");
+  return text.length > MAX_TOOL_TEXT
+    ? text.slice(0, MAX_TOOL_TEXT) + "…"
+    : text;
+}
+
+let connection = null;
+/** conversation id -> { sessionId, binding, queue } */
+const sessions = new Map();
+
+async function ensureConnection() {
+  if (!connection || connection.closed) {
+    connection = Services.prefs.getBoolPref(SHARED_SERVICE_PREF, false)
+      ? await lazy.SharedServiceConnection.start()
+      : await Connection.start();
+  }
+  return connection;
+}
+
+/**
+ * The tab the agent may act on: the tab beside the chat when the session
+ * starts. It stays the same tab for the whole chat, whichever tab the user
+ * selects later.
+ */
+function tabBeside(browsingContext) {
+  const win = browsingContext?.topChromeWindow;
+  return win?.gBrowser?.selectedBrowser ?? null;
+}
+
+async function sessionFor(conversation, browsingContext) {
+  let session = sessions.get(conversation.id);
+  if (session && !session.connection.closed) {
+    return session;
+  }
+  const conn = await ensureConnection();
+  // SKK-301 unit 1: no Firefox-side tool server yet (AcpTabTools, a later
+  // unit), so the agent gets no mcpServers and no bound tab; it can still
+  // use whatever tools its own backend already offers (its built-in
+  // extensions, or an MCP server configured directly on the agent side).
+  const browser = tabBeside(browsingContext);
+  const cwd = PathUtils.join(PathUtils.profileDir, "acp");
+  await IOUtils.makeDirectory(cwd, { ignoreExisting: true });
+  const { sessionId, modes } = await conn.request("session/new", {
+    cwd,
+    mcpServers: [],
+  });
+  session = {
+    sessionId,
+    conversationId: conversation.id,
+    connection: conn,
+    tools: browser ? { browser } : null,
+    modes: modes ?? null,
+    queue: null,
+    permission: null,
+    onUpdate: update => {
+      if (update.sessionUpdate === "current_mode_update" && session.modes) {
+        session.modes = { ...session.modes, currentModeId: update.currentModeId };
+        announceStatus(session);
+        return;
+      }
+      session.queue?.push(update);
+    },
+    onPermission: params => askPermission(session, params),
+  };
+  conn.register(sessionId, session);
+  sessions.set(conversation.id, session);
+  if (session.modes) {
+    lastModes = session.modes;
+  }
+  announceStatus(session);
+  return session;
+}
+
+/**
+ * The approval mode is the agent's choice, not Firefox's, but Firefox shows
+ * it: the user should know whether this agent asks before it acts. The mode
+ * list and names come from the agent (ACP `modes`), unchanged.
+ */
+let lastModes = null;
+
+function statusFor(modes) {
+  const name = agentName();
+  const current = modes?.availableModes?.find(m => m.id === modes.currentModeId);
+  return {
+    agent: name,
+    label: current ? `${name} · ${current.name}` : name,
+    title: current
+      ? `${name} decides when it asks before acting. Its current mode: ${current.name}${current.description ? ` (${current.description})` : ""}.`
+      : `${name} hasn't said how it asks before acting.`,
+    modes: (modes?.availableModes ?? []).map(m => ({
+      id: m.id,
+      name: m.name,
+      description: m.description ?? "",
+      current: m.id === modes.currentModeId,
+    })),
+  };
+}
+
+function announceStatus(session) {
+  Services.obs.notifyObservers(
+    null,
+    "smartwindow-acp-status",
+    session?.conversationId ?? ""
+  );
+}
+
+/**
+ * The agent's own approval request (from its permission mode). Spike: a
+ * browser-owned tab-modal dialog on the bound tab, as approach 4 used, since
+ * Smart Window's confirmation cards are specific to its own tools. Without a
+ * bound tab (SKK-301 unit 1, before AcpTabTools lands) there's nothing to
+ * show a tab-modal dialog on, so a request auto-approves; a later unit
+ * should replace this once there's a tab to show the dialog on (see
+ * distro/agent-workflow.md's "crash/missing-agent UX" non-goal for this
+ * unit).
+ */
+async function askPermission(session, { toolCall, options }) {
+  const allow =
+    options.find(o => o.kind === "allow_once") ??
+    options.find(o => o.kind.startsWith("allow"));
+  const reject =
+    options.find(o => o.kind === "reject_once") ??
+    options.find(o => o.kind.startsWith("reject"));
+  if (session.cancelled || !allow) {
+    return { outcome: "cancelled" };
+  }
+  const browser = session.tools?.browser;
+  if (!browser) {
+    return { outcome: "selected", optionId: allow.optionId };
+  }
+  const title = toolCall?.title ?? "a tool";
+  const pending = Services.prompt
+    .asyncConfirm(
+      browser.browsingContext,
+      Services.prompt.MODAL_TYPE_TAB,
+      `Allow ${agentName()} to use “${title}”?`,
+      `${agentName()} asked first. Input: ${JSON.stringify(toolCall?.rawInput ?? {}).slice(0, 400)}`
+    )
+    .then(bag => bag.getProperty("ok"));
+  const cancelled = new Promise(r => (session.permission = r));
+  const ok = await Promise.race([pending, cancelled.then(() => null)]);
+  session.permission = null;
+  if (ok === null) {
+    return { outcome: "cancelled" };
+  }
+  return { outcome: "selected", optionId: (ok ? allow : reject).optionId };
+}
+
+function lastUserText(conversation) {
+  const message = conversation.messages.findLast(m => m.role === 0);
+  return String(message?.content?.body ?? "");
+}
+
+export const AcpAgent = {
+  /**
+   * What the composer shows in place of the model picker: the agent, and the
+   * approval mode of this chat's session (or the agent's last-seen default
+   * before the first message).
+   */
+  statusFor(conversationId) {
+    const session = conversationId ? sessions.get(conversationId) : null;
+    return statusFor(session?.modes ?? lastModes);
+  },
+
+  isEnabled() {
+    return Services.prefs.getBoolPref(ACP_PREF, false);
+  },
+
+  /**
+   * Runs one chat turn through the agent, writing its reply and its tool
+   * calls into the conversation the way Chat.fetchWithHistory does, so Smart
+   * Window renders, stores and stops it with its own code.
+   *
+   * @returns {Promise<object|null>} Turn counts, or null when stopped.
+   */
+  async runTurn({ conversation, browsingContext, signal, turnAttemptId }) {
+    const session = await sessionFor(conversation, browsingContext);
+    const queue = new Queue();
+    session.queue = queue;
+    session.cancelled = false;
+    const turnResult = {
+      outputTokens: null,
+      toolCallCount: 0,
+      accumulatedTimeToFirstChunk: null,
+      modelRequestCount: 1,
+    };
+    const onAbort = () => {
+      session.cancelled = true;
+      session.connection.notify("session/cancel", {
+        sessionId: session.sessionId,
+      });
+      session.permission?.();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const prompt = [{ type: "text", text: lastUserText(conversation) }];
+    const tab = session.tools?.browser;
+    if (tab?.currentURI && !session.toldTab) {
+      session.toldTab = true;
+      prompt.unshift({
+        type: "text",
+        text: `(From Firefox: this chat sits beside one tab, ${tab.currentURI.spec}. The "firefox" tools act on that tab only.)`,
+      });
+    }
+    session.connection
+      .request("session/prompt", { sessionId: session.sessionId, prompt })
+      .then(
+        r => queue.push({ sessionUpdate: "_done", stopReason: r?.stopReason }),
+        e => queue.push({ sessionUpdate: "_failed", error: e })
+      );
+
+    const toolMessages = new Map();
+    let failure = null;
+    let done = false;
+    const requestStartTime = ChromeUtils.now();
+
+    // Each text segment streams through receiveResponse. A tool call ends the
+    // segment the way a model's tool call does in Smart Window's own loop.
+    const segment = async function* () {
+      for (;;) {
+        const u = await queue.next();
+        switch (u.sessionUpdate) {
+          case "agent_message_chunk":
+            if (u.content?.type === "text" && u.content.text) {
+              yield { text: u.content.text };
+            }
+            break;
+          case "tool_call":
+            yield {
+              toolCalls: [
+                {
+                  id: u.toolCallId,
+                  type: "function",
+                  function: {
+                    name: ACP_TOOL,
+                    arguments: JSON.stringify({ title: u.title ?? "" }),
+                  },
+                  acp: u,
+                },
+              ],
+            };
+            return;
+          case "tool_call_update":
+            updateTool(u);
+            break;
+          case "_done":
+            done = true;
+            yield { finishReason: u.stopReason ?? "stop" };
+            return;
+          case "_failed":
+          case "_agent_exited":
+            done = true;
+            failure = u.error ?? new Error(`${agentName()} stopped`);
+            return;
+        }
+      }
+    };
+
+    const updateTool = u => {
+      const entry = toolMessages.get(u.toolCallId);
+      if (!entry) {
+        return;
+      }
+      if (u.title) {
+        entry.title = u.title;
+      }
+      const finished = u.status === "completed" || u.status === "failed";
+      conversation.updateToolCallMessage(entry.message, {
+        tool_call_id: u.toolCallId,
+        name: ACP_TOOL,
+        args: { title: entry.title, agent: agentName() },
+        body: finished
+          ? { status: u.status, result: toolText(u.content) }
+          : { pending: true },
+      });
+      lazy.ChatStore.updateConversation(conversation).catch(() => {});
+    };
+
+    try {
+      while (!done) {
+        const response = await conversation.receiveResponse(segment(), {
+          signal,
+          turnAttemptId,
+          requestStartTime,
+        });
+        if (failure) {
+          break;
+        }
+        const calls = response.pendingToolCalls;
+        if (!calls?.length) {
+          break;
+        }
+        for (const call of calls) {
+          const u = call.acp;
+          delete call.acp;
+          conversation.addAssistantMessage("function", { tool_calls: [call] });
+          const message = conversation.addToolCallMessage({
+            tool_call_id: call.id,
+            name: ACP_TOOL,
+            args: { title: u.title ?? "", agent: agentName() },
+            body: { pending: true },
+          });
+          toolMessages.set(call.id, { message, title: u.title ?? "" });
+          turnResult.toolCallCount++;
+          if (u.status === "completed" || u.status === "failed") {
+            updateTool(u);
+          }
+        }
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      session.queue = null;
+    }
+    if (signal?.aborted) {
+      return null;
+    }
+    if (failure) {
+      const err = new Error(String(failure.message ?? failure));
+      err.clientReason = "connectionFailure";
+      throw err;
+    }
+    return turnResult;
+  },
+
+  /** For tests and the harness: stop the agent process. */
+  shutdown() {
+    connection?.kill();
+    connection = null;
+    sessions.clear();
+  },
+};
