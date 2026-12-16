@@ -168,3 +168,173 @@ index 8979a2e4e8..70289fbc6e 100644
      "aitab",
      "auth",
      "memories",
+diff --git a/browser/app/profile/firefox.js b/browser/app/profile/firefox.js
+index fb7faf2..d35f4ab 100644
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -2484,6 +2484,10 @@ pref("browser.smartwindow.acp.agentName", "Agent");
+ pref("browser.smartwindow.acp.logLevel", "Warn");
+ pref("browser.smartwindow.acp.sharedService", false);
+ pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
++// SKK-301 unit 2: approach 4's page actions (open sites, WebMCP tools,
++// direct control).
++pref("browser.smartwindow.pageActions.enabled", false);
++pref("browser.smartwindow.pageActions.logLevel", "Warn");
+ pref("places.semanticHistory.smartwindow.featureGate", false);
+ 
+ // Semantic distance threshold for Smart Window history search only.
+diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/components/DesktopActorRegistry.sys.mjs
+index d82a1a9..03affa3 100644
+--- a/browser/components/DesktopActorRegistry.sys.mjs
++++ b/browser/components/DesktopActorRegistry.sys.mjs
+@@ -299,6 +299,30 @@ let JSWINDOWACTORS = {
+     enablePreference: "browser.smartwindow.aitab.enabled",
+   },
+ 
++  // Spike (approach 4): a WebMCP host and Smart Window's hands in http(s)
++  // pages. PageActionsParent caps and checks everything the child sends.
++  PageActions: {
++    parent: {
++      esModuleURI:
++        "moz-src:///browser/components/aiwindow/ui/actors/PageActionsParent.sys.mjs",
++    },
++    child: {
++      esModuleURI:
++        "moz-src:///browser/components/aiwindow/ui/actors/PageActionsChild.sys.mjs",
++      events: {
++        DOMWindowCreated: {},
++        pointerdown: { capture: true, mozSystemGroup: true },
++        mousedown: { capture: true, mozSystemGroup: true },
++        keydown: { capture: true, mozSystemGroup: true },
++        wheel: { capture: true, mozSystemGroup: true, passive: true },
++      },
++    },
++    matches: ["http://*/*", "https://*/*"],
++    messageManagerGroups: ["browsers"],
++    enablePreference: "browser.smartwindow.pageActions.enabled",
++    safeForUntrustedWebProcess: true,
++  },
++
+   AgentMonitorItem: {
+     parent: {
+       esModuleURI:
+diff --git a/browser/components/aiwindow/models/Chat.sys.mjs b/browser/components/aiwindow/models/Chat.sys.mjs
+index 0c6df37..763d90a 100644
+--- a/browser/components/aiwindow/models/Chat.sys.mjs
++++ b/browser/components/aiwindow/models/Chat.sys.mjs
+@@ -34,6 +34,12 @@ import { runSearchTheWeb } from "moz-src:///browser/components/aiwindow/models/s
+ import { expandUrlTokensInToolParams } from "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs";
+ import { runLLMaJTelemetry } from "moz-src:///browser/components/aiwindow/models/TelemetryUtils.sys.mjs";
+ import { getSmartPageName } from "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs";
++import {
++  PageActions,
++  PAGE_ACTION_HANDLERS,
++  PAGE_ACTIONS_TOOLS_CONFIG,
++  OPEN_WEBSITE,
++} from "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs";
+ 
+ /**
+  * Execute a specific tool and return the result
+@@ -145,6 +151,7 @@ export async function executeToolByName(
+ const FEATURE_GATED_HANDLERS = new Map([
+   [SEARCH_THE_WEB, runSearchTheWeb],
+   [GENERATE_AITAB, runGenerateAiTab],
++  ...PAGE_ACTION_HANDLERS,
+ ]);
+ 
+ /**
+@@ -283,7 +290,9 @@ function splitDirectAnswerStream(result) {
+  * @returns {object[]}
+  */
+ function filterFeatureGatedTools(tools, conversation) {
+-  let filtered = tools;
++  let filtered = PageActions.isEnabled()
++    ? [...tools, ...PAGE_ACTIONS_TOOLS_CONFIG]
++    : tools;
+   // The three search_the_web paths return different shapes, so the description
+   // and parameters the model sees have to match the path that will run. Both
+   // this and runSearchTheWeb's dispatch read the same selectSearchTheWebPath,
+@@ -852,6 +861,18 @@ Object.assign(Chat, {
+ 
+         turnResult.toolCallCount++;
+ 
++        // Opening a site from the full-page chat moves the conversation into
++        // the sidebar, which stops this view; like a search handoff, that
++        // stop must not drop the call.
++        if (
++          toolName === OPEN_WEBSITE &&
++          lazy.AIWindow.isAIWindowContentPage(
++            browsingContext?.embedderElement?.currentURI
++          )
++        ) {
++          isSearchHandoff = true;
++        }
++
+         try {
+           if (featureGatedHandler) {
+             result = await featureGatedHandler(
+@@ -866,6 +887,12 @@ Object.assign(Chat, {
+               aiTabEndsTurn = result.endsTurn;
+               result = result.toolResult;
+             }
++            // A page action that moved the conversation into the sidebar
++            // continues there, as a search handoff does.
++            if (PAGE_ACTION_HANDLERS.has(toolName) && result?.toolResult) {
++              isSearchHandoff = !!result.pageHandoff;
++              result = result.toolResult;
++            }
+             /**
+              * On the first invocation of search_the_web, SearchProvider-powered
+              * web search is done. On the second invocation, search handoff (previously
+diff --git a/browser/components/aiwindow/models/PromptLoader.sys.mjs b/browser/components/aiwindow/models/PromptLoader.sys.mjs
+index 37957d2..4e7d7fd 100644
+--- a/browser/components/aiwindow/models/PromptLoader.sys.mjs
++++ b/browser/components/aiwindow/models/PromptLoader.sys.mjs
+@@ -37,6 +37,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
+     "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs",
+   MonitorUIUtils:
+     "moz-src:///browser/components/aiwindow/ui/modules/MonitorUIUtils.sys.mjs",
++  // Spike (approach 4): page actions' own system-prompt section.
++  PageActions:
++    "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs",
++  PAGE_ACTIONS_PROMPT:
++    "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs",
+ });
+ XPCOMUtils.defineLazyPreferenceGetter(
+   lazy,
+@@ -309,6 +314,10 @@ export async function buildChatSystemPrompt(model) {
+     SmartWindowLocation.refresh();
+   }
+ 
++  if (lazy.PageActions.isEnabled()) {
++    sections.push(lazy.PAGE_ACTIONS_PROMPT);
++  }
++
+   const prompt = renderTemplate(sections.join("\n\n\n"), {
+     skill_list: skillList,
+     locale: Services.locale.appLocaleAsBCP47,
+diff --git a/browser/components/aiwindow/models/moz.build b/browser/components/aiwindow/models/moz.build
+index de0fb7f..29024d8 100644
+--- a/browser/components/aiwindow/models/moz.build
++++ b/browser/components/aiwindow/models/moz.build
+@@ -30,6 +30,7 @@ MOZ_SRC_FILES += [
+     "ManageTabs.sys.mjs",
+     "Message.sys.mjs",
+     "openAIEngine.sys.mjs",
++    "PageActions.sys.mjs",
+     "PreferencesNavMap.sys.mjs",
+     "PromptLoader.sys.mjs",
+     "PromptOptimizer.sys.mjs",
+diff --git a/browser/components/aiwindow/ui/moz.build b/browser/components/aiwindow/ui/moz.build
+index 0a0e564..d970898 100644
+--- a/browser/components/aiwindow/ui/moz.build
++++ b/browser/components/aiwindow/ui/moz.build
+@@ -27,6 +27,8 @@ MOZ_SRC_FILES += [
+     "actors/AISmartBarParent.sys.mjs",
+     "actors/AITabChild.sys.mjs",
+     "actors/AITabParent.sys.mjs",
++    "actors/PageActionsChild.sys.mjs",
++    "actors/PageActionsParent.sys.mjs",
+     "actors/SmartFormFillChild.sys.mjs",
+     "actors/SmartFormFillParent.sys.mjs",
+     "actors/SmartFormFillReviewChild.sys.mjs",
