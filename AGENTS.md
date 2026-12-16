@@ -26,7 +26,7 @@ Record each command's own exit code, never through a pipe.
 
 - Never test on the maintainer's own copy of the app or its profile. Copy the packaged app to a temporary folder, start it with its own `--profile` and `--no-remote`, and stop only what you started.
 - To drive it, set `marionette.port` (a free port) in the profile's `user.js`, then start the app with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`. Connect with `start_session(capabilities={"moz:windowless": True})` in the chrome context, and pick the window whose `windowtype` is `skink:app`. Run the client with `./mach python` from the Firefox tree.
-- Without an agent: set `skink.goose.path` to a missing file, and the chat says the agent is missing. With one: set `skink.goose.dataRoot` to a temporary folder, which also keeps goose off the keychain. With neither pref, the app uses its own goose data in `~/Library/Application Support/Skink Gecko/goose`: real data, so set `skink.goose.dataRoot` for any check.
+- Without an agent: set `skink.goose.path` to a missing file, and the chat says the agent is missing. With one: set `skink.goose.dataRoot` to a temporary folder, which also keeps goose off the keychain. With neither pref, the app uses its own goose data in `~/Library/Application Support/Skink Gecko/goose`: real data, so set `skink.goose.dataRoot` for any check. `skink.goose.dataRoot` also keeps goose's model downloads inside it; Firefox's home folder ignores `$HOME` on macOS, so setting `HOME` doesn't.
 - Serve test pages from a temporary folder on `127.0.0.1`.
 
 ## Pitfalls
