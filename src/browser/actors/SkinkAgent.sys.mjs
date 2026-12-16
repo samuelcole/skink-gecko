@@ -17,6 +17,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const HOLD_MS = 10000;
 export const OLLAMA_HOST = "http://127.0.0.1:11434";
+// goose's built-in list of ChatGPT models lags behind (its default is gpt-5.5);
+// Skink uses the maintainer's choice after a ChatGPT sign-in.
+export const CHATGPT_MODEL = "gpt-6.3-astra";
 
 /** Tabs in normal browser windows (Path 3b). */
 const tabbedHost = {
@@ -182,6 +185,12 @@ export const SkinkAgent = {
   async useModel(providerId, modelId, fields = []) {
     await this.gooseReady;
     await this.goose.useModel(providerId, modelId, fields);
+  },
+
+  /** Onboarding: the user signs in to an account goose signs in to itself. */
+  async useAccount(providerId, modelId) {
+    await this.gooseReady;
+    await this.goose.useAccount(providerId, modelId);
   },
 
   /**
