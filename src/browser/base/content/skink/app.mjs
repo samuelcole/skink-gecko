@@ -187,7 +187,7 @@ installContextMenu(window, {
   },
   // The user asked about text on the page: put it in the chat box for them to finish and send.
   askAgent(text, url) {
-    const input = document.querySelector("#chat input");
+    const input = document.querySelector("#chat moz-input-text");
     input.value = `About this text from ${url}: "${text.slice(0, 500)}" `;
     input.focus();
   },
