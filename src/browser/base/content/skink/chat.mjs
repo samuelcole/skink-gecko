@@ -24,13 +24,20 @@ export function mountChat(doc, root) {
     return e;
   };
   // min-height:0 lets the log shrink and scroll; a flex item otherwise grows with its content and pushes the input out of view.
-  const logBox = el("div", "flex:1;min-height:0;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", { className: "log" });
+  const logBox = loc("div", "flex:1;min-height:0;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", "skink-chat-log", { className: "log" });
+  // Not a live region: on macOS, Gecko announces a live region's whole subtree on
+  // every change, so a growing transcript would be read from the top each time.
+  // It's a named region to navigate to; new content is announced through `announce`.
+  logBox.setAttribute("role", "region");
   const form = el("form", "flex:none;display:flex;align-items:flex-end;gap:6px;padding:8px;border-top:1px solid var(--border-color-deemphasized)");
   const input = loc("moz-input-text", "flex:1", "skink-chat-input", { name: "q" });
   const send = loc("moz-button", "", "skink-chat-send", { type: "primary" });
   const stop = loc("moz-button", "", "skink-chat-stop", { className: "stop" });
   form.append(input, send, stop);
-  root.append(logBox, form);
+  // A screen reader hears only what's new, through this small live region.
+  const announcer = el("div", "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap");
+  announcer.setAttribute("role", "status");
+  root.append(logBox, form, announcer);
   root.style.cssText += ";display:flex;flex-direction:column;min-height:0;overflow:hidden";
   const log = root.querySelector(".log");
   // The reply being streamed: its element, its markdown so far, and the blocks already drawn.
@@ -38,6 +45,31 @@ export function mountChat(doc, root) {
   // One row per live tool call, so a later failure can mark the row that's already shown.
   const toolRows = new Map();
   const sanitizer = new Sanitizer();
+  // Everything announced in one frame goes out together, so a reply that ends
+  // because a tool call began isn't cut off by the tool row's announcement.
+  // A piece can be a promise (a Fluent string still resolving); it keeps its
+  // place, and batches go out one after another, in the order things happened.
+  let toAnnounce = [];
+  let speaking = Promise.resolve();
+  const announce = text => {
+    if (!text) {
+      return;
+    }
+    if (!toAnnounce.length) {
+      doc.defaultView.requestAnimationFrame(() => {
+        const batch = toAnnounce;
+        toAnnounce = [];
+        speaking = speaking.then(async () => {
+          const pieces = (await Promise.all(batch)).filter(Boolean);
+          // Emptying first means the same text twice is still announced twice.
+          announcer.textContent = "";
+          await new Promise(r => doc.defaultView.requestAnimationFrame(r));
+          announcer.textContent = pieces.join("\n");
+        });
+      });
+    }
+    toAnnounce.push(text);
+  };
   // Follow new text only while the user is at the bottom, so reading back isn't interrupted.
   const follow = change => {
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
@@ -81,16 +113,29 @@ export function mountChat(doc, root) {
     }
   };
   const view = e => {
-    // Anything but a chunk ends the reply on screen: draw what's still waiting.
-    if (e.type !== "chunk" && reply?.pending) {
-      follow(() => draw(reply));
+    // Anything but a chunk ends the reply on screen: draw what's still waiting,
+    // and let a screen reader read it, once, now that it's whole.
+    if (e.type !== "chunk" && reply) {
+      if (reply.pending) {
+        follow(() => draw(reply));
+      }
+      // Only what hasn't been read yet: an error or note can arrive mid-reply,
+      // and the rest of the reply still follows it.
+      const text = reply.el.textContent;
+      announce(text.slice(reply.spoken).trim());
+      reply.spoken = text.length;
     }
     if (e.type === "turn") {
       const p = line("", "var(--text-color-deemphasized)");
       doc.l10n.setAttributes(p, e.who === "timer" ? "skink-chat-timer-said" : "skink-chat-you-said", { text: e.text });
+      // The user knows what they typed; a turn a timer started is news to them.
+      if (e.who === "timer") {
+        announce(doc.l10n.formatValue("skink-chat-timer-said", { text: e.text }));
+      }
       reply = null;
     } else if (e.type === "tool") {
       const p = line("→ " + e.title[0].toUpperCase() + e.title.slice(1), "var(--text-color-deemphasized)");
+      announce(p.textContent);
       if (e.id) {
         toolRows.set(e.id, p);
       }
@@ -100,11 +145,12 @@ export function mountChat(doc, root) {
       if (p && !p.dataset.failed) {
         p.dataset.failed = "true";
         p.textContent += " — failed";
+        announce(p.textContent);
         p.style.color = "var(--text-color-error)";
       }
     } else if (e.type === "chunk") {
       if (!reply) {
-        reply = { el: el("div", "margin:6px 0"), markdown: "", blocks: [], pending: false };
+        reply = { el: el("div", "margin:6px 0"), markdown: "", blocks: [], pending: false, spoken: 0 };
         follow(() => log.append(reply.el));
       }
       reply.markdown += e.text;
@@ -113,10 +159,13 @@ export function mountChat(doc, root) {
       reply = null;
     } else if (e.type === "error") {
       line(e.text, "var(--text-color-error)");
+      announce(e.text);
     } else if (e.type === "note") {
       line(e.text, "var(--text-color-deemphasized)");
+      announce(e.text);
     } else if (e.type === "permission") {
       permissionCard(e);
+      announce(doc.l10n.formatValue("skink-chat-permission-wants", { action: e.title }));
       reply = null;
     } else if (e.type === "permission-done") {
       log.querySelector(`[data-permission="${e.id}"]`)?.querySelectorAll("moz-button").forEach(b => (b.disabled = true));

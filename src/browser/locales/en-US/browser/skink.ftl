@@ -4,6 +4,8 @@
 
 ## Skink's chat panel, in its own Gecko window.
 
+skink-chat-log =
+    .aria-label = Chat
 skink-chat-input =
     .placeholder = Ask Skink
 skink-chat-send = Send
