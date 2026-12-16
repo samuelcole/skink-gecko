@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     name: Build, sign and notarize (macOS arm64)
-    runs-on: macos-latest
+    runs-on: xcode-27  # Firefox 162 needs the macOS 27.2 SDK, which only this image has for now
     timeout-minutes: 360
     env:
       SIGNED: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
