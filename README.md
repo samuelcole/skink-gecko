@@ -7,7 +7,7 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 ## What you need to run it
 
 - A Mac with Apple silicon.
-- The [Skink app](https://github.com/samuelcole/goose), installed in `/Applications` and signed in to a model. Skink Gecko runs the Skink app's agent (goose) on the Skink app's data, so it uses the same model and sign-in. macOS may ask once whether Skink Gecko may use the "Skink" keychain item.
+- The [Skink app](https://github.com/samuelcole/goose), installed in `/Applications` and signed in to a model. Skink Gecko runs the Skink app's own agent (goose) on the Skink app's data, so it uses the same model and sign-in, with no new keychain prompt.
 
 Skink Gecko keeps its browser data in `~/Library/Application Support/Skink Gecko`, apart from any installed Firefox.
 
