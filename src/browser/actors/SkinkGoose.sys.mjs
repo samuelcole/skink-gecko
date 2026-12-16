@@ -190,6 +190,39 @@ export class SkinkGoose {
     }
   }
 
+  /**
+   * What a tool call does, in words a person reads: "click “Shop Men” on allbirds.com".
+   * goose titles a call "browser: browser choose · detail"; the name picks the wording and the
+   * arguments fill it in. The site comes from the agent's own pane, never from the model.
+   */
+  describe(title = "", input = {}) {
+    const tool = title.split(" · ")[0].replace(/^browser: /, "").replace(/ /g, "_");
+    const quote = v => `“${String(v ?? "").slice(0, 80)}”`;
+    const site = this.agent.site()?.replace(/^www\./, "") || "this page";
+    switch (tool) {
+      case "browser_open":
+        return `open ${input.url ?? "a page"}`;
+      case "browser_tabs":
+        return {
+          list: "see which pages are open",
+          open: `open ${input.url ?? "a page"} in a new ${input.window ? "window" : "pane"}`,
+          focus: "switch to another open page",
+          close: "close an open page",
+        }[input.action] ?? `manage open pages (${input.action})`;
+      case "browser_read":
+        return `read ${site}`;
+      case "browser_page_tools":
+        return `see which tools ${site} offers`;
+      case "browser_call_page_tool":
+        return `use ${site}’s ${quote(input.name)} tool`;
+      case "browser_point":
+        return `highlight a passage on ${site}`;
+      case "browser_choose":
+        return `click ${quote(input.target)} on ${site}`;
+    }
+    return title || "use a tool";
+  }
+
   /** The user's answer to a permission request: an option ID, or null to refuse. */
   answer(id, optionId) {
     if (!this.permissions.delete(id)) {
@@ -258,7 +291,7 @@ export class SkinkGoose {
       if (u.sessionUpdate === "agent_message_chunk") {
         this.agent.emit({ type: "chunk", text: u.content?.text ?? "" });
       } else if (u.sessionUpdate === "tool_call") {
-        this.agent.emit({ type: "tool", title: u.title });
+        this.agent.emit({ type: "tool", title: this.describe(u.title, u.rawInput) });
       }
       return;
     }
@@ -268,7 +301,7 @@ export class SkinkGoose {
       this.agent.emit({
         type: "permission",
         id: m.id,
-        title: m.params.toolCall?.title ?? "Use a tool",
+        title: this.describe(m.params.toolCall?.title, m.params.toolCall?.rawInput),
         options: m.params.options.map(o => ({ id: o.optionId, name: o.name, kind: o.kind })),
       });
       return;

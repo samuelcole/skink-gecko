@@ -126,7 +126,11 @@ export const SkinkAgent = {
   /** The app's own goose: the installed Skink's, on Skink's data. */
   _startGoose() {
     this.started = true;
-    const goose = new lazy.SkinkGoose({ emit: e => this.emit(e), run: (tool, args) => this._run(tool, args) });
+    const goose = new lazy.SkinkGoose({
+      emit: e => this.emit(e),
+      run: (tool, args) => this._run(tool, args),
+      site: () => this.current?.currentURI?.host,
+    });
     this.goose = goose;
     if (!this._quitObserved) {
       this._quitObserved = true;

@@ -37,7 +37,7 @@ export function mountChat(doc, root) {
       line((e.who === "timer" ? "⏰ " : "You: ") + e.text, "#555");
       reply = null;
     } else if (e.type === "tool") {
-      line("Agent: " + e.title, "#8a6d00");
+      line("→ " + e.title[0].toUpperCase() + e.title.slice(1), "#8a6d00");
       reply = null;
     } else if (e.type === "chunk") {
       reply ??= line("");
@@ -59,7 +59,7 @@ export function mountChat(doc, root) {
   const permissionCard = e => {
     const card = el("div", "margin:8px 0;padding:8px;border:1px solid #d9c27a;border-radius:6px;background:#fff8e1");
     card.dataset.permission = String(e.id);
-    card.append(el("div", "margin-bottom:6px", { textContent: "Skink wants to: " + e.title }));
+    card.append(el("div", "margin-bottom:6px", { textContent: "Skink wants to " + e.title + "." }));
     const order = { allow_once: 0, allow_always: 1, reject_once: 2, reject_always: 3 };
     const LABELS = { allow_once: "Allow once", allow_always: "Always allow", reject_once: "Deny", reject_always: "Always deny" };
     for (const o of [...e.options].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))) {
