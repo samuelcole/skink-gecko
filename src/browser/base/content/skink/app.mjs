@@ -34,11 +34,37 @@ function show(browser) {
   }
   render();
 }
+// The pane's site from Gecko's navigation state: a page controls its title, never this.
+function identity(browser) {
+  const uri = browser.currentURI;
+  if (!uri) {
+    return null;
+  }
+  // As webrtcUI's sharing indicator does; displayHost throws for a URI with no host.
+  let host;
+  try {
+    host = uri.displayHost;
+  } catch (e) {
+    host = null;
+  }
+  return { secure: uri.schemeIs("https"), host: host || uri.displaySpec };
+}
 function render() {
   strip.replaceChildren(...[...panes.children].map(b => {
     const t = document.createElement("button");
     const webRTC = b.sharingState?.webRTC;
-    t.textContent = (webRTC?.sharing && !webRTC.paused ? "● " : "") + (b.contentTitle || b.currentURI?.spec || "New tab").slice(0, 28);
+    const id = identity(b);
+    const title = b.contentTitle || "";
+    let label;
+    if (!id || (id.host == "about:blank" && !title)) {
+      label = "New tab";
+    } else {
+      const lock = id.secure ? "\u{1F512} " : "";
+      // Only the title is ever cut, so a long title can't push the host out of view.
+      const room = 28 - lock.length - id.host.length - 3;
+      label = lock + id.host + (title && title !== id.host && room > 0 ? " \u2014 " + title.slice(0, room) : "");
+    }
+    t.textContent = (webRTC?.sharing && !webRTC.paused ? "● " : "") + label;
     t.style.fontWeight = b === shown ? "bold" : "normal";
     t.onclick = () => show(b);
     return t;
