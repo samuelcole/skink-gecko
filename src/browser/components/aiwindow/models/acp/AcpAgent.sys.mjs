@@ -19,8 +19,10 @@
 //
 // SKK-301 unit 1: this file does not yet bind the agent to a browser tab
 // (that's AcpTabTools.sys.mjs's job, a later unit), so mcpServers is always
-// empty and a tool-call permission request auto-approves rather than
-// showing a tab-modal dialog with nothing to bind it to.
+// empty and a tool-call permission request refuses rather than showing a
+// tab-modal dialog with nothing to bind it to. Firefox never answers a
+// permission request on the user's behalf; it only ever shows the agent's
+// own request to the user, or refuses when it has nowhere to show it.
 
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
@@ -333,10 +335,10 @@ function announceStatus(session) {
  * browser-owned tab-modal dialog on the bound tab, as approach 4 used, since
  * Smart Window's confirmation cards are specific to its own tools. Without a
  * bound tab (SKK-301 unit 1, before AcpTabTools lands) there's nothing to
- * show a tab-modal dialog on, so a request auto-approves; a later unit
- * should replace this once there's a tab to show the dialog on (see
- * distro/agent-workflow.md's "crash/missing-agent UX" non-goal for this
- * unit).
+ * show a tab-modal dialog on, and Firefox never answers on the user's
+ * behalf, so a request refuses: the reject option if the agent offered one,
+ * otherwise a plain cancellation. A later unit should replace this once
+ * there's a tab to show the dialog on.
  */
 async function askPermission(session, { toolCall, options }) {
   const allow =
@@ -350,7 +352,9 @@ async function askPermission(session, { toolCall, options }) {
   }
   const browser = session.tools?.browser;
   if (!browser) {
-    return { outcome: "selected", optionId: allow.optionId };
+    return reject
+      ? { outcome: "selected", optionId: reject.optionId }
+      : { outcome: "cancelled" };
   }
   const title = toolCall?.title ?? "a tool";
   const pending = Services.prompt
