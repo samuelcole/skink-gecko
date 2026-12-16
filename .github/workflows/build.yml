@@ -34,6 +34,26 @@ jobs:
       - name: Apply Skink
         run: scripts/apply.sh
 
+      # Firefox's own SDK download from Apple fails on GitHub's runners; use an installed Xcode's SDK instead.
+      - name: Pick an Xcode with a new enough macOS SDK
+        run: |
+          need=$(grep -A1 'def mac_sdk_min_version' firefox/build/moz.configure/toolchain.configure | grep -o '"[0-9.]*"' | tr -d '"')
+          [ -n "$need" ] || { echo "::error::Could not read the minimum macOS SDK from Firefox's toolchain.configure"; exit 1; }
+          echo "Firefox needs macOS SDK $need or newer"
+          best="" best_v=0
+          for x in /Applications/Xcode*.app; do
+            v=$(DEVELOPER_DIR="$x/Contents/Developer" xcrun --sdk macosx --show-sdk-version 2>/dev/null) || continue
+            echo "$x: macOS SDK $v"
+            if [ "$(printf '%s\n%s\n' "$best_v" "$v" | sort -V | tail -1)" = "$v" ]; then best=$x best_v=$v; fi
+          done
+          if [ "$(printf '%s\n%s\n' "$need" "$best_v" | sort -V | head -1)" != "$need" ]; then
+            echo "::error::No Xcode on this runner has macOS SDK $need or newer (best: $best_v)"; exit 1
+          fi
+          sdk=$(DEVELOPER_DIR="$best/Contents/Developer" xcrun --sdk macosx --show-sdk-path)
+          echo "Using $best, macOS SDK $best_v at $sdk"
+          echo "DEVELOPER_DIR=$best/Contents/Developer" >> "$GITHUB_ENV"
+          echo "SKINK_MACOS_SDK=$sdk" >> "$GITHUB_ENV"
+
       - name: Build and package
         run: |
           start=$(date +%s)

@@ -9,4 +9,6 @@ ac_add_options --disable-debug
 ac_add_options --enable-optimize
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-skink
 ac_add_options --enable-bootstrap
+# CI passes an installed Xcode's SDK; locally, bootstrap downloads one.
+if [ -n "$SKINK_MACOS_SDK" ]; then ac_add_options --with-macos-sdk="$SKINK_MACOS_SDK"; fi
 export SKINK_APP_PROFILE="Skink Gecko"
