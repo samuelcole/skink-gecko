@@ -32,6 +32,8 @@ Record each command's own exit code, never through a pipe.
 ## Pitfalls
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
+- mach's debug build logs (`~/.mozbuild/logs/build/` or the state path's `logs/`) dump the build's whole environment, including every API key in your shell. One agent read a whole log while debugging, which sent the maintainer's tokens to its model. Run mach with a stripped environment (`env -i HOME="$HOME" PATH="$PATH" MOZBUILD_STATE_PATH=… ./mach …`), and read its logs only with `tail` or `grep`, never in full.
+- Two full builds at once can lock up a Mac: one panicked with a watchdog timeout under concurrent Firefox builds. Run builds as `nice -n 15 env MOZ_PARALLEL_BUILD=6 CARGO_BUILD_JOBS=6 ./mach …`, and check for another session's build first.
 - `nsIURI.host` throws for an address with no host (`about:blank`, `data:`). Read `displayHost` inside a `try`, or compare `spec`.
 - Firefox blocks `window.open` while a page loads. A test page that opens a popup on load needs `dom.disable_open_during_load` set to `false`.
 - Apple's CDN cuts the macOS SDK download short in CI, and Firefox's own retry can't recover. `scripts/macos-sdk.sh` resumes it and checks its hash.
