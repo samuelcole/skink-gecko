@@ -30,6 +30,8 @@ const lazy = XPCOMUtils.declareLazy({
     Cc["@mozilla.org/security/certoverride;1"].getService(
       Ci.nsICertOverrideService
     ),
+  AcpTabTools:
+    "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs",
   console: () =>
     console.createInstance({
       prefix: "AcpSharedService",
@@ -281,6 +283,7 @@ export class SharedServiceConnection {
     }
     this.#waiting.clear();
     for (const session of this.#sessions.values()) {
+      lazy.AcpTabTools.revoke(session.tools?.token);
       session.onUpdate({ sessionUpdate: "_agent_exited" });
     }
   }

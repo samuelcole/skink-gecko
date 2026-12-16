@@ -88,11 +88,56 @@ const TOOLS = [
 
 const ACTS = new Set(["open_in_tab", "choose_on_page", "call_page_tool"]);
 
-/** token -> { browser, conversation, log } */
+/** token -> { browser, conversation, log, cleanup } */
 const bindings = new Map();
 const callLog = [];
 let server = null;
 let port = 0;
+
+/**
+ * Revokes a token the moment its tab closes, so a stale token answers 401
+ * instead of 200 with a "tab closed" tool result. A tab moved to another
+ * window fires the same TabClose event on its old window, but with
+ * `detail.adoptedBy` set; that's not a close, and the token stays live. A
+ * whole chrome window closing tears its tabs down without firing TabClose
+ * for each one, so the window's own "unload" is the fallback for that case.
+ *
+ * @param {MozBrowser} browser
+ * @param {string} token
+ * @returns {Function|null} Removes the listeners this added, idempotent.
+ */
+function watchTabClose(browser, token) {
+  const win = browser.ownerDocument.defaultView;
+  const tab = win?.gBrowser?.getTabForBrowser(browser);
+  if (!tab) {
+    return null;
+  }
+  // A move sets detail.adoptedBy on this same TabClose event; when the
+  // moved tab was the window's last, the window closes right behind it, so
+  // the fallback below must know not to treat that as a close too.
+  let moved = false;
+  const onTabClose = event => {
+    if (event.target !== tab) {
+      return;
+    }
+    if (event.detail?.adoptedBy) {
+      moved = true;
+      return;
+    }
+    AcpTabTools.revoke(token);
+  };
+  const onWindowUnload = () => {
+    if (!moved) {
+      AcpTabTools.revoke(token);
+    }
+  };
+  tab.addEventListener("TabClose", onTabClose);
+  win.addEventListener("unload", onWindowUnload, { once: true });
+  return () => {
+    tab.removeEventListener("TabClose", onTabClose);
+    win.removeEventListener("unload", onWindowUnload);
+  };
+}
 
 function json(status, body, extra = {}) {
   const bytes = body == null ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body));
@@ -376,8 +421,26 @@ export const AcpTabTools = {
       browser,
       conversation,
       log: entry => callLog.push({ t: Date.now(), ...entry }),
+      cleanup: watchTabClose(browser, token),
     });
     return { url: `http://127.0.0.1:${port}/mcp`, token, browser };
+  },
+
+  /**
+   * Revokes one token: it stops authenticating at the HTTP layer (401, like
+   * an unknown token) rather than answering 200 for a tab or chat that's
+   * gone. Called when the bound tab closes, when the chat or ACP session
+   * ends, and when the agent connection that session used ends. Idempotent.
+   *
+   * @param {string} token
+   */
+  revoke(token) {
+    const binding = bindings.get(token);
+    if (!binding) {
+      return;
+    }
+    bindings.delete(token);
+    binding.cleanup?.();
   },
 
   /** Every call agents made through these tools, for traces. */

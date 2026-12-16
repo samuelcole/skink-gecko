@@ -146,6 +146,7 @@ class Connection {
     }
     this.#waiting.clear();
     for (const session of this.#sessions.values()) {
+      lazy.AcpTabTools.revoke(session.tools?.token);
       session.onUpdate({ sessionUpdate: "_agent_exited" });
     }
   }
@@ -572,6 +573,9 @@ export const AcpAgent = {
   shutdown() {
     connection?.kill();
     connection = null;
+    for (const session of sessions.values()) {
+      lazy.AcpTabTools.revoke(session.tools?.token);
+    }
     sessions.clear();
   },
 };
