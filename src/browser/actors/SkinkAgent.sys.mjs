@@ -2,33 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Skink's agent, from the browser's side. One per browser process, shared by
-// every window. Carries the user's messages to goose, streams its replies into
-// the chat views, and carries out goose's browser commands on a "host": the
-// normal tabbed browser or Skink's own window. goose ships in this app, run by
-// SkinkGoose.sys.mjs; with SKINK_AGENTD set, a test harness runs it instead.
-
+// Page state belongs to the browser host, independently of the React chat.
 const lazy = {};
-// The whole module, not one export: it exports plain functions.
-ChromeUtils.defineLazyGetter(lazy, "Otari", () => ChromeUtils.importESModule("resource:///actors/SkinkOtari.sys.mjs"));
 ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
-  SkinkGoose: "resource:///actors/SkinkGoose.sys.mjs",
 });
-
 const HOLD_MS = 10000;
-const GiB = 1024 ** 3;
-// Models Skink suggests for goose's own engine, largest first; the same list
-// and rule as the Skink app (skink/localModels/catalog.ts).
-export const LOCAL_MODELS = [
-  { spec: "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF:Q4_K_XL", name: "Nemotron 3.5", downloadBytes: 5_060_482_240, minMemoryBytes: 15 * GiB },
-];
-// Free space to leave after a download.
-const DOWNLOAD_HEADROOM_BYTES = 10 * GiB;
-// goose's built-in list of ChatGPT models lags behind (its default is gpt-5.5);
-// Skink uses the maintainer's choice after a ChatGPT sign-in.
-export const CHATGPT_MODEL = "gpt-6.3-astra";
 
 /** Tabs in normal browser windows (Path 3b). */
 const tabbedHost = {
@@ -88,10 +68,6 @@ export const SkinkAgent = {
   lastInput: 0,
   agentActingUntil: 0,
   lastChoices: null,
-  started: false,
-  base: null,
-  goose: null,
-
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */
   useHost(host) {
     this.host = host;
@@ -100,223 +76,6 @@ export const SkinkAgent = {
   /** A link the user clicked in a chat reply: open it in a pane, in the background. */
   openLink(url) {
     this.host.open(url, { window: false });
-  },
-
-  start() {
-    if (this.started) {
-      return;
-    }
-    const agentd = Services.env.get("SKINK_AGENTD");
-    if (!agentd) {
-      this._startGoose();
-      return;
-    }
-    this.started = true;
-    this.base = new URL(agentd);
-    dump(`skink: connecting to agentd on ${this.base.host}\n`);
-    this._listen();
-  },
-
-  async _listen() {
-    const url = new URL("/events", this.base);
-    url.search = this.base.search;
-    const res = await fetch(url);
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
-      }
-      buf += decoder.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const line = chunk.split("\n").find(l => l.startsWith("data: "));
-        if (line) {
-          this._onEvent(JSON.parse(line.slice(6)));
-        }
-      }
-    }
-    this.started = false;
-  },
-
-  async _post(path, body) {
-    const url = new URL(path, this.base);
-    url.search = this.base.search;
-    await fetch(url, { method: "POST", body: JSON.stringify(body) });
-  },
-
-  /** The app's own goose: the installed Skink's, on Skink's data. */
-  _startGoose() {
-    this.started = true;
-    const goose = new lazy.SkinkGoose({
-      emit: e => this.emit(e),
-      run: (tool, args) => this._run(tool, args),
-      site: () => this.current?.currentURI?.host,
-    });
-    this.goose = goose;
-    if (!this._quitObserved) {
-      this._quitObserved = true;
-      Services.obs.addObserver(() => this.goose?.shutdown(), "quit-application");
-    }
-    this.gooseReady = goose.start().catch(e => {
-      this.emit({ type: "error", text: String(e.message ?? e) });
-      goose.shutdown();
-      if (this.goose === goose) {
-        this.goose = null;
-        this.started = false;
-      }
-    });
-  },
-
-  prompt(text) {
-    if (!this.base) {
-      // One at a time, so two messages during a restart can't each start a goose.
-      this._prompts = (this._prompts ?? Promise.resolve()).then(() => this._promptGoose(text));
-      return;
-    }
-    this._post("/prompt", { text });
-  },
-
-  async _promptGoose(text) {
-    await this.gooseReady;
-    if (this.goose?.needsModel) {
-      // No model chosen yet: show the choice again rather than restart goose.
-      this.emit({ type: "onboarding" });
-      return;
-    }
-    if (!this.goose?.running) {
-      // goose stopped, or never started: start it again for this message.
-      this.goose?.shutdown();
-      this.goose = null;
-      this._startGoose();
-      await this.gooseReady;
-    }
-    // Sent, not awaited: the turn streams into the chat while the next message waits here.
-    this.goose?.prompt(text);
-  },
-  /** Onboarding: the user signs in to an account goose signs in to itself. */
-  async useAccount(providerId, modelId) {
-    await this.gooseReady;
-    let pane = null;
-    try {
-      // goose's sign-in page shows in a pane, as Otari's does.
-      await this.goose.useAccount(providerId, modelId, async url => {
-        pane = await this.host.open(url, { window: true });
-      });
-    } finally {
-      if (pane?.isConnected) {
-        this.host.close(pane.browserId);
-      }
-    }
-  },
-
-  /**
-   * The model to suggest for this computer: the largest that fits its memory
-   * and still leaves room on disk.
-   *
-   * @returns {{kind: "suggest", model: object} | {kind: "too-small"} | {kind: "low-disk", model: object, neededBytes: number}}
-   */
-  localSuggestion(catalog = LOCAL_MODELS) {
-    const memory = Services.sysinfo.getProperty("memsize");
-    // goose keeps downloads in the Hugging Face cache, under the home folder.
-    const freeDisk = Services.dirsvc.get("Home", Ci.nsIFile).diskSpaceAvailable;
-    const fitting = catalog.filter(m => m.minMemoryBytes <= memory).sort((a, b) => b.minMemoryBytes - a.minMemoryBytes);
-    if (!fitting.length) {
-      return { kind: "too-small" };
-    }
-    const needed = m => m.downloadBytes + DOWNLOAD_HEADROOM_BYTES;
-    const model = fitting.find(m => freeDisk >= needed(m));
-    if (model) {
-      return { kind: "suggest", model };
-    }
-    const smallest = fitting[fitting.length - 1];
-    return { kind: "low-disk", model: smallest, neededBytes: needed(smallest) };
-  },
-
-  /** Onboarding: download a model for this computer and use it. */
-  async useLocalModel(spec, onProgress) {
-    await this.gooseReady;
-    await this.goose.useLocalModel(spec, onProgress);
-  },
-
-  /**
-   * Onboarding: hosted Otari (otari.ai), if it answers, and whether Skink can
-   * sign in to it.
-   *
-   * @returns {Promise<{origin: string, prefix: string, mode: string, name: string}|null>}
-   */
-  async findOtari() {
-    const origin = lazy.Otari.HOSTED_OTARI;
-    const found = await lazy.Otari.detect(origin);
-    if (!found) {
-      return null;
-    }
-    const mode = await lazy.Otari.signInMode(lazy.Otari.endpoints(origin, found.prefix));
-    return { origin, prefix: found.prefix, mode, name: lazy.Otari.providerName(origin) };
-  },
-
-  /**
-   * Onboarding: sign in to `otari` in a pane, choose a model that can call
-   * tools, and use it. Throws an Error whose message is a reason: "cancelled",
-   * "timeout", "denied", "token", "error", "no-models", "no-tools", "unauthorized",
-   * or "busy" while another window is already signing in.
-   */
-  async useOtari(otari) {
-    // One sign-in at a time: every window shares this agent.
-    if (this.otariSignIn) {
-      throw new Error("busy");
-    }
-    const O = lazy.Otari;
-    const ep = O.endpoints(otari.origin, otari.prefix);
-    let pane = null;
-    const signIn = (this.otariSignIn = new AbortController());
-    try {
-      const signedIn = await O.signIn({
-        ep,
-        mode: otari.mode,
-        signal: signIn.signal,
-        open: async url => {
-          pane = await this.host.open(url, { window: true });
-        },
-      });
-      if (!signedIn.ok) {
-        throw new Error(signedIn.reason);
-      }
-      const list = await O.listModels(ep, signedIn.key);
-      if (!list.ok) {
-        throw new Error(list.reason);
-      }
-      if (!list.models.length) {
-        throw new Error("no-models");
-      }
-      const model = O.pickModel(list.models);
-      const tools = await O.probeTools(ep, signedIn.key, model);
-      if (tools !== "supported") {
-        throw new Error(tools === "unsupported" ? "no-tools" : tools);
-      }
-      await this.gooseReady;
-      await this.goose.useGateway({ displayName: otari.name, apiUrl: ep.chatCompletions, apiKey: signedIn.key, models: list.models, model });
-    } finally {
-      if (this.otariSignIn === signIn) {
-        this.otariSignIn = null;
-      }
-      // The sign-in page has done its job.
-      if (pane?.isConnected) {
-        this.host.close(pane.browserId);
-      }
-    }
-  },
-
-  cancelOtari() {
-    this.otariSignIn?.abort();
-  },
-
-  async cancelDownload() {
-    await this.goose?.cancelDownload();
   },
 
   /** Stops the page tool the agent is running, if any: the page's AbortSignal fires. */
@@ -330,37 +89,10 @@ export const SkinkAgent = {
     }
   },
 
-  cancel() {
-    this.abortPageCall();
-    if (!this.base) {
-      this.goose?.cancel();
-      return;
-    }
-    this._post("/cancel", {});
-  },
-  /** The user's answer to a permission request: an option ID, or null to refuse. */
-  answer(id, optionId) {
-    this.goose?.answer(id, optionId);
-  },
-
   emit(event) {
     for (const v of this.views) {
       v(event);
     }
-  },
-
-  async _onEvent(event) {
-    if (event.type !== "cmd") {
-      this.emit(event);
-      return;
-    }
-    let result;
-    try {
-      result = await this._run(event.tool, event.args ?? {});
-    } catch (e) {
-      result = { error: String(e?.message ?? e) };
-    }
-    this._post("/result", { id: event.id, result });
   },
 
   /** The page tools of the document now showing in `browser`; none from a document it left (it may sit in bfcache). */

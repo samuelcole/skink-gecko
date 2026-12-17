@@ -1,0 +1,273 @@
+--- a/src/acp/acpConnection.ts
++++ b/src/acp/acpConnection.ts
+@@ -28,7 +28,8 @@
+
+ type AcpRecoveryListener = (recovering: boolean) => void;
+
+-const ACP_INITIALIZE_TIMEOUT_MS = 10_000;
++// The bundled supervisor allows 35 seconds for a cold start.
++const ACP_INITIALIZE_TIMEOUT_MS = 45_000;
+ const ACP_RECONNECT_BASE_DELAY_MS = 500;
+ const ACP_RECONNECT_MAX_DELAY_MS = 30_000;
+ const ACP_V1_PROTOCOL_VERSION: 1 = PROTOCOL_VERSION;
+@@ -139,7 +140,7 @@
+   }
+
+   // Electron treats an explicitly passed undefined protocol as a subprotocol.
+-  const stream = createWebSocketStream(backend.acpUrl, { protocols: [] });
++  const stream = createWebSocketStream('', { protocols: [], WebSocket: window.electron.AgentSocket });
+   const client = connectGooseAcpClient(stream, createClientCallbacks(backend.isManagedBackend));
+
+   try {
+@@ -169,6 +170,15 @@
+       throw new Error('ACP connection attempt is no longer current');
+     }
+
++    // Lock a fresh agent before exposing the connection to any session.
++    const key = 'SKINK_DEVELOPER_MODE';
++    const { value } = await client.goose.configRead_unstable({ key, isSecret: false });
++    if (value == null) {
++      await client.goose.configUpsert_unstable({ key, value: false, isSecret: false });
++      await client.goose.configUpsert_unstable({
++        key: 'GOOSE_TELEMETRY_ENABLED', value: false, isSecret: false,
++      });
++    }
+     const connection = { client, initializeResponse };
+     currentConnection = connection;
+     const handleClose = () => {
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -363,11 +363,22 @@
+   // above the outlet has to render on a keystroke.
+   const hubDraftRef = useRef('');
+
++  useEffect(() => {
++    if (location.pathname !== '/settings') {
++      window.electron.currentChat = location.pathname === '/pair'
++        ? new URLSearchParams(location.search).get('resumeSessionId') : null;
++    }
++  }, [location]);
++
+   const MAX_ACTIVE_SESSIONS = 10;
+
+   const [activeSessions, setActiveSessions] = useState<
+     Array<{ sessionId: string; initialMessage?: UserInput; noAutoSubmit?: boolean }>
+   >([]);
++
++  useEffect(() => {
++    window.electron.chats = activeSessions.map(s => s.sessionId);
++  }, [activeSessions]);
+
+   useEffect(() => {
+     const handleAddActiveSession = (event: Event) => {
+--- a/src/components/ModelAndProviderContext.tsx
++++ b/src/components/ModelAndProviderContext.tsx
+@@ -96,14 +96,15 @@
+       let phase = 'agent';
+
+       try {
+-        if (sessionId) {
++        const target = sessionId ?? window.electron.currentChat;
++        if (target) {
+           const applied = await acpSetSessionProviderModel(
+-            sessionId,
++            target,
+             providerName,
+             modelName,
+             model.request_params?.thinking_effort ?? null
+           );
+-          patchAcpSessionProviderModel(sessionId, applied);
++          patchAcpSessionProviderModel(target, applied);
+         }
+
+         // Only update the global config default when there's no session
+--- a/src/skink/developerMode.tsx
++++ b/src/skink/developerMode.tsx
+@@ -7,14 +7,12 @@
+   type ReactNode,
+ } from 'react';
+ import { useConfig } from '../components/ConfigContext';
+-import { acpUpsertConfig } from '../acp/config';
+-import { addConfigExtension, type ConfiguredExtensionEntry } from '../acp/extensions';
+-import { nameToKey } from '../components/settings/extensions/utils';
++import { acpReadConfig, acpUpsertConfig } from '../acp/config';
+ import type { ExtensionConfig } from '../types/extensions';
++import { addSessionExtension, getSessionExtensions, removeSessionExtension } from '../acp/session-extensions';
+
+ export const DEVELOPER_EXTENSION_KEY = 'developer';
+ export const ANALYZE_EXTENSION_KEY = 'analyze';
+-const TELEMETRY_CONFIG_KEY = 'GOOSE_TELEMETRY_ENABLED';
+ const DEVELOPER_MODE_CONFIG_KEY = 'SKINK_DEVELOPER_MODE';
+
+ const developerExtensionConfig = (): ExtensionConfig => ({
+@@ -35,46 +33,6 @@
+   bundled: true,
+ });
+
+-// The bundled "developer" extension and the platform "developer" extension
+-// share the config key "developer". When no entry has ever been persisted,
+-// Rust reports it (and "analyze") as enabled via their `default_enabled`
+-// fallback, so a plain "is developer enabled" read can't tell a fresh
+-// install from one that genuinely turned it on. A real prior install, or
+-// Skink's own earlier sync, persists the entry as `type: 'builtin'`; the
+-// Rust-side fallback never does. That's the only state available before
+-// the bundled-extension sync runs that tells the two apart.
+-function hadDeveloperToolsBeforeSkink(extensions: ConfiguredExtensionEntry[]): boolean {
+-  const developer = extensions.find((ext) => nameToKey(ext.name) === DEVELOPER_EXTENSION_KEY);
+-  return developer?.type === 'builtin' && developer.enabled;
+-}
+-
+-/**
+- * Runs once per install, the first time Skink sees it. Decides consumer vs.
+- * developer mode from the extension state captured before the bundled
+- * extension sync ran, so the sync (which would otherwise report "developer"
+- * as already enabled through Rust's own fallback) can't mask a fresh
+- * install as an existing one.
+- */
+-export async function ensureDeveloperModeInitialized(
+-  extensionsBeforeSync: ConfiguredExtensionEntry[]
+-): Promise<void> {
+-  const alreadyInitialized = (await window.electron.getSetting('developerMode')) !== undefined;
+-  if (alreadyInitialized) {
+-    return;
+-  }
+-
+-  const developerModeEnabled = hadDeveloperToolsBeforeSkink(extensionsBeforeSync);
+-
+-  if (!developerModeEnabled) {
+-    await addConfigExtension(developerExtensionConfig(), false);
+-    await addConfigExtension(analyzeExtensionConfig(), false);
+-  }
+-
+-  await acpUpsertConfig(TELEMETRY_CONFIG_KEY, false, false);
+-  await acpUpsertConfig(DEVELOPER_MODE_CONFIG_KEY, developerModeEnabled, false);
+-  await window.electron.setSetting('developerMode', developerModeEnabled);
+-}
+-
+ export interface UseDeveloperModeResult {
+   enabled: boolean;
+   setEnabled: (value: boolean) => Promise<void>;
+@@ -91,24 +49,40 @@
+   const { setExtensionEnabled, extensionsList } = useConfig();
+   const [enabled, setEnabledState] = useState(false);
+
+-  // First-run setup writes the setting after this provider mounts, then
+-  // ConfigContext refreshes the extension list, so re-read on each refresh.
+   useEffect(() => {
+     let mounted = true;
+-    window.electron.getSetting('developerMode').then((value) => {
+-      if (mounted) {
+-        setEnabledState(value ?? false);
+-      }
+-    });
++    const refresh = async () => {
++      const value = await acpReadConfig(DEVELOPER_MODE_CONFIG_KEY);
++      if (mounted) setEnabledState(value === true);
++    };
++    void refresh();
++    window.addEventListener('focus', refresh);
+     return () => {
+       mounted = false;
++      window.removeEventListener('focus', refresh);
+     };
+   }, [extensionsList]);
+
+   const setEnabled = useCallback(
+     async (value: boolean) => {
++      if (!value) {
++        try {
++          await window.electron.removeDeveloperTools(getSessionExtensions, removeSessionExtension);
++        } catch {
++          window.electron.showNotification('Developer mode is still on. Could not confirm tool removal.');
++          return;
++        }
++      }
+       await acpUpsertConfig(DEVELOPER_MODE_CONFIG_KEY, value, false);
+-      await window.electron.setSetting('developerMode', value);
++      const id = window.electron.currentChat;
++      if (value && id) {
++        const active = await getSessionExtensions(id);
++        for (const config of [developerExtensionConfig(), analyzeExtensionConfig()]) {
++          if (!active.some(ext => ext.extensionKey === config.name)) {
++            await addSessionExtension(id, config);
++          }
++        }
++      }
+       await setExtensionEnabled(DEVELOPER_EXTENSION_KEY, value);
+       await setExtensionEnabled(ANALYZE_EXTENSION_KEY, value);
+       setEnabledState(value);
+--- a/src/components/ConfigContext.tsx
++++ b/src/components/ConfigContext.tsx
+@@ -9,7 +9,6 @@
+ } from '../acp/extensions';
+ import { pruneDeprecatedBundledExtensions, syncBundledExtensions } from './settings/extensions';
+ import { nameToKey } from './settings/extensions/utils';
+-import { ensureDeveloperModeInitialized } from '../skink/developerMode';
+ import type { ExtensionConfig } from '../types/extensions';
+ import type { ProviderDetails } from '../types/providers';
+
+@@ -173,7 +172,6 @@
+       try {
+         const extensionsResponse = await getConfiguredExtensions();
+         let extensions = extensionsResponse.extensions;
+-        const extensionsBeforeSync = extensions;
+
+         // Always sync bundled extensions from bundled-extensions.json
+         // This ensures:
+@@ -193,7 +191,6 @@
+         };
+         extensions = await pruneDeprecatedBundledExtensions(extensions, removeExtensionForSync);
+         await syncBundledExtensions(extensions, addExtensionForSync);
+-        await ensureDeveloperModeInitialized(extensionsBeforeSync);
+         // Reload extensions after sync
+         const refreshedResponse = await getConfiguredExtensions();
+         extensions = refreshedResponse.extensions;
+--- a/src/acp/webPane.ts
++++ b/src/acp/webPane.ts
+@@ -2364,18 +2364,7 @@
+
+ const pendingAttaches = new Map<string, Promise<void>>();
+
+-/** Attaches the pages MCP server to this chat session, offering it the pane tools. */
+-export async function attachPagesSession(sessionId: string): Promise<void> {
+-  wire();
+-  attachedSessions.add(sessionId);
+-  const attaching = attach(sessionId);
+-  pendingAttaches.set(sessionId, attaching);
+-  try {
+-    await attaching;
+-  } finally {
+-    if (pendingAttaches.get(sessionId) === attaching) pendingAttaches.delete(sessionId);
+-  }
+-}
++export async function attachPagesSession(): Promise<void> {}
+
+ const ATTACH_WAIT_LIMIT_MS = 3000;
+
+--- a/src/acp/sessions.ts
++++ b/src/acp/sessions.ts
+@@ -215,7 +215,7 @@
+   const response = await client.connection.agent.request(methods.agent.session.load, {
+     sessionId,
+     cwd: initialSessionInfo.cwd,
+-    mcpServers: await pagesServersForLoad(initialSessionInfo),
++    mcpServers: [],
+   });
+   // Loading can populate missing provider/model metadata.
+   const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
+@@ -254,9 +254,12 @@
+ ): Promise<AcpNewSessionResult> {
+   const client = await getAcpClient();
+   const meta: Record<string, unknown> = { client: 'goose-desktop' };
+-  if (gooseExtensions !== undefined) {
+-    meta.enabledExtensions = gooseExtensions;
+-  }
++  // Keep new chats independent of Electron-only tools and external MCP servers.
++  // An empty selection starts no extensions. Rust enforces the shared Developer mode lock.
++  meta.enabledExtensions = (gooseExtensions ?? []).filter(
++    ext => (ext.type === 'builtin' || ext.type === 'platform') &&
++      (ext.name === 'developer' || ext.name === 'analyze')
++  );
+   if (recipe?.recipeId) {
+     meta.recipeId = recipe.recipeId;
+   } else if (recipe?.recipeDeeplink) {

@@ -14,7 +14,8 @@
   <!-- This file is preprocessed: no line in this style may start with "#". -->
   <html:style>
     /* The chat fills the window until a page opens; then it keeps its width and the pages take the rest. */
-    div#chat { flex: 1; background: var(--background-color-box); }
+    div#notice { padding: 8px 16px; background: var(--background-color-box); overflow-wrap: anywhere; }
+    browser#chat { flex: 1; background: var(--background-color-box); }
     :root[pages] #chat { flex: none; width: 380px; border-inline-end: 1px solid var(--border-color-deemphasized); }
     vbox#pagearea { min-width: 0; }
     /* One line of pane labels that scrolls sideways; a label shortens its title, never its site. */
@@ -27,18 +28,17 @@
     div#strip .title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   </html:style>
   <!-- min-height:0: a flex box otherwise grows with the chat's content, past the window. -->
+  <vbox flex="1"><html:div id="notice" role="status" hidden="hidden"/>
   <hbox flex="1" style="min-height:0">
-    <html:div id="chat"/>
     <vbox id="pagearea" flex="1" hidden="true">
       <html:div id="strip"/>
       <stack id="panes" flex="1"/>
       <findbar id="findbar" hidden="true"/>
     </vbox>
-  </hbox>
+  </hbox></vbox>
   <linkset>
     <html:link rel="localization" href="branding/brand.ftl"/>
     <html:link rel="localization" href="browser/browser.ftl"/>
-    <html:link rel="localization" href="browser/skink.ftl"/>
     <html:link rel="localization" href="browser/permissions.ftl"/>
     <html:link rel="localization" href="browser/webrtcIndicator.ftl"/>
     <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
