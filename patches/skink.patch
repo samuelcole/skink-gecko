@@ -172,10 +172,15 @@ diff --git a/browser/app/profile/firefox.js b/browser/app/profile/firefox.js
 index fb7faf2..d35f4ab 100644
 --- a/browser/app/profile/firefox.js
 +++ b/browser/app/profile/firefox.js
-@@ -2484,6 +2484,10 @@ pref("browser.smartwindow.acp.agentName", "Agent");
+@@ -2484,6 +2484,15 @@ pref("browser.smartwindow.acp.agentName", "Agent");
  pref("browser.smartwindow.acp.logLevel", "Warn");
  pref("browser.smartwindow.acp.sharedService", false);
  pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
++// SKK-301 unit 6: Smart Window's settings list the ACP agents this Mac
++// actually has (AcpAgentPicker.sys.mjs). Test-only: a colon-joined list of
++// directories that replaces PATH and the usual install locations its
++// detection otherwise searches.
++pref("browser.smartwindow.acp.agentSearchDirsOverride", "");
 +// SKK-301 unit 2: approach 4's page actions (open sites, WebMCP tools,
 +// direct control).
 +pref("browser.smartwindow.pageActions.enabled", false);
@@ -546,3 +551,207 @@ index 8ad1356704..8f86bef375 100644
  
      this.#queueDatabaseSizeRecord();
    }
+diff --git a/browser/components/preferences/config/aiFeatures.mjs b/browser/components/preferences/config/aiFeatures.mjs
+index 783e2c7aa5..8676bec500 100644
+--- a/browser/components/preferences/config/aiFeatures.mjs
++++ b/browser/components/preferences/config/aiFeatures.mjs
+@@ -21,6 +21,8 @@ const XPCOMUtils = ChromeUtils.importESModule(
+   "resource://gre/modules/XPCOMUtils.sys.mjs"
+ ).XPCOMUtils;
+ const lazy = XPCOMUtils.declareLazy({
++  AcpAgentPicker:
++    "moz-src:///browser/components/aiwindow/models/acp/AcpAgentPicker.sys.mjs",
+   AIWindow:
+     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+   ChatStore:
+@@ -42,6 +44,14 @@ Preferences.addAll([
+   // browser.ai.control.* and browser.ml.chat.provider prefs defined in main.js
+   { id: "browser.ml.chat.shortcuts.smartwindow", type: "bool" },
+   { id: "browser.smartwindow.apiKey", type: "string" },
++  // SKK-301 unit 6: the agent picker's "Custom command..." option binds
++  // directly to the raw prefs AcpAgent.sys.mjs already reads. enabled and
++  // sharedService are written straight through Services.prefs by
++  // AcpAgentPicker.choose(), so they don't need a Setting here.
++  { id: "browser.smartwindow.acp.agentName", type: "string" },
++  { id: "browser.smartwindow.acp.args", type: "string" },
++  { id: "browser.smartwindow.acp.command", type: "string" },
++  { id: "browser.smartwindow.acp.env", type: "string" },
+   { id: "browser.smartwindow.enabled", type: "bool" },
+   { id: "browser.smartwindow.endpoint", type: "string" },
+   { id: "browser.smartwindow.firstrun.modelChoice", type: "string" },
+@@ -1108,6 +1118,84 @@ Preferences.addSetting({
+   },
+ });
+ 
++// SKK-301 unit 6: lists the ACP agents AcpAgentPicker.detect() finds on this
++// Mac (plus "none" and "custom"), and writes AcpAgentPicker.choose()'s prefs
++// when the user picks one. Async because detection reads the filesystem.
++Preferences.addSetting(
++  class extends Preferences.AsyncSetting {
++    static id = "agentSelection";
++
++    async get() {
++      return lazy.AcpAgentPicker.currentChoiceId(
++        await lazy.AcpAgentPicker.detect()
++      );
++    }
++
++    async set(value) {
++      lazy.AcpAgentPicker.choose(value, await lazy.AcpAgentPicker.detect());
++    }
++
++    async getControlConfig() {
++      const detected = await lazy.AcpAgentPicker.detect();
++      return {
++        options: [
++          {
++            key: lazy.AcpAgentPicker.NONE_ID,
++            value: lazy.AcpAgentPicker.NONE_ID,
++            l10nId: "smart-window-agent-none",
++          },
++          ...detected.map(agent => ({
++            key: agent.id,
++            value: agent.id,
++            l10nId: agent.l10nId,
++          })),
++          {
++            key: lazy.AcpAgentPicker.CUSTOM_ID,
++            value: lazy.AcpAgentPicker.CUSTOM_ID,
++            l10nId: "smart-window-agent-custom",
++            items: [
++              {
++                id: "agentCustomName",
++                l10nId: "smart-window-agent-custom-name",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomCommand",
++                l10nId: "smart-window-agent-custom-command",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomArgs",
++                l10nId: "smart-window-agent-custom-args",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomEnv",
++                l10nId: "smart-window-agent-custom-env",
++                control: "moz-input-text",
++              },
++            ],
++          },
++        ],
++      };
++    }
++  }
++);
++
++for (const [id, pref] of [
++  ["agentCustomName", "browser.smartwindow.acp.agentName"],
++  ["agentCustomCommand", "browser.smartwindow.acp.command"],
++  ["agentCustomArgs", "browser.smartwindow.acp.args"],
++  ["agentCustomEnv", "browser.smartwindow.acp.env"],
++]) {
++  Preferences.addSetting({
++    id,
++    pref,
++    deps: ["agentSelection"],
++    visible: deps => deps.agentSelection.value === lazy.AcpAgentPicker.CUSTOM_ID,
++  });
++}
++
+ Preferences.addSetting({ id: "learnFromChatActivityWrapper" });
+ Preferences.addSetting({ id: "learnFromBrowsingActivityWrapper" });
+ Preferences.addSetting({
+@@ -1670,6 +1758,17 @@ SettingGroupManager.registerGroups({
+       },
+     ],
+   },
++  assistantAgentGroup: {
++    l10nId: "smart-window-agent-section",
++    headingLevel: 2,
++    items: [
++      {
++        id: "agentSelection",
++        control: "moz-radio-group",
++        l10nId: "smart-window-agent-radio-group",
++      },
++    ],
++  },
+   memoriesGroup: {
+     l10nId: lazy.isAutoModelEnabled()
+       ? "ai-window-memories-section-v2"
+diff --git a/browser/components/preferences/preferences.js b/browser/components/preferences/preferences.js
+index 3d1fb3e7de..693e4ba22c 100644
+--- a/browser/components/preferences/preferences.js
++++ b/browser/components/preferences/preferences.js
+@@ -421,12 +421,25 @@ const CONFIG_PANES = Object.freeze({
+     l10nId: "ai-window-personalize-header",
+     iconSrc: "chrome://browser/skin/smart-window-mono-32.svg",
+     badge: "beta",
++    // SKK-301 unit 6: assistantAgentGroup (which agent runs the chat, if
++    // any) goes first - it's independent of the model/memories ordering
++    // singlePageWithAutoModel otherwise controls.
+     groupIds: Services.prefs.getBoolPref(
+       "browser.smartwindow.firstrun.singlePageWithAutoModel",
+       false
+     )
+-      ? ["assistantDefaultGroup", "memoriesGroup", "assistantModelGroup"]
+-      : ["assistantDefaultGroup", "assistantModelGroup", "memoriesGroup"],
++      ? [
++          "assistantDefaultGroup",
++          "assistantAgentGroup",
++          "memoriesGroup",
++          "assistantModelGroup",
++        ]
++      : [
++          "assistantDefaultGroup",
++          "assistantAgentGroup",
++          "assistantModelGroup",
++          "memoriesGroup",
++        ],
+     module: "chrome://browser/content/preferences/config/aiFeatures.mjs",
+     visible: () =>
+       Services.prefs.getBoolPref("browser.smartwindow.enabled", false),
+diff --git a/browser/locales/en-US/browser/aiFeatures.ftl b/browser/locales/en-US/browser/aiFeatures.ftl
+index b0409d5d7f..b3b765dc10 100644
+--- a/browser/locales/en-US/browser/aiFeatures.ftl
++++ b/browser/locales/en-US/browser/aiFeatures.ftl
+@@ -93,6 +93,36 @@ smart-window-model-custom-save =
+     .label = Save
+ smart-window-model-custom-save-confirmation = Model details saved. Start a new chat to test.
+ 
++# SKK-301 unit 6: picks what runs the chat - an agent found on this Mac, or
++# none (Smart Window's own model). Nothing here turns itself on.
++smart-window-agent-section =
++    .label = Agent
++    .description = Pick what runs this chat. Nothing is turned on until you choose it.
++smart-window-agent-radio-group =
++    .aria-label = Agent
++smart-window-agent-none =
++    .label = None (Smart Window’s own model)
++smart-window-agent-skink =
++    .label = Skink (shared, on this Mac)
++smart-window-agent-goose =
++    .label = goose (starts with Firefox)
++smart-window-agent-claude-code =
++    .label = Claude Code (starts with Firefox)
++smart-window-agent-custom =
++    .label = Custom command…
++smart-window-agent-custom-name =
++    .label = Name
++    .placeholder = Example: My agent
++smart-window-agent-custom-command =
++    .label = Command
++    .placeholder = Example: /usr/local/bin/my-agent
++smart-window-agent-custom-args =
++    .label = Arguments (JSON list)
++    .placeholder = ["acp"]
++smart-window-agent-custom-env =
++    .label = Environment (JSON object)
++    .placeholder = {"{"}{"}"}
++
+ ai-window-memories-section =
+     .label = Memories
+     .description = { -brand-short-name } can learn from your activity to create memories. They’re used to help personalize responses and are stored locally on this device.

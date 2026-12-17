@@ -49,12 +49,18 @@ function normalizeFingerprint(fingerprint) {
   return (fingerprint ?? "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
 }
 
+function home() {
+  return Services.dirsvc.get("Home", Ci.nsIFile).path;
+}
+
 /**
  * Where to find the discovery file the shared agent service's supervisor
  * writes (distro/agent-service/lib/discovery.mjs in the goose repo, same
- * shape). Checks must set either the pref or SKINK_AGENT_SERVICE_DIR to a
- * throwaway directory; there is no fallback to Skink's real data directory,
- * so a misconfigured check fails loudly instead of reaching for it.
+ * shape and default: resolveDiscoveryDir's own fallback there). Checks must
+ * set either the pref or SKINK_AGENT_SERVICE_DIR to a throwaway directory;
+ * production code (SKK-301 unit 6's agent picker, detecting whether Skink's
+ * shared service is on this Mac) leaves both unset and gets this real
+ * default instead.
  */
 function discoveryDir() {
   const fromPref = Services.prefs.getStringPref(DISCOVERY_DIR_PREF, "");
@@ -65,9 +71,23 @@ function discoveryDir() {
   if (fromEnv) {
     return fromEnv;
   }
-  throw new Error(
-    `${DISCOVERY_DIR_PREF} (or ${DISCOVERY_DIR_ENV}) is not set; refusing to guess the shared agent service's data directory`
-  );
+  return PathUtils.join(home(), "Library", "Application Support", "Skink");
+}
+
+/**
+ * Whether the shared agent service's discovery file exists - detection only,
+ * no connection attempt and no secret read.
+ *
+ * @returns {Promise<boolean>}
+ */
+export async function isAvailable() {
+  try {
+    return await IOUtils.exists(
+      PathUtils.join(discoveryDir(), DISCOVERY_FILE_NAME)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
