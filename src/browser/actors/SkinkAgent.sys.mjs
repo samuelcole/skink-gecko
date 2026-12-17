@@ -100,9 +100,9 @@ export const SkinkAgent = {
     const p = browser && this.pages.get(browser);
     return p && p.actor.manager === browser.browsingContext?.currentWindowGlobal ? p : null;
   },
-  pageTools(browser, actor, url, tools) {
+  pageTools(browser, actor, url, tools, revision) {
     if (actor.manager !== browser.browsingContext?.currentWindowGlobal) return;
-    this.pages.set(browser, { actor, url, tools, at: Date.now() });
+    this.pages.set(browser, { actor, url, tools, revision, at: Date.now() });
     browser.skinkChat?.report();
   },
   pageGone(browser, actor) {

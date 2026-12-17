@@ -155,10 +155,8 @@ class Skink(unittest.TestCase):
             "GOOSE_PATH_ROOT": str(data),
             "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1",
             "MOZ_CRASHREPORTER_DISABLE": "1",
+            "MOZ_HEADLESS": "1",
         }
-        # macOS suspends native fullscreen transitions when the screen locks.
-        if self._testMethodName == "test_fullscreen":
-            env["MOZ_HEADLESS"] = "1"
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
         self.app = subprocess.Popen(
@@ -345,6 +343,28 @@ class Skink(unittest.TestCase):
 
         self.screenshot(self.m)
         (args.output / "test_agent_pages.png").replace(args.output / "page-stopped.png")
+        # Inspect the real extension reply at the chrome -> React boundary.
+        self.assertEqual(self.m.execute_async_script("""
+            const done = arguments[0];
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const {sessionId, server} = document.querySelector("#panes browser").skinkChat;
+            const original = ui.sendAsyncMessage;
+            ui.sendAsyncMessage = function(name, event) {
+              if (event.type === "message") {
+                const reply = JSON.parse(event.text);
+                if (reply.id === "check-pages" && !reply.method) {
+                  delete ui.sendAsyncMessage;
+                  const list = reply.result?.extensions;
+                  if (!list?.some(e => e.extension?.server?.name === "pages")) return done("missing");
+                  return done(event.text.includes(server.token) ? "exposed" : "private");
+                }
+              }
+              return original.call(this, name, event);
+            };
+            ui.handleRequest({name:"Request", data:{action:"send", args:[ui.channel, JSON.stringify({
+              jsonrpc:"2.0", id:"check-pages", method:"_goose/unstable/session/extensions/list", params:{sessionId}
+            })]}});
+        """), "private")
         self.click_ui("Close web pane")
         self.wait_js("browser removed", "return !document.querySelector('#panes browser')")
         self.assertTrue(self.js("""
@@ -358,6 +378,86 @@ class Skink(unittest.TestCase):
             actor.disconnect();
             return !actor.pages.size && !AcpTabTools.isBound(token);
         """))
+
+    def test_page_notifications(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0];
+            const { AcpTabTools } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+            );
+            const server = AcpTabTools.bindRegistry(() => {});
+            const headers = {Authorization: "Bearer " + server.token};
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), 3000);
+            (async () => {
+              const listing = await window.fetch(server.url, {
+                method: "POST", headers, signal: controller.signal,
+                body: JSON.stringify({jsonrpc:"2.0", id:1, method:"tools/list"}),
+              });
+              if (!(await listing.json()).result?.tools) return false;
+              server.update([{name:"late", binding:"doc"}]);
+              const stream = await window.fetch(server.url, {headers, signal:controller.signal});
+              const reader = stream.body.getReader();
+              let data = "";
+              while (!data.includes("notifications/tools/list_changed")) {
+                const chunk = await reader.read();
+                if (chunk.done) return false;
+                data += new TextDecoder().decode(chunk.value);
+              }
+              return true;
+            })().finally(() => {
+              window.clearTimeout(timer);
+              controller.abort();
+              AcpTabTools.revoke(server.token);
+            }).then(done, () => done(false));
+        """))
+
+    def test_page_updates(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        (self.pages / "change.html").write_text("""
+            <title>Original</title><script>
+            function offer(description) {
+              document.modelContext.registerTool({
+                name: "book", description, inputSchema: {type:"object"},
+                execute() { return description; }
+              });
+            }
+            offer("Original");
+            window.onhashchange = () => offer("Replacement");
+            </script><p>""" + "x" * 21000 + "End</p>")
+        self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            ui.handleRequest({name:"Request", data:{action:"pages.attach", args:["changes"]}});
+            ui.pages.get("changes").request("pane.open", 1, arguments[0]);
+        """, self.url + "/change.html")
+        self.wait_js("tool registered", """
+            return document.querySelector("#panes browser")?.skinkChat?.record?.tools[0]?.description === "Original";
+        """)
+        result = self.m.execute_async_script("""
+            const done = arguments[0], b = document.querySelector("#panes browser");
+            const pane = b.skinkChat, id = pane.documentId;
+            (async () => {
+              const read = await pane.request("pane.read", 1000000);
+              b.loadURI(Services.io.newURI(b.currentURI.spec + "#change"), {
+                triggeringPrincipal: b.contentPrincipal,
+              });
+              for (let i = 0; i < 100 && pane.record?.tools[0]?.description !== "Replacement"; i++)
+                await new Promise(resolve => window.setTimeout(resolve, 30));
+              if (pane.record?.tools[0]?.description !== "Replacement") return ["no update"];
+              let rejected = false;
+              try {
+                const result = await pane.request("pane.callTool", id, "stale", "book", {});
+                rejected = result.isError === true;
+              } catch { rejected = true; }
+              let closed = false;
+              const event = pane.event.bind(pane);
+              pane.event = (type, fields) => { if (type === "closed") closed = true; event(type, fields); };
+              pane.owner.disconnect();
+              return [read.text.includes("End"), rejected, closed];
+            })().then(done, e => done(e.name));
+        """)
+        self.assertEqual(result, [True, True, True])
 
     def test_page_isolation(self):
         self.wait(lambda: "Your account" in self.text(), "agent connected", 90)

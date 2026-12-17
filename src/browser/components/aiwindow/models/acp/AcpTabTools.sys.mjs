@@ -279,6 +279,7 @@ function serveConnection(transport) {
           "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n"
         ));
         stream.streams.add(binOut);
+        if (stream.unlisted) binOut.writeByteArray(stream.unlisted);
         return;
       }
       const lines = [
@@ -371,6 +372,7 @@ async function handle(method, path, headers, body) {
       return reply({});
     case "tools/list":
       if (binding.registry) {
+        binding.unlisted = null;
         binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
         return reply({ tools: binding.tools.map(({ name, description, inputSchema }) => ({
           name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
@@ -503,6 +505,8 @@ export const AcpTabTools = {
         const event = new TextEncoder().encode(
           'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'
         );
+        // The client may still be opening its GET stream after tools/list.
+        binding.unlisted = event;
         for (const stream of binding.streams) {
           try { stream.writeByteArray(event); }
           catch { binding.streams.delete(stream); }

@@ -28,7 +28,7 @@ export class PageActionsParent extends JSWindowActorParent {
       data.tools.length <= 64
     ) {
       lazy.PageActions.pageTools(browser, this, data.tools);
-      lazy.SkinkAgent.pageTools(browser, this, this.browsingContext.currentURI?.spec, data.tools);
+      lazy.SkinkAgent.pageTools(browser, this, this.browsingContext.currentURI?.spec, data.tools, data.revision);
     } else if (name === "PageActions:Input") {
       lazy.PageActions.userInput(browser);
     }

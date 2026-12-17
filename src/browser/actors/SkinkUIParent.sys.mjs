@@ -155,7 +155,11 @@ class ChatPages {
     this.stop();
     AcpTabTools.revoke(this.server.token);
     for (const id of this.calls.keys()) this.finish(id, { text: "Chat closed", isError: true });
+    const open = !!this.browser;
     this.close();
+    if (open && this.owner.manager === this.owner.browsingContext?.currentWindowGlobal) {
+      this.event("closed");
+    }
   }
 
   close() {
@@ -173,15 +177,19 @@ class ChatPages {
     if (!b?.isConnected) return;
     const uri = b.currentURI;
     const global = b.browsingContext?.currentWindowGlobal;
+    const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
     if (!global || !["http", "https"].includes(uri.scheme) ||
         global.documentPrincipal.originNoSuffix !== uri.prePath) {
       if (this.documentId) this.event("documentGone", { documentId: this.documentId });
       this.documentId = null;
+      this.record = null;
       this.stop();
+      this.event("navigated", { ...page, url: ["http", "https"].includes(uri.scheme) ? uri.spec : "about:blank" });
       return;
     }
-    const documentId = String(global.innerWindowId);
-    const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
+    const record = SkinkAgent.page(b);
+    // A pending approval must not follow a replacement with the same tool name.
+    const documentId = global.innerWindowId + ":" + (record?.revision ?? 0);
     this.event("navigated", page);
     if (documentId !== this.documentId) {
       this.record = null;
@@ -189,7 +197,6 @@ class ChatPages {
       this.documentId = documentId;
       this.event("document", { documentId, origin: uri.prePath, host: uri.displayHostPort });
     }
-    const record = SkinkAgent.page(b);
     if (record && record !== this.record) {
       this.record = record;
       this.event("tools", { documentId, tools: record.tools });
@@ -241,20 +248,21 @@ class ChatPages {
 
     const b = this.browser;
     if (!b?.isConnected) return null;
+    if (action === "pane.navigate") {
+      if (value === "back" && b.canGoBack) b.goBack();
+      if (value === "reload") b.reload();
+      return;
+    }
     const uri = b.currentURI;
     check(["http", "https"].includes(uri.scheme));
     const global = b.browsingContext.currentWindowGlobal;
     check(global && global.documentPrincipal.originNoSuffix === uri.prePath &&
-      String(global.innerWindowId) === this.documentId);
+      global.innerWindowId + ":" + (this.record?.revision ?? 0) === this.documentId);
     switch (action) {
       case "pane.read":
         return global.getActor("SkinkPage").sendQuery("Skink:Read");
       case "pane.navigation":
         return { url: uri.spec, text: "" };
-      case "pane.navigate":
-        if (value === "back" && b.canGoBack) b.goBack();
-        if (value === "reload") b.reload();
-        return;
       case "pane.point": {
         check(uri.prePath === extra && typeof value.text === "string" && value.text.length);
         const result = await global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: value.text });
@@ -262,12 +270,12 @@ class ChatPages {
       }
       case "pane.callTool": {
         const page = SkinkAgent.page(b);
-        check(value === this.documentId && page?.tools.some(t => t.name === name));
+        check(value === this.documentId && page === this.record && page?.tools.some(t => t.name === name));
         const id = extra;
         check(typeof id === "string" && !this.running.has(id));
         this.running.set(id, page.actor);
         try {
-          const reply = await page.actor.sendQuery("PageActions:Call", { id, tool: name, input });
+          const reply = await page.actor.sendQuery("PageActions:Call", { id, tool: name, input, revision: page.revision });
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
@@ -439,6 +447,16 @@ export class SkinkUIParent extends JSWindowActorParent {
                 this.directories.set(id, session.cwd);
               }
             }
+          }
+          // Session metadata can echo the HTTP extension, including its bearer.
+          if (type === "message" && text.includes("Bearer ")) {
+            text = JSON.stringify(JSON.parse(text, (_, item) => {
+              if (item?.name === "pages" && item.type === "http") {
+                return { type: "http", name: "pages", url: "http://127.0.0.1/pages",
+                  headers: [{ name: "Authorization", value: "Bearer gecko" }] };
+              }
+              return item;
+            }));
           }
           this.sendAsyncMessage("Event", { channel: key, type, text });
         };
