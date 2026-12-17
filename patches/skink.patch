@@ -187,12 +187,15 @@ diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/component
 index d82a1a9..03affa3 100644
 --- a/browser/components/DesktopActorRegistry.sys.mjs
 +++ b/browser/components/DesktopActorRegistry.sys.mjs
-@@ -299,6 +299,30 @@ let JSWINDOWACTORS = {
+@@ -299,6 +299,32 @@ let JSWINDOWACTORS = {
      enablePreference: "browser.smartwindow.aitab.enabled",
    },
  
-+  // Spike (approach 4): a WebMCP host and Smart Window's hands in http(s)
-+  // pages. PageActionsParent caps and checks everything the child sends.
++  // SKK-301 unit 5: the one WebMCP host in http(s) pages, for Smart Window's
++  // page actions and for Skink's own window (Path 1, SkinkAgent). Registered
++  // unconditionally, as SkinkPage was, so Path 1 has it with Smart Window's
++  // own pageActions pref off. PageActionsParent caps and checks everything
++  // the child sends.
 +  PageActions: {
 +    parent: {
 +      esModuleURI:
@@ -211,7 +214,6 @@ index d82a1a9..03affa3 100644
 +    },
 +    matches: ["http://*/*", "https://*/*"],
 +    messageManagerGroups: ["browsers"],
-+    enablePreference: "browser.smartwindow.pageActions.enabled",
 +    safeForUntrustedWebProcess: true,
 +  },
 +

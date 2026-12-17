@@ -360,7 +360,8 @@ export const SkinkAgent = {
         }
         this.agentActingUntil = Date.now() + 60000;
         try {
-          return await p.actor.sendQuery("Skink:Call", { id: Services.uuid.generateUUID().toString(), tool: args.name, input: args.input ?? {} });
+          // p.actor is whichever actor reported this page's tools (PageActions, the one WebMCP host).
+          return await p.actor.sendQuery("PageActions:Call", { id: Services.uuid.generateUUID().toString(), tool: args.name, input: args.input ?? {} });
         } finally {
           this.agentActingUntil = Date.now() + 300;
         }
