@@ -553,7 +553,7 @@ index 8ad1356704..8f86bef375 100644
      this.#queueDatabaseSizeRecord();
    }
 diff --git a/browser/components/preferences/config/aiFeatures.mjs b/browser/components/preferences/config/aiFeatures.mjs
-index 783e2c7aa5..8676bec500 100644
+index 783e2c7aa5..56033fee2c 100644
 --- a/browser/components/preferences/config/aiFeatures.mjs
 +++ b/browser/components/preferences/config/aiFeatures.mjs
 @@ -21,6 +21,8 @@ const XPCOMUtils = ChromeUtils.importESModule(
@@ -580,7 +580,7 @@ index 783e2c7aa5..8676bec500 100644
    { id: "browser.smartwindow.enabled", type: "bool" },
    { id: "browser.smartwindow.endpoint", type: "string" },
    { id: "browser.smartwindow.firstrun.modelChoice", type: "string" },
-@@ -1108,6 +1118,84 @@ Preferences.addSetting({
+@@ -1108,6 +1118,98 @@ Preferences.addSetting({
    },
  });
  
@@ -590,6 +590,16 @@ index 783e2c7aa5..8676bec500 100644
 +Preferences.addSetting(
 +  class extends Preferences.AsyncSetting {
 +    static id = "agentSelection";
++
++    // moz-radio-group only marks a child checked for the children present
++    // the moment its value property is set (SelectControlBaseElement.set
++    // value() in lit-select-control.mjs caches an empty childElements list
++    // the first time it's read). The control's first value is set before
++    // detect() has resolved and these options exist, so the current choice
++    // never shows as selected once they appear. One extra refresh, once
++    // the options have been slotted in, re-applies the value against the
++    // real children instead of that stale empty cache.
++    #reapplied = false;
 +
 +    async get() {
 +      return lazy.AcpAgentPicker.currentChoiceId(
@@ -603,6 +613,10 @@ index 783e2c7aa5..8676bec500 100644
 +
 +    async getControlConfig() {
 +      const detected = await lazy.AcpAgentPicker.detect();
++      if (!this.#reapplied) {
++        this.#reapplied = true;
++        setTimeout(() => this.emitChange(), 0);
++      }
 +      return {
 +        options: [
 +          {
@@ -665,7 +679,7 @@ index 783e2c7aa5..8676bec500 100644
  Preferences.addSetting({ id: "learnFromChatActivityWrapper" });
  Preferences.addSetting({ id: "learnFromBrowsingActivityWrapper" });
  Preferences.addSetting({
-@@ -1670,6 +1758,17 @@ SettingGroupManager.registerGroups({
+@@ -1670,6 +1772,17 @@ SettingGroupManager.registerGroups({
        },
      ],
    },

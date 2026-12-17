@@ -608,7 +608,7 @@ export const AcpAgent = {
    * For tests, the harness, and SKK-301 unit 6's agent picker: stop the
    * agent process. Clears the last-seen mode too and tells every open chat
    * to re-check the composer chip now, not whenever it next happens to
-   * re-render - the picker calls this before writing a new agent's prefs,
+   * re-render - the picker calls this after writing a new agent's prefs,
    * and the chat open beside it should stop showing the old agent (or its
    * stale mode) right away.
    */
