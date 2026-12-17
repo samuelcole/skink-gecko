@@ -172,6 +172,9 @@ class Skink(unittest.TestCase):
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
         if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
+        if self._testMethodName == "test_memory_bad_archive":
+            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
         if self._testMethodName == "test_memory_sidecar":
             digest = "a" * 64
             runtime = profile / "skink-memory/runtimes" / digest
@@ -823,6 +826,30 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
         self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
 
+    def test_memory_bad_archive(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.js("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            window.downloads = [];
+            Downloads.createDownload = async ({source, target}) => {
+              window.downloads.push(source.url);
+              return {start: () => IOUtils.writeUTF8(target, "untrusted archive")};
+            };
+        """)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const enabled = window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}');
+            api.setSetting("skinkMemory", enabled);
+        """)
+        self.wait(lambda: self.js("return window.downloads.length === 1"), "opt-in download")
+        self.assertEqual(self.js("return window.downloads[0]"),
+                         "https://github.com/samuelcole/skink-gecko/releases/download/build-123/Skink-Memory.zip")
+        self.wait(lambda: self.ui("""
+            window.wrappedJSObject.electron.memory.getState().then(s => document.body.dataset.state = s.install.state);
+            return document.body.dataset.state === "failed";
+        """), "refuse invalid memory archive")
+        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
+
     def test_memory_consent(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.ui("""
@@ -841,6 +868,31 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.before"), '[false,"not-installed"]')
         self.assertEqual(self.ui("return document.body.dataset.bad"), "denied")
         self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
+
+    def test_browsing_memory(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.open_page('<button>Read a book</button>')
+        self.js(AGENT + """
+            const browser = agent.host.selected();
+            window.observed = [];
+            browser.skinkChat = {
+              documentId:String(browser.browsingContext.currentWindowGlobal.innerWindowId),
+              event(type, data) { if (type === "observed") window.observed.push(data.action); },
+              report() {},
+            };
+        """)
+        self.click()
+        self.assertEqual(self.js("return window.observed.length"), 0)
+        self.js("""
+            Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
+        """)
+        self.click()
+        self.wait_js("consented click", "return window.observed.length === 1")
+        self.assertEqual(self.js("return window.observed[0].label"), "Read a book")
+        self.js(AGENT + """
+            Services.prefs.clearUserPref("skink.ui.skinkMemory");
+            agent.host.selected().skinkChat = null;
+        """)
 
     def test_voice_settings(self):
         self.wait(lambda: "fixture" in self.text(), "fixture", 90)
