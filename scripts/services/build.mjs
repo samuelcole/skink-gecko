@@ -13,6 +13,7 @@ await build({
   outfile: process.argv[2],
   bundle: true,
   format: "esm",
+  nodePaths: [resolve("../node_modules")],
   alias: {"@modelcontextprotocol/sdk/client/stdio.js": local("stdio.js"), skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
   define: {"AbortSignal.timeout": "timeoutSignal"},
   inject: [local("gecko.js")],

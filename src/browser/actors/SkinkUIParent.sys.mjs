@@ -166,7 +166,15 @@ class ChatPages {
     }
   }
 
+  closeRelay() {
+    const relay = this.relay;
+    this.relay = null;
+    this.offer = null;
+    relay?.close();
+  }
+
   close() {
+    this.closeRelay();
     if (!this.browser) return;
     const browser = this.browser;
     this.browser = null;
@@ -185,6 +193,7 @@ class ChatPages {
     if (!global || !["http", "https"].includes(uri.scheme) ||
         global.documentPrincipal.originNoSuffix !== uri.prePath) {
       if (this.documentId) this.event("documentGone", { documentId: this.documentId });
+      this.closeRelay();
       this.documentId = null;
       this.record = null;
       this.stop();
@@ -197,6 +206,7 @@ class ChatPages {
     if (documentId !== this.documentId) {
       this.record = null;
       this.stop();
+      this.closeRelay();
       this.documentId = documentId;
       this.event("document", { documentId, origin: uri.prePath, host: uri.displayHostPort });
     }
@@ -204,7 +214,20 @@ class ChatPages {
       this.record = record;
       this.event("tools", { documentId, bindingId: this.bindingId, tools: record.tools });
     }
-    if (!b.webProgress.isLoadingDocument) this.event("loaded", { documentId });
+    if (!b.webProgress.isLoadingDocument) {
+      this.event("loaded", { documentId });
+      if (!this.offer) {
+        global.getActor("SkinkPage").sendQuery("Skink:Server").then(server => {
+          if (!server || this.browser !== b || b.browsingContext.currentWindowGlobal !== global ||
+              server.url.length > 8192 || this.offer) return;
+          const url = new URL(server.url);
+          if (url.origin !== uri.prePath || !["https:", "http:"].includes(url.protocol) ||
+              url.username || url.password || url.hash) return;
+          this.offer = {global, url};
+          this.event("mcpServer", {documentId, url:url.href, title:server.title});
+        }).catch(() => {});
+      }
+    }
     return page;
   }
 
@@ -216,6 +239,14 @@ class ChatPages {
 
   async request(action, value, extra, name, input) {
     switch (action) {
+      case "relay.close":
+        this.relay?.close();
+        this.relay = null;
+        return;
+      case "relay.info":
+        return this.relay?.info(value);
+      case "relay.answer":
+        return this.relay?.gates.get(value)?.finish(extra);
       case "pages.attach":
         return { url: "http://127.0.0.1/pages", token: "gecko" };
       case "pages.tools":
@@ -268,6 +299,18 @@ class ChatPages {
     check(global && global.documentPrincipal.originNoSuffix === uri.prePath &&
       String(global.innerWindowId) === this.documentId);
     switch (action) {
+      case "relay.open": {
+        check(this.offer?.global === global && this.offer.url.href === value && !extra);
+        const { SiteRelay } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+        this.relay?.close();
+        const relay = this.relay = new SiteRelay(this, this.offer.url, global);
+        try { return await relay.open(); }
+        catch (error) {
+          relay.close();
+          if (this.relay === relay) this.relay = null;
+          throw error;
+        }
+      }
       case "pane.read":
         return global.getActor("SkinkPage").sendQuery("Skink:Read");
       case "pane.navigation":
@@ -407,7 +450,10 @@ export class SkinkUIParent extends JSWindowActorParent {
       });
       return this.otari(action, data.args);
     }
-    if (action.startsWith("pages.") || action.startsWith("pane.")) {
+    if (action === "relay.active") {
+      return [...this.pages.values()].some(chat => chat.relay?.marker === key && chat.relay?.current());
+    }
+    if (action.startsWith("relay.") || action.startsWith("pages.") || action.startsWith("pane.")) {
       check(typeof key === "string" && key.length && key.length <= 256);
       if (action === "pages.attach" && !this.pages.has(key)) {
         this.pages.set(key, new ChatPages(this, key));
@@ -492,6 +538,12 @@ export class SkinkUIParent extends JSWindowActorParent {
           // Session metadata can echo the HTTP extension, including its bearer.
           if (type === "message" && text.includes("Bearer ")) {
             text = JSON.stringify(JSON.parse(text, (_, item) => {
+              if (item?.type === "http" && item.name?.startsWith("site_")) {
+                const relay = [...this.pages.values()].find(chat =>
+                  chat.relay?.server?.token && item.headers?.some(h => h.value === "Bearer " + chat.relay.server.token))?.relay;
+                return {type:"http", name:item.name, url:relay?.marker || "http://127.0.0.1/site/closed",
+                  headers:[{name:"Authorization", value:"Bearer gecko"}]};
+              }
               if (item?.name === "pages" && item.type === "http") {
                 return { type: "http", name: "pages", url: "http://127.0.0.1/pages",
                   headers: [{ name: "Authorization", value: "Bearer gecko" }] };
@@ -531,13 +583,22 @@ export class SkinkUIParent extends JSWindowActorParent {
             type: "http", name: "pages", url: pages.server.url,
             headers: [{ name: "Authorization", value: "Bearer " + pages.server.token }],
           });
+          const relay = pages?.relay;
+          const offered = params.extension?.server;
+          const site = msg.method === "_goose/unstable/session/extensions/add" &&
+            params.extension?.type === "mcp" && relay?.server && relay.current() &&
+            offered?.name === relay.name && offered.url === relay.marker;
+          if (site) msg.params = {sessionId:params.sessionId, extension:{type:"mcp", server:{
+            type:"http", name:relay.name, url:relay.server.url,
+            headers:[{name:"Authorization", value:"Bearer " + relay.server.token}],
+          }}};
           const add = msg.method === "_goose/unstable/session/extensions/add" &&
             params.extension?.type === "mcp" && marker(params.extension.server);
           const load = msg.method === "session/load" && Array.isArray(params.mcpServers) &&
             params.mcpServers.length === 1 && marker(params.mcpServers[0]);
           if (add) msg.params = { sessionId: params.sessionId, extension: { type: "mcp", server: server() } };
           if (load) params.mcpServers = [];
-          if (!add && !this.allows(msg.method, params)) {
+          if (!site && !add && !this.allows(msg.method, params)) {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
               text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
             return;

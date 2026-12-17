@@ -123,7 +123,18 @@ window.electron = {
     }),
     onCancel: handler => window.electron.on("pages.cancel", args => handler(...args)),
   },
-  siteRelay: { onGate: inactive, onGateWithdraw: inactive },
+  siteRelay: {
+    open: (...args) => request("relay.open", ...args),
+    close: id => request("relay.close", id),
+    isOpen: url => request("relay.active", url),
+    getToolInfo: (id, name) => request("relay.info", id, name),
+    onGate: handler => window.electron.on("relay.gate", async ([gate]) => {
+      let answer;
+      try { answer = await handler(gate); } catch { answer = {allow:false}; }
+      await request("relay.answer", gate.sessionId, gate.requestId, answer);
+    }),
+    onGateWithdraw: handler => window.electron.on("relay.withdraw", ([id]) => handler(id)),
+  },
   webPane: {
     onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
     ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","point","callTool","cancelTool"]

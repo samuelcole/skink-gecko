@@ -62,3 +62,4 @@ export function otariServices(open) {
 }
 
 export {memoryServices} from "./memory.js";
+export {SiteRelay} from "./relay.js";
