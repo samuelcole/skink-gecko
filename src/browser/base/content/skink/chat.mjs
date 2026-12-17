@@ -34,10 +34,14 @@ export function mountChat(doc, root) {
   const send = loc("moz-button", "", "skink-chat-send", { type: "primary" });
   const stop = loc("moz-button", "", "skink-chat-stop", { className: "stop" });
   form.append(input, send, stop);
+  // The model that answers, and a way to change it (hidden until goose has one).
+  const modelBar = el("div", "flex:none;padding:0 8px 8px;display:flex;align-items:center");
+  const modelButton = el("moz-button", "", { type: "ghost", size: "small", hidden: true });
+  modelBar.append(modelButton);
   // A screen reader hears only what's new, through this small live region.
   const announcer = el("div", "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap");
   announcer.setAttribute("role", "status");
-  root.append(logBox, form, announcer);
+  root.append(logBox, form, modelBar, announcer);
   root.style.cssText += ";display:flex;flex-direction:column;min-height:0;overflow:hidden";
   const log = root.querySelector(".log");
   // The reply being streamed: its element, its markdown so far, and the blocks already drawn.
@@ -170,8 +174,11 @@ export function mountChat(doc, root) {
     } else if (e.type === "onboarding") {
       showOnboarding();
       reply = null;
+    } else if (e.type === "model") {
+      showModel(e.modelId);
     } else if (e.type === "ready") {
       log.querySelector("[data-onboarding]")?.remove();
+      showModel(e.modelId);
       const p = line("", "var(--text-color-deemphasized)");
       // The plain name when Skink knows one, not a download ID.
       const model = LOCAL_MODELS.find(m => m.spec === e.modelId)?.name ?? e.modelId;
@@ -183,7 +190,16 @@ export function mountChat(doc, root) {
   };
   // First launch: no model yet. The Skink app's three choices, in its words:
   // Online (Otari), On this computer (goose's own engine), Your account (ChatGPT).
-  const showOnboarding = () => {
+  const plainName = modelId => LOCAL_MODELS.find(m => m.spec === modelId)?.name ?? modelId;
+  let currentModel = null;
+  const showModel = modelId => {
+    currentModel = plainName(modelId);
+    doc.l10n.setAttributes(modelButton, "skink-chat-model", { model: currentModel });
+    modelButton.hidden = !modelId;
+  };
+  // A model is already set up: the same choice, with a way to keep the current one.
+  modelButton.addEventListener("click", () => showOnboarding({ change: true }));
+  const showOnboarding = ({ change = false } = {}) => {
     if (log.querySelector("[data-onboarding]")) {
       return;
     }
@@ -196,6 +212,12 @@ export function mountChat(doc, root) {
     };
     const heading = text("skink-onboard-heading", undefined, "font-weight:600;margin-bottom:8px");
     card.append(heading);
+    if (change && currentModel) {
+      const keep = el("moz-button", "margin-bottom:8px", { type: "default" });
+      doc.l10n.setAttributes(keep, "skink-onboard-keep", { model: currentModel });
+      keep.addEventListener("click", () => card.remove());
+      card.append(keep);
+    }
     announce(doc.l10n.formatValue("skink-onboard-heading"));
     // Every choice on the card, one at a time. A button added while one is in
     // progress starts disabled.
