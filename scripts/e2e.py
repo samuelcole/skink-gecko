@@ -95,7 +95,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName == "test_chat" and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         prefs = {
             "marionette.port": 0,
@@ -234,6 +234,12 @@ class Skink(unittest.TestCase):
                     apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
                     requiresAuth=True, headers={}, toolshim=False))
                 rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
+                if self._testMethodName == "test_shared_history":
+                    other = rpc(4, "session/new", dict(cwd=str(self.pages), mcpServers=[],
+                        _meta=dict(client="other", enabledExtensions=[])))
+                    session = other["sessionId"]
+                    rpc(5, "session/prompt", dict(sessionId=session, prompt=[dict(type="text", text=QUESTION)]))
+                    rpc(6, "_goose/unstable/session/rename", dict(sessionId=session, title="Another workspace"))
             finally:
                 proc.terminate()
 
@@ -314,14 +320,31 @@ class Skink(unittest.TestCase):
         self.addCleanup(self.screenshot, self.m)
         self.wait(lambda: "second-model" in self.text(), "saved model", 45)
         self.wait(lambda: "The answer is 42." in self.text(), "persisted conversation in history")
-        self.ui("""
-            const title = [...document.querySelectorAll('button,span,div')].reverse()
-              .find(el => el.innerText.trim() === 'The answer is 42.');
-            title.click();
-        """)
-        self.wait(lambda: QUESTION in self.text(), "restored messages", 30)
+        self.open_history("The answer is 42.")
         self.assertTrue(json.loads(discovery.read_text()) == service, "expected the same supervisor after restart")
         self.assertFalse(service["secret"] in (args.output / "test_chat.log").read_text(errors="replace"))
+
+    def open_history(self, name):
+        self.wait(lambda: name in self.text(), "chat history", 60)
+        self.ui("""
+            const title = [...document.querySelectorAll('button,span,div')].reverse()
+              .find(el => el.innerText.trim() === arguments[0]);
+            title.click();
+        """, name)
+        self.wait(lambda: QUESTION in self.text(), "restored messages", 20)
+
+    def test_shared_history(self):
+        self.open_history("Another workspace")
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [sessionId, cwd] = [...actor.directories].find(([, path]) => path === arguments[0]);
+            return actor.allows("session/load", { sessionId, cwd })
+              && !actor.allows("session/load", { sessionId, cwd: "/" })
+              && !actor.allows("session/load", { sessionId: "unrelated", cwd });
+        """, str(self.pages)))
+        self.click_ui("New Chat")
+        self.send_question()
+        self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
     def test_onboarding(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
@@ -362,10 +385,14 @@ class Skink(unittest.TestCase):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            return !actor.allows("_goose/unstable/config/read", { key: "GOOSE_SERVER__SECRET_KEY" })
-              && !actor.allows("session/new", { _meta: { recipeId: "example" } })
-              && !actor.allows("session/new", { _meta: { enabledExtensions: [{ type: "stdio" }] } })
-              && !actor.allows("session/load", { mcpServers: [{ name: "external" }] });
+            const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
+            const chat = { cwd, mcpServers: [], _meta: { enabledExtensions: [] } };
+            return actor.allows("session/new", chat)
+              && !actor.allows("_goose/unstable/config/read", { key: "GOOSE_SERVER__SECRET_KEY" })
+              && !actor.allows("session/new", { ...chat, _meta: { ...chat._meta, recipeId: "example" } })
+              && !actor.allows("session/new", { ...chat, _meta: { enabledExtensions: [{ type: "stdio" }] } })
+              && !actor.allows("session/new", { ...chat, mcpServers: [{ name: "external" }] })
+              && !actor.allows("session/load", { sessionId: "unknown", cwd });
         """))
         self.open_page("<p>Ordinary page</p>")
         self.assertTrue(self.js(AGENT + """

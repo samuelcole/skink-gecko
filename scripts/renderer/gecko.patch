@@ -255,7 +255,7 @@
    });
    // Loading can populate missing provider/model metadata.
    const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
-@@ -254,9 +254,12 @@
+@@ -254,21 +254,25 @@
  ): Promise<AcpNewSessionResult> {
    const client = await getAcpClient();
    const meta: Record<string, unknown> = { client: 'goose-desktop' };
@@ -271,3 +271,17 @@
    if (recipe?.recipeId) {
      meta.recipeId = recipe.recipeId;
    } else if (recipe?.recipeDeeplink) {
+     meta.recipeDeeplink = recipe.recipeDeeplink;
+   }
+   if (recipe?.recipeParameterScopeId) {
+     meta.recipeParameterScopeId = recipe.recipeParameterScopeId;
+   }
+   if (recipe?.scheduledJobId) {
+     meta.scheduledJobId = recipe.scheduledJobId;
+   }
+-  const request: NewSessionRequest = { cwd, mcpServers: [], _meta: meta };
++  const workspace = window.appConfig.get('GOOSE_WORKING_DIR') as string;
++  const request: NewSessionRequest = { cwd: workspace, mcpServers: [], _meta: meta };
+   const response = await client.connection.agent.request(methods.agent.session.new, request);
+   const sessionId = String(response.sessionId);
+   const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });

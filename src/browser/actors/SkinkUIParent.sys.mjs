@@ -84,6 +84,9 @@ async function startAgent() {
 }
 
 export class SkinkUIParent extends JSWindowActorParent {
+  sessionQueries = new Map();
+  directories = new Map();
+
   window() {
     const bc = this.browsingContext;
     const win = bc.topChromeWindow;
@@ -102,6 +105,8 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnect() {
+    this.sessionQueries.clear();
+    this.directories.clear();
     this.channel = null;
     const socket = this.socket;
     this.socket = null;
@@ -112,9 +117,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     if (!METHODS.has(method)) return false;
     const bundled = ext => ["builtin", "platform"].includes(ext?.type) &&
       ["developer", "analyze", "tutorial", "memory", "autovisualiser", "computercontroller"].includes(ext.name);
-    if (params.cwd !== undefined && params.cwd !== paths().cwd) return false;
+    if (method === "session/load" || method === "session/resume") {
+      if (!params.cwd || params.cwd !== this.directories.get(params.sessionId)) return false;
+    } else if (params.cwd !== undefined && params.cwd !== paths().cwd) {
+      return false;
+    }
     if (params.mcpServers !== undefined && (!Array.isArray(params.mcpServers) || params.mcpServers.length)) return false;
     if (method === "session/new") {
+      if (params.cwd !== paths().cwd) return false;
       const meta = params._meta ?? {};
       if (Object.keys(meta).some(key => !["client", "enabledExtensions"].includes(key))) return false;
       if (!Array.isArray(meta.enabledExtensions) || !meta.enabledExtensions.every(
@@ -210,6 +220,19 @@ export class SkinkUIParent extends JSWindowActorParent {
         const forward = (type, text) => {
           if (socket !== this.socket) return;
           this.window();
+          // Other clients can create chats outside our workspace. Only the agent
+          // can authorize the original directory for a particular session.
+          if (type === "message" && this.sessionQueries.size) {
+            const reply = JSON.parse(text);
+            if (!reply.method && this.sessionQueries.has(reply.id)) {
+              const id = this.sessionQueries.get(reply.id);
+              this.sessionQueries.delete(reply.id);
+              const session = reply.result?.session;
+              if (session?.sessionId === id && typeof session.cwd === "string") {
+                this.directories.set(id, session.cwd);
+              }
+            }
+          }
           this.sendAsyncMessage("Event", { channel: key, type, text });
         };
         socket.asyncOpen(Services.io.newURI(url), "null", {}, 0, {
@@ -239,6 +262,9 @@ export class SkinkUIParent extends JSWindowActorParent {
           }
         } else {
           check(msg.id != null && ("result" in msg || "error" in msg));
+        }
+        if (msg.method === "_goose/unstable/session/info" && msg.id != null) {
+          this.sessionQueries.set(msg.id, msg.params.sessionId);
         }
         this.socket.sendMsg(value);
         return;
