@@ -359,6 +359,63 @@ class Skink(unittest.TestCase):
             return !actor.pages.size && !AcpTabTools.isBound(token);
         """))
 
+    def test_page_isolation(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        (self.pages / "wait.html").write_text("""
+          <title>Waiting</title><script>
+          document.modelContext.registerTool({
+            name: "wait", description: "Wait until stopped",
+            execute(input, {signal}) {
+              document.title = "Running";
+              return new Promise(resolve => signal.addEventListener("abort", () => {
+                document.title = "Stopped";
+                resolve("done");
+              }));
+            }
+          });
+          </script>""")
+        # Exercise the actual parent and page actors. Capture only the outbound
+        # ACP envelope, so the fake session IDs never reach the agent.
+        self.assertEqual(self.m.execute_async_script("""
+            const [url, done] = arguments;
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const request = (action, ...args) => ui.handleRequest({name:"Request", data:{action, args}});
+            const send = (method, params) => request("send", ui.channel, JSON.stringify({jsonrpc:"2.0", method, params}));
+            (async () => {
+              const sessions = ["first", "second"];
+              for (const id of sessions) {
+                await request("pages.attach", id);
+                await request("pane.open", id, 1, url);
+                const page = ui.pages.get(id);
+                request("pane.callTool", id, page.documentId, "same-id", "wait", {}).catch(() => {});
+              }
+              const first = ui.pages.get("first"), second = ui.pages.get("second");
+              if (first.server.token === second.server.token) return "shared token";
+              const socket = ui.socket;
+              let sent;
+              try {
+                ui.socket = {sendMsg(text) { sent = JSON.parse(text); }};
+                for (const id of sessions) {
+                  await send("_goose/unstable/session/extensions/add", {
+                    sessionId:id, extension:{type:"mcp", server:{type:"http", name:"pages",
+                      url:"http://127.0.0.1/pages", headers:[{name:"Authorization",value:"Bearer gecko"}]}}
+                  });
+                  const server = sent.params.extension.server;
+                  if (server.headers[0].value !== "Bearer " + ui.pages.get(id).server.token) return "wrong token";
+                }
+                if (!first.running.size || !second.running.size) return "missing calls";
+                await send("session/cancel", {sessionId:"first"});
+                return !first.running.size && second.running.size === 1 ? "ok" : "wrong cancel";
+              } finally {
+                ui.socket = socket;
+              }
+            })().then(done, e => done(e.name));
+        """, script_args=[self.url + "/wait.html"]), "ok")
+        self.wait_js("only the first document stopped", """
+            const [a,b] = document.querySelectorAll("#panes browser");
+            return a.contentTitle === "Stopped" && b.contentTitle === "Running";
+        """)
+
     def test_chat(self):
         self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)
         self.send_question()
