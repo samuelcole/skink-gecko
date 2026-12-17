@@ -58,7 +58,7 @@ jobs:
 
       - name: Prepare locked memory project
         if: env.SIGNED == 'true'
-        run: cd goose/ui/desktop && node scripts/prepare-memory-runtime.mjs
+        run: scripts/prepare-memory.sh
 
       - name: Import the Developer ID
         if: env.SIGNED == 'true'

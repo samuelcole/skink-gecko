@@ -55,7 +55,7 @@ To also test with a local model already served by Ollama, add `--local-model "Qw
 
 Run `Skink.test_agent_pages` to check the agent opening a page, reading it, pointing at text, using a site tool and cancelling it. The suite also covers first launch, chat, model changes, tool removal, history after restart, bridge isolation, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
 
-Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture checks retention, recall in another chat and turning memory off. It uses the test interpreter and downloads no model.
+Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip and checks retention, recall in another chat and turning memory off. It uses the test interpreter and downloads no model.
 
 ## How it works
 
@@ -65,7 +65,6 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 - React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. Grant access to use a site's own WebMCP tools. Stop cancels the running call in the document that offered the tool.
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - Developer mode starts off on a fresh agent. Turning it off requires a second extension listing to confirm removal from open chats. If that check fails, Skink keeps the setting on and shows a warning.
-
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
@@ -74,7 +73,7 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 
 - Agent-authored site tools remain disabled pending review of their execution environment.
 - Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download.
-- Live voice and dictation need a configured provider and microphone permission. The automated suite uses fake audio and exercises the permission prompt and audio processor.
+- Live voice and dictation need a configured provider and microphone permission. The suite uses fake audio for dictation and checks that a failed WebRTC offer allows a retry. It does not place a real call.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
