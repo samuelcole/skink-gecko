@@ -281,6 +281,11 @@ add_task(async function test_a_crash_mid_turn_reconnects_with_session_load() {
         rendered.hasButton,
       "(c) rendered crash text names goose, says to send the message again, isn't generic, and offers a button"
     );
+    Assert.equal(
+      rendered.buttonLabel,
+      "smartwindow-retry-btn",
+      "(c) the crash message's button is still Try Again, not Open settings"
+    );
 
     t = await turn(win, "stream resumed-reply");
     Assert.equal(lastAssistantText(t), "resumed-reply", "(d) the next turn reconnects on its own and replies normally");
