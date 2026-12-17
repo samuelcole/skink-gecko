@@ -52,6 +52,27 @@ class Site(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if hasattr(self.server, "steps") and body.get("tools"):
+            tools = [t["function"]["name"] for t in body.get("tools", [])]
+            self.server.tools = tools
+            if not hasattr(self.server, "initial_tools"):
+                self.server.initial_tools = tools
+            results = [str(m["content"]) for m in body["messages"] if m["role"] == "tool"]
+            self.server.results = results
+            if len(results) == 1:
+                self.server.granted.wait(10)
+            if len(results) < len(self.server.steps):
+                suffix, arguments = self.server.steps[len(results)]
+                name = next((n for n in tools if n.endswith(suffix)), None)
+                if name:
+                    call = dict(index=0, id=f"call{len(results)}", type="function",
+                                function=dict(name=name, arguments=json.dumps(arguments)))
+                    for delta, reason in [({"role":"assistant", "tool_calls":[call]}, None), ({}, "tool_calls")]:
+                        chunk = dict(id="test", model="fixture", created=1, object="chat.completion.chunk",
+                                     choices=[dict(index=0, delta=delta, finish_reason=reason)])
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
         for text, finish in [("The answer is ", None), ("42.", None), ("", "stop")]:
             delta = {"role": "assistant", "content": text}
             chunk = {
@@ -76,6 +97,7 @@ class Skink(unittest.TestCase):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
+        self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.addCleanup(self.stop_agent)
         self.launch()
@@ -95,7 +117,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         prefs = {
             "marionette.port": 0,
@@ -133,10 +155,8 @@ class Skink(unittest.TestCase):
             "GOOSE_PATH_ROOT": str(data),
             "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1",
             "MOZ_CRASHREPORTER_DISABLE": "1",
+            "MOZ_HEADLESS": "1",
         }
-        # macOS suspends native fullscreen transitions when the screen locks.
-        if self._testMethodName == "test_fullscreen":
-            env["MOZ_HEADLESS"] = "1"
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
         self.app = subprocess.Popen(
@@ -265,6 +285,244 @@ class Skink(unittest.TestCase):
         """, QUESTION)
         self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def test_agent_pages(self):
+        (self.pages / "tools.html").write_text("""
+            <title>Library</title><p>The cedar shelf</p>
+            <script>
+            document.modelContext.registerTool({
+              name: "lookup", description: "Look up a book",
+              inputSchema: {type:"object", properties:{wait:{type:"boolean"}}},
+              annotations: {readOnlyHint:true},
+              execute({wait}, {signal}) {
+                if (!wait) return {book:"Middlemarch"};
+                document.title = "Running";
+                return new Promise(resolve => signal.addEventListener("abort", () => {
+                  document.title = "Stopped";
+                  resolve("cancelled");
+                }));
+              }
+            });
+            </script>""")
+        self.server.granted = threading.Event()
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/tools.html"}),
+            ("webpane_read", {}),
+            ("webpane_point", {"text": "The cedar shelf"}),
+            ("lookup", {"wait": False}),
+            ("lookup", {"wait": True}),
+        ]
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.send_question()
+        self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
+        self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
+                  "open fixture", 20)
+        self.assertFalse(any(t.endswith("lookup") for t in self.server.initial_tools))
+        self.click_ui("This session")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=web-pane-revoke]')"), "site grant")
+        self.server.granted.set()
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Running'"),
+                  "long site call", 30)
+        self.assertIn("The cedar shelf", self.server.results[1])
+        self.assertIn("Middlemarch", self.server.results[3])
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0], b = document.querySelector("#panes browser");
+            b.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+              .executeScript("return !!document.querySelector('#__skink_point')", [],
+                {sandboxName:"point", newSandbox:true, timeout:5000}).then(done, () => done(false));
+        """))
+        self.wait_js("browser fills the React slot", """
+            const b = document.querySelector("#panes browser");
+            const slot = b.skinkChat.placement, rect = b.getBoundingClientRect();
+            return slot && slot.width > 200 && ["left", "top", "width", "height"].every(
+              key => Math.abs(slot[key] - rect[key]) < 1);
+        """)
+        self.click_ui("Stop the agent")
+        self.wait_js("page received abort", "return document.querySelector('#panes browser')?.contentTitle === 'Stopped'")
+
+        self.screenshot(self.m)
+        (args.output / "test_agent_pages.png").replace(args.output / "page-stopped.png")
+        # Inspect the real extension reply at the chrome -> React boundary.
+        self.assertEqual(self.m.execute_async_script("""
+            const done = arguments[0];
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const {sessionId, server} = document.querySelector("#panes browser").skinkChat;
+            const original = ui.sendAsyncMessage;
+            ui.sendAsyncMessage = function(name, event) {
+              if (event.type === "message") {
+                const reply = JSON.parse(event.text);
+                if (reply.id === "check-pages" && !reply.method) {
+                  delete ui.sendAsyncMessage;
+                  const list = reply.result?.extensions;
+                  if (!list?.some(e => e.extension?.server?.name === "pages")) return done("missing");
+                  return done(event.text.includes(server.token) ? "exposed" : "private");
+                }
+              }
+              return original.call(this, name, event);
+            };
+            ui.handleRequest({name:"Request", data:{action:"send", args:[ui.channel, JSON.stringify({
+              jsonrpc:"2.0", id:"check-pages", method:"_goose/unstable/session/extensions/list", params:{sessionId}
+            })]}});
+        """), "private")
+        self.click_ui("Close web pane")
+        self.wait_js("browser removed", "return !document.querySelector('#panes browser')")
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const { AcpTabTools } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+            );
+            const [binding] = actor.pages.values();
+            const token = binding.server.token;
+            if (binding.browser || binding.running.size || !AcpTabTools.isBound(token)) return false;
+            actor.disconnect();
+            return !actor.pages.size && !AcpTabTools.isBound(token);
+        """))
+
+    def test_page_notifications(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0];
+            const { AcpTabTools } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+            );
+            const server = AcpTabTools.bindRegistry(() => {});
+            const headers = {Authorization: "Bearer " + server.token};
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), 3000);
+            (async () => {
+              const listing = await window.fetch(server.url, {
+                method: "POST", headers, signal: controller.signal,
+                body: JSON.stringify({jsonrpc:"2.0", id:1, method:"tools/list"}),
+              });
+              if (!(await listing.json()).result?.tools) return false;
+              server.update([{name:"late", binding:"doc"}]);
+              const stream = await window.fetch(server.url, {headers, signal:controller.signal});
+              const reader = stream.body.getReader();
+              let data = "";
+              while (!data.includes("notifications/tools/list_changed")) {
+                const chunk = await reader.read();
+                if (chunk.done) return false;
+                data += new TextDecoder().decode(chunk.value);
+              }
+              return true;
+            })().finally(() => {
+              window.clearTimeout(timer);
+              controller.abort();
+              AcpTabTools.revoke(server.token);
+            }).then(done, () => done(false));
+        """))
+
+    def test_page_updates(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        (self.pages / "change.html").write_text("""
+            <title>Original</title><script>
+            function offer(description) {
+              document.modelContext.registerTool({
+                name: "book", description, inputSchema: {type:"object"},
+                execute() { return description; }
+              });
+            }
+            offer("Original");
+            window.onhashchange = () => offer("Replacement");
+            </script><p>""" + "x" * 21000 + "End</p>")
+        self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            ui.handleRequest({name:"Request", data:{action:"pages.attach", args:["changes"]}});
+            ui.pages.get("changes").request("pane.open", 1, arguments[0]);
+        """, self.url + "/change.html")
+        self.wait_js("tool registered", """
+            return document.querySelector("#panes browser")?.skinkChat?.record?.tools[0]?.description === "Original";
+        """)
+        result = self.m.execute_async_script("""
+            const done = arguments[0], b = document.querySelector("#panes browser");
+            const pane = b.skinkChat, id = pane.bindingId;
+            (async () => {
+              const read = await pane.request("pane.read", 1000000);
+              b.loadURI(Services.io.newURI(b.currentURI.spec + "#change"), {
+                triggeringPrincipal: b.contentPrincipal,
+              });
+              for (let i = 0; i < 100 && pane.record?.tools[0]?.description !== "Replacement"; i++)
+                await new Promise(resolve => window.setTimeout(resolve, 30));
+              if (pane.record?.tools[0]?.description !== "Replacement") return ["no update"];
+              let rejected = false;
+              try {
+                const result = await pane.request("pane.callTool", id, "stale", "book", {});
+                rejected = result.isError === true;
+              } catch { rejected = true; }
+              let closed = false;
+              const event = pane.event.bind(pane);
+              pane.event = (type, fields) => { if (type === "closed") closed = true; event(type, fields); };
+              pane.owner.disconnect();
+              return [read.text.includes("End"), rejected, closed];
+            })().then(done, e => done(e.name));
+        """)
+        self.assertEqual(result, [True, True, True])
+
+    def test_page_isolation(self):
+        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        (self.pages / "wait.html").write_text("""
+          <title>Waiting</title><script>
+          document.modelContext.registerTool({
+            name: "wait", description: "Wait until stopped",
+            execute(input, {signal}) {
+              document.title = "Running";
+              document.modelContext.registerTool({
+                name: "other", description: "An unrelated tool", execute() { return "ok"; }
+              });
+              return new Promise(resolve => signal.addEventListener("abort", () => {
+                document.title = "Stopped";
+                resolve("done");
+              }));
+            }
+          });
+          </script>""")
+        # Exercise the actual parent and page actors. Capture only the outbound
+        # ACP envelope, so the fake session IDs never reach the agent.
+        self.assertEqual(self.m.execute_async_script("""
+            const [url, done] = arguments;
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const request = (action, ...args) => ui.handleRequest({name:"Request", data:{action, args}});
+            const send = (method, params) => request("send", ui.channel, JSON.stringify({jsonrpc:"2.0", method, params}));
+            (async () => {
+              const sessions = ["first", "second"];
+              for (const id of sessions) {
+                await request("pages.attach", id);
+                await request("pane.open", id, 1, url);
+                const page = ui.pages.get(id);
+                request("pane.callTool", id, page.bindingId, "same-id", "wait", {}).catch(() => {});
+              }
+              const first = ui.pages.get("first"), second = ui.pages.get("second");
+              if (first.server.token === second.server.token) return "shared token";
+              const socket = ui.socket;
+              let sent;
+              try {
+                ui.socket = {sendMsg(text) { sent = JSON.parse(text); }};
+                for (const id of sessions) {
+                  await send("_goose/unstable/session/extensions/add", {
+                    sessionId:id, extension:{type:"mcp", server:{type:"http", name:"pages",
+                      url:"http://127.0.0.1/pages", headers:[{name:"Authorization",value:"Bearer gecko"}]}}
+                  });
+                  const server = sent.params.extension.server;
+                  if (server.headers[0].value !== "Bearer " + ui.pages.get(id).server.token) return "wrong token";
+                }
+                for (const page of [first, second]) {
+                  for (let i = 0; i < 100 && page.record?.tools.length !== 2; i++)
+                    await new Promise(resolve => window.setTimeout(resolve, 30));
+                  if (page.record?.tools.length !== 2) return "missing extra tool";
+                }
+                if (!first.running.size || !second.running.size) return "missing calls";
+                await send("session/cancel", {sessionId:"first"});
+                return !first.running.size && second.running.size === 1 ? "ok" : "wrong cancel";
+              } finally {
+                ui.socket = socket;
+              }
+            })().then(done, e => done(e.name));
+        """, script_args=[self.url + "/wait.html"]), "ok")
+        self.wait_js("only the first document stopped", """
+            const [a,b] = document.querySelectorAll("#panes browser");
+            return a.contentTitle === "Stopped" && b.contentTitle === "Running";
+        """)
 
     def test_chat(self):
         self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)

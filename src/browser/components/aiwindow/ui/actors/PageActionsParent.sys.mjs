@@ -5,12 +5,9 @@
 // Checks what the page side sends and hands it to PageActions. The page's
 // address comes from the parent's own record.
 //
-// PageActions is the one page-tool host. Every "PageActions:Tools" report
-// and teardown also reaches SkinkAgent, which keeps its own per-browser
-// record (for browser_page_tools/browser_call_page_tool) rather than acting
-// on it directly: Skink's own window doesn't yet call through that record to
-// read or call a page's tools, so this is only ever wired up at this
-// reporting end for now, and another issue connects the other.
+// PageActions is the only page-tool host. SkinkAgent tracks the reporting
+// actor and its tools per browser. SkinkUIParent reads that record for the
+// React pane and sends calls and cancellations to the same actor by call ID.
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -31,7 +28,7 @@ export class PageActionsParent extends JSWindowActorParent {
       data.tools.length <= 64
     ) {
       lazy.PageActions.pageTools(browser, this, data.tools);
-      lazy.SkinkAgent.pageTools(browser, this, this.browsingContext.currentURI?.spec, data.tools);
+      lazy.SkinkAgent.pageTools(browser, this, this.browsingContext.currentURI?.spec, data.tools, data.revision);
     } else if (name === "PageActions:Input") {
       lazy.PageActions.userInput(browser);
     }

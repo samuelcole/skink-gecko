@@ -52,8 +52,20 @@ function identity(browser) {
 // The page area shows only while a page is open; with none, the chat is the whole window.
 function syncPageArea() {
   const any = panes.children.length > 0;
-  pageArea.hidden = !any;
-  document.documentElement.toggleAttribute("pages", any);
+  const slot = shown?.skinkChat?.placement;
+  pageArea.hidden = !any || (!!shown?.skinkChat && !slot);
+  strip.hidden = !!shown?.skinkChat;
+  document.documentElement.toggleAttribute("pages", any && !shown?.skinkChat);
+  // Take the overlay out of the flex row before measuring the chat.
+  pageArea.style.cssText = slot ? "position:fixed" : "";
+  if (slot) {
+    const chat = document.getElementById("chat").getBoundingClientRect();
+    const left = Math.max(0, slot.left), top = Math.max(0, slot.top);
+    const width = Math.min(slot.width, chat.width - left);
+    const height = Math.min(slot.height, chat.height - top);
+    pageArea.hidden = width <= 0 || height <= 0;
+    pageArea.style.cssText = `position:fixed;z-index:1;overflow:hidden;left:${chat.left + left}px;top:${chat.top + top}px;width:${width}px;height:${height}px`;
+  }
 }
 let scrolledTo = null;
 function render() {
@@ -175,6 +187,33 @@ window.addEventListener("DOMWindowClose", e => {
 }, true);
 
 const host = {
+  createPane(chat) {
+    const b = create();
+    b.skinkChat = chat;
+    const progress = {
+      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+      onStateChange(webProgress, request, flags) {
+        if (!webProgress.isTopLevel) return;
+        const listener = Ci.nsIWebProgressListener;
+        if (flags & listener.STATE_START) b.skinkChat?.event("loading", { loading: true });
+        if (flags & listener.STATE_STOP) {
+          b.skinkChat?.event("loading", { loading: false });
+          b.skinkChat?.report();
+        }
+      },
+      onLocationChange(webProgress) {
+        if (webProgress.isTopLevel) b.skinkChat?.report();
+      },
+    };
+    b.skinkProgress = progress;
+    b.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
+    b.addEventListener("pagetitlechanged", () => b.skinkChat?.report());
+    return b;
+  },
+  place(b, slot) {
+    if (slot && b !== shown) show(b);
+    else if (b === shown) syncPageArea();
+  },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
@@ -202,6 +241,12 @@ const host = {
   },
   close(id) {
     const b = host.find(id);
+    if (b.skinkChat) {
+      b.skinkChat.stop();
+      b.skinkChat.browser = null;
+      b.skinkChat.event("closed");
+      b.skinkChat = null;
+    }
     b.remove();
     if (shown === b) {
       show(panes.lastElementChild);
@@ -209,6 +254,7 @@ const host = {
     render();
   },
 };
+window.skinkPaneHost = host;
 SkinkAgent.useHost(host);
 
 installContextMenu(window, {
@@ -235,7 +281,12 @@ window.addEventListener("oop-browser-crashed", e => {
     return;
   }
   const url = old.currentURI?.spec;
-  const fresh = create();
+  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create();
+  if (old.skinkChat) {
+    old.skinkChat.stop();
+    old.skinkChat.browser = fresh;
+    old.skinkChat = null;
+  }
   panes.insertBefore(fresh, old);
   const wasShown = shown === old;
   old.remove();

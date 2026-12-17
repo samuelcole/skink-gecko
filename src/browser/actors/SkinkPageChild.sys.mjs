@@ -36,8 +36,11 @@ export class SkinkPageChild extends JSWindowActorChild {
   async receiveMessage({ name, data }) {
     const doc = this.document;
     switch (name) {
-      case "Skink:Read":
-        return { url: doc.documentURI, title: doc.title, text: (doc.body?.innerText ?? "").slice(0, 20000) };
+      case "Skink:Read": {
+        // One extra character lets React distinguish an exact fit from a truncated read.
+        const limit = 1_000_001;
+        return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
+      }
       case "Skink:Point":
         return this.#point(data.quote);
       case "Skink:Candidates":

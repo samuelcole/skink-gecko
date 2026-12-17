@@ -222,39 +222,8 @@
          // Reload extensions after sync
          const refreshedResponse = await getConfiguredExtensions();
          extensions = refreshedResponse.extensions;
---- a/src/acp/webPane.ts
-+++ b/src/acp/webPane.ts
-@@ -2364,18 +2364,7 @@
-
- const pendingAttaches = new Map<string, Promise<void>>();
-
--/** Attaches the pages MCP server to this chat session, offering it the pane tools. */
--export async function attachPagesSession(sessionId: string): Promise<void> {
--  wire();
--  attachedSessions.add(sessionId);
--  const attaching = attach(sessionId);
--  pendingAttaches.set(sessionId, attaching);
--  try {
--    await attaching;
--  } finally {
--    if (pendingAttaches.get(sessionId) === attaching) pendingAttaches.delete(sessionId);
--  }
--}
-+export async function attachPagesSession(): Promise<void> {}
-
- const ATTACH_WAIT_LIMIT_MS = 3000;
-
 --- a/src/acp/sessions.ts
 +++ b/src/acp/sessions.ts
-@@ -215,7 +215,7 @@
-   const response = await client.connection.agent.request(methods.agent.session.load, {
-     sessionId,
-     cwd: initialSessionInfo.cwd,
--    mcpServers: await pagesServersForLoad(initialSessionInfo),
-+    mcpServers: [],
-   });
-   // Loading can populate missing provider/model metadata.
-   const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
 @@ -254,21 +254,25 @@
  ): Promise<AcpNewSessionResult> {
    const client = await getAcpClient();
@@ -285,3 +254,108 @@
    const response = await client.connection.agent.request(methods.agent.session.new, request);
    const sessionId = String(response.sessionId);
    const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
+--- a/src/acp/webPane.ts
++++ b/src/acp/webPane.ts
+@@ -112,3 +112,4 @@
+ interface DocumentState {
++  bindingId?: string;
+   documentId: string;
+   host: string;
+@@ -447,5 +448,5 @@
+           `${doc.host} page`,
+           doc.tools,
+-          pageToolHandler(sessionId, doc.documentId),
++          pageToolHandler(sessionId, doc.bindingId ?? doc.documentId),
+           doc.origin
+         );
+@@ -645,4 +646,5 @@
+       const doc = documents.get(sessionId);
+       if (!doc || doc.documentId !== event.documentId) return;
++      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
+       doc.tools = pageToolsSchema.parse(event.tools);
+       doc.settled = true;
+@@ -2355,11 +2357,17 @@
+ async function attach(sessionId: string): Promise<void> {
+   const server = await pagesMcpServer(sessionId);
+   const client = await getAcpClient();
++  const supported = new Set(['webpane_open', 'webpane_read', 'webpane_point', 'webpane_close']);
++  const tools = PANE_TOOLS.filter(tool => supported.has(tool.name)).map(tool =>
++    tool.name === 'webpane_open'
++      ? { ...tool, description: 'Show an HTTP(S) page beside the chat. Returns its final URL and title. Pass show to highlight a short exact passage. Site tools require permission.' }
++      : tool
++  );
++  setPaneTools(sessionId, tools, paneToolHandler(sessionId));
+   await client.goose.sessionExtensionsAdd_unstable({
+     sessionId,
+     extension: { type: 'mcp', server },
+   });
+-  setPaneTools(sessionId, PANE_TOOLS, paneToolHandler(sessionId));
+ }
+
+ const pendingAttaches = new Map<string, Promise<void>>();
+--- a/src/components/WebPane/WebPaneHost.tsx
++++ b/src/components/WebPane/WebPaneHost.tsx
+@@ -73,47 +73,28 @@
+ }
+
+ function PanePage({ sessionId }: { sessionId: string }) {
+-  const ref = useRef<HTMLElement>(null);
+   const { placement, visible } = usePlacement(sessionId);
+-
+   useEffect(() => {
+-    const webview = ref.current as WebviewTag | null;
+-    if (!webview) return;
+-    const report = () => noteWebPaneGuest(sessionId, webview.getWebContentsId());
+-    try {
+-      report();
+-    } catch {
+-      // Not attached yet; dom-ready reports it.
+-    }
+-    webview.addEventListener('dom-ready', report);
++    noteWebPaneGuest(sessionId, 1);
+     return () => {
+-      webview.removeEventListener('dom-ready', report);
+       noteWebPaneGuest(sessionId, null);
++      window.electron.webPane.place(sessionId, null);
+     };
+   }, [sessionId]);
+-
+-  // Hidden pages stay attached, so they keep their state and keep running.
+-  // The host comes before the routes, so without a z-index the panel (later in
+-  // the document, with its own background) paints over the page. 1 lifts it
+-  // over the layout and keeps it under every dialog, menu, popover and toast.
+-  const style: CSSProperties = {
+-    position: 'fixed',
+-    zIndex: 1,
+-    ...(placement ?? { top: 0, left: 0, width: 0, height: 0 }),
+-    visibility: visible ? 'visible' : 'hidden',
+-  };
+-
+-  return (
+-    <webview
+-      ref={ref}
+-      src="about:blank"
+-      // eslint-disable-next-line react/no-unknown-property -- a <webview> attribute
+-      partition={PARTITION}
+-      style={style}
+-      data-testid="web-pane-page"
+-      data-session-id={sessionId}
+-    />
+-  );
++  useEffect(() => {
++    let hidden: boolean | undefined;
++    const update = () => {
++      const covered = document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]');
++      if (hidden === !!covered) return;
++      hidden = !!covered;
++      window.electron.webPane.place(sessionId, visible && !hidden ? placement : null);
++    };
++    update();
++    const observer = new MutationObserver(update);
++    observer.observe(document.body, {childList: true, subtree: true});
++    return () => observer.disconnect();
++  }, [sessionId, placement, visible]);
++  return null;
+ }
+
+ // Sits in the document like the chat does, so dialogs, menus, tooltips and

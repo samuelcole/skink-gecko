@@ -34,6 +34,7 @@ export class PageActionsChild extends JSWindowActorChild {
   #candidates = [];
   #acting = false;
   #queued = false;
+  #revision = 0;
 
   handleEvent(event) {
     if (event.type === "DOMWindowCreated") {
@@ -128,6 +129,7 @@ export class PageActionsChild extends JSWindowActorChild {
   }
 
   #sync() {
+    this.#revision++;
     if (this.#queued) {
       return;
     }
@@ -135,6 +137,7 @@ export class PageActionsChild extends JSWindowActorChild {
     Promise.resolve().then(() => {
       this.#queued = false;
       this.sendAsyncMessage("PageActions:Tools", {
+        revision: this.#revision,
         tools: [...this.#tools.values()].map(e => e.desc),
       });
     });
@@ -159,7 +162,10 @@ export class PageActionsChild extends JSWindowActorChild {
     return null;
   }
 
-  async #call({ id, tool, input }) {
+  async #call({ id, tool, input, revision }) {
+    if (revision !== undefined && revision !== this.#revision) {
+      return { ok: false, error: "Page tools changed. Ask again." };
+    }
     const entry = this.#tools.get(tool);
     if (!entry) {
       return { ok: false, error: `This page offers no tool named ${tool}` };
