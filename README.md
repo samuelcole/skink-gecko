@@ -53,18 +53,20 @@ Each test launches a temporary copy with its own profile, goose data, download f
 
 To also test with a local model already served by Ollama, add `--local-model "Qwen 3.6" Skink.test_onboarding`, substituting the name shown in setup.
 
-The suite covers first launch, chat, model changes, tool removal, history after restart, bridge isolation, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
+Run `Skink.test_agent_pages` to check the agent opening a page, reading it, pointing at text, using a site tool and cancelling it. The suite also covers first launch, chat, model changes, tool removal, history after restart, bridge isolation, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
 
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`.
 - Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent calls `bin/skink start`, checks the local service certificate against discovery and opens the authenticated WebSocket. Closing the window disconnects the UI and leaves the shared service running.
+- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. Grant access to use a site's own WebMCP tools. Stop cancels the running call in the document that offered the tool.
+- The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - Developer mode starts off on a fresh agent. Turning it off requires a second extension listing to confirm removal from open chats. If that check fails, Skink keeps the setting on and shows a warning.
 
 ## Limits
 
-- Browser page tools, memory controls, Otari sign-in, site tools and voice are unavailable in this interface.
+- Memory controls, Otari sign-in, agent-authored site tools and voice are unavailable in this interface.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.

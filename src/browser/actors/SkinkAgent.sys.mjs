@@ -101,14 +101,17 @@ export const SkinkAgent = {
     return p && p.actor.manager === browser.browsingContext?.currentWindowGlobal ? p : null;
   },
   pageTools(browser, actor, url, tools) {
+    if (actor.manager !== browser.browsingContext?.currentWindowGlobal) return;
     this.pages.set(browser, { actor, url, tools, at: Date.now() });
+    browser.skinkChat?.report();
   },
   pageGone(browser, actor) {
     if (this.pages.get(browser)?.actor === actor) {
       this.pages.delete(browser);
     }
   },
-  userInput(browser) {
+  userInput(browser, kind) {
+    browser.skinkChat?.event("userActed", { kind, at: Date.now(), url: browser.currentURI.spec });
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
     }

@@ -93,7 +93,194 @@ async function startAgent() {
   return data.acpUrl;
 }
 
+const { AcpTabTools } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+);
+
+class ChatPages {
+  calls = new Map();
+  running = new Map();
+
+  constructor(owner, sessionId) {
+    this.owner = owner;
+    this.sessionId = sessionId;
+    this.server = AcpTabTools.bindRegistry((name, args, binding, signal) => {
+      const id = Services.uuid.generateUUID().toString();
+      return new Promise(resolve => {
+        const cancel = () => {
+          this.abort(id);
+          this.send("pages.cancel", id);
+          this.finish(id, { text: "Stopped", isError: true });
+        };
+        this.calls.set(id, result => {
+          signal.removeEventListener("abort", cancel);
+          resolve(result);
+        });
+        signal.addEventListener("abort", cancel, { once: true });
+        this.send("pages.call", id, name, args, binding);
+      });
+    });
+  }
+
+  send(pane, ...args) {
+    this.owner.sendAsyncMessage("Event", { pane, args: [this.sessionId, ...args] });
+  }
+
+  event(type, fields = {}) {
+    this.owner.sendAsyncMessage("Event", {
+      pane: "pane.event", args: [{ sessionId: this.sessionId, type, ...fields }],
+    });
+  }
+
+  finish(id, result) {
+    this.calls.get(id)?.(result);
+    this.calls.delete(id);
+  }
+
+  abort(id) {
+    const actor = this.running.get(id);
+    this.running.delete(id);
+    try {
+      actor?.sendAsyncMessage("PageActions:Abort", { id });
+    } catch {
+      // Navigation may already have destroyed the reporting actor.
+    }
+  }
+
+  stop() {
+    for (const id of this.running.keys()) this.abort(id);
+  }
+
+  destroy() {
+    this.stop();
+    AcpTabTools.revoke(this.server.token);
+    for (const id of this.calls.keys()) this.finish(id, { text: "Chat closed", isError: true });
+    this.close();
+  }
+
+  close() {
+    if (!this.browser) return;
+    const browser = this.browser;
+    this.browser = null;
+    this.record = null;
+    this.documentId = null;
+    browser.skinkChat = null;
+    if (browser.isConnected) this.host.close(browser.browserId);
+  }
+
+  report() {
+    const b = this.browser;
+    if (!b?.isConnected) return;
+    const uri = b.currentURI;
+    const global = b.browsingContext?.currentWindowGlobal;
+    if (!global || !["http", "https"].includes(uri.scheme) ||
+        global.documentPrincipal.originNoSuffix !== uri.prePath) {
+      if (this.documentId) this.event("documentGone", { documentId: this.documentId });
+      this.documentId = null;
+      this.stop();
+      return;
+    }
+    const documentId = String(global.innerWindowId);
+    const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
+    this.event("navigated", page);
+    if (documentId !== this.documentId) {
+      this.record = null;
+      this.stop();
+      this.documentId = documentId;
+      this.event("document", { documentId, origin: uri.prePath, host: uri.displayHostPort });
+    }
+    const record = SkinkAgent.page(b);
+    if (record && record !== this.record) {
+      this.record = record;
+      this.event("tools", { documentId, tools: record.tools });
+    }
+    if (!b.webProgress.isLoadingDocument) this.event("loaded", { documentId });
+    return page;
+  }
+
+  async request(action, value, extra, name, input) {
+    switch (action) {
+      case "pages.attach":
+        return { url: "http://127.0.0.1/pages", token: "gecko" };
+      case "pages.tools":
+        check(Array.isArray(value) && value.length <= 128);
+        this.server.update(value);
+        return;
+      case "pages.result":
+        return this.finish(value, extra);
+      case "pane.place":
+        check(value === null || ["left", "top", "width", "height"].every(k => Number.isFinite(value?.[k])));
+        this.placement = value;
+        if (this.browser) this.host.place(this.browser, value);
+        return;
+      case "pane.close":
+        this.stop();
+        this.close();
+        this.event("closed");
+        return;
+      case "pane.cancelTool":
+        return this.abort(value);
+      case "pane.open":
+      case "pane.go": {
+        const url = new URL(extra);
+        check(["http:", "https:"].includes(url.protocol) && !url.username && !url.password);
+        this.stop();
+        this.host = this.owner.window().skinkPaneHost;
+        const browser = this.browser ??= this.host.createPane(this);
+        this.host.place(browser, this.placement);
+        browser.loadURI(Services.io.newURI(url.href), {
+          triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
+        });
+        await SkinkAgent._loaded(browser);
+        check(this.browser === browser);
+        const page = this.report();
+        check(page);
+        return page;
+      }
+    }
+
+    const b = this.browser;
+    if (!b?.isConnected) return null;
+    const uri = b.currentURI;
+    check(["http", "https"].includes(uri.scheme));
+    const global = b.browsingContext.currentWindowGlobal;
+    check(global && global.documentPrincipal.originNoSuffix === uri.prePath &&
+      String(global.innerWindowId) === this.documentId);
+    switch (action) {
+      case "pane.read":
+        return global.getActor("SkinkPage").sendQuery("Skink:Read");
+      case "pane.navigation":
+        return { url: uri.spec, text: "" };
+      case "pane.navigate":
+        if (value === "back" && b.canGoBack) b.goBack();
+        if (value === "reload") b.reload();
+        return;
+      case "pane.point": {
+        check(uri.prePath === extra && typeof value.text === "string" && value.text.length);
+        const result = await global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: value.text });
+        return result.ok ? result : { ok: false, reason: "notFound" };
+      }
+      case "pane.callTool": {
+        const page = SkinkAgent.page(b);
+        check(value === this.documentId && page?.tools.some(t => t.name === name));
+        const id = extra;
+        check(typeof id === "string" && !this.running.has(id));
+        this.running.set(id, page.actor);
+        try {
+          const reply = await page.actor.sendQuery("PageActions:Call", { id, tool: name, input });
+          check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
+          return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
+        } finally {
+          this.running.delete(id);
+        }
+      }
+    }
+    throw new Error("Unsupported pane request");
+  }
+}
+
 export class SkinkUIParent extends JSWindowActorParent {
+  pages = new Map();
   sessionQueries = new Map();
   directories = new Map();
 
@@ -115,6 +302,8 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnect() {
+    for (const pages of this.pages.values()) pages.destroy();
+    this.pages.clear();
     this.sessionQueries.clear();
     this.directories.clear();
     this.channel = null;
@@ -169,6 +358,13 @@ export class SkinkUIParent extends JSWindowActorParent {
     const win = this.window();
     check(name === "Request" && Array.isArray(data.args));
     const { action, args: [key, value] } = data;
+    if (action.startsWith("pages.") || action.startsWith("pane.")) {
+      check(typeof key === "string" && key.length && key.length <= 256);
+      if (action === "pages.attach" && !this.pages.has(key)) {
+        this.pages.set(key, new ChatPages(this, key));
+      }
+      return this.pages.get(key)?.request(action, ...data.args.slice(1));
+    }
     switch (action) {
       case "config":
         return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd };
@@ -230,6 +426,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         const forward = (type, text) => {
           if (socket !== this.socket) return;
           this.window();
+          if (type === "close" || type === "error") this.disconnect();
           // Other clients can create chats outside our workspace. Only the agent
           // can authorize the original directory for a particular session.
           if (type === "message" && this.sessionQueries.size) {
@@ -265,10 +462,32 @@ export class SkinkUIParent extends JSWindowActorParent {
         check(msg.jsonrpc === "2.0");
         if (msg.method !== undefined) {
           const params = msg.params ?? {};
-          if (!this.allows(msg.method, params)) {
+          const pages = this.pages.get(params.sessionId);
+          // Keep credentials in chrome. Only a session's own placeholder
+          // can select its server, never a renderer-supplied endpoint.
+          const marker = server => pages && server?.name === "pages" &&
+            server.url === "http://127.0.0.1/pages" &&
+            server.headers?.[0]?.value === "Bearer gecko";
+          const server = () => ({
+            type: "http", name: "pages", url: pages.server.url,
+            headers: [{ name: "Authorization", value: "Bearer " + pages.server.token }],
+          });
+          const add = msg.method === "_goose/unstable/session/extensions/add" &&
+            params.extension?.type === "mcp" && marker(params.extension.server);
+          const load = msg.method === "session/load" && Array.isArray(params.mcpServers) &&
+            params.mcpServers.length === 1 && marker(params.mcpServers[0]);
+          if (add) msg.params = { sessionId: params.sessionId, extension: { type: "mcp", server: server() } };
+          if (load) params.mcpServers = [];
+          if (!add && !this.allows(msg.method, params)) {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
               text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
             return;
+          }
+          if (load) params.mcpServers = [server()];
+          if (msg.method === "session/cancel") pages?.stop();
+          if (["session/delete", "session/close"].includes(msg.method)) {
+            pages?.destroy();
+            this.pages.delete(params.sessionId);
           }
         } else {
           check(msg.id != null && ("result" in msg || "error" in msg));
@@ -276,7 +495,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         if (msg.method === "_goose/unstable/session/info" && msg.id != null) {
           this.sessionQueries.set(msg.id, msg.params.sessionId);
         }
-        this.socket.sendMsg(value);
+        this.socket.sendMsg(JSON.stringify(msg));
         return;
       }
       default: throw new Error("Unsupported Skink operation");

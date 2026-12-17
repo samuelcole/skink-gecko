@@ -16,7 +16,12 @@ function request(action, ...args) {
 }
 
 window.addEventListener("SkinkResponse", event => {
-  const { id, result, error, channel, type, text } = JSON.parse(event.detail);
+  const message = JSON.parse(event.detail);
+  if (message.pane) {
+    listeners.dispatchEvent(new CustomEvent(message.pane, {detail:message.args}));
+    return;
+  }
+  const { id, result, error, channel, type, text } = message;
   if (channel) {
     sockets.get(channel)?.receive(type, text);
     return;
@@ -93,9 +98,23 @@ window.electron = {
   logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
   memory: { getState: async () => ({ install: null }), onModelRequest: inactive, getSettings: async () => ({ backend: "off", mode: "turn" }), noteTyped: async () => {} },
-  pages: { onCall: inactive, onCancel: inactive, attach: off },
+  pages: {
+    attach: id => request("pages.attach", id),
+    setTools: (id, tools) => request("pages.tools", id, tools),
+    onCall: handler => window.electron.on("pages.call", async args => {
+      let result;
+      try { result = await handler(...args); }
+      catch { result = {text: "Page tool failed", isError:true}; }
+      await request("pages.result", args[0], args[1], result);
+    }),
+    onCancel: handler => window.electron.on("pages.cancel", args => handler(...args)),
+  },
   siteRelay: { onGate: inactive, onGateWithdraw: inactive },
-  webPane: { onEvent: inactive },
+  webPane: {
+    onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
+    ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","point","callTool","cancelTool"]
+      .map(name => [name, (...args) => request("pane." + name, ...args)])),
+  },
   getMenuBarIconState: off, getWakelockState: off, getDockIconState: off,
   listFiles: empty, listDirs: empty,
 };

@@ -37,7 +37,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const doc = this.document;
     switch (name) {
       case "Skink:Read":
-        return { url: doc.documentURI, title: doc.title, text: (doc.body?.innerText ?? "").slice(0, 20000) };
+        return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, 20000) ?? "", text: (doc.body?.innerText ?? "").slice(0, 20000) };
       case "Skink:Point":
         return this.#point(data.quote);
       case "Skink:Candidates":

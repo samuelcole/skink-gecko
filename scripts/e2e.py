@@ -52,11 +52,15 @@ class Site(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if hasattr(self.server, "steps"):
+        if hasattr(self.server, "steps") and body.get("tools"):
             tools = [t["function"]["name"] for t in body.get("tools", [])]
             self.server.tools = tools
+            if not hasattr(self.server, "initial_tools"):
+                self.server.initial_tools = tools
             results = [str(m["content"]) for m in body["messages"] if m["role"] == "tool"]
             self.server.results = results
+            if len(results) == 1:
+                self.server.granted.wait(10)
             if len(results) < len(self.server.steps):
                 suffix, arguments = self.server.steps[len(results)]
                 name = next((n for n in tools if n.endswith(suffix)), None)
@@ -302,6 +306,7 @@ class Skink(unittest.TestCase):
               }
             });
             </script>""")
+        self.server.granted = threading.Event()
         self.server.steps = [
             ("webpane_open", {"url": self.url + "/tools.html"}),
             ("webpane_read", {}),
@@ -315,12 +320,27 @@ class Skink(unittest.TestCase):
         self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
                   "open fixture", 20)
-        self.click_ui("Allow")
+        self.assertFalse(any(t.endswith("lookup") for t in self.server.initial_tools))
+        self.click_ui("This session")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=web-pane-revoke]')"), "site grant")
+        self.server.granted.set()
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Running'"),
                   "long site call", 30)
         self.assertIn("The cedar shelf", self.server.results[1])
         self.assertIn("Middlemarch", self.server.results[3])
-        self.click_ui("Stop")
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0], b = document.querySelector("#panes browser");
+            b.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+              .executeScript("return !!document.querySelector('#__skink_point')", [],
+                {sandboxName:"point", newSandbox:true, timeout:5000}).then(done, () => done(false));
+        """))
+        self.wait_js("browser fills the React slot", """
+            const b = document.querySelector("#panes browser");
+            const slot = b.skinkChat.placement, rect = b.getBoundingClientRect();
+            return slot && slot.width > 200 && ["left", "top", "width", "height"].every(
+              key => Math.abs(slot[key] - rect[key]) < 1);
+        """)
+        self.click_ui("Stop the agent")
         self.wait_js("page received abort", "return document.querySelector('#panes browser')?.contentTitle === 'Stopped'")
 
     def test_chat(self):
