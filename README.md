@@ -37,6 +37,20 @@ A full build needs about 30 GB of free disk. Firefox's build downloads its own c
 
 Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
 
+## Test the packaged app
+
+From the repo root on a Mac, with the Firefox checkout used to build it and Python 3.11 or later, run
+
+```sh
+(cd firefox && MOZCONFIG="$PWD/../mozconfig" ./mach python ../scripts/e2e.py "../dist/Skink Gecko.app")
+```
+
+The command exits nonzero on failure. Add `Skink.test_chat` before the closing parenthesis to run just the chat test. Each test writes its window screenshot and app log to `dist/e2e-results/`. Use `--output /absolute/path` to keep a separate run. The fullscreen case uses Gecko’s headless display because macOS suspends fullscreen transitions when the screen locks. The other tests open windows.
+
+Each test launches a temporary copy with its own profile, goose data, download folder and loopback ports. Marionette selects the Skink window. The tests type into chat and send trusted mouse events to pages served locally. The bundled goose talks to a local streaming fixture, so the suite needs no model, account or key. It uses a fake camera and location, prints to a temporary PDF, and deliberately terminates one test content process to check recovery.
+
+The suite covers first launch, chat, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
+
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
