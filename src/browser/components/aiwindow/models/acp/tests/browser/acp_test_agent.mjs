@@ -8,6 +8,11 @@
 //                             reject option at all), for the no-answer-to-
 //                             decline-with case
 //   slow                      stream a word every 300 ms for 30 s (for cancel)
+//   burst <n> <marker>        stream <n> filler words then <marker>, at say()'s
+//                             cadence (40 ms/word) - unlike slow, runs to
+//                             completion on its own: for widening a race
+//                             window on the client side without needing the
+//                             turn itself to be cancelled or slow to set up
 //   tool <name> <json args>   call a client-supplied MCP tool without asking, report it
 //   remember <text> / recall  session state across turns
 //   die                       exit the process mid-turn (crash, for the crash/resume unit)
@@ -28,7 +33,7 @@ const ask = (method, params) => new Promise(r => { const id = ++n; waiting.set(i
 const sessions = new Map();
 const update = (sessionId, u) => out({ method: "session/update", params: { sessionId, update: u } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const say = async (sid, text, s) => { for (const w of text.split(/(?<= )/)) { if (s.cancelled) { return; } update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } }); await sleep(40); } };
+const say = async (sid, text, op) => { for (const w of text.split(/(?<= )/)) { if (op.cancelled) { return; } update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } }); await sleep(40); } };
 
 // Calls whose arguments aren't in the user's words, so Firefox's own tests
 // see an agent acting on its own.
@@ -62,78 +67,93 @@ async function mcp(server, method, params, s) {
 
 async function runPrompt(id, { sessionId, prompt }) {
   const s = sessions.get(sessionId);
-  s.cancelled = false;
-  const text = prompt.filter(p => p.type === "text").map(p => p.text).join("\n");
-  const line = text.split("\n").find(l => /^(stream|asknoreject|ask|slow|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
-  const [cmd, ...rest] = line.split(" ");
-  const arg = rest.join(" ");
-  // Crash/resume evidence only: exits the agent process itself, so a test
-  // can tell "the connection ended on its own" apart from the client
-  // deliberately ending the connection. A real agent never does this.
-  if (cmd === "die") {
-    process.exit(1);
-  }
-  if (cmd === "stream") {
-    await say(sessionId, arg, s);
-  }
-  if (cmd === "mode") {
-    update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: arg });
-    await say(sessionId, `Mode is now ${arg}.`, s);
-  }
-  if (cmd === "remember") {
-    s.memo = arg;
-    await say(sessionId, `Noted for this session.`, s);
-  }
-  if (cmd === "recall") {
-    await say(sessionId, s.memo ? `You told me: ${s.memo}` : "Nothing yet.", s);
-  }
-  if (cmd === "slow") {
-    for (let i = 0; i < 100 && !s.cancelled; i++) {
-      await say(sessionId, `word${i} `, s);
-      await sleep(300);
+  // Cancellation is scoped to this one prompt call, not to the session: a
+  // session/cancel marks every call still running for this session stopped
+  // (ACP's session/cancel is session-scoped, so a well-behaved agent stops
+  // all of them), but a *later* prompt call starting on the same session
+  // must never un-cancel an earlier one still winding down - the mirror image
+  // of the client-side bug this test double exists to help reproduce.
+  const op = { cancelled: false };
+  (s.stops ??= new Set()).add(op);
+  try {
+    const text = prompt.filter(p => p.type === "text").map(p => p.text).join("\n");
+    const line = text.split("\n").find(l => /^(stream|asknoreject|ask|slow|burst|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
+    const [cmd, ...rest] = line.split(" ");
+    const arg = rest.join(" ");
+    // Crash/resume evidence only: exits the agent process itself, so a test
+    // can tell "the connection ended on its own" apart from the client
+    // deliberately ending the connection. A real agent never does this.
+    if (cmd === "die") {
+      process.exit(1);
     }
+    if (cmd === "stream") {
+      await say(sessionId, arg, op);
+    }
+    if (cmd === "mode") {
+      update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: arg });
+      await say(sessionId, `Mode is now ${arg}.`, op);
+    }
+    if (cmd === "remember") {
+      s.memo = arg;
+      await say(sessionId, `Noted for this session.`, op);
+    }
+    if (cmd === "recall") {
+      await say(sessionId, s.memo ? `You told me: ${s.memo}` : "Nothing yet.", op);
+    }
+    if (cmd === "slow") {
+      for (let i = 0; i < 100 && !op.cancelled; i++) {
+        await say(sessionId, `word${i} `, op);
+        await sleep(300);
+      }
+    }
+    if (cmd === "burst") {
+      const [count, marker] = arg.split(" ");
+      await say(sessionId, `${"filler ".repeat(Number(count))}${marker}`, op);
+    }
+    if (cmd === "ask") {
+      const toolCallId = `t${++n}`;
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
+      const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+      const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
+      await say(sessionId, `Permission outcome: ${outcome}.`, op);
+    }
+    if (cmd === "asknoreject") {
+      // Only an allow option - no way for the client to answer "No" with a
+      // reject option of the agent's own, since it never offered one.
+      const toolCallId = `t${++n}`;
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double, no reject option)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
+      const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
+      const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
+      await say(sessionId, `Permission outcome: ${outcome}.`, op);
+    }
+    if (cmd === "preset") {
+      const [name, args] = PRESETS[arg];
+      return runPrompt(id, { sessionId, prompt: [{ type: "text", text: `tool ${name} ${JSON.stringify(args)}` }] });
+    }
+    if (cmd === "later") {
+      // Acts after a delay, whatever the user does meanwhile.
+      const [secs, ...restArgs] = arg.split(" ");
+      await sleep(Number(secs) * 1000);
+      return runPrompt(id, { sessionId, prompt: [{ type: "text", text: `tool ${restArgs.join(" ")}` }] });
+    }
+    if (cmd === "tool") {
+      const [name, ...json] = arg.split(" ");
+      const server = s.mcpServers.find(m => m.type === "http");
+      const toolCallId = `t${++n}`;
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `firefox: ${name}`, kind: "other", status: "in_progress", rawInput: json.join(" ") });
+      const r = server ? await mcp(server, "tools/call", { name, arguments: JSON.parse(json.join(" ") || "{}") }, s) : { error: "no MCP server" };
+      const result = r.result?.content?.[0]?.text ?? JSON.stringify(r.error ?? r);
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: r.result?.isError || r.error ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: result } }] });
+      await say(sessionId, `Tool ${name} said: ${result.slice(0, 600)}`, op);
+    }
+    out({ id, result: { stopReason: op.cancelled ? "cancelled" : "end_turn" } });
+  } finally {
+    s.stops.delete(op);
   }
-  if (cmd === "ask") {
-    const toolCallId = `t${++n}`;
-    update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
-    const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
-      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
-    const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
-    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
-    await say(sessionId, `Permission outcome: ${outcome}.`, s);
-  }
-  if (cmd === "asknoreject") {
-    // Only an allow option - no way for the client to answer "No" with a
-    // reject option of the agent's own, since it never offered one.
-    const toolCallId = `t${++n}`;
-    update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double, no reject option)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
-    const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
-      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
-    const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
-    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
-    await say(sessionId, `Permission outcome: ${outcome}.`, s);
-  }
-  if (cmd === "preset") {
-    const [name, args] = PRESETS[arg];
-    return runPrompt(id, { sessionId, prompt: [{ type: "text", text: `tool ${name} ${JSON.stringify(args)}` }] });
-  }
-  if (cmd === "later") {
-    // Acts after a delay, whatever the user does meanwhile.
-    const [secs, ...restArgs] = arg.split(" ");
-    await sleep(Number(secs) * 1000);
-    return runPrompt(id, { sessionId, prompt: [{ type: "text", text: `tool ${restArgs.join(" ")}` }] });
-  }
-  if (cmd === "tool") {
-    const [name, ...json] = arg.split(" ");
-    const server = s.mcpServers.find(m => m.type === "http");
-    const toolCallId = `t${++n}`;
-    update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `firefox: ${name}`, kind: "other", status: "in_progress", rawInput: json.join(" ") });
-    const r = server ? await mcp(server, "tools/call", { name, arguments: JSON.parse(json.join(" ") || "{}") }, s) : { error: "no MCP server" };
-    const result = r.result?.content?.[0]?.text ?? JSON.stringify(r.error ?? r);
-    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: r.result?.isError || r.error ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: result } }] });
-    await say(sessionId, `Tool ${name} said: ${result.slice(0, 600)}`, s);
-  }
-  out({ id, result: { stopReason: s.cancelled ? "cancelled" : "end_turn" } });
 }
 
 // Greets a session's MCP servers the same way for session/new and
@@ -196,7 +216,11 @@ createInterface({ input: process.stdin }).on("line", async l => {
       if (!s) {
         return undefined;
       }
-      s.cancelled = true;
+      // Session-scoped, as ACP's session/cancel is: stops every prompt call
+      // still running for this session, not just whichever is "current".
+      for (const op of s.stops ?? []) {
+        op.cancelled = true;
+      }
       // As an MCP client should: tell the server the in-flight call is cancelled.
       if (s.inflight) {
         const { server, id } = s.inflight;

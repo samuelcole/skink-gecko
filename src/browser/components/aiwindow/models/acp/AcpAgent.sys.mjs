@@ -725,7 +725,15 @@ export const AcpAgent = {
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      session.queue = null;
+      // A superseded turn reaches here only after its synthetic "_done" has
+      // drained, by which point a newer turn has already installed its own
+      // queue on session.queue. Clearing unconditionally would wipe that
+      // newer queue out from under it - onUpdate's session.queue?.push would
+      // then drop every update meant for the new turn, which would never
+      // see its own reply. Clear only the queue that's still this turn's.
+      if (session.queue === queue) {
+        session.queue = null;
+      }
     }
     if (signal?.aborted) {
       return null;

@@ -64,8 +64,15 @@ add_task(async function test_a_superseded_turn_is_ended_rather_than_left_hanging
   await sleepMs(800);
 
   // A second turn on the very same conversation, while the first is still
-  // running.
-  conversation.addUserMessage("stream SECOND-TURN-REPLY");
+  // running. Its own reply streams over ~2s (50 filler words at the test
+  // double's 40ms/word cadence) rather than arriving as one chunk: the
+  // first turn's finally - freed by the synthetic "_done" endSupersededTurn
+  // pushes into its own queue the moment this second turn starts - needs
+  // only pure microtask hops to reach `session.queue = null`, while this
+  // reply's words each cross a real pipe round trip to the test-double
+  // agent process and back. A single-chunk reply can race ahead of that and
+  // mask the bug; stretching the reply over real time does not.
+  conversation.addUserMessage("burst 50 SECOND-TURN-REPLY");
   await Chat.fetchWithHistory({ conversation, browsingContext, mode: "sidebar" });
 
   Assert.ok(
@@ -75,8 +82,12 @@ add_task(async function test_a_superseded_turn_is_ended_rather_than_left_hanging
 
   const last = conversation.messages.filter(m => m.role === 1).at(-1);
   const text = typeof last?.content?.body === "string" ? last.content.body : "";
-  Assert.ok(
-    text.includes("SECOND-TURN-REPLY"),
-    "the second turn's own reply still reaches the conversation"
+  Assert.equal(
+    text,
+    `${"filler ".repeat(50)}SECOND-TURN-REPLY`,
+    "the second turn's own full reply reaches the conversation - not cut " +
+      "short partway through by the superseded first turn's finally " +
+      "clearing session.queue out from under it, which would silently drop " +
+      "every update meant for the second turn from that point on"
   );
 });
