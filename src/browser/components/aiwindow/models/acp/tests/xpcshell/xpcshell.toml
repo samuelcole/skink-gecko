@@ -1,0 +1,17 @@
+[DEFAULT]
+head = "head.js"
+firefox-appdir = "browser"
+
+["test_AcpTabTools_auth.js"]
+
+["test_AcpAgent_askPermission.js"]
+
+["test_AcpAgent_redact.js"]
+
+["test_AcpAgentPicker.js"]
+
+["test_AcpSharedServiceConnection.js"]
+# Spawns a real Node WebSocket test server (resource://testing-common/
+# NodeServer.sys.mjs), which isn't available on every CI platform this
+# suite otherwise runs on.
+skip-if = ["os != 'mac'"]

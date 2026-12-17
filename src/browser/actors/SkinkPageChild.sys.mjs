@@ -2,13 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Skink spike: the page side of an agent's tab. Offers the page a WebMCP host
-// (document.modelContext / navigator.modelContext) before its scripts run,
-// reads and points through Xray wrappers the page can't tamper with, clicks
-// with trusted input, and reports the user's own input so the agent yields.
-
-const NAME = /^[A-Za-z0-9_.-]{1,128}$/;
-const MAX_TOOLS = 64;
+// Skink spike: the page side of an agent's tab. Reads and points through
+// Xray wrappers the page can't tamper with, clicks with trusted input, and
+// reports the user's own input so the agent yields. PageActionsChild
+// (ui/actors/PageActionsChild.sys.mjs) is the one WebMCP host
+// (document.modelContext / navigator.modelContext); this actor no longer
+// installs one, and page tool calls go through PageActions instead.
 
 function fold(s) {
   return String(s)
@@ -20,78 +19,18 @@ function fold(s) {
 }
 
 export class SkinkPageChild extends JSWindowActorChild {
-  #tools = new Map();
-  #calls = new Map();
   #els = [];
   #acting = false;
-  #queued = false;
 
   handleEvent(event) {
     if (event.type === "DOMWindowCreated") {
-      this.#install();
-    } else if (event.isTrusted && !this.#acting) {
-      this.sendAsyncMessage("Skink:Input", { kind: event.type });
-    }
-  }
-
-  #install() {
-    const win = this.contentWindow;
-    const host = Cu.createObjectIn(win);
-    Cu.exportFunction((tool, options) => this.#register(tool, options), host, { defineAs: "registerTool" });
-    Cu.exportFunction(name => this.#drop(String(name)), host, { defineAs: "unregisterTool" });
-    Cu.exportFunction(tool => {
-      const t = Cu.waiveXrays(tool);
-      this.#register(Cu.cloneInto({ name: t.name, description: t.description, inputSchema: t.inputSchema }, win), null, t.handler);
-    }, host, { defineAs: "addTool" });
-    Object.defineProperty(Cu.waiveXrays(win.document), "modelContext", { value: host, configurable: true });
-    Object.defineProperty(Cu.waiveXrays(win.navigator), "modelContext", { value: host, configurable: true });
-    win.addEventListener("DOMContentLoaded", () => win.dispatchEvent(new win.Event("agent-ready")), { once: true });
-  }
-
-  #register(tool, options, legacyHandler) {
-    const t = Cu.waiveXrays(tool);
-    const name = String(t.name);
-    const execute = legacyHandler ?? t.execute;
-    if (!NAME.test(name) || typeof execute !== "function" || (!this.#tools.has(name) && this.#tools.size >= MAX_TOOLS)) {
-      throw new this.contentWindow.TypeError("invalid tool");
-    }
-    const plain = v => (v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : undefined);
-    const desc = {
-      name,
-      title: typeof t.title === "string" ? t.title.slice(0, 1024) : undefined,
-      description: String(t.description ?? "").slice(0, 4096),
-      inputSchema: plain(t.inputSchema) ?? { type: "object" },
-      annotations: plain(t.annotations),
-    };
-    const entry = { desc, execute, self: t, legacy: Boolean(legacyHandler) };
-    this.#tools.set(name, entry);
-    this.#sync();
-    const signal = options && Cu.waiveXrays(options).signal;
-    signal?.addEventListener(
-      "abort",
-      Cu.exportFunction(() => {
-        if (this.#tools.get(name) === entry) {
-          this.#drop(name);
-        }
-      }, this.contentWindow),
-      { once: true }
-    );
-  }
-
-  #drop(name) {
-    this.#tools.delete(name);
-    this.#sync();
-  }
-
-  #sync() {
-    if (this.#queued) {
+      // PageActionsChild installs the page's WebMCP host; this actor no
+      // longer has anything to do at window creation.
       return;
     }
-    this.#queued = true;
-    Promise.resolve().then(() => {
-      this.#queued = false;
-      this.sendAsyncMessage("Skink:Tools", { tools: [...this.#tools.values()].map(e => e.desc) });
-    });
+    if (event.isTrusted && !this.#acting) {
+      this.sendAsyncMessage("Skink:Input", { kind: event.type });
+    }
   }
 
   async receiveMessage({ name, data }) {
@@ -99,11 +38,6 @@ export class SkinkPageChild extends JSWindowActorChild {
     switch (name) {
       case "Skink:Read":
         return { url: doc.documentURI, title: doc.title, text: (doc.body?.innerText ?? "").slice(0, 20000) };
-      case "Skink:Call":
-        return this.#call(data);
-      case "Skink:Abort":
-        this.#calls.get(data.id)?.abort();
-        return null;
       case "Skink:Point":
         return this.#point(data.quote);
       case "Skink:Candidates":
@@ -140,27 +74,6 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
     }
     return null;
-  }
-
-  async #call({ id, tool, input }) {
-    const entry = this.#tools.get(tool);
-    if (!entry) {
-      return { ok: false, error: `This page offers no tool named ${tool}` };
-    }
-    const win = this.contentWindow;
-    const ac = new (Cu.waiveXrays(win).AbortController)();
-    this.#calls.set(id, ac);
-    try {
-      const arg = Cu.cloneInto(input ?? {}, win);
-      const ctx = Cu.waiveXrays(Cu.cloneInto({}, win));
-      ctx.signal = ac.signal;
-      const result = await (entry.legacy ? entry.execute(arg) : entry.execute.call(entry.self, arg, ctx));
-      return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
-    } catch (e) {
-      return { ok: false, error: String(e?.message ?? e).slice(0, 1024) };
-    } finally {
-      this.#calls.delete(id);
-    }
   }
 
   #point(quote) {

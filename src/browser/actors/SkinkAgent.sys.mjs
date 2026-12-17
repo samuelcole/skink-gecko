@@ -83,7 +83,7 @@ export const SkinkAgent = {
     const call = this.pageCall;
     this.pageCall = null;
     try {
-      call?.actor.sendAsyncMessage("Skink:Abort", { id: call.id });
+      call?.actor.sendAsyncMessage("PageActions:Abort", { id: call.id });
     } catch (e) {
       // The page is gone, and its tool with it.
     }
@@ -270,7 +270,9 @@ export const SkinkAgent = {
         const id = Services.uuid.generateUUID().toString();
         this.pageCall = { actor: p.actor, id };
         try {
-          return await p.actor.sendQuery("Skink:Call", { id, tool: args.name, input: args.input ?? {} });
+          // p.actor is whichever actor reported this page's tools (PageActions, the one WebMCP host).
+          // id must match this.pageCall.id above, so abortPageCall() cancels this exact call.
+          return await p.actor.sendQuery("PageActions:Call", { id, tool: args.name, input: args.input ?? {} });
         } finally {
           if (this.pageCall?.id === id) {
             this.pageCall = null;

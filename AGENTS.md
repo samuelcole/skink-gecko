@@ -34,9 +34,18 @@ Record each command's own exit code, never through a pipe.
 ## Pitfalls
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
+- mach's debug build logs (`~/.mozbuild/logs/build/` or the state path's `logs/`) dump the build's whole environment, including every API key in your shell. One agent read a whole log while debugging, which sent the maintainer's tokens to its model. Run mach with a stripped environment (`env -i HOME="$HOME" PATH="$PATH" MOZBUILD_STATE_PATH=… ./mach …`), and read its logs only with `tail` or `grep`, never in full.
+- Two full builds at once can lock up a Mac: one panicked with a watchdog timeout under concurrent Firefox builds. Run builds as `nice -n 15 env MOZ_PARALLEL_BUILD=6 CARGO_BUILD_JOBS=6 ./mach …`, and check for another session's build first.
 - `nsIURI.host` throws for an address with no host (`about:blank`, `data:`). Read `displayHost` inside a `try`, or compare `spec`.
 - Firefox blocks `window.open` while a page loads. A test page that opens a popup on load needs `dom.disable_open_during_load` set to `false`.
 - Files listed with `*` in a `jar.mn` (`skink.xhtml`) are preprocessed: a line that starts with `#`, even inside a `<style>` block, is a preprocessor command, and the build fails with `INVALID_CMD`. Qualify such selectors (`div#chat`).
 - A failed preprocessor run can leave a cut-off file in `obj-skink/dist/bin`, and later builds don't regenerate it: one packaged `skink.xhtml` was 1 KB and ended mid-`<style>`. Before trusting a build, unzip the packaged file from `omni.ja` and compare it with `src/` (`cmp` for files copied as they are; size and content for preprocessed ones). Delete a stale output and run `./mach build faster`.
 - A flex item with `overflow: hidden` can shrink below its content. Labels in a scrolling strip need `flex: none`, with the part that may shorten (the title) given its own `max-width`.
 - Apple's CDN cuts the macOS SDK download short in CI, and Firefox's own retry can't recover. `scripts/macos-sdk.sh` resumes it and checks its hash.
+- Run every test and app launch headless. Use `./mach mochitest --headless`, and `--headless` or `MOZ_HEADLESS=1` when you start the app. Screens are often locked and several workers run at once, so a visible window steals focus. A locked screen also hangs the browser-chrome runner, which waits for its window to take focus. Don't count a visible window as proof that anyone saw it.
+- Browser-chrome tests need `--setpref skink.app.enabled=false`. Skink's branding opens its own `skink:app` window at startup, and the test runner waits for a `navigator:browser` window that never comes.
+- The shipping mozconfig has `--disable-tests`, so tests need their own objdir. Copy the mozconfig without that flag, point `MOZ_OBJDIR` at a separate objdir, and do one full build there.
+- `fetch()` drops the `Origin` header in chrome tests. To test an Origin check, build the request on an `nsIHttpChannel`.
+- `SpecialPowers.pushPrefEnv` reverted a pref only after the next `add_task` had started. A task that depends on a pref sets it itself.
+- Debug output from `console.createInstance()` doesn't reach `console-api-log-event` observers. Listen with `nsIConsoleAPIStorage.addLogEventListener`.
+- A Lit component under test needs an external `chrome://` module script. browser.xhtml's CSP blocks `win.eval` and inline module scripts, and `ChromeUtils.importESModule` has no `document`.

@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Counter with tools</title></head>
+<body>
+<h1>Counter</h1>
+<p id="n">0</p>
+<a id="same" href="tools2.html">Same-site page</a>
+<div style="height: 2400px"></div>
+<script>
+const mc = document.modelContext ?? navigator.modelContext;
+if (mc) {
+  mc.registerTool({
+    name: 'increment',
+    description: 'Add one to the counter.',
+    inputSchema: { type: 'object', properties: {} },
+    execute: async () => {
+      const n = document.getElementById('n');
+      n.textContent = String(+n.textContent + 1);
+      return { value: +n.textContent };
+    },
+  });
+  mc.registerTool({
+    name: 'slow',
+    description: 'Waits 20 seconds unless cancelled.',
+    inputSchema: { type: 'object', properties: {} },
+    execute: (input, { signal }) =>
+      new Promise((res, rej) => {
+        const t = setTimeout(() => res({ done: true }), 20000);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(t);
+          document.title = 'slow aborted';
+          rej(new Error('aborted'));
+        });
+      }),
+  });
+}
+</script>
+</body>
+</html>

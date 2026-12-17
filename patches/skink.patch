@@ -138,3 +138,764 @@ index 8979a2e4e8..70289fbc6e 100644
  # Include the DevTools client, not just the server (which is the default)
  imply_option("MOZ_DEVTOOLS", "all")
  imply_option("BROWSER_CHROME_URL", "chrome://browser/content/browser.xhtml")
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -2471,6 +2471,19 @@
+ pref("browser.smartwindow.sidebar.openByDefault", true);
+ pref("browser.smartwindow.isDefaultWindow", false);
+ pref("browser.smartwindow.firstrun.explainerURL", "https://www.firefox.com/smart-window/?v=product");
++// Smart Window reaches an ACP agent instead of its own
++// model loop. sharedService, when enabled, connects to Skink's already
++// running shared goose agent service (distro/agent-service in the goose
++// repo) over a pinned WebSocket, instead of the command/args/env
++// subprocess transport.
++pref("browser.smartwindow.acp.enabled", false);
++pref("browser.smartwindow.acp.command", "");
++pref("browser.smartwindow.acp.args", "[]");
++pref("browser.smartwindow.acp.env", "{}");
++pref("browser.smartwindow.acp.agentName", "Agent");
++pref("browser.smartwindow.acp.logLevel", "Warn");
++pref("browser.smartwindow.acp.sharedService", false);
++pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
+ pref("places.semanticHistory.smartwindow.featureGate", false);
+ 
+ // Semantic distance threshold for Smart Window history search only.
+--- a/browser/components/aiwindow/models/moz.build
++++ b/browser/components/aiwindow/models/moz.build
+@@ -6,6 +6,7 @@
+     BUG_COMPONENT = ("Core", "Machine Learning: General")
+ 
+ DIRS += [
++    "acp",
+     "aitab",
+     "auth",
+     "memories",
+diff --git a/browser/app/profile/firefox.js b/browser/app/profile/firefox.js
+index fb7faf2..d35f4ab 100644
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -2484,6 +2484,15 @@ pref("browser.smartwindow.acp.agentName", "Agent");
+ pref("browser.smartwindow.acp.logLevel", "Warn");
+ pref("browser.smartwindow.acp.sharedService", false);
+ pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
++// Smart Window's settings list the ACP agents this Mac
++// actually has (AcpAgentPicker.sys.mjs). Test-only: a colon-joined list of
++// directories that replaces PATH and the usual install locations its
++// detection otherwise searches.
++pref("browser.smartwindow.acp.agentSearchDirsOverride", "");
++// Page actions (open sites, WebMCP tools,
++// direct control).
++pref("browser.smartwindow.pageActions.enabled", false);
++pref("browser.smartwindow.pageActions.logLevel", "Warn");
+ pref("places.semanticHistory.smartwindow.featureGate", false);
+ 
+ // Semantic distance threshold for Smart Window history search only.
+diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/components/DesktopActorRegistry.sys.mjs
+index d82a1a9..03affa3 100644
+--- a/browser/components/DesktopActorRegistry.sys.mjs
++++ b/browser/components/DesktopActorRegistry.sys.mjs
+@@ -299,6 +299,32 @@ let JSWINDOWACTORS = {
+     enablePreference: "browser.smartwindow.aitab.enabled",
+   },
+ 
++  // The one WebMCP host in http(s) pages, for Smart Window's
++  // page actions and for Skink's own window (Path 1, SkinkAgent). Registered
++  // unconditionally, as SkinkPage was, so Path 1 has it with Smart Window's
++  // own pageActions pref off. PageActionsParent caps and checks everything
++  // the child sends.
++  PageActions: {
++    parent: {
++      esModuleURI:
++        "moz-src:///browser/components/aiwindow/ui/actors/PageActionsParent.sys.mjs",
++    },
++    child: {
++      esModuleURI:
++        "moz-src:///browser/components/aiwindow/ui/actors/PageActionsChild.sys.mjs",
++      events: {
++        DOMWindowCreated: {},
++        pointerdown: { capture: true, mozSystemGroup: true },
++        mousedown: { capture: true, mozSystemGroup: true },
++        keydown: { capture: true, mozSystemGroup: true },
++        wheel: { capture: true, mozSystemGroup: true, passive: true },
++      },
++    },
++    matches: ["http://*/*", "https://*/*"],
++    messageManagerGroups: ["browsers"],
++    safeForUntrustedWebProcess: true,
++  },
++
+   AgentMonitorItem: {
+     parent: {
+       esModuleURI:
+diff --git a/browser/components/aiwindow/models/Chat.sys.mjs b/browser/components/aiwindow/models/Chat.sys.mjs
+index 0c6df37fad..20f95d5312 100644
+--- a/browser/components/aiwindow/models/Chat.sys.mjs
++++ b/browser/components/aiwindow/models/Chat.sys.mjs
+@@ -34,6 +34,12 @@ import { runSearchTheWeb } from "moz-src:///browser/components/aiwindow/models/s
+ import { expandUrlTokensInToolParams } from "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs";
+ import { runLLMaJTelemetry } from "moz-src:///browser/components/aiwindow/models/TelemetryUtils.sys.mjs";
+ import { getSmartPageName } from "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs";
++import {
++  PageActions,
++  PAGE_ACTION_HANDLERS,
++  PAGE_ACTIONS_TOOLS_CONFIG,
++  OPEN_WEBSITE,
++} from "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs";
+ 
+ /**
+  * Execute a specific tool and return the result
+@@ -145,6 +151,7 @@ export async function executeToolByName(
+ const FEATURE_GATED_HANDLERS = new Map([
+   [SEARCH_THE_WEB, runSearchTheWeb],
+   [GENERATE_AITAB, runGenerateAiTab],
++  ...PAGE_ACTION_HANDLERS,
+ ]);
+ 
+ /**
+@@ -283,7 +290,9 @@ function splitDirectAnswerStream(result) {
+  * @returns {object[]}
+  */
+ function filterFeatureGatedTools(tools, conversation) {
+-  let filtered = tools;
++  let filtered = PageActions.isEnabled()
++    ? [...tools, ...PAGE_ACTIONS_TOOLS_CONFIG]
++    : tools;
+   // The three search_the_web paths return different shapes, so the description
+   // and parameters the model sees have to match the path that will run. Both
+   // this and runSearchTheWeb's dispatch read the same selectSearchTheWebPath,
+@@ -318,6 +327,7 @@ function filterFeatureGatedTools(tools, conversation) {
+ 
+ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AcpAgent: "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs",
+   AIWindow:
+     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+@@ -486,6 +496,9 @@ Object.assign(Chat, {
+     signal,
+     tokenPromise,
+   }) {
++    if (Services.prefs.getBoolPref("browser.smartwindow.acp.enabled", false)) {
++      return lazy.AcpAgent.runTurn({ conversation, browsingContext, signal });
++    }
+     if (!browsingContext && !Cu.isInAutomation) {
+       const err = new Error(
+         "The browsingContext must exist for fetchWithHistory unless we're in automation."
+@@ -852,6 +865,18 @@ Object.assign(Chat, {
+ 
+         turnResult.toolCallCount++;
+ 
++        // Opening a site from the full-page chat moves the conversation into
++        // the sidebar, which stops this view; like a search handoff, that
++        // stop must not drop the call.
++        if (
++          toolName === OPEN_WEBSITE &&
++          lazy.AIWindow.isAIWindowContentPage(
++            browsingContext?.embedderElement?.currentURI
++          )
++        ) {
++          isSearchHandoff = true;
++        }
++
+         try {
+           if (featureGatedHandler) {
+             result = await featureGatedHandler(
+@@ -866,6 +891,12 @@ Object.assign(Chat, {
+               aiTabEndsTurn = result.endsTurn;
+               result = result.toolResult;
+             }
++            // A page action that moved the conversation into the sidebar
++            // continues there, as a search handoff does.
++            if (PAGE_ACTION_HANDLERS.has(toolName) && result?.toolResult) {
++              isSearchHandoff = !!result.pageHandoff;
++              result = result.toolResult;
++            }
+             /**
+              * On the first invocation of search_the_web, SearchProvider-powered
+              * web search is done. On the second invocation, search handoff (previously
+diff --git a/browser/components/aiwindow/models/PromptLoader.sys.mjs b/browser/components/aiwindow/models/PromptLoader.sys.mjs
+index 37957d2..4e7d7fd 100644
+--- a/browser/components/aiwindow/models/PromptLoader.sys.mjs
++++ b/browser/components/aiwindow/models/PromptLoader.sys.mjs
+@@ -37,6 +37,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
+     "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs",
+   MonitorUIUtils:
+     "moz-src:///browser/components/aiwindow/ui/modules/MonitorUIUtils.sys.mjs",
++  // Page actions' own system-prompt section.
++  PageActions:
++    "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs",
++  PAGE_ACTIONS_PROMPT:
++    "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs",
+ });
+ XPCOMUtils.defineLazyPreferenceGetter(
+   lazy,
+@@ -309,6 +314,10 @@ export async function buildChatSystemPrompt(model) {
+     SmartWindowLocation.refresh();
+   }
+ 
++  if (lazy.PageActions.isEnabled()) {
++    sections.push(lazy.PAGE_ACTIONS_PROMPT);
++  }
++
+   const prompt = renderTemplate(sections.join("\n\n\n"), {
+     skill_list: skillList,
+     locale: Services.locale.appLocaleAsBCP47,
+diff --git a/browser/components/aiwindow/models/moz.build b/browser/components/aiwindow/models/moz.build
+index de0fb7f..29024d8 100644
+--- a/browser/components/aiwindow/models/moz.build
++++ b/browser/components/aiwindow/models/moz.build
+@@ -30,6 +30,7 @@ MOZ_SRC_FILES += [
+     "ManageTabs.sys.mjs",
+     "Message.sys.mjs",
+     "openAIEngine.sys.mjs",
++    "PageActions.sys.mjs",
+     "PreferencesNavMap.sys.mjs",
+     "PromptLoader.sys.mjs",
+     "PromptOptimizer.sys.mjs",
+diff --git a/browser/components/aiwindow/ui/moz.build b/browser/components/aiwindow/ui/moz.build
+index 0a0e564..d970898 100644
+--- a/browser/components/aiwindow/ui/moz.build
++++ b/browser/components/aiwindow/ui/moz.build
+@@ -27,6 +27,8 @@ MOZ_SRC_FILES += [
+     "actors/AISmartBarParent.sys.mjs",
+     "actors/AITabChild.sys.mjs",
+     "actors/AITabParent.sys.mjs",
++    "actors/PageActionsChild.sys.mjs",
++    "actors/PageActionsParent.sys.mjs",
+     "actors/SmartFormFillChild.sys.mjs",
+     "actors/SmartFormFillParent.sys.mjs",
+     "actors/SmartFormFillReviewChild.sys.mjs",
+diff --git a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
+index 16eeeeae8a..02d5fa0517 100644
+--- a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
++++ b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
+@@ -24,6 +24,8 @@ const { XPCOMUtils } = ChromeUtils.importESModule(
+ 
+ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AcpAgent:
++    "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs",
+   AuthProvider:
+     "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs",
+   Chat: "moz-src:///browser/components/aiwindow/models/Chat.sys.mjs",
+@@ -732,6 +734,7 @@ export class AIWindow extends MozLitElement {
+       this.#topSitesObserver,
+       "newtab-top-sites-changed"
+     );
++    Services.obs.addObserver(this.#onAgentStatus, "smartwindow-acp-status");
+ 
+     this.#removeClientErrorListeners = installClientErrorListeners(
+       this.documentGlobal,
+@@ -937,6 +940,7 @@ export class AIWindow extends MozLitElement {
+   }
+ 
+   disconnectedCallback() {
++    Services.obs.removeObserver(this.#onAgentStatus, "smartwindow-acp-status");
+     // Cancel any pending inference for starter prompts so the promise chain
+     // does not prevent this window from being garbage collected.
+     this.#starterPromptsAbortController?.abort();
+@@ -1096,6 +1100,16 @@ export class AIWindow extends MozLitElement {
+    */
+   #updateSmartbarModels(smartbar) {
+     const modelSelect = smartbar?.querySelector("input-model-select");
++    if (modelSelect) {
++      // With an outside agent attached, the chip shows that agent and its
++      // approval mode instead of Smart Window's model.
++      modelSelect.agentStatus = Services.prefs.getBoolPref(
++        "browser.smartwindow.acp.enabled",
++        false
++      )
++        ? lazy.AcpAgent.statusFor(this.#conversation?.id)
++        : null;
++    }
+     if (modelSelect && this.availableModels) {
+       modelSelect.availableModels = this.availableModels;
+       modelSelect.selectedModelId = this.selectedModelId;
+@@ -1103,6 +1117,12 @@ export class AIWindow extends MozLitElement {
+     }
+   }
+ 
++  #onAgentStatus = (_subject, _topic, conversationId) => {
++    if (!conversationId || conversationId === this.#conversation?.id) {
++      this.#updateSmartbarModels(this.#smartbar);
++    }
++  };
++
+   #onModelChoicePrefChanged = async () => {
+     if (this.#hasModelChoiceOverride) {
+       return;
+@@ -3344,6 +3364,9 @@ export class AIWindow extends MozLitElement {
+         error: getErrorCode(error),
+         httpStatus: error.status ?? 0,
+         clientReason: error.clientReason,
++        // Names the agent in an ACP-specific error
++        // (chat-assistant-error.mjs). Undefined for every other error.
++        agentName: error.agentName,
+       },
+     };
+     this.#sendModelResponseTelemetryEvent(
+diff --git a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
+index 301539aeb1..4bdfd9805a 100644
+--- a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
++++ b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
+@@ -66,6 +66,7 @@ export class InputModelSelect extends MozLitElement {
+     availableModels: { type: Object },
+     panelOpen: { type: Boolean, state: true },
+     sidebarMode: { type: Boolean, reflect: true },
++    agentStatus: { type: Object },
+   };
+ 
+   constructor() {
+@@ -75,6 +76,7 @@ export class InputModelSelect extends MozLitElement {
+     this.availableModels = null;
+     this.panelOpen = false;
+     this.sidebarMode = false;
++    this.agentStatus = null;
+     this._menuId = `models-menu-${crypto.randomUUID()}`;
+     if (window.IS_STORYBOOK) {
+       this.customModelName = "";
+@@ -183,7 +185,65 @@ export class InputModelSelect extends MozLitElement {
+     return lastSegment.split(/[-_:]/).find(Boolean) ?? "";
+   }
+ 
++  /**
++   * An outside agent (ACP) owns the chat: show it and the approval mode it
++   * reports. The mode is the agent's to set, so the list is information only.
++   */
++  #renderAgentStatus() {
++    const status = this.agentStatus;
++    return html`
++      <link
++        rel="stylesheet"
++        href="chrome://browser/content/aiwindow/components/smartwindow-panel-list.css"
++      />
++      <link
++        rel="stylesheet"
++        href="chrome://browser/content/aiwindow/components/input-model-select.css"
++      />
++      <moz-button
++        type="default"
++        class="input-model-select-button agent-status-button"
++        .menuId=${status.modes.length ? this._menuId : undefined}
++        label=${status.label}
++        .title=${status.title}
++        .iconSrc=${status.modes.length ? this.#caretIcon : undefined}
++        iconPosition="end"
++      >
++      </moz-button>
++      ${status.modes.length
++        ? html`<panel-list
++            id=${this._menuId}
++            @shown=${this.#onPanelShown}
++            @hidden=${this.#onPanelHidden}
++          >
++            ${status.modes.map(
++              mode => html`
++                <button class="model-item agent-mode-item" role="menuitem" disabled>
++                  <span class="model-item-content">
++                    <span class="model-item-header">
++                      <span class="model-item-label">${mode.name}</span>
++                    </span>
++                    <span class="model-item-details">${mode.description}</span>
++                  </span>
++                  ${mode.current
++                    ? html`<img
++                        class="model-item-check"
++                        src="chrome://global/skin/icons/check.svg"
++                        alt=""
++                      />`
++                    : ""}
++                </button>
++              `
++            )}
++          </panel-list>`
++        : ""}
++    `;
++  }
++
+   render() {
++    if (this.agentStatus) {
++      return this.#renderAgentStatus();
++    }
+     const selectedModel = this.#selectedModel;
+     if (!this.#modelsList.length || !selectedModel) {
+       return html``;
+diff --git a/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs b/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
+index b07cc172bf..5fe0c768bd 100644
+--- a/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
++++ b/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
+@@ -178,6 +178,12 @@ function resolveSupportUrl(supportPage) {
+  * @returns {{ show: boolean, label: ActionLogLabel | null, pendingLabel: ActionLogLabel | null, link: ActionLogLabelLink | null }}
+  */
+ export function getActionLogConfigForTool(toolName, body, args) {
++  // An external ACP agent's tool: label the row with the agent's own title.
++  if (toolName === "acp_tool") {
++    const state = body?.pending ? "…" : body?.status === "failed" ? " (failed)" : "";
++    const label = `${args?.agent ?? "Agent"}: ${args?.title || "tool"}${state}`;
++    return { show: true, label, pendingLabel: null, link: null };
++  }
+   const cfg = TOOL_ACTION_LOG_CONFIG.get(toolName);
+   if (!cfg) {
+     return { show: false, label: null, pendingLabel: null, link: null };
+diff --git a/browser/components/urlbar/content/SmartbarInput.mjs b/browser/components/urlbar/content/SmartbarInput.mjs
+index 40206fe47f..5f12d1c623 100644
+--- a/browser/components/urlbar/content/SmartbarInput.mjs
++++ b/browser/components/urlbar/content/SmartbarInput.mjs
+@@ -1733,6 +1733,9 @@ ${
+ 
+   get #shouldHandleSuppressedNavigation() {
+     return (
++      // With an external agent attached, Enter goes to the agent unless the
++      // input is an address; the agent decides whether to search.
++      Services.prefs.getBoolPref("browser.smartwindow.acp.enabled", false) ||
+       this._permanentlySuppressStartQuery ||
+       this.inputField.hasMention ||
+       this.#isAgentCommand
+diff --git a/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs b/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
+index 8ad1356704..8f86bef375 100644
+--- a/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
++++ b/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
+@@ -822,6 +822,7 @@ class ChatStore extends SQLiteStoreBase {
+     await this.connection.execute(DELETE_CONVERSATION_BY_ID, {
+       conv_id: id,
+     });
++    Services.obs.notifyObservers(null, "smartwindow-conversation-deleted", id);
+ 
+     this.#queueDatabaseSizeRecord();
+   }
+diff --git a/browser/components/preferences/config/aiFeatures.mjs b/browser/components/preferences/config/aiFeatures.mjs
+index 783e2c7aa5..3b9f2c7e8b 100644
+--- a/browser/components/preferences/config/aiFeatures.mjs
++++ b/browser/components/preferences/config/aiFeatures.mjs
+@@ -21,6 +21,8 @@ const XPCOMUtils = ChromeUtils.importESModule(
+   "resource://gre/modules/XPCOMUtils.sys.mjs"
+ ).XPCOMUtils;
+ const lazy = XPCOMUtils.declareLazy({
++  AcpAgentPicker:
++    "moz-src:///browser/components/aiwindow/models/acp/AcpAgentPicker.sys.mjs",
+   AIWindow:
+     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+   ChatStore:
+@@ -42,6 +44,14 @@ Preferences.addAll([
+   // browser.ai.control.* and browser.ml.chat.provider prefs defined in main.js
+   { id: "browser.ml.chat.shortcuts.smartwindow", type: "bool" },
+   { id: "browser.smartwindow.apiKey", type: "string" },
++  // The agent picker's "Custom command..." option binds
++  // directly to the raw prefs AcpAgent.sys.mjs already reads. enabled and
++  // sharedService are written straight through Services.prefs by
++  // AcpAgentPicker.choose(), so they don't need a Setting here.
++  { id: "browser.smartwindow.acp.agentName", type: "string" },
++  { id: "browser.smartwindow.acp.args", type: "string" },
++  { id: "browser.smartwindow.acp.command", type: "string" },
++  { id: "browser.smartwindow.acp.env", type: "string" },
+   { id: "browser.smartwindow.enabled", type: "bool" },
+   { id: "browser.smartwindow.endpoint", type: "string" },
+   { id: "browser.smartwindow.firstrun.modelChoice", type: "string" },
+@@ -883,7 +893,14 @@ Preferences.addSetting({
+       "smartWindowFirstRunModelChoice",
+       "smartWindowCustomEndpoint",
+       "smartWindowAutoModelEnabled",
++      "agentSelection",
+     ],
++    // An agent other than none chooses its own model, so
++    // this setting does nothing while one is picked - grey it out rather
++    // than let it imply a choice that has no effect. Nothing here writes
++    // to the model prefs; choosing none just re-enables the control with
++    // whatever model was already saved.
++    disabled: deps => deps.agentSelection.value !== lazy.AcpAgentPicker.NONE_ID,
+     getControlConfig(config) {
+       const customOption = config.options.find(option => option.value === "0");
+       return {
+@@ -1044,6 +1061,13 @@ Preferences.addSetting({
+   visible: deps => deps.modelSelection.value === "0",
+ });
+ 
++// Explains why modelSelection is disabled, right above it.
++Preferences.addSetting({
++  id: "agentChosenModelNote",
++  deps: ["agentSelection"],
++  visible: deps => deps.agentSelection.value !== lazy.AcpAgentPicker.NONE_ID,
++});
++
+ Preferences.addSetting({
+   id: "customModelSaveRow",
+   deps: ["modelSelection"],
+@@ -1108,6 +1132,98 @@ Preferences.addSetting({
+   },
+ });
+ 
++// Lists the ACP agents AcpAgentPicker.detect() finds on this
++// Mac (plus "none" and "custom"), and writes AcpAgentPicker.choose()'s prefs
++// when the user picks one. Async because detection reads the filesystem.
++Preferences.addSetting(
++  class extends Preferences.AsyncSetting {
++    static id = "agentSelection";
++
++    // moz-radio-group only marks a child checked for the children present
++    // the moment its value property is set (SelectControlBaseElement.set
++    // value() in lit-select-control.mjs caches an empty childElements list
++    // the first time it's read). The control's first value is set before
++    // detect() has resolved and these options exist, so the current choice
++    // never shows as selected once they appear. One extra refresh, once
++    // the options have been slotted in, re-applies the value against the
++    // real children instead of that stale empty cache.
++    #reapplied = false;
++
++    async get() {
++      return lazy.AcpAgentPicker.currentChoiceId(
++        await lazy.AcpAgentPicker.detect()
++      );
++    }
++
++    async set(value) {
++      lazy.AcpAgentPicker.choose(value, await lazy.AcpAgentPicker.detect());
++    }
++
++    async getControlConfig() {
++      const detected = await lazy.AcpAgentPicker.detect();
++      if (!this.#reapplied) {
++        this.#reapplied = true;
++        setTimeout(() => this.emitChange(), 0);
++      }
++      return {
++        options: [
++          {
++            key: lazy.AcpAgentPicker.NONE_ID,
++            value: lazy.AcpAgentPicker.NONE_ID,
++            l10nId: "smart-window-agent-none",
++          },
++          ...detected.map(agent => ({
++            key: agent.id,
++            value: agent.id,
++            l10nId: agent.l10nId,
++          })),
++          {
++            key: lazy.AcpAgentPicker.CUSTOM_ID,
++            value: lazy.AcpAgentPicker.CUSTOM_ID,
++            l10nId: "smart-window-agent-custom",
++            items: [
++              {
++                id: "agentCustomName",
++                l10nId: "smart-window-agent-custom-name",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomCommand",
++                l10nId: "smart-window-agent-custom-command",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomArgs",
++                l10nId: "smart-window-agent-custom-args",
++                control: "moz-input-text",
++              },
++              {
++                id: "agentCustomEnv",
++                l10nId: "smart-window-agent-custom-env",
++                control: "moz-input-text",
++              },
++            ],
++          },
++        ],
++      };
++    }
++  }
++);
++
++for (const [id, pref] of [
++  ["agentCustomName", "browser.smartwindow.acp.agentName"],
++  ["agentCustomCommand", "browser.smartwindow.acp.command"],
++  ["agentCustomArgs", "browser.smartwindow.acp.args"],
++  ["agentCustomEnv", "browser.smartwindow.acp.env"],
++]) {
++  Preferences.addSetting({
++    id,
++    pref,
++    deps: ["agentSelection"],
++    visible: deps => deps.agentSelection.value === lazy.AcpAgentPicker.CUSTOM_ID,
++  });
++}
++
+ Preferences.addSetting({ id: "learnFromChatActivityWrapper" });
+ Preferences.addSetting({ id: "learnFromBrowsingActivityWrapper" });
+ Preferences.addSetting({
+@@ -1670,6 +1786,17 @@ SettingGroupManager.registerGroups({
+       },
+     ],
+   },
++  assistantAgentGroup: {
++    l10nId: "smart-window-agent-section",
++    headingLevel: 2,
++    items: [
++      {
++        id: "agentSelection",
++        control: "moz-radio-group",
++        l10nId: "smart-window-agent-radio-group",
++      },
++    ],
++  },
+   memoriesGroup: {
+     l10nId: lazy.isAutoModelEnabled()
+       ? "ai-window-memories-section-v2"
+@@ -1731,6 +1858,15 @@ SettingGroupManager.registerGroups({
+     headingLevel: 2,
+     supportPage: "smart-window-models",
+     items: [
++      {
++        id: "agentChosenModelNote",
++        control: "moz-message-bar",
++        l10nId: "smart-window-model-agent-note",
++        controlAttrs: {
++          type: "info",
++          role: "status",
++        },
++      },
+       {
+         id: "modelSelection",
+         control: "moz-radio-group",
+diff --git a/browser/components/preferences/preferences.js b/browser/components/preferences/preferences.js
+index 3d1fb3e7de..693e4ba22c 100644
+--- a/browser/components/preferences/preferences.js
++++ b/browser/components/preferences/preferences.js
+@@ -421,12 +421,25 @@ const CONFIG_PANES = Object.freeze({
+     l10nId: "ai-window-personalize-header",
+     iconSrc: "chrome://browser/skin/smart-window-mono-32.svg",
+     badge: "beta",
++    // assistantAgentGroup (which agent runs the chat, if
++    // any) goes first - it's independent of the model/memories ordering
++    // singlePageWithAutoModel otherwise controls.
+     groupIds: Services.prefs.getBoolPref(
+       "browser.smartwindow.firstrun.singlePageWithAutoModel",
+       false
+     )
+-      ? ["assistantDefaultGroup", "memoriesGroup", "assistantModelGroup"]
+-      : ["assistantDefaultGroup", "assistantModelGroup", "memoriesGroup"],
++      ? [
++          "assistantDefaultGroup",
++          "assistantAgentGroup",
++          "memoriesGroup",
++          "assistantModelGroup",
++        ]
++      : [
++          "assistantDefaultGroup",
++          "assistantAgentGroup",
++          "assistantModelGroup",
++          "memoriesGroup",
++        ],
+     module: "chrome://browser/content/preferences/config/aiFeatures.mjs",
+     visible: () =>
+       Services.prefs.getBoolPref("browser.smartwindow.enabled", false),
+diff --git a/browser/locales/en-US/browser/aiFeatures.ftl b/browser/locales/en-US/browser/aiFeatures.ftl
+index b0409d5d7f..39169cdac7 100644
+--- a/browser/locales/en-US/browser/aiFeatures.ftl
++++ b/browser/locales/en-US/browser/aiFeatures.ftl
+@@ -93,6 +93,41 @@ smart-window-model-custom-save =
+     .label = Save
+ smart-window-model-custom-save-confirmation = Model details saved. Start a new chat to test.
+ 
++# Shown above the model choices when an agent (not none)
++# runs the chat instead, so the model choice below is disabled.
++smart-window-model-agent-note =
++    .message = Your agent chooses its own model.
++
++# Picks what runs the chat - an agent found on this Mac, or
++# none (Smart Window's own model). Nothing here turns itself on.
++smart-window-agent-section =
++    .label = Agent
++    .description = Pick what runs this chat. Nothing is turned on until you choose it.
++smart-window-agent-radio-group =
++    .aria-label = Agent
++smart-window-agent-none =
++    .label = None (Smart Window’s own model)
++smart-window-agent-skink =
++    .label = Skink (shared, on this Mac)
++smart-window-agent-goose =
++    .label = goose (starts with Firefox)
++smart-window-agent-claude-code =
++    .label = Claude Code (starts with Firefox)
++smart-window-agent-custom =
++    .label = Custom command…
++smart-window-agent-custom-name =
++    .label = Name
++    .placeholder = Example: My agent
++smart-window-agent-custom-command =
++    .label = Command
++    .placeholder = Example: /usr/local/bin/my-agent
++smart-window-agent-custom-args =
++    .label = Arguments (JSON list)
++    .placeholder = ["acp"]
++smart-window-agent-custom-env =
++    .label = Environment (JSON object)
++    .placeholder = {"{"}{"}"}
++
+ ai-window-memories-section =
+     .label = Memories
+     .description = { -brand-short-name } can learn from your activity to create memories. They’re used to help personalize responses and are stored locally on this device.
+
+diff --git a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
+index 003f7d20a5..685f80c416 100644
+--- a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
++++ b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
+@@ -95,6 +95,36 @@ export class ChatAssistantError extends MozLitElement {
+       return;
+     }
+ 
++    // The ACP agent that runs this chat (AcpAgent.sys.mjs)
++    // is missing, or crashed mid-turn. Named by agentName, never the
++    // generic header, so the user knows which agent and what to do.
++    if (
++      this.error.clientReason === "acpAgentMissing" ||
++      this.error.clientReason === "acpSharedServiceMissing"
++    ) {
++      this.errorText = {
++        header:
++          this.error.clientReason === "acpSharedServiceMissing"
++            ? "smartwindow-assistant-error-acp-shared-missing-header"
++            : "smartwindow-assistant-error-acp-missing-header",
++        args: { agent: this.error.agentName ?? "" },
++      };
++      this.actionButton = null;
++      return;
++    }
++
++    if (this.error.clientReason === "acpAgentCrashed") {
++      this.errorText = {
++        header: "smartwindow-assistant-error-acp-crashed-header",
++        args: { agent: this.error.agentName ?? "" },
++      };
++      this.actionButton = {
++        label: "smartwindow-retry-btn",
++        action: this.retryAssistantMessage.bind(this),
++      };
++      return;
++    }
++
+     switch (this.error.error) {
+       case ERROR_CODES.CHAT_MAX_LENGTH:
+         this.errorText = {
+diff --git a/browser/locales/en-US/browser/aiWindowContent.ftl b/browser/locales/en-US/browser/aiWindowContent.ftl
+index 16cf4987a3..438f683430 100644
+--- a/browser/locales/en-US/browser/aiWindowContent.ftl
++++ b/browser/locales/en-US/browser/aiWindowContent.ftl
+@@ -27,6 +27,21 @@ smartwindow-assistant-error-request-blocked-header = { -smart-window-brand-name
+ # Variables:
+ #   $status (Number) - HTTP status code returned by the inference back-end
+ smartwindow-assistant-error-http-header = Server error (HTTP { $status }). Please try again.
++# Shown when the chosen ACP agent's command no longer
++# exists, or (for Skink's shared service) its discovery file or service
++# isn't reachable. Points at the setting that picks the agent.
++# Variables:
++#   $agent (String) - the agent's display name
++smartwindow-assistant-error-acp-missing-header = { $agent } isn’t installed anymore. Choose another agent in { -smart-window-brand-name } settings.
++# Variables:
++#   $agent (String) - the agent's display name (Skink, for the shared service)
++smartwindow-assistant-error-acp-shared-missing-header = { $agent } isn’t running. Choose another agent in { -smart-window-brand-name } settings.
++# Shown when the agent process exits, or the shared
++# service's connection closes, during a turn. The next turn reconnects on
++# its own.
++# Variables:
++#   $agent (String) - the agent's display name
++smartwindow-assistant-error-acp-crashed-header = { $agent } stopped unexpectedly. Send your message again to continue.
+ smartwindow-retry-btn = Try Again
+ smartwindow-clear-btn = New chat
+ smartwindow-signin-btn = Sign in

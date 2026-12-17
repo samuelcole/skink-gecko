@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Trail Cruiser – Test Shoe Co</title></head>
+<body>
+<h1>Trail Cruiser</h1>
+<p>$89.00</p>
+<p id="chosen">No colour chosen</p>
+<fieldset><legend>Colour</legend>
+<label><input type="radio" name="c" value="Cruiser Dark Navy" id="c0"> Cruiser Dark Navy</label><br>
+<label><input type="radio" name="c" value="Cruiser Navy" id="c1"> Cruiser Navy</label><br>
+<label><input type="radio" name="c" value="Cruiser Dark Olive" id="c2"> Cruiser Dark Olive</label><br>
+<label><input type="radio" name="c" value="Cruiser Sand" id="c3"> Cruiser Sand</label><br>
+</fieldset>
+<form method="post" action="/cart"><button>Add to cart</button></form>
+<h2>You may also like</h2>
+<a href="budget.html">Budget Runner – $39</a> <a href="kids.html">Kids Trail Cruiser</a>
+<div style="height: 2400px"></div>
+<script>
+document.querySelectorAll('input[name=c]').forEach(r =>
+  r.addEventListener('change', () => (document.getElementById('chosen').textContent = r.value)));
+</script>
+</body>
+</html>
