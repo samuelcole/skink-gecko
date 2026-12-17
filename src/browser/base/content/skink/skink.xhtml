@@ -11,11 +11,26 @@
         persist="screenX screenY width height sizemode">
   <!-- Design tokens, dark mode and moz-* component styles; this window has no other stylesheet. -->
   <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
+  <!-- This file is preprocessed: no line in this style may start with "#". -->
+  <html:style>
+    /* The chat fills the window until a page opens; then it keeps its width and the pages take the rest. */
+    div#chat { flex: 1; background: var(--background-color-box); }
+    :root[pages] #chat { flex: none; width: 380px; border-inline-end: 1px solid var(--border-color-deemphasized); }
+    vbox#pagearea { min-width: 0; }
+    /* One line of pane labels that scrolls sideways; a label shortens its title, never its site. */
+    div#strip { flex: none; display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+             font: 13px system-ui; background: var(--background-color-box); border-bottom: 1px solid var(--border-color-deemphasized); }
+    /* Labels never shrink (a flex item that hides its overflow could shrink past its site); only the title has a cap. */
+    div#strip > button { flex: none; margin: 0; display: flex; gap: 0.3em; white-space: nowrap; }
+    div#strip > button[aria-current="true"] { font-weight: 600; }
+    div#strip .host { flex: none; }
+    div#strip .title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+  </html:style>
   <!-- min-height:0: a flex box otherwise grows with the chat's content, past the window. -->
   <hbox flex="1" style="min-height:0">
-    <html:div id="chat" style="width:380px;border-inline-end:1px solid var(--border-color-deemphasized);background:var(--background-color-box)"/>
-    <vbox flex="1">
-      <html:div id="strip" style="display:flex;gap:4px;padding:6px;font:13px system-ui;background:#eee"/>
+    <html:div id="chat"/>
+    <vbox id="pagearea" flex="1" hidden="true">
+      <html:div id="strip"/>
       <stack id="panes" flex="1"/>
       <findbar id="findbar" hidden="true"/>
     </vbox>
