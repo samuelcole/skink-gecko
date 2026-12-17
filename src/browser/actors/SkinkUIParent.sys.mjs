@@ -46,6 +46,15 @@ function paths() {
   return { testRoot, dir, home, cwd: PathUtils.join(dir, "workspace") };
 }
 
+async function probeAgent(port) {
+  const probe = new XMLHttpRequest();
+  probe.open("GET", "https://127.0.0.1:" + port + "/status");
+  probe.channel.QueryInterface(Ci.nsIHttpChannel).redirectionLimit = 0;
+  probe.timeout = 4000;
+  await new Promise(resolve => { probe.onloadend = resolve; probe.send(); });
+  return { cert: probe.channel?.securityInfo?.serverCert, status: probe.status };
+}
+
 async function startAgent() {
   const { home, dir, testRoot, cwd } = paths();
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
@@ -67,16 +76,17 @@ async function startAgent() {
   const url = new URL(data.acpUrl);
   check(data.version === 1 && /^[a-f0-9]{64}$/.test(data.secret) &&
     url.port && data.acpUrl === "wss://127.0.0.1:" + url.port + "/acp?token=" + data.secret);
-  // Probe without credentials. Even an already trusted certificate must match.
-  const probe = new XMLHttpRequest();
-  probe.open("GET", "https://127.0.0.1:" + url.port + "/status");
-  probe.channel.QueryInterface(Ci.nsIHttpChannel).redirectionLimit = 0;
-  probe.timeout = 4000;
-  await new Promise(resolve => { probe.onloadend = resolve; probe.send(); });
-  const cert = probe.channel?.securityInfo?.serverCert;
+  // Opening a modal dialog during startup can interrupt the unauthenticated
+  // probe before TLS completes. Never retry a certificate that fails the pin.
+  let { cert, status } = await probeAgent(url.port);
+  if (!cert) {
+    const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    ({ cert, status } = await probeAgent(url.port));
+  }
   const normalize = value => value.replaceAll(":", "").toUpperCase();
   check(cert && normalize(cert.sha256Fingerprint) === normalize(data.certFingerprint));
-  if (probe.status !== 200) {
+  if (status !== 200) {
     Cc["@mozilla.org/security/certoverride;1"].getService(Ci.nsICertOverrideService)
       .rememberValidityOverride(url.hostname, Number(url.port), {}, cert, true);
   }

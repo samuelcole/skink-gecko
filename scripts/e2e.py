@@ -686,6 +686,12 @@ class Skink(unittest.TestCase):
             self.click()
             self.accept_dialog()
             self.title(expected)
+        self.wait(lambda: "Your account" in self.text(), "setup after modal dialogs", 60)
+        self.wait_js("agent connection after modal dialogs", """
+            const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
+            return !!g.getActor("SkinkUI").socket;
+        """)
+        self.assertNotIn("Could not connect", self.js("return document.getElementById('notice').textContent"))
 
     def accept_dialog(self, cancel=False):
         self.wait_js(
@@ -693,7 +699,7 @@ class Skink(unittest.TestCase):
             """
             const dlg = [...Services.wm.getEnumerator(null)]
                 .map(w => w.document.getElementById('commonDialog')).find(Boolean);
-            if (!dlg?.acceptDialog) return false;
+            if (!dlg?._buttons?.accept || dlg._buttons.accept.disabled) return false;
             if(arguments[0]) dlg.cancelDialog(); else dlg.acceptDialog();
             return true;
         """,
