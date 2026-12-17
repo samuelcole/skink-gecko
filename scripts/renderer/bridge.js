@@ -1,0 +1,101 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+let next = 0;
+const pending = new Map();
+const sockets = new Map();
+function request(action, ...args) {
+  return new Promise((resolve, reject) => {
+    const id = ++next;
+    pending.set(id, { resolve, reject });
+    document.dispatchEvent(new CustomEvent("SkinkRequest", {
+      bubbles: true, detail: JSON.stringify({ id, action, args }),
+    }));
+  });
+}
+
+window.addEventListener("SkinkResponse", event => {
+  const { id, result, error, channel, type, text } = JSON.parse(event.detail);
+  if (channel) {
+    sockets.get(channel)?.receive(type, text);
+    return;
+  }
+  const call = pending.get(id);
+  pending.delete(id);
+  if (error) call?.reject(new Error(error));
+  else call?.resolve(result);
+});
+
+class AgentSocket extends EventTarget {
+  readyState = 0;
+  channel = ++next;
+  constructor() {
+    super();
+    sockets.set(this.channel, this);
+    request("open", this.channel).catch(() => this.receive("error"));
+  }
+  send(text) {
+    request("send", this.channel, text).catch(() => this.receive("error"));
+  }
+  receive(type, text) {
+    if (type === "open") this.readyState = 1;
+    if (type === "message") {
+      this.dispatchEvent(new MessageEvent(type, { data: text }));
+      return;
+    }
+    if (type === "close" || type === "error") {
+      this.readyState = 3;
+      sockets.delete(this.channel);
+    }
+    this.dispatchEvent(new Event(type));
+  }
+  close() {
+    request("close", this.channel);
+    this.receive("close");
+  }
+}
+
+async function removeDeveloperTools(list, remove) {
+  const sensitive = ext => ["developer", "analyze", "computercontroller"].includes(ext.extensionKey);
+  for (const id of window.electron.chats) {
+    for (const ext of (await list(id)).filter(sensitive)) await remove(id, ext.extensionKey);
+    if ((await list(id)).some(sensitive)) throw new Error("Tools still active");
+  }
+}
+
+const config = Object.freeze(await request("config"));
+const listeners = new EventTarget();
+const inactive = () => () => {};
+const off = async () => false;
+const empty = async () => [];
+const notice = text => request("notice", String(text).slice(0, 500));
+window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
+window.electron = {
+  AgentSocket, removeDeveloperTools, chats: [], currentChat: null,
+  platform: "darwin", arch: "arm64",
+  getConfig: () => config, getVersion: () => config.GOOSE_VERSION,
+  getAcpConnectionInfo: async () => ({ isManagedBackend: true }),
+  getSetting: key => request("get", key),
+  setSetting: (key, value) => request("set", key, value),
+  getIsFullScreen: () => request("fullscreen"),
+  isAnyWindowFocused: () => request("focused"),
+  openExternal: url => request("link", url),
+  showNotification: notice,
+  reactReady() { document.documentElement.dataset.skinkReady = "true"; },
+  reloadApp() { location.reload(); },
+  on(name, handler) {
+    const listener = event => handler(event.detail);
+    listeners.addEventListener(name, listener);
+    return () => listeners.removeEventListener(name, listener);
+  },
+  emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
+  logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
+  localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
+  memory: { getState: async () => ({ install: null }), onModelRequest: inactive, getSettings: async () => ({ backend: "off", mode: "turn" }), noteTyped: async () => {} },
+  pages: { onCall: inactive, onCancel: inactive, attach: off },
+  siteRelay: { onGate: inactive, onGateWithdraw: inactive },
+  webPane: { onEvent: inactive },
+  getMenuBarIconState: off, getWakelockState: off, getDockIconState: off,
+  listFiles: empty, listDirs: empty,
+};

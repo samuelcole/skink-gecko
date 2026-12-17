@@ -1,0 +1,84 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
+const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
+
+// Patch only the Gecko build. Keep the pinned Electron checkout pristine.
+const stage = mkdtempSync(join(tmpdir(), "skink-renderer-"));
+process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
+const patch = fileURLToPath(new URL("gecko.patch", import.meta.url));
+const overrides = new Map();
+for (const [, name] of readFileSync(patch, "utf8").matchAll(/^--- a\/(src\/.*)$/gm)) {
+  const target = join(stage, name);
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(name, target);
+  overrides.set(resolve(name), target);
+}
+execFileSync("git", ["apply", patch], { cwd: stage });
+
+function omit(source, start, end, replacement = "") {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, from);
+  if (from < 0 || to < 0) throw new Error("Renderer changed: " + start);
+  return source.slice(0, from) + replacement + source.slice(to);
+}
+
+function replace(source, before, after) {
+  if (!source.includes(before)) throw new Error("Renderer changed: " + before);
+  return source.replace(before, after);
+}
+
+await build({
+  configFile: "vite.renderer.config.mts",
+  base: "./",
+  build: { outDir: process.argv[2], emptyOutDir: true },
+  plugins: [{
+    name: "skink-gecko",
+    enforce: "pre",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        html = html.replace(/<script>[\s\S]*?<\/script>/, "")
+          .replace(/content="default-src[^"]+"/, `content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; form-action 'none'; base-uri 'none';"`);
+        return replace(html, 'src="./src/renderer.tsx">', '>import "virtual:skink";');
+      },
+    },
+    resolveId(id) { if (id === "virtual:skink") return "\0skink"; },
+    load(id) { if (id === "\0skink") return bridge + '\nawait import("/src/renderer.tsx");'; },
+    transform(code, id) {
+      if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
+      if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
+        const choices = omit(code, "<ChoiceCard\n            selected={selectedPath === OTARI}", "{localInference && (");
+        return replace(choices, "'grid-cols-3' : 'grid-cols-2'", "'grid-cols-2' : 'grid-cols-1'");
+      }
+      if (id.endsWith("/SuggestedLocalModel.tsx"))
+        return code.replaceAll("onClick={onChooseOtari}", "hidden");
+      if (id.endsWith("/src/components/onboarding/OnboardingSuccess.tsx"))
+        return replace(code, "<CeilingQuestion />", "");
+      if (id.endsWith("/src/components/Layout/NavigationPanel.tsx"))
+        return replace(replace(code, "return appsExtensionEnabled;", "return false;"),
+          "return developerModeEnabled;", "return false;");
+      if (id.endsWith("/src/components/settings/SettingsView.tsx"))
+        return code.replace(/<TabsTrigger\s+value="(chat|sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
+      if (id.endsWith("/src/components/ChatInput.tsx"))
+        return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
+          "{/* Right: extension selector */}", "{/* Right: send / stop", "</>)}");
+      if (id.endsWith("/src/components/WebPane/OpenWebPaneButton.tsx"))
+        return "export function WebPaneOpenButton(){return null} export default WebPaneOpenButton";
+      if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
+      if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
+        const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");
+        return omit(app, '<Card className="rounded-lg">\n        <CardHeader className="pb-0">\n          <CardTitle className="mb-1">{intl.formatMessage(i18n.helpTitle)}', "{/* Version Section")
+          .replace(/<MemoryCard \/>|<ListeningCard \/>/g, "");
+      }
+      if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "");
+    },
+  }],
+});

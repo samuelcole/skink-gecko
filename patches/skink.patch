@@ -7,10 +7,10 @@ index 04f4e98640..4e04228047 100644
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
 +    "SkinkAgent.sys.mjs",
-+    "SkinkGoose.sys.mjs",
-+    "SkinkOtari.sys.mjs",
 +    "SkinkPageChild.sys.mjs",
 +    "SkinkPageParent.sys.mjs",
++    "SkinkUIChild.sys.mjs",
++    "SkinkUIParent.sys.mjs",
      "SpeechDispatcherChild.sys.mjs",
      "SpeechDispatcherParent.sys.mjs",
      "SwitchDocumentDirectionChild.sys.mjs",
@@ -18,11 +18,12 @@ diff --git a/browser/base/jar.mn b/browser/base/jar.mn
 index 769a943bea..b04b5979b8 100644
 --- a/browser/base/jar.mn
 +++ b/browser/base/jar.mn
-@@ -36,6 +36,11 @@ browser.jar:
+@@ -36,6 +36,12 @@ browser.jar:
          content/browser/blanktab.html                 (content/blanktab.html)
          content/browser/browser.js                    (content/browser.js)
  *       content/browser/browser.xhtml                 (content/browser.xhtml)
-+        content/browser/skink/chat.mjs                          (content/skink/chat.mjs)
++%  resource skink-ui %content/browser/skink/ui/ contentaccessible=yes
++        content/browser/skink/ui/                        (content/skink/ui/**)
 +*       content/browser/skink/skink.xhtml                       (content/skink/skink.xhtml)
 +        content/browser/skink/contextmenu.mjs                   (content/skink/contextmenu.mjs)
 +        content/browser/skink/fullscreen.mjs                    (content/skink/fullscreen.mjs)
