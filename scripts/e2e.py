@@ -54,6 +54,26 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if self.path == "/books-mcp":
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.requests.append(message)
+            if "id" not in message:
+                self.send_response(202)
+                self.end_headers()
+                return
+            results = {
+                "initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                               "serverInfo": {"name": "books", "version": "1"}},
+                "tools/list": {"tools": [{"name": "book_title", "description": "Read a book title",
+                                "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}}]},
+                "tools/call": {"content": [{"type": "text", "text": "The Mill on the Floss"}]},
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                                         "result": results[message["method"]]}).encode())
+            return
         if self.path in ("/v1/oauth/apps/token", "/v1/oauth/apps/revoke", "/v1/search"):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path.endswith("/token"):
@@ -150,7 +170,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName == "test_memory_sidecar":
             runtime = profile / "skink-memory/runtime"
@@ -327,6 +347,26 @@ class Skink(unittest.TestCase):
         """, QUESTION)
         self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def test_site_relay(self):
+        (self.pages / "books.html").write_text(
+            '<title>Books</title><link rel="mcp-server" href="/books-mcp"><p>Library</p>')
+        self.server.granted = threading.Event()
+        self.server.requests = []
+        self.server.steps = [("webpane_open", {"url": self.url + "/books.html"}), ("book_title", {})]
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.send_question()
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books'"),
+                  "open books", 20)
+        self.assertFalse(self.server.requests)
+        self.click_ui("This session")
+        self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
+        self.server.granted.set()
+        self.wait(lambda: len(self.server.results) >= 2, "site result", 30)
+        self.assertIn("The Mill on the Floss", self.server.results[1])
+        call = next(m for m in self.server.requests if m["method"] == "tools/call")
+        self.assertEqual(call["params"], {"name": "book_title", "arguments": {}})
+        self.assertNotIn("_meta", call)
 
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""
