@@ -369,6 +369,9 @@ class Skink(unittest.TestCase):
         call = next(m for m in self.server.requests if m["method"] == "tools/call")
         self.assertEqual(call["params"], {"name": "book_title", "arguments": {}})
         self.assertNotIn("_meta", call)
+        self.js('document.querySelector("#panes browser").reload()')
+        self.wait(lambda: sum(m["method"] == "tools/list" for m in self.server.requests) == 2,
+                  "reconnect to the same server on reload", 15)
 
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""
@@ -906,7 +909,12 @@ class Skink(unittest.TestCase):
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
             const chat = { cwd, mcpServers: [], _meta: { enabledExtensions: [] } };
-            return actor.allows("session/new", chat)
+            const provider = {providerId:"custom_otari"};
+            const custom = (name, params) => actor.allows("_goose/unstable/providers/custom/" + name, params);
+            return custom("read", provider) && custom("delete", provider)
+              && custom("update", {...provider, engine:"openai", apiUrl:"https://otari.ai/v1/chat/completions"})
+              && !custom("delete", {providerId:"openai"})
+              && actor.allows("session/new", chat)
               && !actor.allows("_goose/unstable/config/read", { key: "GOOSE_SERVER__SECRET_KEY" })
               && !actor.allows("session/new", { ...chat, _meta: { ...chat._meta, recipeId: "example" } })
               && !actor.allows("session/new", { ...chat, _meta: { enabledExtensions: [{ type: "stdio" }] } })
