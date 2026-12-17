@@ -1,0 +1,2 @@
+GOOSE_REPO=https://github.com/samuelcole/goose.git
+GOOSE_COMMIT=74e89f73dcee379162d4b1dcfe3644a470d593f9

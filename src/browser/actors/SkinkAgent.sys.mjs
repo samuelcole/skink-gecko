@@ -5,10 +5,12 @@
 // Skink's agent, from the browser's side. One per browser process, shared by
 // every window. Carries the user's messages to goose, streams its replies into
 // the chat views, and carries out goose's browser commands on a "host": the
-// normal tabbed browser or Skink's own window. goose is the Skink app's, run by
+// normal tabbed browser or Skink's own window. goose ships in this app, run by
 // SkinkGoose.sys.mjs; with SKINK_AGENTD set, a test harness runs it instead.
 
 const lazy = {};
+// The whole module, not one export: it exports plain functions.
+ChromeUtils.defineLazyGetter(lazy, "Otari", () => ChromeUtils.importESModule("resource:///actors/SkinkOtari.sys.mjs"));
 ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -16,6 +18,17 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const HOLD_MS = 10000;
+const GiB = 1024 ** 3;
+// Models Skink suggests for goose's own engine, largest first; the same list
+// and rule as the Skink app (skink/localModels/catalog.ts).
+export const LOCAL_MODELS = [
+  { spec: "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF:Q4_K_XL", name: "Nemotron 3.5", downloadBytes: 5_060_482_240, minMemoryBytes: 15 * GiB },
+];
+// Free space to leave after a download.
+const DOWNLOAD_HEADROOM_BYTES = 10 * GiB;
+// goose's built-in list of ChatGPT models lags behind (its default is gpt-5.5);
+// Skink uses the maintainer's choice after a ChatGPT sign-in.
+export const CHATGPT_MODEL = "gpt-6.3-astra";
 
 /** Tabs in normal browser windows (Path 3b). */
 const tabbedHost = {
@@ -53,6 +66,14 @@ const tabbedHost = {
     t.win.gBrowser.selectedTab = t.tab;
     return t.browser;
   },
+  // The agent's page becomes the selected tab, without raising the window.
+  reveal(browser) {
+    const gBrowser = browser?.ownerGlobal?.gBrowser;
+    const tab = gBrowser?.getTabForBrowser(browser);
+    if (tab) {
+      gBrowser.selectedTab = tab;
+    }
+  },
   close(id) {
     const t = this.find(id);
     t.win.gBrowser.removeTab(t.tab);
@@ -74,6 +95,11 @@ export const SkinkAgent = {
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */
   useHost(host) {
     this.host = host;
+  },
+
+  /** A link the user clicked in a chat reply: open it in a pane, in the background. */
+  openLink(url) {
+    this.host.open(url, { window: false });
   },
 
   start() {
@@ -157,6 +183,11 @@ export const SkinkAgent = {
 
   async _promptGoose(text) {
     await this.gooseReady;
+    if (this.goose?.needsModel) {
+      // No model chosen yet: show the choice again rather than restart goose.
+      this.emit({ type: "onboarding" });
+      return;
+    }
     if (!this.goose?.running) {
       // goose stopped, or never started: start it again for this message.
       this.goose?.shutdown();
@@ -167,7 +198,140 @@ export const SkinkAgent = {
     // Sent, not awaited: the turn streams into the chat while the next message waits here.
     this.goose?.prompt(text);
   },
+  /** Onboarding: the user signs in to an account goose signs in to itself. */
+  async useAccount(providerId, modelId) {
+    await this.gooseReady;
+    let pane = null;
+    try {
+      // goose's sign-in page shows in a pane, as Otari's does.
+      await this.goose.useAccount(providerId, modelId, async url => {
+        pane = await this.host.open(url, { window: true });
+      });
+    } finally {
+      if (pane?.isConnected) {
+        this.host.close(pane.browserId);
+      }
+    }
+  },
+
+  /**
+   * The model to suggest for this computer: the largest that fits its memory
+   * and still leaves room on disk.
+   *
+   * @returns {{kind: "suggest", model: object} | {kind: "too-small"} | {kind: "low-disk", model: object, neededBytes: number}}
+   */
+  localSuggestion(catalog = LOCAL_MODELS) {
+    const memory = Services.sysinfo.getProperty("memsize");
+    // goose keeps downloads in the Hugging Face cache, under the home folder.
+    const freeDisk = Services.dirsvc.get("Home", Ci.nsIFile).diskSpaceAvailable;
+    const fitting = catalog.filter(m => m.minMemoryBytes <= memory).sort((a, b) => b.minMemoryBytes - a.minMemoryBytes);
+    if (!fitting.length) {
+      return { kind: "too-small" };
+    }
+    const needed = m => m.downloadBytes + DOWNLOAD_HEADROOM_BYTES;
+    const model = fitting.find(m => freeDisk >= needed(m));
+    if (model) {
+      return { kind: "suggest", model };
+    }
+    const smallest = fitting[fitting.length - 1];
+    return { kind: "low-disk", model: smallest, neededBytes: needed(smallest) };
+  },
+
+  /** Onboarding: download a model for this computer and use it. */
+  async useLocalModel(spec, onProgress) {
+    await this.gooseReady;
+    await this.goose.useLocalModel(spec, onProgress);
+  },
+
+  /**
+   * Onboarding: hosted Otari (otari.ai), if it answers, and whether Skink can
+   * sign in to it.
+   *
+   * @returns {Promise<{origin: string, prefix: string, mode: string, name: string}|null>}
+   */
+  async findOtari() {
+    const origin = lazy.Otari.HOSTED_OTARI;
+    const found = await lazy.Otari.detect(origin);
+    if (!found) {
+      return null;
+    }
+    const mode = await lazy.Otari.signInMode(lazy.Otari.endpoints(origin, found.prefix));
+    return { origin, prefix: found.prefix, mode, name: lazy.Otari.providerName(origin) };
+  },
+
+  /**
+   * Onboarding: sign in to `otari` in a pane, choose a model that can call
+   * tools, and use it. Throws an Error whose message is a reason: "cancelled",
+   * "timeout", "denied", "token", "error", "no-models", "no-tools", "unauthorized",
+   * or "busy" while another window is already signing in.
+   */
+  async useOtari(otari) {
+    // One sign-in at a time: every window shares this agent.
+    if (this.otariSignIn) {
+      throw new Error("busy");
+    }
+    const O = lazy.Otari;
+    const ep = O.endpoints(otari.origin, otari.prefix);
+    let pane = null;
+    const signIn = (this.otariSignIn = new AbortController());
+    try {
+      const signedIn = await O.signIn({
+        ep,
+        mode: otari.mode,
+        signal: signIn.signal,
+        open: async url => {
+          pane = await this.host.open(url, { window: true });
+        },
+      });
+      if (!signedIn.ok) {
+        throw new Error(signedIn.reason);
+      }
+      const list = await O.listModels(ep, signedIn.key);
+      if (!list.ok) {
+        throw new Error(list.reason);
+      }
+      if (!list.models.length) {
+        throw new Error("no-models");
+      }
+      const model = O.pickModel(list.models);
+      const tools = await O.probeTools(ep, signedIn.key, model);
+      if (tools !== "supported") {
+        throw new Error(tools === "unsupported" ? "no-tools" : tools);
+      }
+      await this.gooseReady;
+      await this.goose.useGateway({ displayName: otari.name, apiUrl: ep.chatCompletions, apiKey: signedIn.key, models: list.models, model });
+    } finally {
+      if (this.otariSignIn === signIn) {
+        this.otariSignIn = null;
+      }
+      // The sign-in page has done its job.
+      if (pane?.isConnected) {
+        this.host.close(pane.browserId);
+      }
+    }
+  },
+
+  cancelOtari() {
+    this.otariSignIn?.abort();
+  },
+
+  async cancelDownload() {
+    await this.goose?.cancelDownload();
+  },
+
+  /** Stops the page tool the agent is running, if any: the page's AbortSignal fires. */
+  abortPageCall() {
+    const call = this.pageCall;
+    this.pageCall = null;
+    try {
+      call?.actor.sendAsyncMessage("PageActions:Abort", { id: call.id });
+    } catch (e) {
+      // The page is gone, and its tool with it.
+    }
+  },
+
   cancel() {
+    this.abortPageCall();
     if (!this.base) {
       this.goose?.cancel();
       return;
@@ -219,6 +383,16 @@ export const SkinkAgent = {
   },
   holds() {
     return Date.now() - this.lastInput < HOLD_MS;
+  },
+
+  /**
+   * Pages the agent reads are shown, not opened out of sight (SKK-262), except
+   * while the user is acting on a page themselves: nothing is pulled away then.
+   */
+  _show(browser) {
+    if (!this.holds()) {
+      this.host.reveal?.(browser);
+    }
   },
 
   _actor(browser = this.current) {
@@ -306,9 +480,10 @@ export const SkinkAgent = {
           this.agentActingUntil = Date.now() + 30000;
           const url = /^https?:/.test(args.url ?? "") ? args.url : "https://" + args.url;
           this.current = await this.host.open(url, { window: Boolean(args.window) });
+          this._show(this.current);
           await this._loaded(this.current);
           this.agentActingUntil = Date.now() + 300;
-          return { tab: String(this.current.browserId), opened: this.current.currentURI.spec, inBackground: !args.window, ms: Date.now() - t0, pageTools: (this.page(this.current)?.tools ?? []).map(t => t.name) };
+          return { tab: String(this.current.browserId), opened: this.current.currentURI.spec, shown: this.host.selected?.() === this.current, ms: Date.now() - t0, pageTools: (this.page(this.current)?.tools ?? []).map(t => t.name) };
         }
         if (args.action !== "focus" && args.action !== "close") {
           return { error: `Unknown action "${args.action}". Use list, open, focus or close.` };
@@ -338,6 +513,7 @@ export const SkinkAgent = {
           // No pane of the agent's yet, or the user closed it: open one.
           this.current = await this.host.open(url, { window: false });
         }
+        this._show(this.current);
         await this._loaded(this.current);
         this.agentActingUntil = Date.now() + 300;
         const p = this.page(this.current);
@@ -359,10 +535,16 @@ export const SkinkAgent = {
           return refuse();
         }
         this.agentActingUntil = Date.now() + 60000;
+        const id = Services.uuid.generateUUID().toString();
+        this.pageCall = { actor: p.actor, id };
         try {
           // p.actor is whichever actor reported this page's tools (PageActions, the one WebMCP host).
-          return await p.actor.sendQuery("PageActions:Call", { id: Services.uuid.generateUUID().toString(), tool: args.name, input: args.input ?? {} });
+          // id must match this.pageCall.id above, so abortPageCall() cancels this exact call.
+          return await p.actor.sendQuery("PageActions:Call", { id, tool: args.name, input: args.input ?? {} });
         } finally {
+          if (this.pageCall?.id === id) {
+            this.pageCall = null;
+          }
           this.agentActingUntil = Date.now() + 300;
         }
       }

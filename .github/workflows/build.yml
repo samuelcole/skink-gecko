@@ -34,6 +34,12 @@ jobs:
       - name: Apply Skink
         run: scripts/apply.sh
 
+      - name: Fetch goose
+        run: scripts/fetch-goose.sh
+
+      - name: Build goose
+        run: scripts/build-goose.sh
+
       # The runner's Xcode SDK is older than Firefox needs, and Firefox's own SDK download can't survive Apple cutting it short.
       - name: Fetch the macOS SDK
         run: |

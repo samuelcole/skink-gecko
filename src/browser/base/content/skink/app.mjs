@@ -168,6 +168,12 @@ const host = {
     window.focus();
     return b;
   },
+  // The agent's page comes to the front of the panes, without raising the window.
+  reveal(b) {
+    if (b?.isConnected && shown !== b) {
+      show(b);
+    }
+  },
   close(id) {
     const b = host.find(id);
     b.remove();
@@ -187,7 +193,7 @@ installContextMenu(window, {
   },
   // The user asked about text on the page: put it in the chat box for them to finish and send.
   askAgent(text, url) {
-    const input = document.querySelector("#chat input");
+    const input = document.querySelector("#chat moz-input-text");
     input.value = `About this text from ${url}: "${text.slice(0, 500)}" `;
     input.focus();
   },

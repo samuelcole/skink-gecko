@@ -9,9 +9,11 @@
         xmlns:xul="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         windowtype="skink:app" title="Skink" width="1280" height="820"
         persist="screenX screenY width height sizemode">
+  <!-- Design tokens, dark mode and moz-* component styles; this window has no other stylesheet. -->
+  <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
   <!-- min-height:0: a flex box otherwise grows with the chat's content, past the window. -->
   <hbox flex="1" style="min-height:0">
-    <html:div id="chat" style="width:380px;border-inline-end:1px solid #ccc;background:#fbfaf7"/>
+    <html:div id="chat" style="width:380px;border-inline-end:1px solid var(--border-color-deemphasized);background:var(--background-color-box)"/>
     <vbox flex="1">
       <html:div id="strip" style="display:flex;gap:4px;padding:6px;font:13px system-ui;background:#eee"/>
       <stack id="panes" flex="1"/>
@@ -21,6 +23,7 @@
   <linkset>
     <html:link rel="localization" href="branding/brand.ftl"/>
     <html:link rel="localization" href="browser/browser.ftl"/>
+    <html:link rel="localization" href="browser/skink.ftl"/>
     <html:link rel="localization" href="browser/permissions.ftl"/>
     <html:link rel="localization" href="browser/webrtcIndicator.ftl"/>
     <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
