@@ -6,7 +6,13 @@ const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subpro
 
 export class StdioClientTransport {
   constructor({command, args, env}) {
-    this.options = {command, arguments: args, environment: env, stderr: "pipe"};
+    const root = PathUtils.parent(PathUtils.parent(PathUtils.parent(command)));
+    this.options = {
+      command,
+      arguments: ["-I", "-B", "-c", "from skink_memory.cli import main; main()", ...args],
+      environment: {...env, HF_HOME: PathUtils.join(root, "hf-cache"), HF_HUB_OFFLINE: "1"},
+      stderr: "pipe",
+    };
   }
 
   async start() {

@@ -173,14 +173,16 @@ class Skink(unittest.TestCase):
         if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName == "test_memory_sidecar":
-            runtime = profile / "skink-memory/runtime"
-            binary = runtime / "venv/bin/skink-memory"
+            digest = "a" * 64
+            runtime = profile / "skink-memory/runtimes" / digest
+            binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
             fixture = Path(__file__).with_name("memory_fixture.py")
             binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
             binary.chmod(0o700)
-            lock = app / "Contents/Resources/skink-memory-runtime/uv.lock"
-            (runtime / "installed").write_text(hashlib.sha256(lock.read_bytes()).hexdigest())
+            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest.write_text(json.dumps({"build":"1","sha256":digest}))
+            (runtime / "installed").write_text(digest)
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),

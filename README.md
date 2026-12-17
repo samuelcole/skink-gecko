@@ -73,7 +73,7 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 ## Limits
 
 - Agent-authored site tools remain disabled pending review of their execution environment.
-- Memory starts off. macOS can block the downloaded Python runtime during setup. Keep system protections enabled.
+- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download.
 - Live voice and dictation need a configured provider and microphone permission. The automated suite uses fake audio and exercises the permission prompt and audio processor.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
