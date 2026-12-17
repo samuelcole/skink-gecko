@@ -3,11 +3,10 @@
 
 "use strict";
 
-// SKK-301 unit 8: a missing agent or a mid-turn crash shows a clear, agent-
+// A missing agent or a mid-turn crash shows a clear, agent-
 // specific message (never the generic "Something went wrong"), and the
 // chat resumes with session/load when the agent advertised it, reusing its
-// sessionId so a crash or a revoked tab token doesn't lose context. Ported
-// from the pre-landing Node/BiDi harness's crash-resume-check.mjs.
+// sessionId so a crash or a revoked tab token doesn't lose context.
 
 requestLongerTimeout(6);
 
@@ -48,7 +47,8 @@ function captureAgentSessionEvents() {
 
 /**
  * (e) continues the pre-tab-close conversation directly through
- * Chat.fetchWithHistory, the same way item6.js's (b) does - closing a tab
+ * Chat.fetchWithHistory, the same way scenario (b) of the token test does -
+ * closing a tab
  * replaces the sidebar's own conversation with a fresh, empty one for
  * whatever tab is now selected, so transcript(win)/chatWindow(win) would
  * show that new conversation, not the one actually continued here. Mirrors

@@ -5,7 +5,7 @@
 // Spike (approach 4): checks what the page side sends and hands it to
 // PageActions. The page's address comes from the parent's own record.
 //
-// This actor is the one WebMCP host (SKK-301 unit 5), so Skink's own window
+// This actor is the one WebMCP host, so Skink's own window
 // (Path 1) reads and calls page tools through it too: every "PageActions:Tools"
 // report and teardown also reaches SkinkAgent, which keeps its own per-browser
 // record for browser_page_tools/browser_call_page_tool, same as it did when

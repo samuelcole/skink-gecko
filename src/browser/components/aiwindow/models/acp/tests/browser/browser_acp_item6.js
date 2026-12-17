@@ -3,7 +3,7 @@
 
 "use strict";
 
-// SKK-301 unit 4, item 6: a chat ending revokes its bound tab token, even
+// A chat ending revokes its bound tab token, even
 // when its tab stays open - the gap unit 3b left open (it only revoked on
 // tab close, chat/session end via AcpAgent.shutdown(), and agent-connection
 // end). ChatStore.deleteConversationById now notifies
@@ -16,8 +16,7 @@
 // out from under it (without AcpAgent ever hearing about it, unlike (a)),
 // the next turn in the *same* chat, on a new tab, gets a session with a
 // working token - sessionFor must notice the old one is dead and start a
-// fresh session rather than hand the agent a token that would 401. Ported
-// from the pre-landing Node/BiDi harness's item6-check.mjs.
+// fresh session rather than hand the agent a token that would 401.
 
 requestLongerTimeout(2);
 

@@ -707,7 +707,7 @@ function shutdownAcpAgent() {
  * Wraps AcpTabTools.bind() (the same module instance production uses, not a
  * mock) to record every binding it returns - never exposed to the agent or
  * to Firefox's own code, so a check that needs the live token for a real
- * HTTP probe (lifecycle, item 6, move-rebind) has no other way to see it.
+ * HTTP probe (the lifecycle and move-rebind checks) has no other way to see it.
  * Idempotent across tests in one file.
  */
 function captureTabToolsBindings() {

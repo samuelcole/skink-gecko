@@ -17,7 +17,7 @@
 //     the goose repo) and connects to it over a pinned WebSocket, instead of
 //     starting a second goose. See AcpSharedServiceConnection.sys.mjs.
 //
-// SKK-301 unit 3: the agent is bound to the tab beside its chat through
+// The agent is bound to the tab beside its chat through
 // AcpTabTools.sys.mjs, an MCP server Firefox hosts on loopback and offers in
 // session/new's mcpServers (only when the agent's own capabilities say it
 // can reach an http MCP server). Without a tab to bind — the browsing
@@ -28,7 +28,7 @@
 // agent's own request to the user, or refuses when it has nowhere to show
 // it.
 //
-// SKK-301 unit 8: errors thrown from here carry a clientReason
+// Errors thrown from here carry a clientReason
 // chat-assistant-error.mjs recognizes, plus agentName for its message, so
 // the chat shows which agent is missing or crashed instead of a generic
 // error. Reconnecting after a crash, or after a bound tab's token is
@@ -660,7 +660,7 @@ export const AcpAgent = {
   },
 
   /**
-   * For tests, the harness, and SKK-301 unit 6's agent picker: stop the
+   * For tests, the harness, and the agent picker: stop the
    * agent process. Clears the last-seen mode too and tells every open chat
    * to re-check the composer chip now, not whenever it next happens to
    * re-render - the picker calls this after writing a new agent's prefs,

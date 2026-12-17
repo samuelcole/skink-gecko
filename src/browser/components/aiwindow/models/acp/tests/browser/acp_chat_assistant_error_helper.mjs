@@ -1,4 +1,4 @@
-// SKK-301 unit 8/9b: a tiny, static module script, loaded with a real
+// A tiny, static module script, loaded with a real
 // `<script type="module" src="...">` so it runs with this document's own
 // `document`/`customElements` in scope - what chat-assistant-error.mjs (a
 // Lit UI component, unlike a plain *.sys.mjs logic module) needs just to

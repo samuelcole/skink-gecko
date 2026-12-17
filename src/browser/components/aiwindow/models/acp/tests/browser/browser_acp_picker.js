@@ -3,11 +3,10 @@
 
 "use strict";
 
-// SKK-301 unit 6, scenarios (c), (d) and (e) from the pre-landing Node/BiDi
-// harness (picker-check.mjs): choosing an agent reaches it on the next chat
+// Scenarios (c), (d) and (e): choosing an agent reaches it on the next chat
 // turn, switching mid-chat ends the old connection, and choosing none turns
 // ACP off and ends whatever connection was live. (detect() and choose()'s
-// own prefs, needing no chat turn, are ported as xpcshell instead - see
+// own prefs, needing no chat turn, are covered by the xpcshell test instead - see
 // test_AcpAgentPicker.js.)
 
 requestLongerTimeout(2);

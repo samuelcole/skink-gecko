@@ -144,7 +144,7 @@ index 8979a2e4e8..70289fbc6e 100644
  pref("browser.smartwindow.sidebar.openByDefault", true);
  pref("browser.smartwindow.isDefaultWindow", false);
  pref("browser.smartwindow.firstrun.explainerURL", "https://www.firefox.com/smart-window/?v=product");
-+// SKK-301 unit 1: Smart Window reaches an ACP agent instead of its own
++// Smart Window reaches an ACP agent instead of its own
 +// model loop. sharedService, when enabled, connects to Skink's already
 +// running shared goose agent service (distro/agent-service in the goose
 +// repo) over a pinned WebSocket, instead of the command/args/env
@@ -178,12 +178,12 @@ index fb7faf2..d35f4ab 100644
  pref("browser.smartwindow.acp.logLevel", "Warn");
  pref("browser.smartwindow.acp.sharedService", false);
  pref("browser.smartwindow.acp.sharedServiceDiscoveryDir", "");
-+// SKK-301 unit 6: Smart Window's settings list the ACP agents this Mac
++// Smart Window's settings list the ACP agents this Mac
 +// actually has (AcpAgentPicker.sys.mjs). Test-only: a colon-joined list of
 +// directories that replaces PATH and the usual install locations its
 +// detection otherwise searches.
 +pref("browser.smartwindow.acp.agentSearchDirsOverride", "");
-+// SKK-301 unit 2: approach 4's page actions (open sites, WebMCP tools,
++// Page actions (open sites, WebMCP tools,
 +// direct control).
 +pref("browser.smartwindow.pageActions.enabled", false);
 +pref("browser.smartwindow.pageActions.logLevel", "Warn");
@@ -198,7 +198,7 @@ index d82a1a9..03affa3 100644
      enablePreference: "browser.smartwindow.aitab.enabled",
    },
  
-+  // SKK-301 unit 5: the one WebMCP host in http(s) pages, for Smart Window's
++  // The one WebMCP host in http(s) pages, for Smart Window's
 +  // page actions and for Skink's own window (Path 1, SkinkAgent). Registered
 +  // unconditionally, as SkinkPage was, so Path 1 has it with Smart Window's
 +  // own pageActions pref off. PageActionsParent caps and checks everything
@@ -428,7 +428,7 @@ index 16eeeeae8a..02d5fa0517 100644
          error: getErrorCode(error),
          httpStatus: error.status ?? 0,
          clientReason: error.clientReason,
-+        // SKK-301 unit 8: names the agent in an ACP-specific error
++        // Names the agent in an ACP-specific error
 +        // (chat-assistant-error.mjs). Undefined for every other error.
 +        agentName: error.agentName,
        },
@@ -580,7 +580,7 @@ index 783e2c7aa5..3b9f2c7e8b 100644
    // browser.ai.control.* and browser.ml.chat.provider prefs defined in main.js
    { id: "browser.ml.chat.shortcuts.smartwindow", type: "bool" },
    { id: "browser.smartwindow.apiKey", type: "string" },
-+  // SKK-301 unit 6: the agent picker's "Custom command..." option binds
++  // The agent picker's "Custom command..." option binds
 +  // directly to the raw prefs AcpAgent.sys.mjs already reads. enabled and
 +  // sharedService are written straight through Services.prefs by
 +  // AcpAgentPicker.choose(), so they don't need a Setting here.
@@ -597,7 +597,7 @@ index 783e2c7aa5..3b9f2c7e8b 100644
        "smartWindowAutoModelEnabled",
 +      "agentSelection",
      ],
-+    // SKK-301 unit 7: an agent other than none chooses its own model, so
++    // An agent other than none chooses its own model, so
 +    // this setting does nothing while one is picked - grey it out rather
 +    // than let it imply a choice that has no effect. Nothing here writes
 +    // to the model prefs; choosing none just re-enables the control with
@@ -610,7 +610,7 @@ index 783e2c7aa5..3b9f2c7e8b 100644
    visible: deps => deps.modelSelection.value === "0",
  });
  
-+// SKK-301 unit 7: explains why modelSelection is disabled, right above it.
++// Explains why modelSelection is disabled, right above it.
 +Preferences.addSetting({
 +  id: "agentChosenModelNote",
 +  deps: ["agentSelection"],
@@ -624,7 +624,7 @@ index 783e2c7aa5..3b9f2c7e8b 100644
    },
  });
  
-+// SKK-301 unit 6: lists the ACP agents AcpAgentPicker.detect() finds on this
++// Lists the ACP agents AcpAgentPicker.detect() finds on this
 +// Mac (plus "none" and "custom"), and writes AcpAgentPicker.choose()'s prefs
 +// when the user picks one. Async because detection reads the filesystem.
 +Preferences.addSetting(
@@ -761,7 +761,7 @@ index 3d1fb3e7de..693e4ba22c 100644
      l10nId: "ai-window-personalize-header",
      iconSrc: "chrome://browser/skin/smart-window-mono-32.svg",
      badge: "beta",
-+    // SKK-301 unit 6: assistantAgentGroup (which agent runs the chat, if
++    // assistantAgentGroup (which agent runs the chat, if
 +    // any) goes first - it's independent of the model/memories ordering
 +    // singlePageWithAutoModel otherwise controls.
      groupIds: Services.prefs.getBoolPref(
@@ -793,12 +793,12 @@ index b0409d5d7f..39169cdac7 100644
      .label = Save
  smart-window-model-custom-save-confirmation = Model details saved. Start a new chat to test.
  
-+# SKK-301 unit 7: shown above the model choices when an agent (not none)
++# Shown above the model choices when an agent (not none)
 +# runs the chat instead, so the model choice below is disabled.
 +smart-window-model-agent-note =
 +    .message = Your agent chooses its own model.
 +
-+# SKK-301 unit 6: picks what runs the chat - an agent found on this Mac, or
++# Picks what runs the chat - an agent found on this Mac, or
 +# none (Smart Window's own model). Nothing here turns itself on.
 +smart-window-agent-section =
 +    .label = Agent
@@ -840,7 +840,7 @@ index 003f7d20a5..685f80c416 100644
        return;
      }
  
-+    // SKK-301 unit 8: the ACP agent that runs this chat (AcpAgent.sys.mjs)
++    // The ACP agent that runs this chat (AcpAgent.sys.mjs)
 +    // is missing, or crashed mid-turn. Named by agentName, never the
 +    // generic header, so the user knows which agent and what to do.
 +    if (
@@ -881,7 +881,7 @@ index 16cf4987a3..438f683430 100644
  # Variables:
  #   $status (Number) - HTTP status code returned by the inference back-end
  smartwindow-assistant-error-http-header = Server error (HTTP { $status }). Please try again.
-+# SKK-301 unit 8: shown when the chosen ACP agent's command no longer
++# Shown when the chosen ACP agent's command no longer
 +# exists, or (for Skink's shared service) its discovery file or service
 +# isn't reachable. Points at the setting that picks the agent.
 +# Variables:
@@ -890,7 +890,7 @@ index 16cf4987a3..438f683430 100644
 +# Variables:
 +#   $agent (String) - the agent's display name (Skink, for the shared service)
 +smartwindow-assistant-error-acp-shared-missing-header = { $agent } isn’t running. Choose another agent in { -smart-window-brand-name } settings.
-+# SKK-301 unit 8: shown when the agent process exits, or the shared
++# Shown when the agent process exits, or the shared
 +# service's connection closes, during a turn. The next turn reconnects on
 +# its own.
 +# Variables:

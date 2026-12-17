@@ -3,14 +3,13 @@
 
 "use strict";
 
-// SKK-301 units 3b and 8: does AcpTabTools revoke a chat's bound token - a
+// Does AcpTabTools revoke a chat's bound token - a
 // 401 at the HTTP layer, not a 200 - when (a) its bound tab closes, (b) the
 // chat or ACP session ends (AcpAgent.shutdown()), or (c) the agent
 // connection ends on its own (the subprocess exits without
 // AcpAgent.shutdown() being called)? A tab moved to another window is the
 // control: that must stay live, unless the move empties its window, which
-// closes right behind the tab without a close of its own. Ported from the
-// pre-landing Node/BiDi harness's lifecycle-check.mjs. Each scenario gets
+// closes right behind the tab without a close of its own. Each scenario gets
 // its own fresh window, closed in its own task, so a regression that leaves
 // one hanging only fails that scenario.
 

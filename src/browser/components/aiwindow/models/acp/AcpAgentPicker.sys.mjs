@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// SKK-301 unit 6: Smart Window's settings list the ACP agents this Mac
+// Smart Window's settings list the ACP agents this Mac
 // actually has, instead of asking for a raw command. Choosing one writes the
 // same prefs AcpAgent.sys.mjs already reads (command/args/env/agentName/
 // sharedService/enabled), so that module needs no change. Detection only

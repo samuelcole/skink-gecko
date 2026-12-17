@@ -3,13 +3,12 @@
 
 "use strict";
 
-// SKK-301 unit 4, item 7: when the bound tab moves to another window
+// When the bound tab moves to another window
 // (TabClose with detail.adoptedBy, then a docShell swap), does AcpTabTools
 // rebind the token to the browser that now holds the chat's tab, so tool
 // calls read its real content instead of answering "the tab has been
 // closed"? And after the move, does the token still reach only that one
-// tab - not whichever tab happens to be selected in the new window? Ported
-// from the pre-landing Node/BiDi harness's move-rebind-check.mjs. (The
+// tab - not whichever tab happens to be selected in the new window? (The
 // askPermission-targets-the-tab-after-it-moves case is already covered by
 // browser_acp_tab_scope.js.)
 //

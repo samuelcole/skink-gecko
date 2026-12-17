@@ -3,11 +3,10 @@
 
 "use strict";
 
-// SKK-301 unit 6, scenarios (a), (b) and (f) from the pre-landing Node/BiDi
-// harness (picker-check.mjs): AcpAgentPicker.detect() only ever finds what's
+// Scenarios (a), (b) and (f): AcpAgentPicker.detect() only ever finds what's
 // really on the search path or discovery directory it's given, and
 // choose()'s prefs for "none" and "custom". (c), (d) and (e) need a real
-// chat turn and the composer chip, so they're ported as browser-chrome
+// chat turn and the composer chip, so the browser-chrome test covers them
 // (browser_acp_picker.js) instead.
 
 const ACP_PREF = "browser.smartwindow.acp.enabled";

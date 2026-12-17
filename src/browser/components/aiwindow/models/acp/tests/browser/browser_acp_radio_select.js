@@ -3,12 +3,11 @@
 
 "use strict";
 
-// SKK-301 unit 7, Tasks B and D: the agent picker's radio must show the
+// The agent picker's radio must show the
 // current choice as selected in the rendered DOM (not just in the Setting's
 // own cached value), and choosing an agent other than none must grey out
 // Smart Window's own model setting with a note; choosing none must restore
-// it, keeping whatever model was already chosen. Ported from the
-// pre-landing Node/BiDi harness's radio-select-check.mjs.
+// it, keeping whatever model was already chosen.
 
 requestLongerTimeout(2);
 

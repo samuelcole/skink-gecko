@@ -58,7 +58,7 @@ function home() {
  * writes (distro/agent-service/lib/discovery.mjs in the goose repo, same
  * shape and default: resolveDiscoveryDir's own fallback there). Checks must
  * set either the pref or SKINK_AGENT_SERVICE_DIR to a throwaway directory;
- * production code (SKK-301 unit 6's agent picker, detecting whether Skink's
+ * production code (the agent picker, detecting whether Skink's
  * shared service is on this Mac) leaves both unset and gets this real
  * default instead.
  */
