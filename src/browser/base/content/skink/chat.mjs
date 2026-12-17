@@ -181,8 +181,8 @@ export function mountChat(doc, root) {
       log.querySelector(`[data-permission="${e.id}"]`)?.querySelectorAll("moz-button").forEach(b => (b.disabled = true));
     }
   };
-  // First launch: no model yet. Two choices, in plain words, as in the Skink app:
-  // a ChatGPT account, or a model that runs on this computer through goose's own engine.
+  // First launch: no model yet. The Skink app's three choices, in its words:
+  // Online (Otari), On this computer (goose's own engine), Your account (ChatGPT).
   const showOnboarding = () => {
     if (log.querySelector("[data-onboarding]")) {
       return;
@@ -222,7 +222,7 @@ export function mountChat(doc, root) {
     const account = el("div", "margin-bottom:12px");
     const signIn = choice("skink-onboard-chatgpt", "primary");
     const accountStatus = el("div", "margin-top:4px");
-    account.append(text("skink-onboard-account-title", undefined, "font-weight:600"), text("skink-onboard-account-private"), signIn, accountStatus);
+    account.append(text("skink-onboard-account-title", undefined, "font-weight:600"), text("skink-onboard-account-line"), signIn, accountStatus);
     signIn.addEventListener("click", async () => {
       if (busy) {
         return;
@@ -238,7 +238,7 @@ export function mountChat(doc, root) {
     });
 
     // On this computer: the model Skink suggests for this Mac, downloaded by goose.
-    const local = el("div", "");
+    const local = el("div", "margin-bottom:12px");
     const localStatus = el("div", "margin-top:4px");
     local.append(text("skink-onboard-local-title", undefined, "font-weight:600"));
     const suggestion = SkinkAgent.localSuggestion();
@@ -249,8 +249,8 @@ export function mountChat(doc, root) {
       local.append(text("skink-onboard-local-low-disk", { model: suggestion.model.name, size: gb(suggestion.neededBytes) }));
     } else {
       const { model } = suggestion;
-      local.append(text("skink-onboard-local-private"));
-      const use = choice("skink-onboard-local-use", "default", { model: model.name, size: gb(model.downloadBytes) });
+      local.append(text("skink-onboard-local-line", { size: gb(model.downloadBytes) }));
+      const use = choice("skink-onboard-local-use", "default", { model: model.name });
       const cancel = el("moz-button", "margin:4px 0 0 6px", { type: "default", hidden: true });
       cancel.dataset.l10nId = "skink-onboard-local-cancel";
       cancel.addEventListener("click", () => SkinkAgent.cancelDownload());
@@ -282,8 +282,53 @@ export function mountChat(doc, root) {
         }
       });
     }
-    card.append(account, local);
+    // Online: hosted Otari, offered once it answers.
+    const online = el("div", "margin-bottom:12px");
+    card.append(online, local, account);
     follow(() => log.append(card));
+    SkinkAgent.findOtari().then(otari => {
+      if (!otari || otari.mode === "none" || !card.isConnected) {
+        return;
+      }
+      const connect = choice("skink-onboard-online-connect", "primary");
+      const cancel = el("moz-button", "margin:4px 0 0 6px", { type: "default", hidden: true });
+      cancel.dataset.l10nId = "skink-onboard-online-cancel";
+      cancel.addEventListener("click", () => SkinkAgent.cancelOtari());
+      const onlineStatus = el("div", "margin-top:4px");
+      online.append(
+        text("skink-onboard-online-title", undefined, "font-weight:600"),
+        text("skink-onboard-online-line", { operator: "Mozilla.ai" }),
+        connect,
+        cancel,
+        onlineStatus
+      );
+      connect.addEventListener("click", async () => {
+        if (busy) {
+          return;
+        }
+        setBusy(true);
+        cancel.hidden = false;
+        status(onlineStatus, "skink-onboard-online-waiting");
+        try {
+          await SkinkAgent.useOtari(otari);
+        } catch (err) {
+          cancel.hidden = true;
+          setBusy(false);
+          const reason = String(err?.message);
+          if (reason === "cancelled") {
+            onlineStatus.textContent = "";
+          } else {
+            const message = {
+              "no-tools": "skink-onboard-online-no-model",
+              "no-models": "skink-onboard-online-no-model",
+              timeout: "skink-onboard-online-timeout",
+              busy: "skink-onboard-online-busy",
+            }[reason] ?? "skink-onboard-online-failed";
+            status(onlineStatus, message, undefined, true);
+          }
+        }
+      });
+    });
   };
   // goose waits here for the user before running a tool it may not run on its own.
   const permissionCard = e => {
