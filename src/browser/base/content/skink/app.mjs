@@ -168,6 +168,12 @@ const host = {
     window.focus();
     return b;
   },
+  // The agent's page comes to the front of the panes, without raising the window.
+  reveal(b) {
+    if (b?.isConnected && shown !== b) {
+      show(b);
+    }
+  },
   close(id) {
     const b = host.find(id);
     b.remove();

@@ -66,6 +66,14 @@ const tabbedHost = {
     t.win.gBrowser.selectedTab = t.tab;
     return t.browser;
   },
+  // The agent's page becomes the selected tab, without raising the window.
+  reveal(browser) {
+    const gBrowser = browser?.ownerGlobal?.gBrowser;
+    const tab = gBrowser?.getTabForBrowser(browser);
+    if (tab) {
+      gBrowser.selectedTab = tab;
+    }
+  },
   close(id) {
     const t = this.find(id);
     t.win.gBrowser.removeTab(t.tab);
@@ -365,6 +373,16 @@ export const SkinkAgent = {
     return Date.now() - this.lastInput < HOLD_MS;
   },
 
+  /**
+   * Pages the agent reads are shown, not opened out of sight (SKK-262), except
+   * while the user is acting on a page themselves: nothing is pulled away then.
+   */
+  _show(browser) {
+    if (!this.holds()) {
+      this.host.reveal?.(browser);
+    }
+  },
+
   _actor(browser = this.current) {
     const actor = browser?.browsingContext?.currentWindowGlobal?.getActor("SkinkPage");
     if (!actor) {
@@ -450,9 +468,10 @@ export const SkinkAgent = {
           this.agentActingUntil = Date.now() + 30000;
           const url = /^https?:/.test(args.url ?? "") ? args.url : "https://" + args.url;
           this.current = await this.host.open(url, { window: Boolean(args.window) });
+          this._show(this.current);
           await this._loaded(this.current);
           this.agentActingUntil = Date.now() + 300;
-          return { tab: String(this.current.browserId), opened: this.current.currentURI.spec, inBackground: !args.window, ms: Date.now() - t0, pageTools: (this.page(this.current)?.tools ?? []).map(t => t.name) };
+          return { tab: String(this.current.browserId), opened: this.current.currentURI.spec, shown: this.host.selected?.() === this.current, ms: Date.now() - t0, pageTools: (this.page(this.current)?.tools ?? []).map(t => t.name) };
         }
         if (args.action !== "focus" && args.action !== "close") {
           return { error: `Unknown action "${args.action}". Use list, open, focus or close.` };
@@ -482,6 +501,7 @@ export const SkinkAgent = {
           // No pane of the agent's yet, or the user closed it: open one.
           this.current = await this.host.open(url, { window: false });
         }
+        this._show(this.current);
         await this._loaded(this.current);
         this.agentActingUntil = Date.now() + 300;
         const p = this.page(this.current);
