@@ -553,7 +553,7 @@ index 8ad1356704..8f86bef375 100644
      this.#queueDatabaseSizeRecord();
    }
 diff --git a/browser/components/preferences/config/aiFeatures.mjs b/browser/components/preferences/config/aiFeatures.mjs
-index 783e2c7aa5..56033fee2c 100644
+index 783e2c7aa5..3b9f2c7e8b 100644
 --- a/browser/components/preferences/config/aiFeatures.mjs
 +++ b/browser/components/preferences/config/aiFeatures.mjs
 @@ -21,6 +21,8 @@ const XPCOMUtils = ChromeUtils.importESModule(
@@ -580,7 +580,36 @@ index 783e2c7aa5..56033fee2c 100644
    { id: "browser.smartwindow.enabled", type: "bool" },
    { id: "browser.smartwindow.endpoint", type: "string" },
    { id: "browser.smartwindow.firstrun.modelChoice", type: "string" },
-@@ -1108,6 +1118,98 @@ Preferences.addSetting({
+@@ -883,7 +893,14 @@ Preferences.addSetting({
+       "smartWindowFirstRunModelChoice",
+       "smartWindowCustomEndpoint",
+       "smartWindowAutoModelEnabled",
++      "agentSelection",
+     ],
++    // SKK-301 unit 7: an agent other than none chooses its own model, so
++    // this setting does nothing while one is picked - grey it out rather
++    // than let it imply a choice that has no effect. Nothing here writes
++    // to the model prefs; choosing none just re-enables the control with
++    // whatever model was already saved.
++    disabled: deps => deps.agentSelection.value !== lazy.AcpAgentPicker.NONE_ID,
+     getControlConfig(config) {
+       const customOption = config.options.find(option => option.value === "0");
+       return {
+@@ -1044,6 +1061,13 @@ Preferences.addSetting({
+   visible: deps => deps.modelSelection.value === "0",
+ });
+ 
++// SKK-301 unit 7: explains why modelSelection is disabled, right above it.
++Preferences.addSetting({
++  id: "agentChosenModelNote",
++  deps: ["agentSelection"],
++  visible: deps => deps.agentSelection.value !== lazy.AcpAgentPicker.NONE_ID,
++});
++
+ Preferences.addSetting({
+   id: "customModelSaveRow",
+   deps: ["modelSelection"],
+@@ -1108,6 +1132,98 @@ Preferences.addSetting({
    },
  });
  
@@ -679,7 +708,7 @@ index 783e2c7aa5..56033fee2c 100644
  Preferences.addSetting({ id: "learnFromChatActivityWrapper" });
  Preferences.addSetting({ id: "learnFromBrowsingActivityWrapper" });
  Preferences.addSetting({
-@@ -1670,6 +1772,17 @@ SettingGroupManager.registerGroups({
+@@ -1670,6 +1786,17 @@ SettingGroupManager.registerGroups({
        },
      ],
    },
@@ -697,6 +726,22 @@ index 783e2c7aa5..56033fee2c 100644
    memoriesGroup: {
      l10nId: lazy.isAutoModelEnabled()
        ? "ai-window-memories-section-v2"
+@@ -1731,6 +1858,15 @@ SettingGroupManager.registerGroups({
+     headingLevel: 2,
+     supportPage: "smart-window-models",
+     items: [
++      {
++        id: "agentChosenModelNote",
++        control: "moz-message-bar",
++        l10nId: "smart-window-model-agent-note",
++        controlAttrs: {
++          type: "info",
++          role: "status",
++        },
++      },
+       {
+         id: "modelSelection",
+         control: "moz-radio-group",
 diff --git a/browser/components/preferences/preferences.js b/browser/components/preferences/preferences.js
 index 3d1fb3e7de..693e4ba22c 100644
 --- a/browser/components/preferences/preferences.js
@@ -730,13 +775,18 @@ index 3d1fb3e7de..693e4ba22c 100644
      visible: () =>
        Services.prefs.getBoolPref("browser.smartwindow.enabled", false),
 diff --git a/browser/locales/en-US/browser/aiFeatures.ftl b/browser/locales/en-US/browser/aiFeatures.ftl
-index b0409d5d7f..b3b765dc10 100644
+index b0409d5d7f..39169cdac7 100644
 --- a/browser/locales/en-US/browser/aiFeatures.ftl
 +++ b/browser/locales/en-US/browser/aiFeatures.ftl
-@@ -93,6 +93,36 @@ smart-window-model-custom-save =
+@@ -93,6 +93,41 @@ smart-window-model-custom-save =
      .label = Save
  smart-window-model-custom-save-confirmation = Model details saved. Start a new chat to test.
  
++# SKK-301 unit 7: shown above the model choices when an agent (not none)
++# runs the chat instead, so the model choice below is disabled.
++smart-window-model-agent-note =
++    .message = Your agent chooses its own model.
++
 +# SKK-301 unit 6: picks what runs the chat - an agent found on this Mac, or
 +# none (Smart Window's own model). Nothing here turns itself on.
 +smart-window-agent-section =
