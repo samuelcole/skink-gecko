@@ -535,6 +535,10 @@ export class SkinkGoose {
       return;
     }
     if (message.id == null) {
+      // goose gave up on a request (its turn was cancelled): stop a page tool it started.
+      if (message.method === "notifications/cancelled" && this.pageCallRequest != null && message.params?.requestId === this.pageCallRequest) {
+        this.agent.abortPageCall();
+      }
       response.setStatusLine(request.httpVersion, 202, "Accepted");
       return;
     }
@@ -553,7 +557,7 @@ export class SkinkGoose {
     });
   }
 
-  async _mcp({ method, params }) {
+  async _mcp({ id, method, params }) {
     switch (method) {
       case "initialize":
         return {
@@ -581,10 +585,17 @@ export class SkinkGoose {
           return { error: { code: -32602, message: `Unknown tool: ${params?.name}` } };
         }
         let result;
+        if (params.name === "browser_call_page_tool") {
+          this.pageCallRequest = id;
+        }
         try {
           result = await this.agent.run(params.name, params.arguments ?? {});
         } catch (e) {
           result = { error: String(e?.message ?? e) };
+        } finally {
+          if (this.pageCallRequest === id) {
+            this.pageCallRequest = null;
+          }
         }
         return {
           result: {

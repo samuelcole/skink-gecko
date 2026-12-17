@@ -311,7 +311,19 @@ export const SkinkAgent = {
     await this.goose?.cancelDownload();
   },
 
+  /** Stops the page tool the agent is running, if any: the page's AbortSignal fires. */
+  abortPageCall() {
+    const call = this.pageCall;
+    this.pageCall = null;
+    try {
+      call?.actor.sendAsyncMessage("Skink:Abort", { id: call.id });
+    } catch (e) {
+      // The page is gone, and its tool with it.
+    }
+  },
+
   cancel() {
+    this.abortPageCall();
     if (!this.base) {
       this.goose?.cancel();
       return;
@@ -503,9 +515,14 @@ export const SkinkAgent = {
           return refuse();
         }
         this.agentActingUntil = Date.now() + 60000;
+        const id = Services.uuid.generateUUID().toString();
+        this.pageCall = { actor: p.actor, id };
         try {
-          return await p.actor.sendQuery("Skink:Call", { id: Services.uuid.generateUUID().toString(), tool: args.name, input: args.input ?? {} });
+          return await p.actor.sendQuery("Skink:Call", { id, tool: args.name, input: args.input ?? {} });
         } finally {
+          if (this.pageCall?.id === id) {
+            this.pageCall = null;
+          }
           this.agentActingUntil = Date.now() + 300;
         }
       }
