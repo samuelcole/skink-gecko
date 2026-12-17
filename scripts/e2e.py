@@ -54,6 +54,15 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if self.path == "/v1/audio/transcriptions":
+            audio = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Authorization") != "Bearer fixture" or b"RIFF" not in audio:
+                return self.send_error(400)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"text":"Which shelf has the cedar books?"}')
+            return
         if self.path == "/books-mcp":
             message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             self.server.requests.append(message)
@@ -170,22 +179,24 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings", "test_dictation") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName == "test_memory_bad_archive":
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
         if self._testMethodName == "test_memory_sidecar":
-            digest = "a" * 64
-            runtime = profile / "skink-memory/runtimes" / digest
+            runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
             fixture = Path(__file__).with_name("memory_fixture.py")
             binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
             binary.chmod(0o700)
+            self.archive = self.root / "fixture.zip"
+            subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
+            digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"1","sha256":digest}))
-            (runtime / "installed").write_text(digest)
+
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -321,6 +332,13 @@ class Skink(unittest.TestCase):
                     apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
                     requiresAuth=True, headers={}, toolshim=False))
                 rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
+                if self._testMethodName == "test_dictation":
+                    for i, (key, value, secret) in enumerate([
+                        ("OPENAI_HOST", self.url, False),
+                        ("OPENAI_API_KEY", "fixture", True),
+                        ("voice_dictation_provider", "openai", False),
+                    ], 4):
+                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
                 if self._testMethodName == "test_shared_history":
                     other = rpc(4, "session/new", dict(cwd=str(self.pages), mcpServers=[],
                         _meta=dict(client="other", enabledExtensions=[])))
@@ -792,14 +810,20 @@ class Skink(unittest.TestCase):
         self.test_memory_sidecar()
 
     def test_memory_sidecar(self):
+        if self._testMethodName == "test_memory_sidecar":
+            self.js("""
+                const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+                const archive = arguments[0];
+                Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
+            """, str(self.archive))
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
             const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
             (async () => {
-              if ((await api.memory.getState()).install.state !== "installed" && !arguments[0])
-                throw new Error("Missing fixture");
+              if ((await api.memory.getState()).install.state !== "not-installed")
+                throw new Error("Unexpected preinstalled runtime");
               await api.setSetting("skinkMemory", setting("milamem"));
               for (;;) {
                 const state = await api.memory.getState();
@@ -819,7 +843,7 @@ class Skink(unittest.TestCase):
               out.stage = "off";
               out.done = "yes";
             })().catch(() => out.done = "failed");
-        """, self._testMethodName == "test_memory_install")
+        """)
         self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
                   600 if self._testMethodName == "test_memory_install" else 20)
         self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
@@ -895,6 +919,39 @@ class Skink(unittest.TestCase):
             Services.prefs.clearUserPref("skink.ui.skinkMemory");
             agent.host.selected().skinkChat = null;
         """)
+
+    def test_dictation(self):
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.wait(lambda: self.ui("""
+            const mic = document.querySelector("[data-testid=voice-dictation]");
+            if (!mic || mic.ariaDisabled === "true") return false;
+            return true;
+        """), "configured dictation")
+        # A trusted gesture allows Gecko to start the recording AudioContext.
+        position = self.ui("""
+            const r = document.querySelector("[data-testid=voice-dictation]").getBoundingClientRect();
+            return [r.x + r.width/2, r.y + r.height/2];
+        """)
+        self.js("""
+            const {x, y} = document.getElementById("chat").getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+                window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button:0, clickCount:1}, {});
+        """, *position)
+        self.wait_js("dictation permission", """
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel.querySelector("popupnotification:not([hidden])");
+            if (panel.state !== "open" || !prompt) return false;
+            prompt.button.click();
+            return true;
+        """)
+        self.wait(lambda: self.ui("return document.querySelector('[data-testid=voice-dictation]')?.ariaPressed === 'true'"),
+                  "recording")
+        time.sleep(2)
+        self.ui("document.querySelector('[data-testid=voice-dictation]').click()")
+        self.wait(lambda: self.ui("""
+            const input = document.querySelector('[data-testid=chat-input]');
+            return (input.value || input.innerText).includes("cedar books");
+        """), "dictation text in composer", 15)
 
     def test_voice_settings(self):
         self.wait(lambda: "fixture" in self.text(), "fixture", 90)

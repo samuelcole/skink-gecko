@@ -70,7 +70,8 @@ await build({
           }`;
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
-          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}");
+          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
+          .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
       if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
         const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");
