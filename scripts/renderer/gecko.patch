@@ -256,7 +256,25 @@
    const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
 --- a/src/acp/webPane.ts
 +++ b/src/acp/webPane.ts
-@@ -2355,11 +2355,17 @@
+@@ -112,3 +112,4 @@
+ interface DocumentState {
++  bindingId?: string;
+   documentId: string;
+   host: string;
+@@ -447,5 +448,5 @@
+           `${doc.host} page`,
+           doc.tools,
+-          pageToolHandler(sessionId, doc.documentId),
++          pageToolHandler(sessionId, doc.bindingId ?? doc.documentId),
+           doc.origin
+         );
+@@ -645,4 +646,5 @@
+       const doc = documents.get(sessionId);
+       if (!doc || doc.documentId !== event.documentId) return;
++      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
+       doc.tools = pageToolsSchema.parse(event.tools);
+       doc.settled = true;
+@@ -2355,11 +2357,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();

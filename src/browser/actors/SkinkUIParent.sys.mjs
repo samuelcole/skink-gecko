@@ -188,8 +188,7 @@ class ChatPages {
       return;
     }
     const record = SkinkAgent.page(b);
-    // A pending approval must not follow a replacement with the same tool name.
-    const documentId = global.innerWindowId + ":" + (record?.revision ?? 0);
+    const documentId = String(global.innerWindowId);
     this.event("navigated", page);
     if (documentId !== this.documentId) {
       this.record = null;
@@ -199,10 +198,16 @@ class ChatPages {
     }
     if (record && record !== this.record) {
       this.record = record;
-      this.event("tools", { documentId, tools: record.tools });
+      this.event("tools", { documentId, bindingId: this.bindingId, tools: record.tools });
     }
     if (!b.webProgress.isLoadingDocument) this.event("loaded", { documentId });
     return page;
+  }
+
+  // Pending approvals refer to the offered tools. A new offer does not end
+  // the document or interrupt a call that has already reached its handler.
+  get bindingId() {
+    return this.documentId + ":" + this.record?.revision;
   }
 
   async request(action, value, extra, name, input) {
@@ -257,7 +262,7 @@ class ChatPages {
     check(["http", "https"].includes(uri.scheme));
     const global = b.browsingContext.currentWindowGlobal;
     check(global && global.documentPrincipal.originNoSuffix === uri.prePath &&
-      global.innerWindowId + ":" + (this.record?.revision ?? 0) === this.documentId);
+      String(global.innerWindowId) === this.documentId);
     switch (action) {
       case "pane.read":
         return global.getActor("SkinkPage").sendQuery("Skink:Read");
@@ -270,7 +275,7 @@ class ChatPages {
       }
       case "pane.callTool": {
         const page = SkinkAgent.page(b);
-        check(value === this.documentId && page === this.record && page?.tools.some(t => t.name === name));
+        check(value === this.bindingId && page === this.record && page?.tools.some(t => t.name === name));
         const id = extra;
         check(typeof id === "string" && !this.running.has(id));
         this.running.set(id, page.actor);

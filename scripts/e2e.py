@@ -436,7 +436,7 @@ class Skink(unittest.TestCase):
         """)
         result = self.m.execute_async_script("""
             const done = arguments[0], b = document.querySelector("#panes browser");
-            const pane = b.skinkChat, id = pane.documentId;
+            const pane = b.skinkChat, id = pane.bindingId;
             (async () => {
               const read = await pane.request("pane.read", 1000000);
               b.loadURI(Services.io.newURI(b.currentURI.spec + "#change"), {
@@ -467,6 +467,9 @@ class Skink(unittest.TestCase):
             name: "wait", description: "Wait until stopped",
             execute(input, {signal}) {
               document.title = "Running";
+              document.modelContext.registerTool({
+                name: "other", description: "An unrelated tool", execute() { return "ok"; }
+              });
               return new Promise(resolve => signal.addEventListener("abort", () => {
                 document.title = "Stopped";
                 resolve("done");
@@ -487,7 +490,7 @@ class Skink(unittest.TestCase):
                 await request("pages.attach", id);
                 await request("pane.open", id, 1, url);
                 const page = ui.pages.get(id);
-                request("pane.callTool", id, page.documentId, "same-id", "wait", {}).catch(() => {});
+                request("pane.callTool", id, page.bindingId, "same-id", "wait", {}).catch(() => {});
               }
               const first = ui.pages.get("first"), second = ui.pages.get("second");
               if (first.server.token === second.server.token) return "shared token";
@@ -502,6 +505,11 @@ class Skink(unittest.TestCase):
                   });
                   const server = sent.params.extension.server;
                   if (server.headers[0].value !== "Bearer " + ui.pages.get(id).server.token) return "wrong token";
+                }
+                for (const page of [first, second]) {
+                  for (let i = 0; i < 100 && page.record?.tools.length !== 2; i++)
+                    await new Promise(resolve => window.setTimeout(resolve, 30));
+                  if (page.record?.tools.length !== 2) return "missing extra tool";
                 }
                 if (!first.running.size || !second.running.size) return "missing calls";
                 await send("session/cancel", {sessionId:"first"});
