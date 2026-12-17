@@ -186,6 +186,8 @@ export class SkinkGoose {
       return;
     }
     await this._newSession();
+    this.model = { providerId: defaults.providerId, modelId: defaults.modelId };
+    this.agent.emit({ type: "model", ...this.model });
   }
 
   /**
@@ -199,11 +201,15 @@ export class SkinkGoose {
   async useAccount(providerId, modelId, showPage) {
     // Only while this sign-in runs, and only for its own sign-in site, does a
     // page from goose's stderr get shown.
-    this.signingIn = { origin: SIGN_IN_ORIGINS[providerId], showPage };
-    try {
-      await this._rpc("_goose/unstable/providers/config/authenticate", { providerId });
-    } finally {
-      this.signingIn = null;
+    // Already signed in (choosing it again from the model control): no new sign-in.
+    const { statuses } = await this._rpc("_goose/unstable/providers/config/status", { providerIds: [providerId] });
+    if (!statuses?.find(st => st.providerId === providerId)?.isConfigured) {
+      this.signingIn = { origin: SIGN_IN_ORIGINS[providerId], showPage };
+      try {
+        await this._rpc("_goose/unstable/providers/config/authenticate", { providerId });
+      } finally {
+        this.signingIn = null;
+      }
     }
     if (!modelId) {
       const { entries } = await this._rpc("_goose/unstable/providers/list", { providerIds: [providerId] });
@@ -292,18 +298,34 @@ export class SkinkGoose {
     }
   }
 
+  /**
+   * Makes `providerId`/`modelId` goose's default, for this and later launches.
+   * A running chat switches to it and keeps going; otherwise a chat starts.
+   */
   async _useDefault(providerId, modelId) {
+    const previous = await this._rpc("_goose/unstable/defaults/read", {});
     await this._rpc("_goose/unstable/defaults/save", { providerId, modelId });
     try {
-      await this._newSession();
+      if (this.sessionId) {
+        const set = (configId, value) => this._rpc("session/set_config_option", { sessionId: this.sessionId, configId, value });
+        await set("provider", providerId);
+        if (modelId) {
+          await set("model", modelId);
+        }
+      } else {
+        await this._newSession();
+      }
     } catch (e) {
-      // Undo the choice, or the next launch would skip onboarding and fail the same way.
-      await this._rpc("_goose/unstable/defaults/clear", {}).catch(clearErr =>
-        console.error("Skink couldn't undo a model choice whose chat failed to start:", clearErr)
-      );
+      // Undo the choice: back to the model before it, or to no model, so the
+      // next launch neither fails the same way nor skips onboarding.
+      const undo = previous?.providerId
+        ? this._rpc("_goose/unstable/defaults/save", { providerId: previous.providerId, modelId: previous.modelId })
+        : this._rpc("_goose/unstable/defaults/clear", {});
+      await undo.catch(undoErr => console.error("Skink couldn't undo a model choice that failed:", undoErr));
       throw e;
     }
     this.needsModel = false;
+    this.model = { providerId, modelId };
     this.agent.emit({ type: "ready", providerId, modelId });
   }
 

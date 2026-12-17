@@ -10,6 +10,9 @@ skink-chat-input =
     .placeholder = Ask Skink
 skink-chat-send = Send
 skink-chat-stop = Stop
+# $model (String) - the model answering, for example: gpt-6.3-astra
+skink-chat-model = { $model }
+    .title = Change the model
 
 # $text (String) - what the user typed
 skink-chat-you-said = You: { $text }
@@ -26,6 +29,8 @@ skink-chat-deny-always = Always deny
 ## First launch: choosing a model.
 
 skink-onboard-heading = Choose how Skink thinks
+# $model (String) - the model answering now
+skink-onboard-keep = Keep { $model }
 skink-onboard-online-title = Online
 # $operator (String) - who runs the service, for example: Mozilla.ai
 skink-onboard-online-line = Run by { $operator }. Ready in seconds.
