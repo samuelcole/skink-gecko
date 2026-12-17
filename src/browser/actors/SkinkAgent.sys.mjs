@@ -9,6 +9,8 @@
 // SkinkGoose.sys.mjs; with SKINK_AGENTD set, a test harness runs it instead.
 
 const lazy = {};
+// The whole module, not one export: it exports plain functions.
+ChromeUtils.defineLazyGetter(lazy, "Otari", () => ChromeUtils.importESModule("resource:///actors/SkinkOtari.sys.mjs"));
 ChromeUtils.defineESModuleGetters(lazy, {
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -221,6 +223,78 @@ export const SkinkAgent = {
   async useLocalModel(spec, onProgress) {
     await this.gooseReady;
     await this.goose.useLocalModel(spec, onProgress);
+  },
+
+  /**
+   * Onboarding: hosted Otari (otari.ai), if it answers, and whether Skink can
+   * sign in to it.
+   *
+   * @returns {Promise<{origin: string, prefix: string, mode: string, name: string}|null>}
+   */
+  async findOtari() {
+    const origin = lazy.Otari.HOSTED_OTARI;
+    const found = await lazy.Otari.detect(origin);
+    if (!found) {
+      return null;
+    }
+    const mode = await lazy.Otari.signInMode(lazy.Otari.endpoints(origin, found.prefix));
+    return { origin, prefix: found.prefix, mode, name: lazy.Otari.providerName(origin) };
+  },
+
+  /**
+   * Onboarding: sign in to `otari` in a pane, choose a model that can call
+   * tools, and use it. Throws an Error whose message is a reason: "cancelled",
+   * "timeout", "denied", "token", "error", "no-models", "no-tools", "unauthorized",
+   * or "busy" while another window is already signing in.
+   */
+  async useOtari(otari) {
+    // One sign-in at a time: every window shares this agent.
+    if (this.otariSignIn) {
+      throw new Error("busy");
+    }
+    const O = lazy.Otari;
+    const ep = O.endpoints(otari.origin, otari.prefix);
+    let pane = null;
+    const signIn = (this.otariSignIn = new AbortController());
+    try {
+      const signedIn = await O.signIn({
+        ep,
+        mode: otari.mode,
+        signal: signIn.signal,
+        open: async url => {
+          pane = await this.host.open(url, { window: true });
+        },
+      });
+      if (!signedIn.ok) {
+        throw new Error(signedIn.reason);
+      }
+      const list = await O.listModels(ep, signedIn.key);
+      if (!list.ok) {
+        throw new Error(list.reason);
+      }
+      if (!list.models.length) {
+        throw new Error("no-models");
+      }
+      const model = O.pickModel(list.models);
+      const tools = await O.probeTools(ep, signedIn.key, model);
+      if (tools !== "supported") {
+        throw new Error(tools === "unsupported" ? "no-tools" : tools);
+      }
+      await this.gooseReady;
+      await this.goose.useGateway({ displayName: otari.name, apiUrl: ep.chatCompletions, apiKey: signedIn.key, models: list.models, model });
+    } finally {
+      if (this.otariSignIn === signIn) {
+        this.otariSignIn = null;
+      }
+      // The sign-in page has done its job.
+      if (pane?.isConnected) {
+        this.host.close(pane.browserId);
+      }
+    }
+  },
+
+  cancelOtari() {
+    this.otariSignIn?.abort();
   },
 
   async cancelDownload() {

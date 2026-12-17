@@ -26,16 +26,26 @@ skink-chat-deny-always = Always deny
 ## First launch: choosing a model.
 
 skink-onboard-heading = Choose how Skink thinks
+skink-onboard-online-title = Online
+# $operator (String) - who runs the service, for example: Mozilla.ai
+skink-onboard-online-line = Run by { $operator }. Ready in seconds.
+skink-onboard-online-connect = Connect
+skink-onboard-online-cancel = Cancel
+skink-onboard-online-waiting = Finish signing in to Otari beside this chat.
+skink-onboard-online-failed = Signing in to Otari didn't work. Try again.
+skink-onboard-online-timeout = Signing in to Otari took too long. Try again.
+skink-onboard-online-busy = Another Skink window is already signing in to Otari.
+skink-onboard-online-no-model = Otari has no model Skink can use right now. Choose another way.
 skink-onboard-account-title = Your account
-skink-onboard-account-private = Uses your ChatGPT plan. What you ask goes to OpenAI.
+skink-onboard-account-line = ChatGPT and others.
 skink-onboard-chatgpt = Sign in with ChatGPT
 skink-onboard-chatgpt-waiting = Finish signing in in your browser…
 skink-onboard-chatgpt-failed = Signing in didn't work. Try again.
 skink-onboard-local-title = On this computer
-skink-onboard-local-private = Private: what you ask stays on this Mac. Slower than an account.
-# $model (String) - a model's plain name, for example: Nemotron 3.5
 # $size (String) - the download size in GB, for example: 4.7
-skink-onboard-local-use = Use { $model } ({ $size } GB download)
+skink-onboard-local-line = Private. { $size } GB download.
+# $model (String) - a model's plain name, for example: Nemotron 3.5
+skink-onboard-local-use = Use { $model }
 skink-onboard-local-starting = Starting the download…
 # $percent (Number) - how much has downloaded, 0 to 100
 # $size (String) - the download size in GB

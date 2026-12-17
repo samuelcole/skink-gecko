@@ -225,6 +225,34 @@ export class SkinkGoose {
     await this._useDefault("local", modelId);
   }
 
+  /**
+   * Onboarding: save an OpenAI-compatible gateway (Otari) as a goose provider,
+   * with its key, and use `model` on it. goose keeps the key in its keychain item.
+   */
+  async useGateway({ displayName, apiUrl, apiKey, models, model }) {
+    // goose flattens the provider's fields into the request.
+    const { providerId } = await this._rpc("_goose/unstable/providers/custom/create", {
+      engine: "openai",
+      displayName,
+      apiUrl,
+      apiKey,
+      models,
+      supportsStreaming: true,
+      requiresAuth: true,
+      headers: {},
+      toolshim: false,
+    });
+    try {
+      await this._useDefault(providerId, model);
+    } catch (e) {
+      // Don't keep a provider, and its key, that nothing uses.
+      await this._rpc("_goose/unstable/providers/custom/delete", { providerId }).catch(deleteErr =>
+        console.error("Skink couldn't remove a gateway whose chat failed to start:", deleteErr)
+      );
+      throw e;
+    }
+  }
+
   /** Stops a model download onboarding started. */
   async cancelDownload() {
     if (this.downloading) {
