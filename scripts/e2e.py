@@ -664,6 +664,17 @@ class Skink(unittest.TestCase):
         """)
         self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
 
+    def test_voice_bridge(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const allowed = (name, params = {}) => actor.allows("_goose/unstable/" + name, params);
+            return ["dictation/config", "dictation/transcribe", "session/live-voice/start",
+                    "session/live-voice/stop"].every(name => allowed(name, {sessionId: "fixture"}))
+              && !allowed("config/upsert", {key: "voice_dictation_provider", value: "fixture", isSecret: true})
+              && !allowed("dictation/arbitrary");
+        """))
+
     def test_bridge(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertTrue(self.js("""
