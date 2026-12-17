@@ -54,6 +54,10 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if self.path == "/v1/live/sessions":
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.server.offered = self.headers.get("Authorization") == "Bearer fixture-live" and b"m=audio" in body
+            return self.send_error(503)
         if self.path == "/v1/audio/transcriptions":
             audio = self.rfile.read(int(self.headers["Content-Length"]))
             if self.headers.get("Authorization") != "Bearer fixture" or b"RIFF" not in audio:
@@ -179,7 +183,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings", "test_dictation") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName == "test_memory_bad_archive":
             manifest = app / "Contents/Resources/skink-memory.json"
@@ -332,6 +336,13 @@ class Skink(unittest.TestCase):
                     apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
                     requiresAuth=True, headers={}, toolshim=False))
                 rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
+                if self._testMethodName == "test_live_voice":
+                    for i, (key, value, secret) in enumerate([
+                        ("GOOSE_LIVE_VOICE_ENDPOINT", self.url + "/v1/live/sessions", False),
+                        ("GOOSE_LIVE_VOICE_API_KEY", "fixture-live", True),
+                        ("GOOSE_LIVE_VOICE_ENABLED", True, False),
+                    ], 4):
+                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
                 if self._testMethodName == "test_dictation":
                     for i, (key, value, secret) in enumerate([
                         ("OPENAI_HOST", self.url, False),
@@ -920,30 +931,40 @@ class Skink(unittest.TestCase):
             agent.host.selected().skinkChat = null;
         """)
 
-    def test_dictation(self):
+    def start_microphone(self, control):
         self.wait(lambda: "fixture" in self.text(), "fixture", 90)
         self.wait(lambda: self.ui("""
-            const mic = document.querySelector("[data-testid=voice-dictation]");
-            if (!mic || mic.ariaDisabled === "true") return false;
-            return true;
-        """), "configured dictation")
+            const mic = document.querySelector(arguments[0]);
+            return !!mic && !mic.disabled && mic.ariaDisabled !== "true";
+        """, control), "configured microphone", 45)
         # A trusted gesture allows Gecko to start the recording AudioContext.
         position = self.ui("""
-            const r = document.querySelector("[data-testid=voice-dictation]").getBoundingClientRect();
+            const r = document.querySelector(arguments[0]).getBoundingClientRect();
             return [r.x + r.width/2, r.y + r.height/2];
-        """)
+        """, control)
         self.js("""
             const {x, y} = document.getElementById("chat").getBoundingClientRect();
             for (const type of ["mousedown", "mouseup"])
                 window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button:0, clickCount:1}, {});
         """, *position)
-        self.wait_js("dictation permission", """
+        self.wait_js("microphone permission", """
             const panel = document.getElementById("notification-popup");
             const prompt = panel.querySelector("popupnotification:not([hidden])");
             if (panel.state !== "open" || !prompt) return false;
             prompt.button.click();
             return true;
         """)
+
+    def test_live_voice(self):
+        self.start_microphone("[data-testid=live-voice-button]")
+        self.wait(lambda: getattr(self.server, "offered", False), "authenticated WebRTC audio offer", 20)
+        self.wait(lambda: self.ui("""
+            const button = document.querySelector("[data-testid=live-voice-button]");
+            return button?.ariaLabel?.includes("failed") && !button.disabled;
+        """), "retry after provider failure")
+
+    def test_dictation(self):
+        self.start_microphone("[data-testid=voice-dictation]")
         self.wait(lambda: self.ui("return document.querySelector('[data-testid=voice-dictation]')?.ariaPressed === 'true'"),
                   "recording")
         time.sleep(2)
