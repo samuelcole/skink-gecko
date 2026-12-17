@@ -52,6 +52,23 @@ class Site(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if hasattr(self.server, "steps"):
+            tools = [t["function"]["name"] for t in body.get("tools", [])]
+            self.server.tools = tools
+            results = [str(m["content"]) for m in body["messages"] if m["role"] == "tool"]
+            self.server.results = results
+            if len(results) < len(self.server.steps):
+                suffix, arguments = self.server.steps[len(results)]
+                name = next((n for n in tools if n.endswith(suffix)), None)
+                if name:
+                    call = dict(index=0, id=f"call{len(results)}", type="function",
+                                function=dict(name=name, arguments=json.dumps(arguments)))
+                    for delta, reason in [({"role":"assistant", "tool_calls":[call]}, None), ({}, "tool_calls")]:
+                        chunk = dict(id="test", model="fixture", created=1, object="chat.completion.chunk",
+                                     choices=[dict(index=0, delta=delta, finish_reason=reason)])
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
         for text, finish in [("The answer is ", None), ("42.", None), ("", "stop")]:
             delta = {"role": "assistant", "content": text}
             chunk = {
@@ -76,6 +93,7 @@ class Skink(unittest.TestCase):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
+        self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.addCleanup(self.stop_agent)
         self.launch()
@@ -95,7 +113,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         prefs = {
             "marionette.port": 0,
@@ -265,6 +283,45 @@ class Skink(unittest.TestCase):
         """, QUESTION)
         self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def test_agent_pages(self):
+        (self.pages / "tools.html").write_text("""
+            <title>Library</title><p>The cedar shelf</p>
+            <script>
+            document.modelContext.registerTool({
+              name: "lookup", description: "Look up a book",
+              inputSchema: {type:"object", properties:{wait:{type:"boolean"}}},
+              annotations: {readOnlyHint:true},
+              execute({wait}, {signal}) {
+                if (!wait) return {book:"Middlemarch"};
+                document.title = "Running";
+                return new Promise(resolve => signal.addEventListener("abort", () => {
+                  document.title = "Stopped";
+                  resolve("cancelled");
+                }));
+              }
+            });
+            </script>""")
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/tools.html"}),
+            ("webpane_read", {}),
+            ("webpane_point", {"text": "The cedar shelf"}),
+            ("lookup", {"wait": False}),
+            ("lookup", {"wait": True}),
+        ]
+        self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "fixture", 90)
+        self.send_question()
+        self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
+        self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
+                  "open fixture", 20)
+        self.click_ui("Allow")
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Running'"),
+                  "long site call", 30)
+        self.assertIn("The cedar shelf", self.server.results[1])
+        self.assertIn("Middlemarch", self.server.results[3])
+        self.click_ui("Stop")
+        self.wait_js("page received abort", "return document.querySelector('#panes browser')?.contentTitle === 'Stopped'")
 
     def test_chat(self):
         self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)
