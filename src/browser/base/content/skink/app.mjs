@@ -314,15 +314,16 @@ const skinkTabs = {
   addEventListener: (...args) => panes.addEventListener(...args),
   removeEventListener: (...args) => panes.removeEventListener(...args),
   get selectedBrowser() {
-    return shown;
+    const chat = document.getElementById("chat");
+    return document.activeElement === chat ? chat : shown || chat;
   },
   get selectedTab() {
-    strip.linkedBrowser = shown || document.getElementById("chat");
+    strip.linkedBrowser = this.selectedBrowser;
     return strip;
   },
   // Firefox's page actors (favicons, busy state) mark up a tab per browser; Skink keeps a hidden one per pane.
   getTabForBrowser(b) {
-    if (!panes.contains(b)) {
+    if (b !== document.getElementById("chat") && !panes.contains(b)) {
       return null;
     }
     let tab = paneTabs.get(b);
@@ -406,4 +407,9 @@ function createChat() {
   return chat;
 }
 createChat();
+// Chat and page can both be visible. Follow keyboard focus for permission prompts.
+window.addEventListener("focus", event => {
+  if (event.target === shown || event.target === document.getElementById("chat"))
+    tabContainer.dispatchEvent(new Event("TabSelect"));
+}, true);
 setInterval(render, 1000);
