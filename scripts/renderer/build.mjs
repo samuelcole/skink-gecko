@@ -72,7 +72,7 @@ await build({
       if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
         const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");
         return omit(app, '<Card className="rounded-lg">\n        <CardHeader className="pb-0">\n          <CardTitle className="mb-1">{intl.formatMessage(i18n.helpTitle)}', "{/* Version Section")
-          .replace(/<MemoryCard \/>|<ListeningCard \/>/g, "");
+          .replace(/<ListeningCard \/>/g, "");
       }
       if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "");
     },

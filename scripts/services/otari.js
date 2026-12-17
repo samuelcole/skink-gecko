@@ -60,3 +60,5 @@ export function otariServices(open) {
     return handler(null, ...args);
   };
 }
+
+export {memoryServices} from "./memory.js";

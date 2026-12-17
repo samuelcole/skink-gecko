@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import signal
+import sys
 import subprocess
 import tempfile
 import threading
@@ -151,6 +152,15 @@ class Skink(unittest.TestCase):
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
         if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
+        if self._testMethodName == "test_memory_sidecar":
+            runtime = profile / "skink-memory/runtime"
+            binary = runtime / "venv/bin/skink-memory"
+            binary.parent.mkdir(parents=True)
+            fixture = Path(__file__).with_name("memory_fixture.py")
+            binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
+            binary.chmod(0o700)
+            lock = app / "Contents/Resources/skink-memory-runtime/uv.lock"
+            (runtime / "installed").write_text(hashlib.sha256(lock.read_bytes()).hexdigest())
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -724,6 +734,46 @@ class Skink(unittest.TestCase):
         """)
         self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
 
+    def test_memory_install(self):
+        if not args.install_memory:
+            self.skipTest("use --install-memory to download the packaged runtime")
+        self.test_memory_sidecar()
+
+    def test_memory_sidecar(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const out = document.body.dataset;
+            const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
+            (async () => {
+              if ((await api.memory.getState()).install.state !== "installed" && !arguments[0])
+                throw new Error("Missing fixture");
+              await api.setSetting("skinkMemory", setting("milamem"));
+              for (;;) {
+                const state = await api.memory.getState();
+                out.stage = state.install.step || state.install.state;
+                if (state.server === "ready") break;
+                if (state.install.state === "failed" || state.server === "unavailable") throw new Error();
+                await new Promise(resolve => window.setTimeout(resolve, 500));
+              }
+              out.stage = "retain";
+              await api.memory.retainUserTurn("first", "I prefer cedar bookshelves.");
+              out.stage = "recall";
+              const hits = await api.memory.recallForTurn("second", "cedar bookshelves");
+              out.recalled = String(hits.some(hit => hit.content.includes("cedar")));
+              await api.setSetting("skinkMemory", setting("off"));
+              const after = await api.memory.recallForTurn("new", "cedar bookshelves");
+              out.hidden = String(!after.length);
+              out.stage = "off";
+              out.done = "yes";
+            })().catch(() => out.done = "failed");
+        """, self._testMethodName == "test_memory_install")
+        self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
+                  600 if self._testMethodName == "test_memory_install" else 20)
+        self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
+        self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
+        self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
+
     def test_memory_consent(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.ui("""
@@ -742,6 +792,28 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.before"), '[false,"not-installed"]')
         self.assertEqual(self.ui("return document.body.dataset.bad"), "denied")
         self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
+
+    def test_chat_microphone(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const constraints = w.JSON.parse('{"audio":true}');
+            w.navigator.mediaDevices.getUserMedia(constraints).then(stream => {
+              const track = stream.getAudioTracks()[0];
+              document.body.dataset.captured = track.readyState;
+              track.stop();
+              document.body.dataset.stopped = track.readyState;
+            }, error => document.body.dataset.captured = error.name);
+        """)
+        self.wait_js("chat microphone permission prompt", """
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel.querySelector("popupnotification:not([hidden])");
+            if (panel.state !== "open" || !prompt) return false;
+            prompt.button.click();
+            return true;
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.captured === 'live' && document.body.dataset.stopped === 'ended'"),
+                  "fake microphone capture and stop")
 
     def test_voice_bridge(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
@@ -1084,6 +1156,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output", type=Path, default=Path(__file__).resolve().parents[1] / "dist/e2e-results"
     )
+    parser.add_argument("--install-memory", action="store_true")
     parser.add_argument("--local-model", help="also choose this installed Ollama model in onboarding")
     args, tests = parser.parse_known_args()
     if not (args.app / "Contents/MacOS/skink").is_file():

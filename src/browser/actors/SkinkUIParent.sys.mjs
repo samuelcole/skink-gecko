@@ -28,7 +28,7 @@ const METHODS = new Set([
     "config/read", "config/read-all", "config/upsert", "config/extensions/list",
     "config/extensions/add", "config/extensions/set-enabled", "defaults/read", "defaults/save",
     "defaults/clear", "preferences/read", "preferences/save", "providers/list",
-    "providers/canonical-model-info", "providers/supported-models/list", "providers/catalog/list",
+    "providers/complete", "providers/canonical-model-info", "providers/supported-models/list", "providers/catalog/list",
     "providers/setup/catalog/list", "providers/catalog/template", "providers/readiness/check",
     "providers/config/read", "providers/config/save", "providers/config/authenticate",
     "providers/config/status", "providers/custom/create", "providers/inventory/refresh",
@@ -319,6 +319,8 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnect() {
+    this.memory?.then(service => service.release(this));
+    this.memory = null;
     this.otari?.("otari.cancelConnect", []);
     this.otari = null;
     for (const pages of this.pages.values()) pages.destroy();
@@ -390,6 +392,13 @@ export class SkinkUIParent extends JSWindowActorParent {
     const win = this.window();
     check(name === "Request" && Array.isArray(data.args));
     const { action, args: [key, value] } = data;
+    if (action.startsWith("memory.") || (action === "set" && key === "skinkMemory")) {
+      const { memoryServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+      this.memory ??= memoryServices(this);
+      const service = await this.memory;
+      this.window();
+      return service.request(this, action, data.args);
+    }
     if (action.startsWith("otari.") || action === "search.web") {
       const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
       this.otari ??= otariServices(url => {

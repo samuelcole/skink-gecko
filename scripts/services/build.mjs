@@ -13,12 +13,19 @@ await build({
   outfile: process.argv[2],
   bundle: true,
   format: "esm",
-  alias: {skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
+  alias: {"@modelcontextprotocol/sdk/client/stdio.js": local("stdio.js"), skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
   define: {"AbortSignal.timeout": "timeoutSignal"},
   inject: [local("gecko.js")],
   plugins: [{
     name: "gecko-fetch",
     setup(build) {
+      build.onLoad({filter: /memoryHost\.ts$/}, ({path}) => {
+        const source = readFileSync(path, "utf8");
+        const contents = source.replace("import fs from 'node:fs';", "")
+          .replace("import path from 'node:path';", "const path = PathUtils;")
+          .replace(/const cwd = options.cwd [\s\S]+?return null;\n}/, "return null;\n}");
+        return {loader: "ts", contents};
+      });
       build.onLoad({filter: /otariMain\.ts$/}, ({path}) => {
         const source = readFileSync(path, "utf8");
         // Gecko hides the status of a manual redirect behind an opaque response.

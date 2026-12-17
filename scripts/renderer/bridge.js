@@ -101,7 +101,17 @@ window.electron = {
     "saved", "keyInfo", "openManage", "disconnect"].map(name =>
       [name, (...args) => request("otari." + name, ...args)])),
   search: { web: query => request("search.web", query) },
-  memory: { getState: async () => ({ install: null }), onModelRequest: inactive, getSettings: async () => ({ backend: "off", mode: "turn" }), noteTyped: async () => {} },
+  memory: {
+    ...Object.fromEntries(["getState", "getSettings", "retryInstall", "recallForTurn",
+      "retainUserTurn", "retainObserved", "retainInferred", "containsRecalled", "noteTyped",
+      "listMaps", "putMap", "deleteMap", "getSiteTool", "putSiteTool", "deleteSiteTool"]
+      .map(name => [name, (...args) => request("memory." + name, ...args)])),
+    onModelRequest: handler => window.electron.on("memory.model", async ([id, input]) => {
+      let text;
+      try { text = await handler(input); } catch { text = null; }
+      await request("memory.modelResult", id, text);
+    }),
+  },
   pages: {
     attach: id => request("pages.attach", id),
     setTools: (id, tools) => request("pages.tools", id, tools),
