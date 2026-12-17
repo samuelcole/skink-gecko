@@ -29,10 +29,14 @@ Record each command's own exit code, never through a pipe.
 - A window started with `--marionette` reports `navigator.webdriver = true` to every page, and Cloudflare's bot check then loops: a sign-in page behind it (OpenAI's) sends you from one check to the next. For a sign-in the maintainer does by hand, start the window without `--marionette` (and drop `marionette.port` from `user.js`); read the result from goose's data root afterwards.
 - Without an agent: set `skink.goose.path` to a missing file, and the chat says the agent is missing. With one: set `skink.goose.dataRoot` to a temporary folder, which also keeps goose off the keychain. With neither pref, the app uses its own goose data in `~/Library/Application Support/Skink Gecko/goose`: real data, so set `skink.goose.dataRoot` for any check. `skink.goose.dataRoot` also keeps goose's model downloads inside it; Firefox's home folder ignores `$HOME` on macOS, so setting `HOME` doesn't.
 - Serve test pages from a temporary folder on `127.0.0.1`.
+- Read the screenshots, not only the check's pass list. A check of the pane strip once passed while every site name was cut to "127.": it measured the label's own box, which wasn't clipped, while the button around it was. Measure what's visible against the box that clips it (the range's rect inside the button's rect), and make the check fail on the bad build before trusting it.
 
 ## Pitfalls
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
 - `nsIURI.host` throws for an address with no host (`about:blank`, `data:`). Read `displayHost` inside a `try`, or compare `spec`.
 - Firefox blocks `window.open` while a page loads. A test page that opens a popup on load needs `dom.disable_open_during_load` set to `false`.
+- Files listed with `*` in a `jar.mn` (`skink.xhtml`) are preprocessed: a line that starts with `#`, even inside a `<style>` block, is a preprocessor command, and the build fails with `INVALID_CMD`. Qualify such selectors (`div#chat`).
+- A failed preprocessor run can leave a cut-off file in `obj-skink/dist/bin`, and later builds don't regenerate it: one packaged `skink.xhtml` was 1 KB and ended mid-`<style>`. Before trusting a build, unzip the packaged file from `omni.ja` and compare it with `src/` (`cmp` for files copied as they are; size and content for preprocessed ones). Delete a stale output and run `./mach build faster`.
+- A flex item with `overflow: hidden` can shrink below its content. Labels in a scrolling strip need `flex: none`, with the part that may shorten (the title) given its own `max-width`.
 - Apple's CDN cuts the macOS SDK download short in CI, and Firefox's own retry can't recover. `scripts/macos-sdk.sh` resumes it and checks its hash.
