@@ -39,7 +39,7 @@ skink-onboard-online-no-model = Otari has no model Skink can use right now. Choo
 skink-onboard-account-title = Your account
 skink-onboard-account-line = ChatGPT and others.
 skink-onboard-chatgpt = Sign in with ChatGPT
-skink-onboard-chatgpt-waiting = Finish signing in in your browser…
+skink-onboard-chatgpt-waiting = Finish signing in to ChatGPT beside this chat.
 skink-onboard-chatgpt-failed = Signing in didn't work. Try again.
 skink-onboard-local-title = On this computer
 # $size (String) - the download size in GB, for example: 4.7
