@@ -31,7 +31,7 @@ done
 goose="$app/Contents/Resources/bin/skink"
 if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled Skink agent runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/skink"; fail=1; fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
-for asset in actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
+for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
   if has "$res/browser/omni.ja" "$asset"; then
     echo "ok   packaged $asset"
   else
@@ -40,6 +40,17 @@ for asset in actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/u
   fi
 done
 if [ "$signed" = "--signed" ]; then
+  if ! python3 - "$res/skink-memory.json" "$(dirname "$app")/Skink-Memory.zip" <<'PY'
+import hashlib, json, sys
+with open(sys.argv[1]) as manifest, open(sys.argv[2], "rb") as archive:
+    metadata = json.load(manifest)
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+        digest.update(chunk)
+    if not metadata["build"].isdigit() or digest.hexdigest() != metadata["sha256"]:
+        raise SystemExit("Memory archive does not match this build")
+PY
+  then echo "FAIL memory archive"; fail=1; fi
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')
   expect "Gatekeeper" "$src" "Notarized Developer ID"

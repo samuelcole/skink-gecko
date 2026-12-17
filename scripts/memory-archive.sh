@@ -9,6 +9,7 @@ test "$(uname -m)" = arm64
 project="$PWD/goose/ui/desktop/src/skink-memory-runtime"
 archive="$PWD/dist/Skink-Memory.zip"
 stage=$(mktemp -d)
+stage=$(cd "$stage" && pwd -P)
 trap 'rm -rf "$stage"' EXIT
 export UV_PROJECT_ENVIRONMENT="$stage/venv" UV_PYTHON_INSTALL_DIR="$stage/python"
 export UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1
@@ -20,7 +21,7 @@ base=$("$stage/venv/bin/python" -I -c 'import sys; print(sys.base_prefix)')
 ditto "$base" "$root/python"
 ditto "$stage/venv/lib/python3.12/site-packages" "$root/python/lib/python3.12/site-packages"
 python="$root/python/bin/python3.12"
-export HF_HOME="$root/hf-cache"
+export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HOME="$root/hf-cache"
 "$python" -I -B - <<'PY'
 import os
 from pathlib import Path
@@ -33,15 +34,31 @@ refs.mkdir(exist_ok=True)
 (refs / "main").write_text(revision)
 PY
 # Sign native extension modules as well as the executable and its libraries.
-find "$root/python" -type f -print0 | while IFS= read -r -d '' file; do
-  case "$file" in
-    */bin/*|*.so|*.dylib|*.so.*|*/torch/lib/*) ;;
-    *) continue ;;
-  esac
-  if file -b "$file" | grep -q 'Mach-O'; then
-    codesign --force --options runtime --timestamp -s "$SIGNING_IDENTITY" "$file"
-  fi
-done
+python3 - "$root" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+magic = {bytes.fromhex(value) for value in (
+    "feedface", "feedfacf", "cafebabe", "cafebabf"
+)}
+magic.update({value[::-1] for value in magic})
+for path in root.rglob("*"):
+    if path.is_symlink():
+        if os.path.isabs(os.readlink(path)) or root not in path.resolve(strict=True).parents:
+            raise ValueError(f"Nonportable runtime link: {path}")
+        continue
+    if not path.is_file():
+        continue
+    with path.open("rb") as stream:
+        if stream.read(4) not in magic:
+            continue
+    if b"Mach-O" in subprocess.check_output(["file", "-b", path]):
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
+                        "-s", os.environ["SIGNING_IDENTITY"], path], check=True)
+PY
 codesign --verify --strict "$python"
 HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
 ditto -c -k --keepParent "$root" "$archive"
