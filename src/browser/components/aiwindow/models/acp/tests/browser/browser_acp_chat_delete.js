@@ -20,6 +20,10 @@
 
 requestLongerTimeout(2);
 
+const { AcpAgent } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs"
+);
+
 add_task(async function test_deleting_the_chat_revokes_its_tab_token() {
   await useAcpTestAgent();
   captureTabToolsBindings();
@@ -42,6 +46,11 @@ add_task(async function test_deleting_the_chat_revokes_its_tab_token() {
 
   const before = await probeBinding(binding);
   Assert.equal(before.status, 200, "(a) token works before the chat is deleted: 200");
+  Assert.equal(
+    AcpAgent._connectionSessionCountForTesting(),
+    1,
+    "(a) the connection has one session registered for this (the only) chat"
+  );
 
   const tabsBefore = win.gBrowser.tabs.length;
   await AIWindow.chatStore.deleteConversationById(convId);
@@ -53,6 +62,11 @@ add_task(async function test_deleting_the_chat_revokes_its_tab_token() {
     after.status,
     401,
     "(a) chat deleted while its tab stays open: old token now gets 401 (not 200)"
+  );
+  Assert.equal(
+    AcpAgent._connectionSessionCountForTesting(),
+    0,
+    "(a) deleting the chat also drops its sessionId from the connection's own map, not just AcpAgent's conversationId map"
   );
 });
 

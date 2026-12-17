@@ -33,13 +33,19 @@ prefs = [
 # written and verified against.
 skip-if = ["os != 'mac'"]
 
+["browser_acp_concurrent_turns.js"]
+
 ["browser_acp_core_flow.js"]
 
 ["browser_acp_crash_resume.js"]
 
-["browser_acp_item6.js"]
+["browser_acp_chat_delete.js"]
 
 ["browser_acp_lifecycle.js"]
+
+["browser_acp_log_redaction.js"]
+
+["browser_acp_permission_no_reject.js"]
 
 ["browser_acp_move_rebind.js"]
 

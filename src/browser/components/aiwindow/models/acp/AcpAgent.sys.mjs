@@ -80,6 +80,28 @@ function agentName() {
   return Services.prefs.getStringPref(NAME_PREF, "the agent");
 }
 
+/**
+ * Strips what shouldn't reach the console from a line before it's logged:
+ * a bearer token (outgoing, in an Authorization header this module writes;
+ * incoming, whatever the agent's own output happens to contain, such as an
+ * MCP greeting echoing the header it was given), and a `token=` query value
+ * (the shared agent service's acpUrl carries its token there). Applied to
+ * every line this module logs, in either direction.
+ *
+ * @param {string} line
+ * @returns {string}
+ */
+function redact(line) {
+  return line
+    .replace(/Bearer [\w-]+/g, "Bearer <redacted>")
+    .replace(/([?&]token=)[^&\s"]+/gi, "$1<redacted>");
+}
+
+// A test-only re-export, for a direct check of what gets stripped before any
+// line reaches the console - the same pattern _askPermissionForTesting uses
+// further down in this file.
+export const _redactForTesting = redact;
+
 /** One agent process, speaking JSON-RPC over its stdin and stdout. */
 class Connection {
   #proc = null;
@@ -101,7 +123,7 @@ class Connection {
       stderr: "pipe",
     });
     conn.#readLoop();
-    conn.#drain(conn.#proc.stderr, line => lazy.console.debug("stderr", line));
+    conn.#drain(conn.#proc.stderr, line => lazy.console.debug("stderr", redact(line)));
     conn.#proc.wait().then(() => conn.#onExit());
     const init = await conn.request("initialize", {
       protocolVersion: 1,
@@ -143,7 +165,7 @@ class Connection {
         lazy.console.warn("not JSON from agent", line.slice(0, 200));
         return;
       }
-      lazy.console.debug("<", line.slice(0, 600));
+      lazy.console.debug("<", redact(line).slice(0, 600));
       if (msg.method) {
         this.#onAgentMessage(msg);
       } else if (this.#waiting.has(msg.id)) {
@@ -172,7 +194,7 @@ class Connection {
 
   #write(obj) {
     const line = JSON.stringify({ jsonrpc: "2.0", ...obj });
-    lazy.console.debug(">", line.replace(/Bearer [\w-]+/g, "Bearer <redacted>").slice(0, 600));
+    lazy.console.debug(">", redact(line).slice(0, 600));
     this.#proc.stdin.write(line + "\n");
   }
 
@@ -201,6 +223,20 @@ class Connection {
     this.#sessions.set(sessionId, session);
   }
 
+  /** Drops a session this connection no longer owns - see sessionFor and
+   * onConversationDeleted, the only callers: a chat that's gone, or a
+   * sessionId a fresh session/new replaced, must stop receiving
+   * session/update and session/request_permission for its old id. */
+  unregister(sessionId) {
+    this.#sessions.delete(sessionId);
+  }
+
+  /** A test-only seam: how many sessions this connection still routes
+   * messages to. */
+  sessionCountForTesting() {
+    return this.#sessions.size;
+  }
+
   async #onAgentMessage(msg) {
     const session = this.#sessions.get(msg.params?.sessionId);
     if (msg.method === "session/update") {
@@ -208,7 +244,15 @@ class Connection {
       return;
     }
     if (msg.method === "session/request_permission" && session) {
-      const outcome = await session.onPermission(msg.params);
+      let outcome;
+      try {
+        outcome = await session.onPermission(msg.params);
+      } catch (err) {
+        // Whatever broke, the agent's request still needs an answer: never
+        // leave it hanging, and never let a bug here answer as an allow.
+        lazy.console.error("onPermission failed; refusing the request", err);
+        outcome = { outcome: "cancelled" };
+      }
       this.respond(msg.id, { outcome });
       return;
     }
@@ -278,6 +322,9 @@ function onConversationDeleted(_subject, _topic, conversationId) {
     session.connection.notify("session/cancel", { sessionId: session.sessionId });
     session.permission?.();
   }
+  // The chat is gone: nothing should still route session/update or
+  // session/request_permission to its sessionId.
+  session.connection.unregister(session.sessionId);
   sessions.delete(conversationId);
 }
 
@@ -392,6 +439,12 @@ async function sessionFor(conversation, browsingContext) {
     },
     onPermission: params => askPermission(session, params),
   };
+  if (existing && existing.connection === conn && existing.sessionId !== sessionId) {
+    // The old session is being replaced on the very connection that still
+    // owns it (a failed session/load, say) - drop its sessionId there too,
+    // not just from the module-level map below, or it's never forgotten.
+    conn.unregister(existing.sessionId);
+  }
   conn.register(sessionId, session);
   sessions.set(conversation.id, session);
   if (session.modes) {
@@ -435,14 +488,16 @@ function announceStatus(session) {
 }
 
 /**
- * The agent's own approval request (from its permission mode). Spike: a
- * browser-owned tab-modal dialog on the bound tab, as approach 4 used, since
- * Smart Window's confirmation cards are specific to its own tools. Without a
- * bound tab — the browsing context had no window, or the window had no
- * selected tab, when the session started — there's nothing to show a
- * tab-modal dialog on, and Firefox never answers on the user's behalf, so a
- * request refuses: the reject option if the agent offered one, otherwise a
- * plain cancellation.
+ * The agent's own approval request (from its permission mode): a
+ * browser-owned tab-modal dialog on the bound tab, since Smart Window's
+ * confirmation cards are specific to its own tools. Without a bound tab —
+ * the browsing context had no window, or the window had no selected tab,
+ * when the session started — there's nothing to show a tab-modal dialog on,
+ * and Firefox never answers on the user's behalf, so a request refuses: the
+ * reject option if the agent offered one, otherwise a plain cancellation.
+ * The same refusal answers a "No" click when the agent offered no reject
+ * option to select instead - this never throws, so the agent's request
+ * always gets an answer.
  */
 async function askPermission(session, { toolCall, options }) {
   const allow =
@@ -475,6 +530,11 @@ async function askPermission(session, { toolCall, options }) {
   if (ok === null) {
     return { outcome: "cancelled" };
   }
+  if (!ok && !reject) {
+    // The agent offered no way to decline, so a "No" click can't select
+    // one - cancel outright, rather than reading .optionId off undefined.
+    return { outcome: "cancelled" };
+  }
   return { outcome: "selected", optionId: (ok ? allow : reject).optionId };
 }
 
@@ -487,6 +547,23 @@ export const _askPermissionForTesting = askPermission;
 function lastUserText(conversation) {
   const message = conversation.messages.findLast(m => m.role === 0);
   return String(message?.content?.body ?? "");
+}
+
+/**
+ * Ends a turn still running on `session` the way Stop does - session/cancel,
+ * any pending permission dialog resolved - plus a termination event pushed
+ * straight into its own queue, rather than waiting for the agent to answer
+ * the cancel. Without this, a second runTurn on the same session (the stock
+ * UI's Stop clears isGenerating, and so re-enables sending, before the first
+ * turn's own queue has actually drained) would take over session.queue
+ * while the first turn's agent-side loop is still emitting - its trailing
+ * chunks would land in the new turn's reply instead of nowhere.
+ */
+function endSupersededTurn(session) {
+  session.cancelled = true;
+  session.connection.notify("session/cancel", { sessionId: session.sessionId });
+  session.permission?.();
+  session.queue.push({ sessionUpdate: "_done", stopReason: "cancelled" });
 }
 
 export const AcpAgent = {
@@ -513,6 +590,9 @@ export const AcpAgent = {
    */
   async runTurn({ conversation, browsingContext, signal }) {
     const session = await sessionFor(conversation, browsingContext);
+    if (session.queue) {
+      endSupersededTurn(session);
+    }
     const queue = new Queue();
     session.queue = queue;
     session.cancelled = false;
@@ -680,5 +760,12 @@ export const AcpAgent = {
       observingConversationDeletes = false;
     }
     announceStatus(null);
+  },
+
+  /** A test-only seam: how many sessions the live connection still routes
+   * messages to - lets a check see conn.unregister()'s effect without a
+   * way to reach the connection object itself. */
+  _connectionSessionCountForTesting() {
+    return connection?.sessionCountForTesting?.() ?? 0;
   },
 };

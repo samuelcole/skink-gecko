@@ -321,7 +321,7 @@ index 37957d2..4e7d7fd 100644
      "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs",
    MonitorUIUtils:
      "moz-src:///browser/components/aiwindow/ui/modules/MonitorUIUtils.sys.mjs",
-+  // Spike (approach 4): page actions' own system-prompt section.
++  // Page actions' own system-prompt section.
 +  PageActions:
 +    "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs",
 +  PAGE_ACTIONS_PROMPT:

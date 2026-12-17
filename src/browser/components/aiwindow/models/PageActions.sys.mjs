@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Spike (approach 4): page actions for Smart Window. Opens a site beside the
+// Page actions for Smart Window. Opens a site beside the
 // chat, lists and calls the page's WebMCP tools and Skink-style generated
 // tools, points at text, and picks a named control with trusted input. Gated
 // by browser.smartwindow.pageActions.enabled.

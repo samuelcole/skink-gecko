@@ -5,10 +5,8 @@
 
 // Shared helpers for the ACP (Agent Client Protocol) browser-chrome tests:
 // drives the real Smart Window sidebar chat against a scripted test-double
-// agent, the same way the pre-landing Node/BiDi harness did, but in process
-// (these tests already run with chrome privileges, so no remote protocol is
-// needed). Port of that harness's acp.mjs/turns.mjs/sw.mjs, folded into one
-// file; see the harness-evidence note in the unit's PR for the original.
+// agent, in process (these tests already run with chrome privileges, so no
+// remote protocol is needed).
 
 const { AIWindow } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs"

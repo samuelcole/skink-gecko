@@ -6,6 +6,8 @@ firefox-appdir = "browser"
 
 ["test_AcpAgent_askPermission.js"]
 
+["test_AcpAgent_redact.js"]
+
 ["test_AcpAgentPicker.js"]
 
 ["test_AcpSharedServiceConnection.js"]

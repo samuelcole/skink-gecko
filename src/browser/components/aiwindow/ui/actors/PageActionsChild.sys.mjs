@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Spike (approach 4): the page side of Smart Window's page actions. Offers the
+// The page side of Smart Window's page actions. Offers the
 // page a WebMCP host (document.modelContext / navigator.modelContext) before
 // its scripts run, reads and points through Xrays the page can't tamper with,
 // clicks with trusted input, runs Skink-style generated read-only tools in a

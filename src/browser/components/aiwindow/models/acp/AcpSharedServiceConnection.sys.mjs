@@ -49,6 +49,27 @@ function normalizeFingerprint(fingerprint) {
   return (fingerprint ?? "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
 }
 
+/**
+ * Strips what shouldn't reach the console from a line before it's logged:
+ * a bearer token, and a `token=` query value (this transport's own acpUrl,
+ * from the discovery file, carries its token there - never logged directly,
+ * but redacted here too in case a future line echoes it). Applied to every
+ * line this module logs, in either direction.
+ *
+ * @param {string} line
+ * @returns {string}
+ */
+function redact(line) {
+  return line
+    .replace(/Bearer [\w-]+/g, "Bearer <redacted>")
+    .replace(/([?&]token=)[^&\s"]+/gi, "$1<redacted>");
+}
+
+// A test-only re-export, the same pattern AcpAgent.sys.mjs's
+// _redactForTesting uses, for a direct check of what gets stripped before
+// any line reaches the console.
+export const _redactForTesting = redact;
+
 function home() {
   return Services.dirsvc.get("Home", Ci.nsIFile).path;
 }
@@ -277,7 +298,7 @@ export class SharedServiceConnection {
         lazy.console.warn("not JSON from the shared agent service", line.slice(0, 200));
         continue;
       }
-      lazy.console.debug("<", line.replace(/Bearer [\w-]+/g, "Bearer <redacted>").slice(0, 600));
+      lazy.console.debug("<", redact(line).slice(0, 600));
       this.#dispatch(msg);
     }
   }
@@ -310,7 +331,7 @@ export class SharedServiceConnection {
 
   #send(obj) {
     const line = JSON.stringify({ jsonrpc: "2.0", ...obj });
-    lazy.console.debug(">", line.replace(/Bearer [\w-]+/g, "Bearer <redacted>").slice(0, 600));
+    lazy.console.debug(">", redact(line).slice(0, 600));
     this.#ws.send(line);
   }
 
@@ -337,6 +358,18 @@ export class SharedServiceConnection {
     this.#sessions.set(sessionId, session);
   }
 
+  /** Drops a session this connection no longer owns - see AcpAgent.sys.mjs's
+   * sessionFor and onConversationDeleted, the only callers. */
+  unregister(sessionId) {
+    this.#sessions.delete(sessionId);
+  }
+
+  /** A test-only seam: how many sessions this connection still routes
+   * messages to. */
+  sessionCountForTesting() {
+    return this.#sessions.size;
+  }
+
   async #onAgentMessage(msg) {
     const session = this.#sessions.get(msg.params?.sessionId);
     if (msg.method === "session/update") {
@@ -344,7 +377,15 @@ export class SharedServiceConnection {
       return;
     }
     if (msg.method === "session/request_permission" && session) {
-      const outcome = await session.onPermission(msg.params);
+      let outcome;
+      try {
+        outcome = await session.onPermission(msg.params);
+      } catch (err) {
+        // Whatever broke, the agent's request still needs an answer: never
+        // leave it hanging, and never let a bug here answer as an allow.
+        lazy.console.error("onPermission failed; refusing the request", err);
+        outcome = { outcome: "cancelled" };
+      }
       this.respond(msg.id, { outcome });
       return;
     }

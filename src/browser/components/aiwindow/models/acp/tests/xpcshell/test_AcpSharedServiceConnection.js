@@ -43,12 +43,22 @@ async function fakeSharedService() {
   // A bare-bones JSON-RPC responder: enough for SharedServiceConnection's
   // initialize handshake and to resolve whatever it asks next, so a
   // request only stays pending if the test means it to (by killing the
-  // connection before this ever gets to answer).
+  // connection before this ever gets to answer). "test/push" is this
+  // suite's own seam, never a real agent service method: it sends `raw`
+  // verbatim first - an unsolicited notification a test wants the
+  // connection to receive, such as session/update for a sessionId the test
+  // wants to probe - then answers the push call itself, so a test awaiting
+  // it knows the notification already went out.
   await server.registerMessageHandler(function (data, ws) {
     let msg;
     try {
       msg = JSON.parse(data);
     } catch {
+      return;
+    }
+    if (msg?.method === "test/push") {
+      ws.send(msg.params.raw);
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
       return;
     }
     if (msg?.id !== undefined) {
@@ -122,6 +132,58 @@ add_task(async function test_onExit_revokes_every_registered_sessions_token() {
     Assert.ok(!AcpTabTools.isBound(binding.token), "isBound agrees the token is gone");
   } finally {
     AcpTabTools.revoke(binding.token);
+    Services.prefs.clearUserPref(DISCOVERY_DIR_PREF);
+    await server.stop();
+  }
+});
+
+// The gap this unit closes: register() adds to this connection's own
+// #sessions map (sessionId -> session), which nothing ever pruned - a chat
+// ending, or a session a fresh session/new replaced, only dropped
+// AcpAgent.sys.mjs's own conversationId-keyed map, so a later session/update
+// for the old sessionId still found and delivered to the dropped session.
+add_task(async function test_unregister_stops_updates_reaching_a_dropped_session() {
+  const { server } = await fakeSharedService();
+  try {
+    const conn = await SharedServiceConnection.start();
+    const updates = [];
+    conn.register("session-1", {
+      tools: null,
+      onUpdate: u => updates.push(u),
+      onPermission: () => Promise.resolve({ outcome: "cancelled" }),
+    });
+    Assert.equal(conn.sessionCountForTesting(), 1, "the session is registered");
+
+    await conn.request("test/push", {
+      raw: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first" } } },
+      }),
+    });
+    Assert.equal(updates.length, 1, "the registered session receives an update for its sessionId");
+
+    conn.unregister("session-1");
+    Assert.equal(
+      conn.sessionCountForTesting(),
+      0,
+      "unregister drops the session from the connection's own map, not just AcpAgent's conversationId map"
+    );
+
+    await conn.request("test/push", {
+      raw: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "second" } } },
+      }),
+    });
+    Assert.equal(
+      updates.length,
+      1,
+      "once unregistered, a session/update for the same sessionId is never delivered to the dropped session"
+    );
+    conn.kill();
+  } finally {
     Services.prefs.clearUserPref(DISCOVERY_DIR_PREF);
     await server.stop();
   }

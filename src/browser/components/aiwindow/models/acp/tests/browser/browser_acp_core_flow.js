@@ -3,12 +3,10 @@
 
 "use strict";
 
-// The 27 scripted checks from the pre-landing Node/BiDi spike, ported to run
-// in process against a real Smart Window sidebar chat and a scripted
+// 27 scripted checks against a real Smart Window sidebar chat and a scripted
 // ACP test-double agent (tests/browser/acp_test_agent.mjs), never a real
-// agent or the network. One continuous session, like the original: later
-// checks build on earlier turns' state (the same ACP session, the same
-// bound tab).
+// agent or the network. One continuous session: later checks build on
+// earlier turns' state (the same ACP session, the same bound tab).
 
 requestLongerTimeout(6);
 

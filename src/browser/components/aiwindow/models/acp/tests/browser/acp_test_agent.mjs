@@ -4,6 +4,9 @@
 // Commands, one per prompt:
 //   stream <text>             stream <text> in word chunks
 //   ask <tool>                ask permission for a made-up tool, report the outcome
+//   asknoreject <tool>        like ask, but offers only an allow option (no
+//                             reject option at all), for the no-answer-to-
+//                             decline-with case
 //   slow                      stream a word every 300 ms for 30 s (for cancel)
 //   tool <name> <json args>   call a client-supplied MCP tool without asking, report it
 //   remember <text> / recall  session state across turns
@@ -61,7 +64,7 @@ async function runPrompt(id, { sessionId, prompt }) {
   const s = sessions.get(sessionId);
   s.cancelled = false;
   const text = prompt.filter(p => p.type === "text").map(p => p.text).join("\n");
-  const line = text.split("\n").find(l => /^(stream|ask|slow|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
+  const line = text.split("\n").find(l => /^(stream|asknoreject|ask|slow|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
   const [cmd, ...rest] = line.split(" ");
   const arg = rest.join(" ");
   // Crash/resume evidence only: exits the agent process itself, so a test
@@ -95,6 +98,17 @@ async function runPrompt(id, { sessionId, prompt }) {
     update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
     const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+    const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
+    await say(sessionId, `Permission outcome: ${outcome}.`, s);
+  }
+  if (cmd === "asknoreject") {
+    // Only an allow option - no way for the client to answer "No" with a
+    // reject option of the agent's own, since it never offered one.
+    const toolCallId = `t${++n}`;
+    update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `${arg} (test double, no reject option)`, kind: "edit", status: "pending", rawInput: { note: "hello" } });
+    const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: arg, rawInput: { note: "hello" } },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
     const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
     update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
     await say(sessionId, `Permission outcome: ${outcome}.`, s);
