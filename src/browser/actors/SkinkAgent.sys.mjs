@@ -238,6 +238,16 @@ export const SkinkAgent = {
   },
 
   /** Onboarding: download a model for this computer and use it. */
+  async developerMode() {
+    await this.gooseReady;
+    return this.goose.developerMode();
+  },
+
+  async setDeveloperMode(on) {
+    await this.gooseReady;
+    await this.goose.setDeveloperMode(on);
+  },
+
   async useLocalModel(spec, onProgress) {
     await this.gooseReady;
     await this.goose.useLocalModel(spec, onProgress);

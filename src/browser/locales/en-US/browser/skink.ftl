@@ -10,6 +10,8 @@ skink-chat-input =
     .placeholder = Ask Skink
 skink-chat-send = Send
 skink-chat-stop = Stop
+skink-chat-settings = Settings
+
 # $model (String) - the model answering, for example: gpt-6.3-astra
 skink-chat-model = { $model }
     .title = Change the model
@@ -25,6 +27,18 @@ skink-chat-allow-once = Allow once
 skink-chat-allow-always = Always allow
 skink-chat-deny = Deny
 skink-chat-deny-always = Always deny
+
+## Settings, shown in the chat
+
+skink-settings-heading = Settings
+skink-settings-developer =
+    .label = Developer mode
+    .description = Gives the agent a terminal and access to your files.
+skink-settings-developer-on = Developer mode is on.
+skink-settings-developer-off = Developer mode is off.
+skink-settings-failed = Couldn't change this setting. Try again.
+skink-settings-unread = Couldn't load settings. Close them and try again.
+skink-settings-done = Done
 
 ## First launch: choosing a model.
 

@@ -37,7 +37,9 @@ export function mountChat(doc, root) {
   // The model that answers, and a way to change it (hidden until goose has one).
   const modelBar = el("div", "flex:none;padding:0 8px 8px;display:flex;align-items:center");
   const modelButton = el("moz-button", "", { type: "ghost", size: "small", hidden: true });
-  modelBar.append(modelButton);
+  // Settings sit beside it, on the right.
+  const settingsButton = loc("moz-button", "margin-inline-start:auto", "skink-chat-settings", { type: "ghost", size: "small" });
+  modelBar.append(modelButton, settingsButton);
   // A screen reader hears only what's new, through this small live region.
   const announcer = el("div", "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap");
   announcer.setAttribute("role", "status");
@@ -174,6 +176,12 @@ export function mountChat(doc, root) {
     } else if (e.type === "onboarding") {
       showOnboarding();
       reply = null;
+    } else if (e.type === "developer-mode") {
+      const toggle = log.querySelector("[data-settings] moz-toggle");
+      if (toggle) {
+        toggle.pressed = e.on;
+        toggle.disabled = false;
+      }
     } else if (e.type === "model") {
       showModel(e.modelId);
     } else if (e.type === "ready") {
@@ -196,6 +204,51 @@ export function mountChat(doc, root) {
     currentModel = plainName(modelId);
     doc.l10n.setAttributes(modelButton, "skink-chat-model", { model: currentModel });
     modelButton.hidden = !modelId;
+  };
+  settingsButton.addEventListener("click", () => showSettings());
+  const showSettings = async () => {
+    const open = log.querySelector("[data-settings]");
+    if (open) {
+      open.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const card = el("moz-card", "margin:8px 0");
+    card.dataset.settings = "true";
+    const heading = el("div", "font-weight:600;margin-bottom:8px");
+    doc.l10n.setAttributes(heading, "skink-settings-heading");
+    const developer = el("moz-toggle", "margin-bottom:8px", { disabled: true });
+    developer.dataset.l10nAttrs = "label, description";
+    doc.l10n.setAttributes(developer, "skink-settings-developer");
+    const status = el("div", "margin-bottom:6px;color:var(--text-color-error)", { hidden: true });
+    const done = loc("moz-button", "", "skink-settings-done", { type: "default" });
+    done.addEventListener("click", () => card.remove());
+    card.append(heading, developer, status, done);
+    log.append(card);
+    card.scrollIntoView({ block: "nearest" });
+    developer.addEventListener("toggle", async () => {
+      const on = developer.pressed;
+      developer.disabled = true;
+      status.hidden = true;
+      try {
+        await SkinkAgent.setDeveloperMode(on);
+        announce(doc.l10n.formatValue(on ? "skink-settings-developer-on" : "skink-settings-developer-off"));
+      } catch (e) {
+        // The switch then shows what was saved (the "developer-mode" event).
+        console.error("Skink couldn't change Developer mode:", e);
+        doc.l10n.setAttributes(status, "skink-settings-failed");
+        status.hidden = false;
+      } finally {
+        developer.disabled = false;
+      }
+    });
+    try {
+      developer.pressed = await SkinkAgent.developerMode();
+      developer.disabled = false;
+    } catch (e) {
+      console.error("Skink couldn't read Developer mode:", e);
+      doc.l10n.setAttributes(status, "skink-settings-unread");
+      status.hidden = false;
+    }
   };
   // A model is already set up: the same choice, with a way to keep the current one.
   modelButton.addEventListener("click", () => showOnboarding({ change: true }));

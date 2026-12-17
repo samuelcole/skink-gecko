@@ -16,7 +16,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 // goose's shell and code analysis: off for a new install, as in the Skink app (developerMode.tsx).
-const FIRST_RUN_OFF = [
+// Developer mode's tools: a shell and file access, and code analysis. Off for new installs.
+const DEVELOPER_TOOLS = [
   { type: "builtin", name: "developer", description: "General development tools useful for software engineering.", display_name: "Developer", timeout: 300, bundled: true },
   { type: "platform", name: "analyze", description: "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs", display_name: "Analyze", bundled: true },
 ];
@@ -343,13 +344,86 @@ export class SkinkGoose {
     }
     // Added, not toggled: on a fresh data root these entries don't exist yet,
     // and goose would otherwise add them enabled. The entries are the Skink app's.
-    for (const extension of FIRST_RUN_OFF) {
+    for (const extension of DEVELOPER_TOOLS) {
       await this._rpc("_goose/unstable/config/extensions/add", { extension, enabled: false });
     }
     // goose's own default is "auto", which approves every tool. Smart approve lets
     // read-only tools run and asks before the rest, through the chat's permission card.
     await this._rpc("_goose/unstable/config/upsert", { key: "GOOSE_MODE", value: "smart_approve" });
     await this._rpc("_goose/unstable/config/upsert", { key: "GOOSE_TELEMETRY_ENABLED", value: false });
+    await this._rpc("_goose/unstable/config/upsert", { key: "SKINK_DEVELOPER_MODE", value: false });
+  }
+
+  async developerMode() {
+    const { value } = await this._rpc("_goose/unstable/config/read", { key: "SKINK_DEVELOPER_MODE" });
+    return value === true;
+  }
+
+  /**
+   * Turns the developer tools on or off, for later chats and the running one.
+   * One change at a time, whichever window asks. If turning on fails partway,
+   * everything goes back to off: a failure leaves less access, never more.
+   * Every chat then hears what was saved.
+   */
+  setDeveloperMode(on) {
+    const change = (this.developerChange ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        try {
+          if (on) {
+            await this._developerOn();
+          } else {
+            await this._developerOff();
+          }
+        } catch (e) {
+          if (on) {
+            await this._developerOff().catch(offErr => console.error("Skink couldn't undo turning on Developer mode:", offErr));
+          }
+          throw e;
+        } finally {
+          const saved = await this.developerMode().catch(() => null);
+          if (saved !== null) {
+            this.agent.emit({ type: "developer-mode", on: saved });
+          }
+        }
+      });
+    this.developerChange = change;
+    return change;
+  }
+
+  async _developerOn() {
+    for (const extension of DEVELOPER_TOOLS) {
+      await this._rpc("_goose/unstable/config/extensions/add", { extension, enabled: true });
+    }
+    await this._rpc("_goose/unstable/config/upsert", { key: "SKINK_DEVELOPER_MODE", value: true });
+    if (this.sessionId) {
+      for (const extension of DEVELOPER_TOOLS) {
+        await this._rpc("_goose/unstable/session/extensions/add", { sessionId: this.sessionId, extension });
+      }
+    }
+  }
+
+  /**
+   * The running chat loses the tools first. Only once goose confirms they're
+   * gone is the setting saved as off, so the switch never says off while the
+   * chat still has a shell.
+   */
+  async _developerOff() {
+    if (this.sessionId) {
+      const sessionId = this.sessionId;
+      for (const { name } of DEVELOPER_TOOLS) {
+        // One that was never added fails here; the check below is what counts.
+        await this._rpc("_goose/unstable/session/extensions/remove", { sessionId, extensionKey: name }).catch(() => {});
+      }
+      const { extensions } = await this._rpc("_goose/unstable/session/extensions/list", { sessionId });
+      const left = extensions.filter(e => DEVELOPER_TOOLS.some(t => t.name === e.extensionKey));
+      if (left.length) {
+        throw new Error(`The chat still has ${left.map(e => e.extensionKey).join(", ")}.`);
+      }
+    }
+    for (const extension of DEVELOPER_TOOLS) {
+      await this._rpc("_goose/unstable/config/extensions/add", { extension, enabled: false });
+    }
     await this._rpc("_goose/unstable/config/upsert", { key: "SKINK_DEVELOPER_MODE", value: false });
   }
 
