@@ -62,9 +62,12 @@ await build({
       if (id.endsWith("/src/components/settings/SettingsView.tsx"))
         return code.replace(/<TabsTrigger\s+value="(sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
       if (id.endsWith("/src/components/settings/chat/ChatSettingsSection.tsx"))
-        return omit(code, '      <Card className="pb-2 rounded-lg">', "          <LiveVoiceSettings />",
-          '<Card className="pb-2 rounded-lg"><CardContent className="px-2">')
-          .split("          <SpellcheckToggle />")[0] + "</CardContent></Card></div>);}";
+        return `
+          import { DictationSettings } from "../dictation/DictationSettings";
+          import { LiveVoiceSettings } from "./LiveVoiceSettings";
+          export default function ChatSettingsSection() {
+            return <div className="space-y-4"><LiveVoiceSettings /><DictationSettings /></div>;
+          }`;
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}");

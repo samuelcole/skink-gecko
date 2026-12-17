@@ -362,7 +362,7 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnect() {
-    this.memory?.then(service => service.release(this));
+    this.memory?.then(service => service.release(this)).catch(() => {});
     this.memory = null;
     this.otari?.("otari.cancelConnect", []);
     this.otari = null;
@@ -541,7 +541,7 @@ export class SkinkUIParent extends JSWindowActorParent {
               if (item?.type === "http" && item.name?.startsWith("site_")) {
                 const relay = [...this.pages.values()].find(chat =>
                   chat.relay?.server?.token && item.headers?.some(h => h.value === "Bearer " + chat.relay.server.token))?.relay;
-                return {type:"http", name:item.name, url:relay?.marker || "http://127.0.0.1/site/closed",
+                return {type:"http", name:item.name, url:relay?.marker || "http://127.0.0.1:1/site/00000000-0000-0000-0000-000000000000/mcp",
                   headers:[{name:"Authorization", value:"Bearer gecko"}]};
               }
               if (item?.name === "pages" && item.type === "http") {

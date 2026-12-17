@@ -4,7 +4,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { siteServerToolPrefix } from "skink/../acp/extensionKey";
+import { siteServerToolPrefix } from "desktop/acp/extensionKey";
 
 const { AcpTabTools } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
@@ -15,7 +15,7 @@ export class SiteRelay {
   gates = new Map();
   tools = new Map();
   client = new Client({name: "Skink", version: "1"});
-  marker = "http://127.0.0.1/site/" + crypto.randomUUID();
+  marker = "http://127.0.0.1:1/site/" + crypto.randomUUID() + "/mcp";
 
   constructor(chat, target, global) {
     this.chat = chat;
@@ -62,8 +62,8 @@ export class SiteRelay {
     const requestId = crypto.randomUUID();
     const answer = await new Promise(resolve => {
       const cancel = () => {
-        this.chat.owner.sendAsyncMessage("Event", {pane:"relay.withdraw", args:[requestId]});
         finish({allow:false, text:"Cancelled"});
+        if (this.current()) this.chat.owner.sendAsyncMessage("Event", {pane:"relay.withdraw", args:[requestId]});
       };
       const finish = result => {
         this.gates.delete(requestId);

@@ -18,10 +18,10 @@ if strings "$app/Contents/MacOS/skink" 2>/dev/null | grep -qx "Skink Gecko"; the
 res="$app/Contents/Resources"
 links=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
 [ -n "$links" ] || { echo "FAIL found no localization links in skink.xhtml"; fail=1; }
+# An exact name match, and awk reads all of unzip's output: exiting early would kill unzip, and pipefail would count that as missing.
+has() { unzip -l "$1" "$2" 2>/dev/null | awk -v n="$2" '$4 == n { found = 1 } END { exit !found }'; }
 for f in $links; do
-  # An exact name match, and awk reads all of unzip's output: exiting early would kill unzip, and pipefail would count that as missing.
-  has() { unzip -l "$1" "localization/en-US/$f" 2>/dev/null | awk -v n="localization/en-US/$f" '$4 == n { found = 1 } END { exit !found }'; }
-  if has "$res/browser/omni.ja" || has "$res/omni.ja"; then
+  if has "$res/browser/omni.ja" "localization/en-US/$f" || has "$res/omni.ja" "localization/en-US/$f"; then
     echo "ok   packaged $f"
   else
     echo "FAIL skink.xhtml links $f, which isn't packaged"; fail=1
@@ -31,6 +31,14 @@ done
 goose="$app/Contents/Resources/bin/skink"
 if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled Skink agent runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/skink"; fail=1; fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
+for asset in actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
+  if has "$res/browser/omni.ja" "$asset"; then
+    echo "ok   packaged $asset"
+  else
+    echo "FAIL missing $asset"
+    fail=1
+  fi
+done
 if [ "$signed" = "--signed" ]; then
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')

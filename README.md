@@ -49,11 +49,13 @@ From the repo root on a Mac, with the Firefox checkout used to build it and Pyth
 
 The command exits nonzero on failure. Add `Skink.test_chat` before the closing parenthesis to run just the chat test. Each test writes its window screenshot and app log to `dist/e2e-results/`. Use `--output /absolute/path` to keep a separate run. The fullscreen case uses Gecko’s headless display because macOS suspends fullscreen transitions when the screen locks. The other tests open windows.
 
-Each test launches a temporary copy with its own profile, goose data, download folder and loopback ports. Marionette selects the Skink window. The tests type into chat and send trusted mouse events to pages served locally. The bundled goose talks to a local streaming fixture, so the suite needs no model, account or key. It uses a fake camera and location, prints to a temporary PDF, and deliberately terminates one test content process to check recovery.
+Each test launches a temporary copy with its own profile, goose data, download folder and loopback ports. Marionette selects the Skink window. The tests type into chat and send trusted mouse events to pages served locally. The bundled goose talks to a local streaming fixture, so the suite needs no model, account or key. It uses a fake microphone, camera and location, prints to a temporary PDF, and deliberately terminates one test content process to check recovery.
 
 To also test with a local model already served by Ollama, add `--local-model "Qwen 3.6" Skink.test_onboarding`, substituting the name shown in setup.
 
 Run `Skink.test_agent_pages` to check the agent opening a page, reading it, pointing at text, using a site tool and cancelling it. The suite also covers first launch, chat, model changes, tool removal, history after restart, bridge isolation, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
+
+Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture checks retention, recall in another chat and turning memory off. It uses the test interpreter and downloads no model.
 
 ## How it works
 
@@ -64,9 +66,15 @@ Run `Skink.test_agent_pages` to check the agent opening a page, reading it, poin
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - Developer mode starts off on a fresh agent. Turning it off requires a second extension listing to confirm removal from open chats. If that check fails, Skink keeps the setting on and shows a warning.
 
+- The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
+- A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
+- Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
+
 ## Limits
 
-- Memory controls, Otari sign-in, agent-authored site tools and voice are unavailable in this interface.
+- Agent-authored site tools remain disabled pending review of their execution environment.
+- Memory starts off. macOS can block the downloaded Python runtime during setup. Keep system protections enabled.
+- Live voice and dictation need a configured provider and microphone permission. The automated suite uses fake audio and exercises the permission prompt and audio processor.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.

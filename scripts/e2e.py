@@ -170,7 +170,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName == "test_memory_sidecar":
             runtime = profile / "skink-memory/runtime"
@@ -401,6 +401,8 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
                   "open fixture", 20)
         self.assertFalse(any(t.endswith("lookup") for t in self.server.initial_tools))
+        self.assertTrue(any(t.endswith("web_search") for t in self.server.initial_tools))
+        self.assertFalse(any(t.endswith("webpane_tool_run") for t in self.server.initial_tools))
         self.click_ui("This session")
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=web-pane-revoke]')"), "site grant")
         self.server.granted.set()
@@ -756,6 +758,8 @@ class Skink(unittest.TestCase):
             self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
             self.click_ui("Use " + args.local_model)
             self.click_ui("Get Started")
+            self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=onboarding-memory]')"), "memory choice")
+            self.click_ui("Get Started")
             self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
             self.send_question()
             self.wait(lambda: "42" in self.text(), "local model answer", 240)
@@ -832,6 +836,34 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.before"), '[false,"not-installed"]')
         self.assertEqual(self.ui("return document.body.dataset.bad"), "denied")
         self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
+
+    def test_voice_settings(self):
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.click_ui("Settings")
+        self.wait(lambda: "Switch models" in self.text(), "model settings")
+        self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
+            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click()""")
+        self.wait(lambda: "Memory" in self.text(), "memory settings")
+        self.wait(lambda: self.ui("""
+            const tab = document.querySelector("[data-testid=settings-chat-tab]");
+            if (!tab) return false;
+            tab.dispatchEvent(new MouseEvent("mousedown", {bubbles:true}));
+            tab.click();
+            return true;
+        """), "chat settings tab")
+        self.wait(lambda: "Live voice" in self.text() and "Voice Dictation Provider" in self.text(),
+                  "voice settings")
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const context = new w.AudioContext();
+            const url = new URL("audio-capture-worklet.js", document.documentURI).href;
+            context.audioWorklet.addModule(url).then(() => {
+              const processor = new w.AudioWorkletNode(context, "audio-capture");
+              processor.disconnect();
+              document.body.dataset.worklet = "ready";
+            }, () => document.body.dataset.worklet = "failed").finally(() => context.close());
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.worklet === 'ready'"), "dictation processor")
 
     def test_chat_microphone(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
