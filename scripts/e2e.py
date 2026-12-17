@@ -267,25 +267,27 @@ class Skink(unittest.TestCase):
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 
     def test_chat(self):
-        self.wait(lambda: "fixture" in self.text(), "model loaded", 65)
+        self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "completed chat reply", 60)
         self.click_ui("Settings")
         self.click_ui("Switch models")
         self.wait(lambda: self.ui("""
-            const model = document.querySelectorAll('[role=dialog] input')[1];
-            if (!model || model.disabled) return false;
+            const option = [...document.querySelectorAll('[role=option],[id*=-option-]')]
+              .find(el => el.innerText.trim() === "second-model");
+            if (option) {
+              option.click();
+              return true;
+            }
+            // Provider discovery replaces the initial control while the dialog opens.
+            const dialog = document.querySelector('[role=dialog]');
+            const model = dialog?.querySelectorAll('input')[1];
+            if (!model || model.disabled || !dialog.innerText.includes("fixture")) return false;
             model.focus();
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(model, "second-model");
             model.dispatchEvent(new Event("input", {bubbles:true}));
-            return true;
-        """), "editable model")
-        self.wait(lambda: self.ui("""
-            const option = [...document.querySelectorAll('[role=option],[id*=-option-]')].find(el=>el.innerText.includes("second-model"));
-            if (!option) return false;
-            option.click();
-            return true;
-        """), "second model")
+            return false;
+        """), "second model", 20)
         self.click_ui("Select model")
         self.wait(lambda: self.ui("return !document.querySelector('[role=dialog]') && document.body.innerText.includes('second-model')"), "model switch", 20)
         self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
