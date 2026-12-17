@@ -21,6 +21,10 @@ const METHODS = new Set([
     "session/extensions/list", "session/extensions/remove", "session/extensions/add",
     "session/system-prompt/set", "session/info", "session/rename", "session/archive",
     "session/unarchive", "session/live-voice/availability", "session/conversation/truncate",
+    "session/live-voice/start", "session/live-voice/stop",
+    "dictation/config", "dictation/transcribe", "dictation/models/list",
+    "dictation/models/download", "dictation/models/download/progress",
+    "dictation/models/cancel", "dictation/models/delete", "config/remove",
     "config/read", "config/read-all", "config/upsert", "config/extensions/list",
     "config/extensions/add", "config/extensions/set-enabled", "defaults/read", "defaults/save",
     "defaults/clear", "preferences/read", "preferences/save", "providers/list",
@@ -315,6 +319,8 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnect() {
+    this.otari?.("otari.cancelConnect", []);
+    this.otari = null;
     for (const pages of this.pages.values()) pages.destroy();
     this.pages.clear();
     this.sessionQueries.clear();
@@ -346,11 +352,24 @@ export class SkinkUIParent extends JSWindowActorParent {
     if (method.endsWith("/extensions/add")) return bundled(params.extension);
     if (method.endsWith("/extensions/set-enabled")) return ["developer", "analyze"].includes(params.configKey);
     if (method === "_goose/unstable/config/read") {
-      return !params.isSecret && ["voice_dictation_provider", "GOOSE_PROVIDER", "GOOSE_MODEL", "SKINK_DEVELOPER_MODE"].includes(params.key);
+      return !params.isSecret && ["voice_dictation_provider", "voice_dictation_preferred_mic",
+        "LOCAL_WHISPER_MODEL", "GOOSE_LIVE_VOICE_ENABLED", "GOOSE_PROVIDER", "GOOSE_MODEL", "SKINK_DEVELOPER_MODE"].includes(params.key);
     }
-    if (method === "_goose/unstable/config/upsert") {
+    if (method === "_goose/unstable/config/remove" || method === "_goose/unstable/config/upsert") {
+      if (params.isSecret === true) {
+        return ["OPENAI_API_KEY", "GROQ_API_KEY", "ELEVENLABS_API_KEY"].includes(params.key) &&
+          (method.endsWith("/remove") || typeof params.value === "string");
+      }
+      if (method.endsWith("/remove") || params.isSecret) return false;
+      if (params.key === "voice_dictation_provider")
+        return ["", "openai", "groq", "elevenlabs", "local", "model"].includes(params.value);
+      if (params.key === "voice_dictation_preferred_mic")
+        return typeof params.value === "string" && params.value.length <= 512;
+      if (params.key === "LOCAL_WHISPER_MODEL")
+        return typeof params.value === "string" && /^[a-zA-Z0-9_.-]{0,100}$/.test(params.value) &&
+          !params.value.includes("..");
       return !params.isSecret && typeof params.value === "boolean" &&
-        ["SKINK_DEVELOPER_MODE", "GOOSE_TELEMETRY_ENABLED"].includes(params.key);
+        ["GOOSE_LIVE_VOICE_ENABLED", "SKINK_DEVELOPER_MODE", "GOOSE_TELEMETRY_ENABLED"].includes(params.key);
     }
     return true;
   }
@@ -371,6 +390,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     const win = this.window();
     check(name === "Request" && Array.isArray(data.args));
     const { action, args: [key, value] } = data;
+    if (action.startsWith("otari.") || action === "search.web") {
+      const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+      this.otari ??= otariServices(url => {
+        this.window();
+        SkinkAgent.openLink(url);
+      });
+      return this.otari(action, data.args);
+    }
     if (action.startsWith("pages.") || action.startsWith("pane.")) {
       check(typeof key === "string" && key.length && key.length <= 256);
       if (action === "pages.attach" && !this.pages.has(key)) {

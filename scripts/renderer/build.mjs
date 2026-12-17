@@ -54,22 +54,20 @@ await build({
     load(id) { if (id === "\0skink") return bridge + '\nawait import("/src/renderer.tsx");'; },
     transform(code, id) {
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
-      if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
-        const choices = omit(code, "<ChoiceCard\n            selected={selectedPath === OTARI}", "{localInference && (");
-        return replace(choices, "'grid-cols-3' : 'grid-cols-2'", "'grid-cols-2' : 'grid-cols-1'");
-      }
-      if (id.endsWith("/SuggestedLocalModel.tsx"))
-        return code.replaceAll("onClick={onChooseOtari}", "hidden");
       if (id.endsWith("/src/components/onboarding/OnboardingSuccess.tsx"))
         return replace(code, "<CeilingQuestion />", "");
       if (id.endsWith("/src/components/Layout/NavigationPanel.tsx"))
         return replace(replace(code, "return appsExtensionEnabled;", "return false;"),
           "return developerModeEnabled;", "return false;");
       if (id.endsWith("/src/components/settings/SettingsView.tsx"))
-        return code.replace(/<TabsTrigger\s+value="(chat|sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
+        return code.replace(/<TabsTrigger\s+value="(sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
+      if (id.endsWith("/src/components/settings/chat/ChatSettingsSection.tsx"))
+        return omit(code, '      <Card className="pb-2 rounded-lg">', "          <LiveVoiceSettings />",
+          '<Card className="pb-2 rounded-lg"><CardContent className="px-2">')
+          .split("          <SpellcheckToggle />")[0] + "</CardContent></Card></div>);}";
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
-          "{/* Right: extension selector */}", "{/* Right: send / stop", "</>)}");
+          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}");
       if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
       if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
         const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");

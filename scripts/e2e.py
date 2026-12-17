@@ -1,6 +1,8 @@
 """Run with the Firefox checkout's ./mach python (see README)."""
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import signal
@@ -12,6 +14,7 @@ import unittest
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
@@ -27,6 +30,14 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/v1/oauth/apps/authorize?"):
+            fields = parse_qs(urlsplit(self.path).query)
+            self.server.challenge = fields["code_challenge"][0]
+            callback = fields["redirect_uri"][0]
+            self.send_response(302)
+            self.send_header("Location", callback + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
+            self.end_headers()
+            return
         if self.path == "/v1/models":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -42,6 +53,27 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if self.path in ("/v1/oauth/apps/token", "/v1/oauth/apps/revoke", "/v1/search"):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/token"):
+                verifier = parse_qs(body)[b"code_verifier"][0]
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier).digest()).decode().rstrip("=")
+                if challenge != self.server.challenge:
+                    return self.send_error(400)
+                result = {"access_token": "fixture"}
+            elif self.path.endswith("/search"):
+                if self.headers.get("Authorization") != "Bearer fixture" or json.loads(body)["query"] != "cedar":
+                    return self.send_error(403)
+                result = {"results": [{"title": "Books", "url": "https://example.org/books"}]}
+            else:
+                if parse_qs(body).get(b"token") != [b"fixture"]:
+                    return self.send_error(400)
+                result = {}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+            return
         if self.path in ("/geo", "/done.html"):
             return self.do_GET()
         if self.path != "/v1/chat/completions":
@@ -606,6 +638,33 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
+    def test_otari_oauth(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const address = arguments[0] + "/v1";
+            const out = document.body.dataset;
+            (async () => {
+              out.stage = "detect";
+              const server = await api.otari.check(address, "skink");
+              if (!server.signIn) throw new Error();
+              out.stage = "connect";
+              const result = await api.otari.connect(address, "skink");
+              if (!result.ok) throw new Error();
+              out.stage = "save";
+              await api.otari.saved(address, result.key, "fixture");
+              out.stage = "search";
+              const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+              const found = await api.search.web(request);
+              out.result = found.response.results[0].title;
+              out.stage = await api.otari.disconnect(address);
+              out.done = "yes";
+            })().catch(() => out.done = "failed");
+        """, self.url)
+        self.wait(lambda: self.ui("return !!document.body.dataset.done"), "OAuth callback", 25)
+        self.assertEqual(self.ui("return document.body.dataset.stage"), "revoked")
+        self.assertEqual(self.ui("return document.body.dataset.result"), "Books")
+
     def test_otari_search(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertIn("Online", self.text())
@@ -615,10 +674,11 @@ class Skink(unittest.TestCase):
             const out = document.body.dataset;
             (async () => {
               out.insecure = (await api.otari.check("http://example.org", "skink")).status;
-              out.models = (await api.otari.listModels(address, "fixture")).models.join(",");
+              const listed = await api.otari.listModels(address, "fixture");
+              out.models = listed.ok ? listed.models.join(",") : listed.reason;
               await api.otari.saved(address, "pasted", "fixture");
               out.revocable = String((await api.otari.keyInfo(address)).revocable);
-              const request = Cu.cloneInto({query:"cedar shelf"}, window);
+              const request = window.wrappedJSObject.JSON.parse('{"query":"cedar shelf"}');
               out.search = (await api.search.web(request)).reason;
               out.disconnect = await api.otari.disconnect(address);
             })().catch(() => out.failed = "yes");

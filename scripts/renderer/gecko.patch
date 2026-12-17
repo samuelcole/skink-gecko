@@ -278,7 +278,7 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();
-+  const supported = new Set(['webpane_open', 'webpane_read', 'webpane_point', 'webpane_close']);
++  const supported = new Set(['webpane_open', 'webpane_read', 'webpane_point', 'webpane_close', 'web_search']);
 +  const tools = PANE_TOOLS.filter(tool => supported.has(tool.name)).map(tool =>
 +    tool.name === 'webpane_open'
 +      ? { ...tool, description: 'Show an HTTP(S) page beside the chat. Returns its final URL and title. Pass show to highlight a short exact passage. Site tools require permission.' }

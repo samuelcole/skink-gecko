@@ -11,4 +11,5 @@ pnpm install --frozen-lockfile
 pnpm --filter @aaif/goose-acp-client run build
 cd desktop
 pnpm run i18n:compile
+node ../../../scripts/services/build.mjs "$PWD/../../../firefox/browser/actors/SkinkServices.sys.mjs"
 node ../../../scripts/renderer/build.mjs "$out"

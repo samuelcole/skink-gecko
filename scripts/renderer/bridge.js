@@ -97,6 +97,10 @@ window.electron = {
   emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
   logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
+  otari: Object.fromEntries(["check", "connect", "cancelConnect", "listModels", "probeTools",
+    "saved", "keyInfo", "openManage", "disconnect"].map(name =>
+      [name, (...args) => request("otari." + name, ...args)])),
+  search: { web: query => request("search.web", query) },
   memory: { getState: async () => ({ install: null }), onModelRequest: inactive, getSettings: async () => ({ backend: "off", mode: "turn" }), noteTyped: async () => {} },
   pages: {
     attach: id => request("pages.attach", id),
