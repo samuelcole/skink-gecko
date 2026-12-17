@@ -21,6 +21,11 @@ const FIRST_RUN_OFF = [
   { type: "platform", name: "analyze", description: "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs", display_name: "Analyze", bundled: true },
 ];
 
+// goose's line on stderr with a sign-in page for Skink to show (GOOSE_OAUTH_URL_TO_STDERR).
+const OAUTH_URL_PREFIX = "goose-oauth-url: ";
+// The sign-in pages Skink shows for goose, by the account being signed in to.
+const SIGN_IN_ORIGINS = { chatgpt_codex: "https://auth.openai.com" };
+
 // The app's own folder (Contents/Resources on macOS), where its goose ships.
 const appDir = () => Services.dirsvc.get("GreD", Ci.nsIFile).path;
 
@@ -128,6 +133,8 @@ export class SkinkGoose {
         HOME: home(),
         PATH: `${PathUtils.join(appDir(), "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
         GOOSE_PATH_ROOT: this.dataRoot,
+        // goose hands a sign-in page to Skink to show in a pane, rather than opening a browser.
+        GOOSE_OAUTH_URL_TO_STDERR: "1",
         // Caps how long a model on this computer thinks before answering, as the Skink app does.
         GOOSE_LOCAL_THINKING_BUDGET: "2048",
         // With a test data root, nothing goes to the keychain or the shared model
@@ -140,7 +147,13 @@ export class SkinkGoose {
       stderr: "pipe",
     });
     this._read(this.proc.stdout, line => this._onMessage(JSON.parse(line)));
-    this._read(this.proc.stderr, line => dump(`skink goose: ${line}\n`));
+    this._read(this.proc.stderr, line => {
+      if (line.startsWith(OAUTH_URL_PREFIX)) {
+        this._signInPage(line.slice(OAUTH_URL_PREFIX.length));
+      } else {
+        dump(`skink goose: ${line}\n`);
+      }
+    });
     this.proc.wait().then(({ exitCode }) => {
       this.proc = null;
       this.sessionId = null;
@@ -183,8 +196,15 @@ export class SkinkGoose {
    * @param {string} providerId  e.g. "chatgpt_codex"
    * @param {string} [modelId]
    */
-  async useAccount(providerId, modelId) {
-    await this._rpc("_goose/unstable/providers/config/authenticate", { providerId });
+  async useAccount(providerId, modelId, showPage) {
+    // Only while this sign-in runs, and only for its own sign-in site, does a
+    // page from goose's stderr get shown.
+    this.signingIn = { origin: SIGN_IN_ORIGINS[providerId], showPage };
+    try {
+      await this._rpc("_goose/unstable/providers/config/authenticate", { providerId });
+    } finally {
+      this.signingIn = null;
+    }
     if (!modelId) {
       const { entries } = await this._rpc("_goose/unstable/providers/list", { providerIds: [providerId] });
       modelId = entries?.[0]?.defaultModel ?? null;
@@ -257,6 +277,18 @@ export class SkinkGoose {
   async cancelDownload() {
     if (this.downloading) {
       await this._rpc("_goose/unstable/local-inference/models/download/cancel", { modelId: this.downloading });
+    }
+  }
+
+  _signInPage(url) {
+    let origin;
+    try {
+      origin = new URL(url).origin;
+    } catch (e) {
+      return;
+    }
+    if (this.signingIn?.origin && origin === this.signingIn.origin) {
+      this.signingIn.showPage(url);
     }
   }
 

@@ -193,7 +193,17 @@ export const SkinkAgent = {
   /** Onboarding: the user signs in to an account goose signs in to itself. */
   async useAccount(providerId, modelId) {
     await this.gooseReady;
-    await this.goose.useAccount(providerId, modelId);
+    let pane = null;
+    try {
+      // goose's sign-in page shows in a pane, as Otari's does.
+      await this.goose.useAccount(providerId, modelId, async url => {
+        pane = await this.host.open(url, { window: true });
+      });
+    } finally {
+      if (pane?.isConnected) {
+        this.host.close(pane.browserId);
+      }
+    }
   },
 
   /**
