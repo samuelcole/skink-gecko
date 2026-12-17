@@ -24,18 +24,28 @@ export function mountChat(doc, root) {
     return e;
   };
   // min-height:0 lets the log shrink and scroll; a flex item otherwise grows with its content and pushes the input out of view.
-  const logBox = loc("div", "flex:1;min-height:0;overflow:auto;padding:12px;font:14px system-ui;line-height:1.45", "skink-chat-log", { className: "log" });
+  // The side padding keeps lines readable when the chat fills a wide window, with the scrollbar still at the edge.
+  const column = "padding-inline:max(12px, calc((100% - 720px) / 2))";
+  const logBox = loc("div", `flex:1;min-height:0;overflow:auto;padding-block:12px;${column};font:14px system-ui;line-height:1.45`, "skink-chat-log", { className: "log" });
   // Not a live region: on macOS, Gecko announces a live region's whole subtree on
   // every change, so a growing transcript would be read from the top each time.
   // It's a named region to navigate to; new content is announced through `announce`.
   logBox.setAttribute("role", "region");
-  const form = el("form", "flex:none;display:flex;align-items:flex-end;gap:6px;padding:8px;border-top:1px solid var(--border-color-deemphasized)");
+  const form = el("form", `flex:none;display:flex;align-items:flex-end;gap:6px;padding-block:8px;${column};border-top:1px solid var(--border-color-deemphasized)`);
   const input = loc("moz-input-text", "flex:1", "skink-chat-input", { name: "q" });
-  const send = loc("moz-button", "", "skink-chat-send", { type: "primary" });
-  const stop = loc("moz-button", "", "skink-chat-stop", { className: "stop" });
-  form.append(input, send, stop);
+  // One button: Send, or Stop while the agent is working.
+  const action = loc("moz-button", "", "skink-chat-send", { type: "primary" });
+  form.append(input, action);
+  // Turns started and not yet ended. A message sent mid-turn waits for its own
+  // turn, so the button stays on Stop until the last one ends.
+  let turns = 0;
+  const setTurns = n => {
+    turns = Math.max(0, n);
+    doc.l10n.setAttributes(action, turns ? "skink-chat-stop" : "skink-chat-send");
+    action.type = turns ? "default" : "primary";
+  };
   // The model that answers, and a way to change it (hidden until goose has one).
-  const modelBar = el("div", "flex:none;padding:0 8px 8px;display:flex;align-items:center");
+  const modelBar = el("div", `flex:none;padding-block:0 8px;${column};display:flex;align-items:center`);
   const modelButton = el("moz-button", "", { type: "ghost", size: "small", hidden: true });
   modelBar.append(modelButton);
   // A screen reader hears only what's new, through this small live region.
@@ -137,6 +147,7 @@ export function mountChat(doc, root) {
         announce(doc.l10n.formatValue("skink-chat-timer-said", { text: e.text }));
       }
       reply = null;
+      setTurns(turns + 1);
     } else if (e.type === "tool") {
       const p = line("→ " + e.title[0].toUpperCase() + e.title.slice(1), "var(--text-color-deemphasized)");
       announce(p.textContent);
@@ -161,6 +172,7 @@ export function mountChat(doc, root) {
       schedule(reply);
     } else if (e.type === "end") {
       reply = null;
+      setTurns(turns - 1);
     } else if (e.type === "error") {
       line(e.text, "var(--text-color-error)");
       announce(e.text);
@@ -172,12 +184,15 @@ export function mountChat(doc, root) {
       announce(doc.l10n.formatValue("skink-chat-permission-wants", { action: e.title }));
       reply = null;
     } else if (e.type === "onboarding") {
+      // Nothing can answer yet, so there's no chat box to type in.
+      form.hidden = true;
       showOnboarding();
       reply = null;
     } else if (e.type === "model") {
       showModel(e.modelId);
     } else if (e.type === "ready") {
       log.querySelector("[data-onboarding]")?.remove();
+      form.hidden = false;
       showModel(e.modelId);
       const p = line("", "var(--text-color-deemphasized)");
       // The plain name when Skink knows one, not a download ID.
@@ -188,8 +203,9 @@ export function mountChat(doc, root) {
       log.querySelector(`[data-permission="${e.id}"]`)?.querySelectorAll("moz-button").forEach(b => (b.disabled = true));
     }
   };
-  // First launch: no model yet. The Skink app's three choices, in its words:
-  // Online (Otari), On this computer (goose's own engine), Your account (ChatGPT).
+  // First launch: no model yet. The Skink app's three choices, in its words and
+  // in the maintainer's order of preference, which the buttons' weight follows:
+  // Online (Otari, primary), On this computer (goose's own engine), Your account (ChatGPT, quietest).
   const plainName = modelId => LOCAL_MODELS.find(m => m.spec === modelId)?.name ?? modelId;
   let currentModel = null;
   const showModel = modelId => {
@@ -242,9 +258,9 @@ export function mountChat(doc, root) {
 
     // Your account: goose signs in to ChatGPT itself.
     const account = el("div", "margin-bottom:12px");
-    const signIn = choice("skink-onboard-chatgpt", "primary");
+    const signIn = choice("skink-onboard-chatgpt", "ghost");
     const accountStatus = el("div", "margin-top:4px");
-    account.append(text("skink-onboard-account-title", undefined, "font-weight:600"), text("skink-onboard-account-line"), signIn, accountStatus);
+    account.append(text("skink-onboard-account-title", undefined, "font-weight:600"), text("skink-onboard-account-chatgpt-line"), signIn, accountStatus);
     signIn.addEventListener("click", async () => {
       if (busy) {
         return;
@@ -268,11 +284,11 @@ export function mountChat(doc, root) {
     if (suggestion.kind === "too-small") {
       local.append(text("skink-onboard-local-too-small"));
     } else if (suggestion.kind === "low-disk") {
-      local.append(text("skink-onboard-local-low-disk", { model: suggestion.model.name, size: gb(suggestion.neededBytes) }));
+      local.append(text("skink-onboard-local-needs-space", { size: gb(suggestion.neededBytes) }));
     } else {
       const { model } = suggestion;
       local.append(text("skink-onboard-local-line", { size: gb(model.downloadBytes) }));
-      const use = choice("skink-onboard-local-use", "default", { model: model.name });
+      const use = choice("skink-onboard-local-set-up", "default");
       const cancel = el("moz-button", "margin:4px 0 0 6px", { type: "default", hidden: true });
       cancel.dataset.l10nId = "skink-onboard-local-cancel";
       cancel.addEventListener("click", () => SkinkAgent.cancelDownload());
@@ -398,8 +414,16 @@ export function mountChat(doc, root) {
     }
   });
   // moz-button doesn't submit a form on its own (it has no native button type).
-  send.addEventListener("click", () => form.requestSubmit());
-  stop.addEventListener("click", () => SkinkAgent.cancel());
+  action.addEventListener("click", () => (turns ? SkinkAgent.cancel() : form.requestSubmit()));
+  // moz-input-text's <input> is in its shadow root, outside the form, so Enter
+  // doesn't submit the form by itself. Enter that ends an IME composition
+  // belongs to the composition, not to sending.
+  input.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229 && !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      form.requestSubmit();
+    }
+  });
   // A link in a reply must not navigate this chrome document; open http(s) in a
   // pane instead, and ignore anything else. Neither markdown-it nor the
   // sanitizer drops chrome: or resource: links, so this check is what stops them.

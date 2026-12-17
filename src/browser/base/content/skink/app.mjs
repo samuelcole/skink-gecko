@@ -10,6 +10,7 @@ const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent
 
 const panes = document.getElementById("panes");
 const strip = document.getElementById("strip");
+const pageArea = document.getElementById("pagearea");
 let shown = null;
 let tabContainer = null;
 
@@ -49,26 +50,47 @@ function identity(browser) {
   }
   return { secure: uri.schemeIs("https"), host: host || uri.displaySpec };
 }
+// The page area shows only while a page is open; with none, the chat is the whole window.
+function syncPageArea() {
+  const any = panes.children.length > 0;
+  pageArea.hidden = !any;
+  document.documentElement.toggleAttribute("pages", any);
+}
+let scrolledTo = null;
 function render() {
+  syncPageArea();
   strip.replaceChildren(...[...panes.children].map(b => {
     const t = document.createElement("button");
+    if (b === shown) {
+      t.setAttribute("aria-current", "true");
+    }
     const webRTC = b.sharingState?.webRTC;
     const id = identity(b);
     const title = b.contentTitle || "";
-    let label;
+    const host = document.createElement("span");
+    host.className = "host";
+    const rest = document.createElement("span");
+    rest.className = "title";
     if (!id || (id.host == "about:blank" && !title)) {
-      label = "New tab";
+      host.textContent = "New tab";
     } else {
-      const lock = id.secure ? "\u{1F512} " : "";
-      // Only the title is ever cut, so a long title can't push the host out of view.
-      const room = 28 - lock.length - id.host.length - 3;
-      label = lock + id.host + (title && title !== id.host && room > 0 ? " \u2014 " + title.slice(0, room) : "");
+      // The site never shrinks; only the page's own title is cut short, so a title can't hide where the page is from.
+      host.textContent = (id.secure ? "\u{1F512} " : "") + id.host;
+      rest.textContent = title && title !== id.host ? "\u2014 " + title : "";
     }
-    t.textContent = (webRTC?.sharing && !webRTC.paused ? "● " : "") + label;
-    t.style.fontWeight = b === shown ? "bold" : "normal";
+    if (webRTC?.sharing && !webRTC.paused) {
+      host.textContent = "● " + host.textContent;
+    }
+    t.title = [host.textContent, title].filter(Boolean).join(" \u2014 ");
+    t.append(host, rest);
     t.onclick = () => show(b);
     return t;
   }));
+  // Bring a newly shown pane's label into view once, without fighting the user's own scrolling.
+  if (shown && scrolledTo !== shown) {
+    scrolledTo = shown;
+    strip.children[[...panes.children].indexOf(shown)]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 // Attributes Firefox's tabs carry, so Firefox's own page features find their way back here.
 const PANE_ATTRS = {
@@ -91,6 +113,11 @@ function create({ openWindowInfo, name, remoteType } = {}) {
   } else {
     b.setAttribute("nodefaultsrc", "true");
   }
+  // Shown before the pane joins the window, so it lays out from the start.
+  pageArea.hidden = false;
+  // A new pane stays hidden until show() picks it, or one opened in the
+  // background would cover the current page while the strip marks another.
+  b.style.visibility = "hidden";
   panes.append(b);
   b.addEventListener("pagetitlechanged", render);
   return b;

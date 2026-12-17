@@ -36,21 +36,20 @@ skink-onboard-online-title = Online
 skink-onboard-online-line = Run by { $operator }. Ready in seconds.
 skink-onboard-online-connect = Connect
 skink-onboard-online-cancel = Cancel
-skink-onboard-online-waiting = Finish signing in to Otari beside this chat.
-skink-onboard-online-failed = Signing in to Otari didn't work. Try again.
-skink-onboard-online-timeout = Signing in to Otari took too long. Try again.
-skink-onboard-online-busy = Another Skink window is already signing in to Otari.
-skink-onboard-online-no-model = Otari has no model Skink can use right now. Choose another way.
+skink-onboard-online-waiting = Finish signing in beside this chat.
+skink-onboard-online-failed = Signing in didn't work. Try again.
+skink-onboard-online-timeout = Signing in took too long. Try again.
+skink-onboard-online-busy = Another Skink window is already signing in.
+skink-onboard-online-no-model = No model is available online right now. Choose another way.
 skink-onboard-account-title = Your account
-skink-onboard-account-line = ChatGPT and others.
+skink-onboard-account-chatgpt-line = Use your ChatGPT plan.
 skink-onboard-chatgpt = Sign in with ChatGPT
 skink-onboard-chatgpt-waiting = Finish signing in to ChatGPT beside this chat.
 skink-onboard-chatgpt-failed = Signing in didn't work. Try again.
 skink-onboard-local-title = On this computer
 # $size (String) - the download size in GB, for example: 4.7
 skink-onboard-local-line = Private. { $size } GB download.
-# $model (String) - a model's plain name, for example: Nemotron 3.5
-skink-onboard-local-use = Use { $model }
+skink-onboard-local-set-up = Set up
 skink-onboard-local-starting = Starting the download…
 # $percent (Number) - how much has downloaded, 0 to 100
 # $size (String) - the download size in GB
@@ -58,9 +57,8 @@ skink-onboard-local-progress = Downloading… { $percent }% of { $size } GB
 skink-onboard-local-cancel = Cancel
 skink-onboard-local-cancelled = Download stopped.
 skink-onboard-local-too-small = This Mac doesn't have enough memory to run a model itself. Sign in instead.
-# $model (String) - a model's plain name
 # $size (String) - free space needed, in GB
-skink-onboard-local-low-disk = { $model } needs { $size } GB free on this Mac. Free up space, or sign in instead.
+skink-onboard-local-needs-space = This needs { $size } GB free on this Mac. Free up space, or sign in instead.
 # $model (String) - the model chosen
 skink-onboard-ready = Ready. { $model } will answer.
 # $model (String) - the model chosen
