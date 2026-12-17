@@ -420,7 +420,7 @@ export const AcpAgent = {
    *
    * @returns {Promise<object|null>} Turn counts, or null when stopped.
    */
-  async runTurn({ conversation, browsingContext, signal, turnAttemptId }) {
+  async runTurn({ conversation, browsingContext, signal }) {
     const session = await sessionFor(conversation, browsingContext);
     const queue = new Queue();
     session.queue = queue;
@@ -459,7 +459,6 @@ export const AcpAgent = {
     const toolMessages = new Map();
     let failure = null;
     let done = false;
-    const requestStartTime = ChromeUtils.now();
 
     // Each text segment streams through receiveResponse. A tool call ends the
     // segment the way a model's tool call does in Smart Window's own loop.
@@ -525,11 +524,10 @@ export const AcpAgent = {
 
     try {
       while (!done) {
-        const response = await conversation.receiveResponse(segment(), {
-          signal,
-          turnAttemptId,
-          requestStartTime,
-        });
+        // This release's receiveResponse takes only the stream: cancellation
+        // runs through session/cancel above and the queue ending, not
+        // through a signal passed in here.
+        const response = await conversation.receiveResponse(segment());
         if (failure) {
           break;
         }

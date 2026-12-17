@@ -98,15 +98,18 @@ let port = 0;
  * Revokes a token the moment its tab closes, so a stale token answers 401
  * instead of 200 with a "tab closed" tool result. A tab moved to another
  * window fires the same TabClose event on its old window, but with
- * `detail.adoptedBy` set; that's not a close, and the token stays live. A
- * whole chrome window closing tears its tabs down without firing TabClose
- * for each one, so the window's own "unload" is the fallback for that case.
+ * `detail.adoptedBy` set; that's not a close, and the binding follows the
+ * move (see rebindOnMove) instead of revoking. A whole chrome window closing
+ * tears its tabs down without firing TabClose for each one, so the window's
+ * own "unload" is the fallback for that case.
  *
- * @param {MozBrowser} browser
+ * @param {object} binding - The live binding (see AcpTabTools.bind);
+ *   `binding.browser` is read fresh, so this follows a prior move too.
  * @param {string} token
  * @returns {Function|null} Removes the listeners this added, idempotent.
  */
-function watchTabClose(browser, token) {
+function watchTabClose(binding, token) {
+  const browser = binding.browser;
   const win = browser.ownerDocument.defaultView;
   const tab = win?.gBrowser?.getTabForBrowser(browser);
   if (!tab) {
@@ -122,6 +125,7 @@ function watchTabClose(browser, token) {
     }
     if (event.detail?.adoptedBy) {
       moved = true;
+      rebindOnMove(binding, token, browser);
       return;
     }
     AcpTabTools.revoke(token);
@@ -137,6 +141,44 @@ function watchTabClose(browser, token) {
     tab.removeEventListener("TabClose", onTabClose);
     win.removeEventListener("unload", onWindowUnload);
   };
+}
+
+/**
+ * Follows a tab moved to another window: `swapBrowsersAndCloseOther` moves
+ * the old browser's content into the new tab's browser (which already
+ * exists) via a docShell swap, firing `SwapDocShells` before it and
+ * `EndSwapDocShells` after, on the old browser, with the new one as
+ * `event.detail` (see docs/moving-tabs-between-windows.md). Waiting for
+ * `EndSwapDocShells` — rather than reading `TabClose`'s `adoptedBy` tab
+ * straight away — means the new browser's content is the moved one by the
+ * time anything reads it. Re-binding to the same token, rather than minting
+ * a new one, keeps one token meaning one tab for the whole chat: the agent
+ * never sees it change.
+ *
+ * If the move is refused (e.g. mismatched privateness), `swapBrowsersAndCloseOther`
+ * returns before `TabClose` fires at all, so this is never reached for it.
+ * A tab that hadn't been restored swaps no docShell at all (its state is
+ * copied instead); SwapDocShells then never fires, and the binding is left
+ * pointing at the closed tab's browser, same as before this rebind existed.
+ *
+ * @param {object} binding
+ * @param {string} token
+ * @param {MozBrowser} oldBrowser
+ */
+function rebindOnMove(binding, token, oldBrowser) {
+  const onSwap = event => {
+    const newBrowser = event.detail;
+    oldBrowser.addEventListener(
+      "EndSwapDocShells",
+      () => {
+        binding.cleanup = null;
+        binding.browser = newBrowser;
+        binding.cleanup = watchTabClose(binding, token);
+      },
+      { once: true }
+    );
+  };
+  oldBrowser.addEventListener("SwapDocShells", onSwap, { once: true });
 }
 
 function json(status, body, extra = {}) {
@@ -405,7 +447,10 @@ async function callTool(binding, name, args, signal) {
 
 export const AcpTabTools = {
   /**
-   * Binds a fresh token to one tab for one chat.
+   * Binds a fresh token to one tab for one chat. The returned `browser`
+   * reads the binding live, so it still names the right tab after the tab
+   * moves to another window (see rebindOnMove) — the token keeps meaning
+   * one tab, never two.
    *
    * @param {MozBrowser|null} browser
    * @param {ChatConversation} conversation
@@ -417,13 +462,21 @@ export const AcpTabTools = {
     }
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
-    bindings.set(token, {
+    const binding = {
       browser,
       conversation,
       log: entry => callLog.push({ t: Date.now(), ...entry }),
-      cleanup: watchTabClose(browser, token),
-    });
-    return { url: `http://127.0.0.1:${port}/mcp`, token, browser };
+      cleanup: null,
+    };
+    binding.cleanup = watchTabClose(binding, token);
+    bindings.set(token, binding);
+    return {
+      url: `http://127.0.0.1:${port}/mcp`,
+      token,
+      get browser() {
+        return binding.browser;
+      },
+    };
   },
 
   /**

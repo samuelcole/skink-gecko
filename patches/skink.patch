@@ -219,7 +219,7 @@ index d82a1a9..03affa3 100644
      parent: {
        esModuleURI:
 diff --git a/browser/components/aiwindow/models/Chat.sys.mjs b/browser/components/aiwindow/models/Chat.sys.mjs
-index 0c6df37..763d90a 100644
+index 0c6df37fad..20f95d5312 100644
 --- a/browser/components/aiwindow/models/Chat.sys.mjs
 +++ b/browser/components/aiwindow/models/Chat.sys.mjs
 @@ -34,6 +34,12 @@ import { runSearchTheWeb } from "moz-src:///browser/components/aiwindow/models/s
@@ -254,7 +254,25 @@ index 0c6df37..763d90a 100644
    // The three search_the_web paths return different shapes, so the description
    // and parameters the model sees have to match the path that will run. Both
    // this and runSearchTheWeb's dispatch read the same selectSearchTheWebPath,
-@@ -852,6 +861,18 @@ Object.assign(Chat, {
+@@ -318,6 +327,7 @@ function filterFeatureGatedTools(tools, conversation) {
+ 
+ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AcpAgent: "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs",
+   AIWindow:
+     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+@@ -486,6 +496,9 @@ Object.assign(Chat, {
+     signal,
+     tokenPromise,
+   }) {
++    if (Services.prefs.getBoolPref("browser.smartwindow.acp.enabled", false)) {
++      return lazy.AcpAgent.runTurn({ conversation, browsingContext, signal });
++    }
+     if (!browsingContext && !Cu.isInAutomation) {
+       const err = new Error(
+         "The browsingContext must exist for fetchWithHistory unless we're in automation."
+@@ -852,6 +865,18 @@ Object.assign(Chat, {
  
          turnResult.toolCallCount++;
  
@@ -273,7 +291,7 @@ index 0c6df37..763d90a 100644
          try {
            if (featureGatedHandler) {
              result = await featureGatedHandler(
-@@ -866,6 +887,12 @@ Object.assign(Chat, {
+@@ -866,6 +891,12 @@ Object.assign(Chat, {
                aiTabEndsTurn = result.endsTurn;
                result = result.toolResult;
              }
@@ -338,3 +356,179 @@ index 0a0e564..d970898 100644
      "actors/SmartFormFillChild.sys.mjs",
      "actors/SmartFormFillParent.sys.mjs",
      "actors/SmartFormFillReviewChild.sys.mjs",
+diff --git a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
+index 16eeeeae8a..27cfe83447 100644
+--- a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
++++ b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
+@@ -24,6 +24,8 @@ const { XPCOMUtils } = ChromeUtils.importESModule(
+ 
+ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AcpAgent:
++    "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs",
+   AuthProvider:
+     "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs",
+   Chat: "moz-src:///browser/components/aiwindow/models/Chat.sys.mjs",
+@@ -732,6 +734,7 @@ export class AIWindow extends MozLitElement {
+       this.#topSitesObserver,
+       "newtab-top-sites-changed"
+     );
++    Services.obs.addObserver(this.#onAgentStatus, "smartwindow-acp-status");
+ 
+     this.#removeClientErrorListeners = installClientErrorListeners(
+       this.documentGlobal,
+@@ -937,6 +940,7 @@ export class AIWindow extends MozLitElement {
+   }
+ 
+   disconnectedCallback() {
++    Services.obs.removeObserver(this.#onAgentStatus, "smartwindow-acp-status");
+     // Cancel any pending inference for starter prompts so the promise chain
+     // does not prevent this window from being garbage collected.
+     this.#starterPromptsAbortController?.abort();
+@@ -1096,6 +1100,16 @@ export class AIWindow extends MozLitElement {
+    */
+   #updateSmartbarModels(smartbar) {
+     const modelSelect = smartbar?.querySelector("input-model-select");
++    if (modelSelect) {
++      // With an outside agent attached, the chip shows that agent and its
++      // approval mode instead of Smart Window's model.
++      modelSelect.agentStatus = Services.prefs.getBoolPref(
++        "browser.smartwindow.acp.enabled",
++        false
++      )
++        ? lazy.AcpAgent.statusFor(this.#conversation?.id)
++        : null;
++    }
+     if (modelSelect && this.availableModels) {
+       modelSelect.availableModels = this.availableModels;
+       modelSelect.selectedModelId = this.selectedModelId;
+@@ -1103,6 +1117,12 @@ export class AIWindow extends MozLitElement {
+     }
+   }
+ 
++  #onAgentStatus = (_subject, _topic, conversationId) => {
++    if (!conversationId || conversationId === this.#conversation?.id) {
++      this.#updateSmartbarModels(this.#smartbar);
++    }
++  };
++
+   #onModelChoicePrefChanged = async () => {
+     if (this.#hasModelChoiceOverride) {
+       return;
+diff --git a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
+index 301539aeb1..4bdfd9805a 100644
+--- a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
++++ b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
+@@ -66,6 +66,7 @@ export class InputModelSelect extends MozLitElement {
+     availableModels: { type: Object },
+     panelOpen: { type: Boolean, state: true },
+     sidebarMode: { type: Boolean, reflect: true },
++    agentStatus: { type: Object },
+   };
+ 
+   constructor() {
+@@ -75,6 +76,7 @@ export class InputModelSelect extends MozLitElement {
+     this.availableModels = null;
+     this.panelOpen = false;
+     this.sidebarMode = false;
++    this.agentStatus = null;
+     this._menuId = `models-menu-${crypto.randomUUID()}`;
+     if (window.IS_STORYBOOK) {
+       this.customModelName = "";
+@@ -183,7 +185,65 @@ export class InputModelSelect extends MozLitElement {
+     return lastSegment.split(/[-_:]/).find(Boolean) ?? "";
+   }
+ 
++  /**
++   * An outside agent (ACP) owns the chat: show it and the approval mode it
++   * reports. The mode is the agent's to set, so the list is information only.
++   */
++  #renderAgentStatus() {
++    const status = this.agentStatus;
++    return html`
++      <link
++        rel="stylesheet"
++        href="chrome://browser/content/aiwindow/components/smartwindow-panel-list.css"
++      />
++      <link
++        rel="stylesheet"
++        href="chrome://browser/content/aiwindow/components/input-model-select.css"
++      />
++      <moz-button
++        type="default"
++        class="input-model-select-button agent-status-button"
++        .menuId=${status.modes.length ? this._menuId : undefined}
++        label=${status.label}
++        .title=${status.title}
++        .iconSrc=${status.modes.length ? this.#caretIcon : undefined}
++        iconPosition="end"
++      >
++      </moz-button>
++      ${status.modes.length
++        ? html`<panel-list
++            id=${this._menuId}
++            @shown=${this.#onPanelShown}
++            @hidden=${this.#onPanelHidden}
++          >
++            ${status.modes.map(
++              mode => html`
++                <button class="model-item agent-mode-item" role="menuitem" disabled>
++                  <span class="model-item-content">
++                    <span class="model-item-header">
++                      <span class="model-item-label">${mode.name}</span>
++                    </span>
++                    <span class="model-item-details">${mode.description}</span>
++                  </span>
++                  ${mode.current
++                    ? html`<img
++                        class="model-item-check"
++                        src="chrome://global/skin/icons/check.svg"
++                        alt=""
++                      />`
++                    : ""}
++                </button>
++              `
++            )}
++          </panel-list>`
++        : ""}
++    `;
++  }
++
+   render() {
++    if (this.agentStatus) {
++      return this.#renderAgentStatus();
++    }
+     const selectedModel = this.#selectedModel;
+     if (!this.#modelsList.length || !selectedModel) {
+       return html``;
+diff --git a/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs b/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
+index b07cc172bf..5fe0c768bd 100644
+--- a/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
++++ b/browser/components/aiwindow/ui/modules/ToolActionLog.sys.mjs
+@@ -178,6 +178,12 @@ function resolveSupportUrl(supportPage) {
+  * @returns {{ show: boolean, label: ActionLogLabel | null, pendingLabel: ActionLogLabel | null, link: ActionLogLabelLink | null }}
+  */
+ export function getActionLogConfigForTool(toolName, body, args) {
++  // An external ACP agent's tool: label the row with the agent's own title.
++  if (toolName === "acp_tool") {
++    const state = body?.pending ? "…" : body?.status === "failed" ? " (failed)" : "";
++    const label = `${args?.agent ?? "Agent"}: ${args?.title || "tool"}${state}`;
++    return { show: true, label, pendingLabel: null, link: null };
++  }
+   const cfg = TOOL_ACTION_LOG_CONFIG.get(toolName);
+   if (!cfg) {
+     return { show: false, label: null, pendingLabel: null, link: null };
+diff --git a/browser/components/urlbar/content/SmartbarInput.mjs b/browser/components/urlbar/content/SmartbarInput.mjs
+index 40206fe47f..5f12d1c623 100644
+--- a/browser/components/urlbar/content/SmartbarInput.mjs
++++ b/browser/components/urlbar/content/SmartbarInput.mjs
+@@ -1733,6 +1733,9 @@ ${
+ 
+   get #shouldHandleSuppressedNavigation() {
+     return (
++      // With an external agent attached, Enter goes to the agent unless the
++      // input is an address; the agent decides whether to search.
++      Services.prefs.getBoolPref("browser.smartwindow.acp.enabled", false) ||
+       this._permanentlySuppressStartQuery ||
+       this.inputField.hasMention ||
+       this.#isAgentCommand
