@@ -80,6 +80,59 @@ async function waitConversationQuiet(conversation, { timeoutMs = 20000, quietMs 
   }
 }
 
+/**
+ * Clicks the real "Open settings" button inside the live sidebar's own
+ * remote content frame (#aichat-browser, about:aichatcontent) - the
+ * actual rendered chat-assistant-error that a user sees, not the isolated
+ * helper component renderedErrorText() exercises.
+ *
+ * @param {MozBrowser} side - the sidebar's own <browser>, from
+ *   openSidebarBeside.
+ */
+async function clickOpenSettingsButton(side) {
+  const el = findAiWindow(side);
+  const aichatBrowser = el?.shadowRoot?.querySelector("#aichat-browser");
+  Assert.ok(!!aichatBrowser, "found the sidebar's #aichat-browser");
+  await SpecialPowers.spawn(aichatBrowser, [], async () => {
+    content.document
+      .querySelector("ai-chat-content")
+      ?.shadowRoot?.querySelector("chat-assistant-error")
+      ?.shadowRoot?.querySelector("moz-button")
+      ?.click();
+  });
+}
+
+/**
+ * Clicks the real Open settings button and confirms it opens
+ * about:preferences at the Agent group, through the real actor chain
+ * (chat-assistant-error -> ai-chat-content -> AIChatContentChild ->
+ * AIChatContentParent -> openPreferences) - Done-when #3's end-to-end
+ * check, mirroring openSmartWindowSettings's own agentSelection wait.
+ *
+ * The tab-open promise is created before the click, not after: the click's
+ * own round trip (through the remote content frame, two actors, and
+ * openPreferences) can finish before SpecialPowers.spawn's promise resolves
+ * back in this process, so starting to listen afterward can miss the
+ * "TabOpen" event already fired and hang forever.
+ *
+ * @param {Window} win
+ * @param {MozBrowser} side
+ */
+async function assertOpenSettingsButtonOpensAgentSettings(win, side) {
+  const newTabPromise = BrowserTestUtils.waitForNewTab(
+    win.gBrowser,
+    url => url.startsWith("about:preferences"),
+    true
+  );
+  await clickOpenSettingsButton(side);
+  const tab = await newTabPromise;
+  await TestUtils.waitForCondition(
+    () => tab.linkedBrowser.contentDocument?.getElementById("agentSelection"),
+    "the agent picker's radio group renders in about:preferences"
+  );
+  BrowserTestUtils.removeTab(tab);
+}
+
 function withCleanupWindow(win) {
   registerCleanupFunction(async () => {
     if (AIWindow.isAIWindowActive(win)) {
@@ -115,7 +168,7 @@ add_task(async function test_missing_binary_shows_a_clear_message() {
   });
   await captureErrors();
   const win = window;
-  await openSidebarBeside(win, fixtureUrl("shop.html"));
+  const side = await openSidebarBeside(win, fixtureUrl("shop.html"));
   withCleanupWindow(win);
 
   await typeAndSend(win, "hello");
@@ -132,6 +185,12 @@ add_task(async function test_missing_binary_shows_a_clear_message() {
       /settings/i.test(rendered.text),
     "(a) rendered text names goose, isn't the generic header, points at settings"
   );
+  Assert.ok(
+    rendered.hasButton && rendered.buttonLabel === "smartwindow-open-settings-btn",
+    "(a) the missing-agent message offers the Open settings button"
+  );
+
+  await assertOpenSettingsButtonOpensAgentSettings(win, side);
 });
 
 // (b) Missing Skink: the shared service's discovery file is gone.
@@ -155,7 +214,7 @@ add_task(async function test_missing_shared_service_shows_a_clear_message() {
   registerCleanupFunction(shutdownAcpAgent);
   await captureErrors();
   const win = window;
-  await openSidebarBeside(win, fixtureUrl("shop.html"));
+  const side = await openSidebarBeside(win, fixtureUrl("shop.html"));
   withCleanupWindow(win);
 
   await typeAndSend(win, "hello");
@@ -172,6 +231,12 @@ add_task(async function test_missing_shared_service_shows_a_clear_message() {
       /settings/i.test(rendered.text),
     "(b) rendered text names Skink, isn't the generic header, points at settings"
   );
+  Assert.ok(
+    rendered.hasButton && rendered.buttonLabel === "smartwindow-open-settings-btn",
+    "(b) the missing-shared-service message offers the Open settings button"
+  );
+
+  await assertOpenSettingsButtonOpensAgentSettings(win, side);
 });
 
 // (c) Crash mid-turn, (d) session/load with the same sessionId and a fresh

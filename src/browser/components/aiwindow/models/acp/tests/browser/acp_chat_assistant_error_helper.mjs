@@ -24,6 +24,7 @@ const ready = import(
           header: el.errorText?.header ?? null,
           text,
           hasButton: !!el.actionButton,
+          buttonLabel: el.actionButton?.label ?? null,
         },
       })
     );
