@@ -314,7 +314,7 @@ class Skink(unittest.TestCase):
             ("lookup", {"wait": False}),
             ("lookup", {"wait": True}),
         ]
-        self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "fixture", 90)
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
         self.send_question()
         self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
         self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
@@ -342,6 +342,22 @@ class Skink(unittest.TestCase):
         """)
         self.click_ui("Stop the agent")
         self.wait_js("page received abort", "return document.querySelector('#panes browser')?.contentTitle === 'Stopped'")
+
+        self.screenshot(self.m)
+        (args.output / "test_agent_pages.png").replace(args.output / "page-stopped.png")
+        self.click_ui("Close web pane")
+        self.wait_js("browser removed", "return !document.querySelector('#panes browser')")
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const { AcpTabTools } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+            );
+            const [binding] = actor.pages.values();
+            const token = binding.server.token;
+            if (binding.browser || binding.running.size || !AcpTabTools.isBound(token)) return false;
+            actor.disconnect();
+            return !actor.pages.size && !AcpTabTools.isBound(token);
+        """))
 
     def test_chat(self):
         self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)

@@ -192,12 +192,21 @@ const host = {
     b.skinkChat = chat;
     const progress = {
       QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+      onStateChange(webProgress, request, flags) {
+        if (!webProgress.isTopLevel) return;
+        const listener = Ci.nsIWebProgressListener;
+        if (flags & listener.STATE_START) b.skinkChat?.event("loading", { loading: true });
+        if (flags & listener.STATE_STOP) {
+          b.skinkChat?.event("loading", { loading: false });
+          b.skinkChat?.report();
+        }
+      },
       onLocationChange(webProgress) {
         if (webProgress.isTopLevel) b.skinkChat?.report();
       },
     };
     b.skinkProgress = progress;
-    b.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_LOCATION);
+    b.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
     b.addEventListener("pagetitlechanged", () => b.skinkChat?.report());
     return b;
   },

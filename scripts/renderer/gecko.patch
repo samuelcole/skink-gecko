@@ -272,7 +272,7 @@
  const pendingAttaches = new Map<string, Promise<void>>();
 --- a/src/components/WebPane/WebPaneHost.tsx
 +++ b/src/components/WebPane/WebPaneHost.tsx
-@@ -73,47 +73,25 @@
+@@ -73,47 +73,28 @@
  }
 
  function PanePage({ sessionId }: { sessionId: string }) {
@@ -320,9 +320,12 @@
 -    />
 -  );
 +  useEffect(() => {
++    let hidden: boolean | undefined;
 +    const update = () => {
 +      const covered = document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]');
-+      window.electron.webPane.place(sessionId, visible && !covered ? placement : null);
++      if (hidden === !!covered) return;
++      hidden = !!covered;
++      window.electron.webPane.place(sessionId, visible && !hidden ? placement : null);
 +    };
 +    update();
 +    const observer = new MutationObserver(update);

@@ -70,8 +70,6 @@ await build({
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
           "{/* Right: extension selector */}", "{/* Right: send / stop", "</>)}");
-      if (id.endsWith("/src/components/WebPane/OpenWebPaneButton.tsx"))
-        return "export function WebPaneOpenButton(){return null} export default WebPaneOpenButton";
       if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
       if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
         const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");
