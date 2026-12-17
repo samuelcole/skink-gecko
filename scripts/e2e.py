@@ -883,8 +883,10 @@ class Skink(unittest.TestCase):
         """)
         self.click()
         self.assertEqual(self.js("return window.observed.length"), 0)
-        self.js("""
+        self.m.execute_async_script(AGENT + """
             Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
+            const done = arguments[0];
+            agent.host.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").observe().then(() => done(true));
         """)
         self.click()
         self.wait_js("consented click", "return window.observed.length === 1")

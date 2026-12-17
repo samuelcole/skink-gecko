@@ -21,8 +21,35 @@ function fold(s) {
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
+  #observing = false;
+
+  #observe(event) {
+    if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
+    const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
+      collectFormFields} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    const target = event.target;
+    let action;
+    if (event.type === "click") {
+      const el = clickTarget(target);
+      if (!el) return;
+      action = {kind:"click", label:clampLabel(clickLabel(el)), role:elementRole(el)};
+    } else if (event.type === "change") {
+      const input = fieldFromElement(target);
+      if (!input) return;
+      const field = toObservedField(input);
+      action = {kind:"choose", label:field.label, fields:[field]};
+    } else if (event.type === "submit" && target.localName === "form") {
+      const button = event.submitter;
+      const label = button ? clampLabel(clickLabel(button)) : "";
+      action = {kind:"submit", fields:collectFormFields(target),
+        label:clampLabel(target.getAttribute("name") || label),
+        submitter:button && {label, role:elementRole(button)}};
+    }
+    if (action) this.sendAsyncMessage("Skink:Observed", action);
+  }
 
   handleEvent(event) {
+    if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
       // PageActionsChild installs the page's WebMCP host; this actor no
       // longer has anything to do at window creation.
@@ -36,6 +63,15 @@ export class SkinkPageChild extends JSWindowActorChild {
   async receiveMessage({ name, data }) {
     const doc = this.document;
     switch (name) {
+      case "Skink:Observe": {
+        if (this.#observing === data.enabled) return;
+        this.#observing = data.enabled;
+        for (const type of ["click", "change", "submit"]) {
+          const op = data.enabled ? "addEventListener" : "removeEventListener";
+          this.contentWindow[op](type, this, {capture:true, mozSystemGroup:true});
+        }
+        return;
+      }
       case "Skink:Server": {
         const link = doc.querySelector('link[rel~="mcp-server"][href],link[rel~="mcp"][href]');
         if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;

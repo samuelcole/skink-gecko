@@ -209,6 +209,7 @@ class ChatPages {
       this.stop();
       this.closeRelay();
       this.documentId = documentId;
+      global.getActor("SkinkPage").observe().catch(() => {});
       this.event("document", { documentId, origin: uri.prePath, host: uri.displayHostPort });
     }
     if (record && record !== this.record) {
@@ -455,7 +456,17 @@ export class SkinkUIParent extends JSWindowActorParent {
       this.memory ??= memoryServices(this);
       const service = await this.memory;
       this.window();
-      return service.request(this, action, data.args);
+      const result = await service.request(this, action, data.args);
+      if (action === "set") {
+        for (const owner of service.owners) {
+          for (const chat of owner.pages.values()) {
+            const global = chat.browser?.browsingContext?.currentWindowGlobal;
+            if (global && chat.documentId === String(global.innerWindowId))
+              global.getActor("SkinkPage").observe().catch(() => {});
+          }
+        }
+      }
+      return result;
     }
     if (action.startsWith("otari.") || action === "search.web") {
       const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
