@@ -19,6 +19,9 @@ const { AIWindowUI } = ChromeUtils.importESModule(
 const { IntentClassifier } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/IntentClassifier.sys.mjs"
 );
+const { AcpAgentPicker } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/acp/AcpAgentPicker.sys.mjs"
+);
 // NetUtil is already a global in browser-chrome mochitest's test scope
 // (unlike xpcshell, where it needs an explicit import).
 
@@ -213,14 +216,250 @@ async function useAcpTestAgent({ env = {}, extra = {} } = {}) {
   await SpecialPowers.pushPrefEnv({
     set: Object.entries(acpPrefs({ command, args: [getTestFilePath("acp_test_agent.mjs")], env, extra })),
   });
-  // Typing into the Smartbar normally runs a real, downloaded ML model to
-  // tell a search from a chat message - never anything these tests exercise.
-  const originalGetPromptIntent = IntentClassifier.getPromptIntent;
+  forceChatIntent();
+  registerCleanupFunction(shutdownAcpAgent);
+}
+
+/**
+ * Typing into the Smartbar normally runs a real, downloaded ML model to
+ * tell a search from a chat message - never anything these tests exercise.
+ * Call from a test's own setup when it drives the Smartbar (typeAndSend,
+ * turn) without going through useAcpTestAgent (for example, the agent
+ * picker's checks, which set up their agent through AcpAgentPicker.choose()
+ * instead of pointing straight at the test double). Idempotent and
+ * self-restoring; safe to call more than once in one test.
+ */
+function forceChatIntent() {
+  if (IntentClassifier.__skk301OrigGetPromptIntent) {
+    return;
+  }
+  IntentClassifier.__skk301OrigGetPromptIntent = IntentClassifier.getPromptIntent;
   IntentClassifier.getPromptIntent = async () => "chat";
   registerCleanupFunction(() => {
-    IntentClassifier.getPromptIntent = originalGetPromptIntent;
-    return shutdownAcpAgent();
+    IntentClassifier.getPromptIntent = IntentClassifier.__skk301OrigGetPromptIntent;
+    delete IntentClassifier.__skk301OrigGetPromptIntent;
   });
+}
+
+/**
+ * Writes an executable stand-in for a named ACP agent binary (never a real
+ * goose or Claude Code) that always runs the scripted test-double agent,
+ * for AcpAgentPicker.detect() to find by that exact name - goose or
+ * claude-agent-acp, the names detect() itself looks for. Each call gets its
+ * own directory, so a test can control exactly which agents are "present".
+ *
+ * @param {string[]} names
+ * @returns {Promise<string>} The directory holding the fake binaries.
+ */
+async function makeFakeAgentDir(names) {
+  const node = await findNodeBinary();
+  const dir = PathUtils.join(
+    PathUtils.tempDir,
+    `acp-picker-fakebins-${Services.uuid.generateUUID().toString().slice(1, -1)}`
+  );
+  await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+  for (const name of names) {
+    const path = PathUtils.join(dir, name);
+    await IOUtils.writeUTF8(
+      path,
+      `#!/bin/bash\nexec "${node}" "${getTestFilePath("acp_test_agent.mjs")}"\n`
+    );
+    await IOUtils.setPermissions(path, 0o755);
+  }
+  return dir;
+}
+
+/**
+ * Writes a discovery file good enough for AcpSharedServiceConnection's
+ * isAvailable() (a plain existence check - see readDiscovery for the shape
+ * a real connection attempt would also need, which these checks never make).
+ *
+ * @returns {Promise<string>} The directory holding the discovery file.
+ */
+async function makeSkinkDiscoveryDir() {
+  const dir = PathUtils.join(
+    PathUtils.tempDir,
+    `acp-picker-discovery-${Services.uuid.generateUUID().toString().slice(1, -1)}`
+  );
+  await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+  await IOUtils.writeJSON(PathUtils.join(dir, "agent-service.json"), {
+    version: 1,
+    acpUrl: "wss://127.0.0.1:1/acp",
+    secret: "not-a-real-secret",
+    certFingerprint: "00:00",
+    goosePid: 1,
+    pid: 1,
+  });
+  return dir;
+}
+
+/**
+ * Prefs for AcpAgentPicker.detect() to see only `searchDirs` (never this
+ * machine's own PATH or install locations) and, when given, a discovery
+ * directory for the shared-service ("Skink") candidate. Push with
+ * SpecialPowers.pushPrefEnv; empty strings mean "nothing found" for either.
+ */
+function pickerSearchPrefs({ searchDirs = "", discoveryDir = "" } = {}) {
+  return {
+    "browser.smartwindow.acp.agentSearchDirsOverride": searchDirs,
+    "browser.smartwindow.acp.sharedServiceDiscoveryDir": discoveryDir,
+  };
+}
+
+/** The exact call AcpAgentPicker.detect() makes. */
+function detectAgents() {
+  return AcpAgentPicker.detect();
+}
+
+/** The exact calls the settings pane's agentSelection Setting makes. */
+async function chooseAgent(id) {
+  const detected = await AcpAgentPicker.detect();
+  AcpAgentPicker.choose(id, detected);
+  return detected.map(a => a.id);
+}
+
+/** The raw ACP prefs AcpAgentPicker.choose() writes, read back directly. */
+function acpPrefSnapshot() {
+  return {
+    enabled: Services.prefs.getBoolPref("browser.smartwindow.acp.enabled", false),
+    sharedService: Services.prefs.getBoolPref("browser.smartwindow.acp.sharedService", false),
+    command: Services.prefs.getStringPref("browser.smartwindow.acp.command", ""),
+    args: Services.prefs.getStringPref("browser.smartwindow.acp.args", "[]"),
+    env: Services.prefs.getStringPref("browser.smartwindow.acp.env", "{}"),
+    agentName: Services.prefs.getStringPref("browser.smartwindow.acp.agentName", ""),
+  };
+}
+
+/**
+ * Opens about:preferences#personalizeSmartWindow in a new tab (closed by the
+ * caller) and waits for the agent radio group to render.
+ *
+ * @param {Window} win
+ * @returns {Promise<MozTab>}
+ */
+async function openSmartWindowSettings(win) {
+  const tab = await BrowserTestUtils.openNewForegroundTab(win.gBrowser, "about:preferences#personalizeSmartWindow", true);
+  await TestUtils.waitForCondition(
+    () => tab.linkedBrowser.contentDocument?.getElementById("agentSelection"),
+    "the agent picker's radio group renders in about:preferences"
+  );
+  return tab;
+}
+
+/**
+ * Reads the agent picker's rendered DOM directly - the moz-radio-group's own
+ * .value, which of its moz-radio children is actually .checked, and
+ * modelSelection's disabled state plus its explanatory note's visibility -
+ * never the Setting's cached value, which can diverge from what's on screen.
+ *
+ * @param {MozTab} tab - from openSmartWindowSettings
+ */
+function readAgentPane(tab) {
+  const doc = tab.linkedBrowser.contentDocument;
+  const group = doc.getElementById("agentSelection");
+  const radios = [...group.querySelectorAll(":scope > moz-radio")];
+  return {
+    groupValue: group.value,
+    checkedRadios: radios.filter(r => r.checked).map(r => r.value),
+    optionValues: radios.map(r => r.value),
+    modelDisabled: doc.getElementById("modelSelection").disabled,
+    noteHidden: doc.getElementById("setting-control-agentChosenModelNote").hidden,
+  };
+}
+
+/** Waits for the agent pane's radio group to settle on `want` (its own .value). */
+async function waitForAgentPane(tab, want) {
+  let pane;
+  await TestUtils.waitForCondition(() => {
+    pane = readAgentPane(tab);
+    return pane.groupValue === want;
+  }, `the agent picker's radio group settles on ${want}`);
+  return pane;
+}
+
+// Chat.sys.mjs's fetchWithHistory is one shared-module-singleton object
+// (ChromeUtils.importESModule caches by URL), so wrapping its own method
+// here is observed by the real production call in ai-window.mjs too - not a
+// mock standing in for it. Records each turn's thrown error
+// (clientReason/agentName/message), or null for a turn that didn't throw,
+// then calls the original through. Idempotent across tests in one file.
+async function captureErrors() {
+  const { Chat } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/Chat.sys.mjs");
+  if (Chat.__skk301OrigFetchWithHistory) {
+    Chat.__skk301Captured.length = 0;
+    return;
+  }
+  Chat.__skk301OrigFetchWithHistory = Chat.fetchWithHistory;
+  Chat.__skk301Captured = [];
+  Chat.fetchWithHistory = async function (...args) {
+    try {
+      const r = await Chat.__skk301OrigFetchWithHistory.apply(Chat, args);
+      Chat.__skk301Captured.push(null);
+      return r;
+    } catch (e) {
+      Chat.__skk301Captured.push({
+        clientReason: e.clientReason ?? null,
+        agentName: e.agentName ?? null,
+        message: String(e.message ?? e),
+      });
+      throw e;
+    }
+  };
+  registerCleanupFunction(() => {
+    Chat.fetchWithHistory = Chat.__skk301OrigFetchWithHistory;
+    delete Chat.__skk301OrigFetchWithHistory;
+    delete Chat.__skk301Captured;
+  });
+}
+
+function readCapturedErrors() {
+  const { Chat } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/Chat.sys.mjs");
+  return Chat.__skk301Captured ?? [];
+}
+
+/**
+ * Reads the real chat-assistant-error.mjs component's own classification
+ * for `error` - which header and args it picks, and whether it offers an
+ * action button - and its Fluent-translated text. ai-chat-content renders
+ * the real message list in a separate content document (reached only
+ * through the AIChatContent actor), so this exercises the component
+ * standing alone rather than finding it there; getErrorInformation() is a
+ * plain, DOM-free computation (willUpdate's only job, on a real connected
+ * element, is to call it), so the real production logic for the given
+ * clientReason runs either way.
+ *
+ * A Lit element's own module (unlike a plain *.sys.mjs logic module)
+ * assumes a window's ambient `document` is in scope while it loads, which
+ * ChromeUtils.importESModule's shared, window-independent loader doesn't
+ * provide ("document is not defined"); browser.xhtml's CSP then refuses
+ * both win.eval() and an inline `<script>` (no nonce or hash). It does
+ * allow one loaded from a chrome: URL, so the actual work is a real,
+ * static module script - acp_chat_assistant_error_helper.mjs, a mochitest
+ * support file - appended to `win`'s own document once; this only sends it
+ * the error and waits for its result.
+ *
+ * @param {Window} win
+ * @param {object} error - {clientReason, agentName}
+ * @returns {Promise<{header: string|null, text: string, hasButton: boolean}>}
+ */
+async function renderedErrorText(win, error) {
+  const doc = win.document;
+  if (!doc.__skk301ChatAssistantErrorHelper) {
+    const ready = new Promise(resolve =>
+      doc.addEventListener("skk301-chat-assistant-error-ready", resolve, { once: true })
+    );
+    const script = doc.createElement("script");
+    script.type = "module";
+    script.src = getRootDirectory(gTestPath) + "acp_chat_assistant_error_helper.mjs";
+    doc.documentElement.appendChild(script);
+    doc.__skk301ChatAssistantErrorHelper = ready;
+  }
+  await doc.__skk301ChatAssistantErrorHelper;
+  const result = new Promise(resolve =>
+    doc.addEventListener("skk301-chat-assistant-error-result", e => resolve(e.detail), { once: true })
+  );
+  doc.dispatchEvent(new doc.defaultView.CustomEvent("skk301-render-chat-assistant-error", { detail: error }));
+  return result;
 }
 
 /**
@@ -462,6 +701,54 @@ function shutdownAcpAgent() {
     "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs"
   );
   AcpAgent.shutdown();
+}
+
+/**
+ * Wraps AcpTabTools.bind() (the same module instance production uses, not a
+ * mock) to record every binding it returns - never exposed to the agent or
+ * to Firefox's own code, so a check that needs the live token for a real
+ * HTTP probe (lifecycle, item 6, move-rebind) has no other way to see it.
+ * Idempotent across tests in one file.
+ */
+function captureTabToolsBindings() {
+  const { AcpTabTools } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+  );
+  if (AcpTabTools.__skk301OrigBind) {
+    AcpTabTools.__skk301Bindings.length = 0;
+    return;
+  }
+  AcpTabTools.__skk301OrigBind = AcpTabTools.bind;
+  AcpTabTools.__skk301Bindings = [];
+  AcpTabTools.bind = function (...args) {
+    const binding = AcpTabTools.__skk301OrigBind.apply(AcpTabTools, args);
+    if (binding) {
+      AcpTabTools.__skk301Bindings.push(binding);
+    }
+    return binding;
+  };
+  registerCleanupFunction(() => {
+    AcpTabTools.bind = AcpTabTools.__skk301OrigBind;
+    delete AcpTabTools.__skk301OrigBind;
+    delete AcpTabTools.__skk301Bindings;
+  });
+}
+
+/** The most recent binding captureTabToolsBindings() has seen, or null. */
+function lastTabToolsBinding() {
+  const { AcpTabTools } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+  );
+  return AcpTabTools.__skk301Bindings?.at(-1) ?? null;
+}
+
+/** POSTs a read_tab tools/call through `binding`, as the agent itself would. */
+function probeBinding(binding) {
+  return postMcp(
+    binding.url,
+    { token: binding.token },
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_tab", arguments: {} } }
+  );
 }
 
 /** Reads `expression` in the tab's content document (untrusted page scope). */

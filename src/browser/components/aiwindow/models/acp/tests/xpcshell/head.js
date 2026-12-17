@@ -7,7 +7,41 @@
 const { AcpTabTools } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
 );
+const { AcpAgentPicker } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/acp/AcpAgentPicker.sys.mjs"
+);
 const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+
+/**
+ * A plain file at `dir/name`, good enough for AcpAgentPicker's findBinary()
+ * (an IOUtils.stat() type check only - it never runs what it finds). No
+ * content or permissions needed: detect() only looks.
+ *
+ * @param {string} dir
+ * @param {string} name
+ * @returns {Promise<string>} The directory, for agentSearchDirsOverride.
+ */
+async function makeFakeAgentDir(dir, names) {
+  await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+  for (const name of names) {
+    await IOUtils.writeUTF8(PathUtils.join(dir, name), "#!/bin/true\n");
+  }
+  return dir;
+}
+
+/** A discovery file good enough for AcpSharedServiceConnection.isAvailable(). */
+async function makeSkinkDiscoveryDir(dir) {
+  await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+  await IOUtils.writeJSON(PathUtils.join(dir, "agent-service.json"), {
+    version: 1,
+    acpUrl: "wss://127.0.0.1:1/acp",
+    secret: "not-a-real-secret",
+    certFingerprint: "00:00",
+    goosePid: 1,
+    pid: 1,
+  });
+  return dir;
+}
 
 /**
  * A browser stand-in just real enough to survive AcpTabTools.bind(): it

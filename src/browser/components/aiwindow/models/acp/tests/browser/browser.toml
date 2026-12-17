@@ -10,6 +10,7 @@
 support-files = [
   "head.js",
   "acp_test_agent.mjs",
+  "acp_chat_assistant_error_helper.mjs",
   "shop.html",
   "hostile.html",
   "tools.html",
@@ -34,6 +35,18 @@ skip-if = ["os != 'mac'"]
 
 ["browser_acp_core_flow.js"]
 
+["browser_acp_crash_resume.js"]
+
+["browser_acp_item6.js"]
+
+["browser_acp_lifecycle.js"]
+
+["browser_acp_move_rebind.js"]
+
+["browser_acp_picker.js"]
+
 ["browser_acp_prefoff.js"]
+
+["browser_acp_radio_select.js"]
 
 ["browser_acp_tab_scope.js"]
