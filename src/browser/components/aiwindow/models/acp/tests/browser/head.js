@@ -16,6 +16,56 @@ const { AIWindow } = ChromeUtils.importESModule(
 const { AIWindowUI } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs"
 );
+const { IntentClassifier } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/IntentClassifier.sys.mjs"
+);
+// NetUtil is already a global in browser-chrome mochitest's test scope
+// (unlike xpcshell, where it needs an explicit import).
+
+/**
+ * POSTs one JSON-RPC call to a bound MCP url, with the given headers.
+ *
+ * Origin is a forbidden header name: fetch() silently drops it, exactly so
+ * a script can't spoof what a real page's network stack sends. This builds
+ * the request on the raw nsIHttpChannel a page's fetch() is itself
+ * implemented on, where setRequestHeader has no such restriction, to send
+ * the header a page really would.
+ *
+ * @returns {Promise<{status: number, body: string}>}
+ */
+function postMcp(url, { token, origin } = {}, body = { jsonrpc: "2.0", id: 1, method: "tools/list" }) {
+  return new Promise((resolve, reject) => {
+    const chan = NetUtil.newChannel({ uri: url, loadUsingSystemPrincipal: true }).QueryInterface(
+      Ci.nsIHttpChannel
+    );
+    chan.requestMethod = "POST";
+    chan.setRequestHeader("Content-Type", "application/json", false);
+    if (token !== undefined) {
+      chan.setRequestHeader("Authorization", `Bearer ${token}`, false);
+    }
+    if (origin) {
+      chan.setRequestHeader("Origin", origin, false);
+    }
+    const text = JSON.stringify(body);
+    const stream = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+    stream.setUTF8Data(text);
+    chan.QueryInterface(Ci.nsIUploadChannel2).explicitSetUploadStream(stream, "application/json", -1, "POST", false);
+    let responseBody = "";
+    chan.asyncOpen({
+      onStartRequest() {},
+      onDataAvailable(request, inputStream, offset, count) {
+        responseBody += NetUtil.readInputStreamToString(inputStream, count);
+      },
+      onStopRequest(request, statusCode) {
+        if (!Components.isSuccessCode(statusCode)) {
+          reject(new Error(`request to ${url} failed: ${statusCode}`));
+          return;
+        }
+        resolve({ status: request.QueryInterface(Ci.nsIHttpChannel).responseStatus, body: responseBody });
+      },
+    });
+  });
+}
 
 // This build's AIWindowUI has no findAiWindow: the sidebar's ai-window
 // element is reached by querying the sidebar <browser>'s own content
@@ -60,6 +110,10 @@ function acpPrefs({ acp = true, command = "", args = [], env = {}, name = "Test 
   return {
     "browser.smartwindow.model": "none",
     "browser.smartwindow.customEndpoint": "http://127.0.0.1:9/v1",
+    // firefox.js's own default (a real Mozilla endpoint) is still what
+    // Smart Window's non-ACP model features (title generation, suggestions)
+    // use; these tests never reach a real network, ACP on or off.
+    "browser.smartwindow.endpoint": "http://localhost:0/v1",
     "browser.smartwindow.pageActions.enabled": acp,
     "browser.smartwindow.acp.enabled": acp,
     "browser.smartwindow.acp.command": command,
@@ -72,23 +126,30 @@ function acpPrefs({ acp = true, command = "", args = [], env = {}, name = "Test 
 }
 
 /**
- * Finds a node-capable interpreter to run the test-double agent under: the
- * same one the test harness itself used to start its own Node-backed test
- * servers (moz-http2, the WebSocket test servers), exported to the test
- * process as MOZ_NODE_PATH. Never a path baked into this file: a hardcoded
- * guess would make the test non-portable, and this is the one resolution
- * the harness already makes reliably on every platform it runs on.
+ * Finds a node-capable interpreter to run the test-double agent under.
  *
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function findNodeBinary() {
-  const nodeBin = Services.env.get("MOZ_NODE_PATH");
-  if (!nodeBin) {
-    throw new Error(
-      "MOZ_NODE_PATH is not set in this test's environment; the ACP test-double agent needs it to run"
-    );
+async function findNodeBinary() {
+  const fromEnv = Services.env.get("MOZ_NODE_PATH");
+  if (fromEnv) {
+    return fromEnv;
   }
-  return nodeBin;
+  // MOZ_NODE_PATH is how the test harnesses resolve Node for their own
+  // servers (moz-http2, NodeServer.sys.mjs), but it isn't one of the
+  // variables a plain browser-chrome run passes into the browser's own
+  // environment - only --setenv MOZ_NODE_PATH=<path> does. Mozilla's build
+  // bootstrap (./mach bootstrap) always puts its own Node at this one,
+  // well-known path, the same one mozbuild's NODEJS subst resolves to, so
+  // this is a documented fallback, not a guess.
+  const homeDir = Services.dirsvc.get("Home", Ci.nsIFile).path;
+  const bootstrapped = PathUtils.join(homeDir, ".mozbuild", "node", "bin", "node");
+  if (await IOUtils.exists(bootstrapped)) {
+    return bootstrapped;
+  }
+  throw new Error(
+    "No Node binary found: set MOZ_NODE_PATH, pass --setenv MOZ_NODE_PATH=<path>, or run ./mach bootstrap"
+  );
 }
 
 /**
@@ -106,12 +167,18 @@ function findNodeBinary() {
  * @returns {Promise<void>}
  */
 async function useAcpTestAgent({ env = {}, extra = {} } = {}) {
+  const command = await findNodeBinary();
   await SpecialPowers.pushPrefEnv({
-    set: Object.entries(
-      acpPrefs({ command: findNodeBinary(), args: [getTestFilePath("acp_test_agent.mjs")], env, extra })
-    ),
+    set: Object.entries(acpPrefs({ command, args: [getTestFilePath("acp_test_agent.mjs")], env, extra })),
   });
-  registerCleanupFunction(() => shutdownAcpAgent());
+  // Typing into the Smartbar normally runs a real, downloaded ML model to
+  // tell a search from a chat message - never anything these tests exercise.
+  const originalGetPromptIntent = IntentClassifier.getPromptIntent;
+  IntentClassifier.getPromptIntent = async () => "chat";
+  registerCleanupFunction(() => {
+    IntentClassifier.getPromptIntent = originalGetPromptIntent;
+    return shutdownAcpAgent();
+  });
 }
 
 /**

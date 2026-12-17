@@ -8,9 +8,14 @@ support-files = [
   "tools2.html",
   "news.html",
 ]
+# skink.app.enabled=false keeps a normal tabbed window: mochitest's
+# browser-chrome runner expects one of type navigator:browser
+# (testing/mochitest/api.js), not Skink's own standalone window.
 prefs = [
   "browser.smartwindow.enabled=true",
   "browser.smartwindow.firstrun.hasCompleted=true",
+  "skink.app.enabled=false",
+  "browser.search.suggest.enabled=false",
 ]
 # These tests spawn a real Node subprocess (MOZ_NODE_PATH) to run a scripted
 # ACP test-double agent, and drive a WebSocket/TLS-free loopback HTTP server

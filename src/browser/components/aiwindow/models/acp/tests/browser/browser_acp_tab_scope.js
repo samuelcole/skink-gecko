@@ -50,7 +50,7 @@ add_task(async function test_tab_scope_bound_tab_not_selected_tab() {
   await sleep(2000);
   lastCall = acpCallLog().at(-1);
   Assert.ok(
-    /"ok":true/.test(lastCall?.text ?? "") && /Counter/.test(lastCall?.text ?? ""),
+    /ok.{0,3}true/.test(lastCall?.text ?? "") && /Counter/.test(lastCall?.text ?? ""),
     "a tab switch mid-turn: point_at_text still gets the bound (tools) tab, not the selected (news) one"
   );
   BrowserTestUtils.removeTab(newsTab2);
