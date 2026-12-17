@@ -365,7 +365,7 @@ index 0a0e564..d970898 100644
      "actors/SmartFormFillParent.sys.mjs",
      "actors/SmartFormFillReviewChild.sys.mjs",
 diff --git a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
-index 16eeeeae8a..27cfe83447 100644
+index 16eeeeae8a..02d5fa0517 100644
 --- a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
 +++ b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
 @@ -24,6 +24,8 @@ const { XPCOMUtils } = ChromeUtils.importESModule(
@@ -423,6 +423,16 @@ index 16eeeeae8a..27cfe83447 100644
    #onModelChoicePrefChanged = async () => {
      if (this.#hasModelChoiceOverride) {
        return;
+@@ -3344,6 +3364,9 @@ export class AIWindow extends MozLitElement {
+         error: getErrorCode(error),
+         httpStatus: error.status ?? 0,
+         clientReason: error.clientReason,
++        // SKK-301 unit 8: names the agent in an ACP-specific error
++        // (chat-assistant-error.mjs). Undefined for every other error.
++        agentName: error.agentName,
+       },
+     };
+     this.#sendModelResponseTelemetryEvent(
 diff --git a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
 index 301539aeb1..4bdfd9805a 100644
 --- a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
@@ -820,3 +830,71 @@ index b0409d5d7f..39169cdac7 100644
  ai-window-memories-section =
      .label = Memories
      .description = { -brand-short-name } can learn from your activity to create memories. They’re used to help personalize responses and are stored locally on this device.
+
+diff --git a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
+index 003f7d20a5..685f80c416 100644
+--- a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
++++ b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
+@@ -95,6 +95,36 @@ export class ChatAssistantError extends MozLitElement {
+       return;
+     }
+ 
++    // SKK-301 unit 8: the ACP agent that runs this chat (AcpAgent.sys.mjs)
++    // is missing, or crashed mid-turn. Named by agentName, never the
++    // generic header, so the user knows which agent and what to do.
++    if (
++      this.error.clientReason === "acpAgentMissing" ||
++      this.error.clientReason === "acpSharedServiceMissing"
++    ) {
++      this.errorText = {
++        header:
++          this.error.clientReason === "acpSharedServiceMissing"
++            ? "smartwindow-assistant-error-acp-shared-missing-header"
++            : "smartwindow-assistant-error-acp-missing-header",
++        args: { agent: this.error.agentName ?? "" },
++      };
++      this.actionButton = null;
++      return;
++    }
++
++    if (this.error.clientReason === "acpAgentCrashed") {
++      this.errorText = {
++        header: "smartwindow-assistant-error-acp-crashed-header",
++        args: { agent: this.error.agentName ?? "" },
++      };
++      this.actionButton = {
++        label: "smartwindow-retry-btn",
++        action: this.retryAssistantMessage.bind(this),
++      };
++      return;
++    }
++
+     switch (this.error.error) {
+       case ERROR_CODES.CHAT_MAX_LENGTH:
+         this.errorText = {
+diff --git a/browser/locales/en-US/browser/aiWindowContent.ftl b/browser/locales/en-US/browser/aiWindowContent.ftl
+index 16cf4987a3..438f683430 100644
+--- a/browser/locales/en-US/browser/aiWindowContent.ftl
++++ b/browser/locales/en-US/browser/aiWindowContent.ftl
+@@ -27,6 +27,21 @@ smartwindow-assistant-error-request-blocked-header = { -smart-window-brand-name
+ # Variables:
+ #   $status (Number) - HTTP status code returned by the inference back-end
+ smartwindow-assistant-error-http-header = Server error (HTTP { $status }). Please try again.
++# SKK-301 unit 8: shown when the chosen ACP agent's command no longer
++# exists, or (for Skink's shared service) its discovery file or service
++# isn't reachable. Points at the setting that picks the agent.
++# Variables:
++#   $agent (String) - the agent's display name
++smartwindow-assistant-error-acp-missing-header = { $agent } isn’t installed anymore. Choose another agent in { -smart-window-brand-name } settings.
++# Variables:
++#   $agent (String) - the agent's display name (Skink, for the shared service)
++smartwindow-assistant-error-acp-shared-missing-header = { $agent } isn’t running. Choose another agent in { -smart-window-brand-name } settings.
++# SKK-301 unit 8: shown when the agent process exits, or the shared
++# service's connection closes, during a turn. The next turn reconnects on
++# its own.
++# Variables:
++#   $agent (String) - the agent's display name
++smartwindow-assistant-error-acp-crashed-header = { $agent } stopped unexpectedly. Send your message again to continue.
+ smartwindow-retry-btn = Try Again
+ smartwindow-clear-btn = New chat
+ smartwindow-signin-btn = Sign in

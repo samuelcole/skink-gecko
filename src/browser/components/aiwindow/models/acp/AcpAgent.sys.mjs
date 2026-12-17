@@ -27,6 +27,19 @@
 // answers a permission request on the user's behalf; it only ever shows the
 // agent's own request to the user, or refuses when it has nowhere to show
 // it.
+//
+// SKK-301 unit 8: errors thrown from here carry a clientReason
+// chat-assistant-error.mjs recognizes, plus agentName for its message, so
+// the chat shows which agent is missing or crashed instead of a generic
+// error. Reconnecting after a crash, or after a bound tab's token is
+// revoked (isBound false below), reuses the chat's own sessionId with
+// session/load rather than starting over with session/new, when the agent
+// advertised agentCapabilities.loadSession - the same client that would
+// otherwise lose the chat's context on either event. conn.register() for
+// that sessionId still only runs once session/load resolves, so any
+// history the agent replays as session/update notifications while it's
+// still unregistered lands with no session to deliver it to, and is
+// dropped rather than shown a second time.
 
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
@@ -53,6 +66,12 @@ const NAME_PREF = "browser.smartwindow.acp.agentName";
 export const SHARED_SERVICE_PREF = "browser.smartwindow.acp.sharedService";
 export const ACP_TOOL = "acp_tool";
 const MAX_TOOL_TEXT = 2000;
+
+// error.clientReason values chat-assistant-error.mjs matches to a specific
+// message, naming error.agentName, instead of its generic fallback.
+const CLIENT_REASON_AGENT_MISSING = "acpAgentMissing";
+const CLIENT_REASON_SHARED_SERVICE_MISSING = "acpSharedServiceMissing";
+const CLIENT_REASON_AGENT_CRASHED = "acpAgentCrashed";
 
 function agentName() {
   if (Services.prefs.getBoolPref(SHARED_SERVICE_PREF, false)) {
@@ -288,21 +307,31 @@ function tabBeside(browsingContext) {
 }
 
 async function sessionFor(conversation, browsingContext) {
-  let session = sessions.get(conversation.id);
+  const existing = sessions.get(conversation.id);
   if (
-    session &&
-    !session.connection.closed &&
-    (!session.tools || lazy.AcpTabTools.isBound(session.tools.token))
+    existing &&
+    !existing.connection.closed &&
+    (!existing.tools || lazy.AcpTabTools.isBound(existing.tools.token))
   ) {
-    return session;
+    return existing;
   }
-  const conn = await ensureConnection();
+  let conn;
+  try {
+    conn = await ensureConnection();
+  } catch (err) {
+    err.clientReason = Services.prefs.getBoolPref(SHARED_SERVICE_PREF, false)
+      ? CLIENT_REASON_SHARED_SERVICE_MISSING
+      : CLIENT_REASON_AGENT_MISSING;
+    err.agentName = agentName();
+    throw err;
+  }
   // A session's mcpServers - and so its token - are only ever given to the
-  // agent in session/new; ACP has no call here to hand an existing session
-  // a new one. So a token revoked out from under a live session (its tab
-  // closed, say) can't be refreshed in place: this falls through to start a
-  // fresh session, with a fresh tab binding, rather than reuse sessionId
-  // with a token the agent would just get 401 from.
+  // agent in session/new or session/load; neither ACP call lets Firefox hand
+  // an already-running session a new mcpServers list in place. So a token
+  // revoked out from under a live session (its tab closed, say) can't be
+  // refreshed without one of those calls - this falls through to reconnect
+  // with a fresh tab binding, rather than reuse the old token, which the
+  // agent would just get 401 from.
   // AcpTabTools binds a fresh token to the tab beside the chat (null when
   // there is no such tab) and hosts the MCP server Firefox offers the agent
   // for it. The agent only gets it when its own capabilities say it can
@@ -322,11 +351,30 @@ async function sessionFor(conversation, browsingContext) {
   }
   const cwd = PathUtils.join(PathUtils.profileDir, "acp");
   await IOUtils.makeDirectory(cwd, { ignoreExisting: true });
-  const { sessionId, modes } = await conn.request("session/new", {
-    cwd,
-    mcpServers,
-  });
-  session = {
+  let sessionId = null;
+  let modes;
+  if (existing?.sessionId && conn.agentCapabilities.loadSession) {
+    try {
+      ({ modes } = await conn.request("session/load", {
+        sessionId: existing.sessionId,
+        cwd,
+        mcpServers,
+      }));
+      sessionId = existing.sessionId;
+    } catch (err) {
+      lazy.console.warn(
+        `session/load failed for ${existing.sessionId}, starting a new session instead`,
+        err
+      );
+    }
+  }
+  if (!sessionId) {
+    ({ sessionId, modes } = await conn.request("session/new", {
+      cwd,
+      mcpServers,
+    }));
+  }
+  const session = {
     sessionId,
     conversationId: conversation.id,
     connection: conn,
@@ -598,7 +646,8 @@ export const AcpAgent = {
     }
     if (failure) {
       const err = new Error(String(failure.message ?? failure));
-      err.clientReason = "connectionFailure";
+      err.clientReason = CLIENT_REASON_AGENT_CRASHED;
+      err.agentName = agentName();
       throw err;
     }
     return turnResult;
