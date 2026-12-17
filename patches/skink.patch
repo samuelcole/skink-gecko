@@ -532,3 +532,15 @@ index 40206fe47f..5f12d1c623 100644
        this._permanentlySuppressStartQuery ||
        this.inputField.hasMention ||
        this.#isAgentCommand
+diff --git a/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs b/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
+index 8ad1356704..8f86bef375 100644
+--- a/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
++++ b/browser/components/aiwindow/ui/modules/ChatStore.sys.mjs
+@@ -822,6 +822,7 @@ class ChatStore extends SQLiteStoreBase {
+     await this.connection.execute(DELETE_CONVERSATION_BY_ID, {
+       conv_id: id,
+     });
++    Services.obs.notifyObservers(null, "smartwindow-conversation-deleted", id);
+ 
+     this.#queueDatabaseSizeRecord();
+   }

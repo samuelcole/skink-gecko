@@ -241,7 +241,34 @@ let connection = null;
 /** conversation id -> { sessionId, binding, queue } */
 const sessions = new Map();
 
+/**
+ * Revokes a deleted chat's tab token, cancels its turn if one is running,
+ * and drops its session - the chat-end counterpart to watchTabClose's
+ * tab-close revoke and Connection's own agent-exit revoke. Registered only
+ * while this module is doing real work (see ensureConnection), since the
+ * ACP pref gates every other entry point here too.
+ */
+function onConversationDeleted(_subject, _topic, conversationId) {
+  const session = sessions.get(conversationId);
+  if (!session) {
+    return;
+  }
+  lazy.AcpTabTools.revoke(session.tools?.token);
+  if (session.queue) {
+    session.cancelled = true;
+    session.connection.notify("session/cancel", { sessionId: session.sessionId });
+    session.permission?.();
+  }
+  sessions.delete(conversationId);
+}
+
+let observingConversationDeletes = false;
+
 async function ensureConnection() {
+  if (!observingConversationDeletes) {
+    Services.obs.addObserver(onConversationDeleted, "smartwindow-conversation-deleted");
+    observingConversationDeletes = true;
+  }
   if (!connection || connection.closed) {
     connection = Services.prefs.getBoolPref(SHARED_SERVICE_PREF, false)
       ? await lazy.SharedServiceConnection.start()
@@ -262,10 +289,20 @@ function tabBeside(browsingContext) {
 
 async function sessionFor(conversation, browsingContext) {
   let session = sessions.get(conversation.id);
-  if (session && !session.connection.closed) {
+  if (
+    session &&
+    !session.connection.closed &&
+    (!session.tools || lazy.AcpTabTools.isBound(session.tools.token))
+  ) {
     return session;
   }
   const conn = await ensureConnection();
+  // A session's mcpServers - and so its token - are only ever given to the
+  // agent in session/new; ACP has no call here to hand an existing session
+  // a new one. So a token revoked out from under a live session (its tab
+  // closed, say) can't be refreshed in place: this falls through to start a
+  // fresh session, with a fresh tab binding, rather than reuse sessionId
+  // with a token the agent would just get 401 from.
   // AcpTabTools binds a fresh token to the tab beside the chat (null when
   // there is no such tab) and hosts the MCP server Firefox offers the agent
   // for it. The agent only gets it when its own capabilities say it can
@@ -575,5 +612,9 @@ export const AcpAgent = {
       lazy.AcpTabTools.revoke(session.tools?.token);
     }
     sessions.clear();
+    if (observingConversationDeletes) {
+      Services.obs.removeObserver(onConversationDeleted, "smartwindow-conversation-deleted");
+      observingConversationDeletes = false;
+    }
   },
 };

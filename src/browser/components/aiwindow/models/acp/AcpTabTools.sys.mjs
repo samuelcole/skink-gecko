@@ -496,6 +496,19 @@ export const AcpTabTools = {
     binding.cleanup?.();
   },
 
+  /**
+   * Whether a token still authenticates - false once revoke() has run for
+   * it, by any path (tab close, chat end, agent connection end). AcpAgent
+   * reads this before reusing a session, so it never hands the agent a
+   * token that would answer 401.
+   *
+   * @param {string} token
+   * @returns {boolean}
+   */
+  isBound(token) {
+    return bindings.has(token);
+  },
+
   /** Every call agents made through these tools, for traces. */
   callLog,
 };
