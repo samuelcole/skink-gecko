@@ -724,6 +724,25 @@ class Skink(unittest.TestCase):
         """)
         self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
 
+    def test_memory_consent(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const out = document.body.dataset;
+            (async () => {
+              const state = await api.memory.getState();
+              out.before = JSON.stringify([state.enabled, state.install?.state]);
+              const invalid = window.wrappedJSObject.JSON.parse('{"backend":"arbitrary","mode":"turn"}');
+              await api.setSetting("skinkMemory", invalid).then(() => out.bad = "accepted", () => out.bad = "denied");
+              const hits = await api.memory.recallForTurn("fixture", "anything");
+              out.hits = String(hits.length);
+            })().catch(() => out.hits = "error");
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.hits"), "disabled memory")
+        self.assertEqual(self.ui("return document.body.dataset.before"), '[false,"not-installed"]')
+        self.assertEqual(self.ui("return document.body.dataset.bad"), "denied")
+        self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
+
     def test_voice_bridge(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertTrue(self.js("""
