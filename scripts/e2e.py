@@ -185,7 +185,7 @@ class Skink(unittest.TestCase):
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
         if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
-        if self._testMethodName == "test_memory_bad_archive":
+        if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
         if self._testMethodName == "test_memory_sidecar":
@@ -860,6 +860,31 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
         self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
         self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
+
+    def test_memory_cancel(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.js("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.createDownload = async ({source, target}) => ({
+              async start() {
+                await IOUtils.writeUTF8(target, "partial");
+                return new Promise((_, reject) => { window.interrupt = reject; });
+              },
+              cancel() { window.interrupt(new Error("cancelled")); }
+            });
+        """)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            api.setSetting("skinkMemory", window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}'));
+        """)
+        self.wait_js("partial memory download", "return !!window.interrupt")
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            api.setSetting("skinkMemory", window.wrappedJSObject.JSON.parse('{"backend":"off","mode":"turn"}'))
+              .then(() => api.memory.getState()).then(s => document.body.dataset.state = s.install.state);
+        """)
+        self.wait(lambda: self.ui('return document.body.dataset.state === "not-installed"'), "memory cancelled")
+        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
 
     def test_memory_bad_archive(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
