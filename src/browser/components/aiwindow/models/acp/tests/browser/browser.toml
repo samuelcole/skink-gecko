@@ -1,3 +1,11 @@
+# Run with: ./mach mochitest --headless --setpref skink.app.enabled=false
+# <this file's path>. Both flags are required, not just recommended: Skink's
+# branding opens its own window by default (skink.app.enabled, below), which
+# isn't the navigator:browser window mochitest's browser-chrome runner looks
+# for, and --headless avoids its separate wait for that window to take real
+# OS focus - which a locked screen, or another worker's window stealing
+# focus, never satisfies.
+
 [DEFAULT]
 support-files = [
   "head.js",

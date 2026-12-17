@@ -80,11 +80,31 @@ add_task(async function test_askPermission_targets_the_tab_after_it_moves() {
   newWin.gBrowser.adoptTab(movedTab, { tabIndex: 0, selectTab: true });
   await sleep(1500);
 
+  let primaryError;
   try {
     // The dialog this asks for is a tab modal on the moved tab's own
     // browsingContext, which only resolves to the new window if
-    // AcpTabTools.bind()'s `browser` getter is read live.
+    // AcpTabTools.bind()'s `browser` getter is read live. Wait for it there
+    // on its own short, named bound, rather than falling through to
+    // answerConfirm's and waitTurn's own (much longer, unnamed) polls: a
+    // regression here should fail fast with a clear cause, not eat the
+    // whole file's timeout budget and come out as a bare "Test timed out".
     await typeAndSend(win, "ask write_note");
+    try {
+      await TestUtils.waitForCondition(
+        () => dialogShowing(newWin),
+        "the permission dialog appears in the window the tab moved to, not the one it left"
+      );
+    } catch (e) {
+      // Only once the wait above has actually failed: a permission request
+      // stuck on a disconnected browser (the regression this guards)
+      // otherwise stays pending until this test's own connection is
+      // force-closed at cleanup, which turns this clear failure into a
+      // bare timeout further down, in window/tab teardown instead of here.
+      stopGeneration(win);
+      await sleep(500);
+      throw e;
+    }
     const c = await answerConfirm(newWin, true);
     const t = await waitTurn(win);
     Assert.equal(
@@ -103,15 +123,40 @@ add_task(async function test_askPermission_targets_the_tab_after_it_moves() {
       null,
       "no dialog is left behind in the window the tab moved out of"
     );
+  } catch (e) {
+    primaryError = e;
+    throw e;
   } finally {
-    if (AIWindow.isAIWindowActive(win)) {
-      AIWindow.toggleAIWindow(win, false, "other");
-    }
-    await BrowserTestUtils.closeWindow(newWin);
-    for (const tab of [...win.gBrowser.tabs]) {
-      if (win.gBrowser.tabs.length > 1) {
-        BrowserTestUtils.removeTab(tab);
+    // A permission request a regression leaves stuck (the "Prompter:
+    // internal dialogs not available" fallback path, seen only once the
+    // bound browser is stale) can make closing the window it's anchored to
+    // hang too, well past this file's own timeout. Bound each cleanup step
+    // on its own, so a failure above is the one this test reports, not a
+    // bare "Test timed out" from cleanup never finishing - and if cleanup
+    // itself then fails, don't let that mask a real failure from above.
+    try {
+      if (AIWindow.isAIWindowActive(win)) {
+        AIWindow.toggleAIWindow(win, false, "other");
       }
+      await withTimeout(BrowserTestUtils.closeWindow(newWin), 5000, "the moved-to window to close");
+      for (const tab of [...win.gBrowser.tabs]) {
+        if (win.gBrowser.tabs.length > 1) {
+          BrowserTestUtils.removeTab(tab);
+        }
+      }
+    } catch (cleanupError) {
+      if (!primaryError) {
+        throw cleanupError;
+      }
+    } finally {
+      // Whatever the above did or didn't manage, leave only this file's
+      // own window open: a stray prompt (or the moved-to window itself, if
+      // closeWindow's own close never actually finished) otherwise fails
+      // this file at the very end, long after its real cause is known.
+      // close() itself doesn't finish synchronously, so give it a moment.
+      closeStrayWindows([win]);
+      await sleep(3000);
+      closeStrayWindows([win]);
     }
   }
 });

@@ -89,6 +89,48 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/**
+ * Races `promise` against a timer, so a step that can hang (a close or
+ * teardown call waiting on a turn or dialog that a regression leaves stuck)
+ * can't turn a clear, named assertion failure into a bare test timeout. The
+ * raced-out operation isn't cancelled, only no longer awaited.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {string} label
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    sleep(ms).then(() => {
+      throw new Error(`timed out after ${ms}ms waiting for: ${label}`);
+    }),
+  ]);
+}
+
+/**
+ * Closes any top-level window other than `keep` - the "Falling back to
+ * window prompt" path a regression (stale bound browser) can take opens
+ * one of these, outside anything BrowserTestUtils.closeWindow(newWin)
+ * closes with it, and a mochitest file fails if one is still open when it
+ * ends.
+ *
+ * @param {Window[]} keep
+ */
+function closeStrayWindows(keep) {
+  for (const win of Services.wm.getEnumerator(null)) {
+    if (!keep.includes(win) && !win.closed) {
+      try {
+        win.close();
+      } catch {
+        // Already on its way out.
+      }
+    }
+  }
+}
+
 /** The sidebar's ai-window element if open and in a chat, else any tab's. */
 function chatWindow(win) {
   const side = win.document.getElementById(AIWindowUI.BROWSER_ID);
@@ -311,6 +353,24 @@ async function waitTurn(win, { timeoutMs = 20000, quietMs = 600 } = {}) {
 async function turn(win, text, opts) {
   await typeAndSend(win, text);
   return waitTurn(win, opts);
+}
+
+/** Whether PageActions' (or askPermission's) tab-modal confirm dialog is ready to answer on any tab of `win`. */
+function dialogShowing(win) {
+  for (const tab of win.gBrowser.tabs) {
+    const mgr = win.gBrowser.getTabDialogBox(tab.linkedBrowser).getTabDialogManager();
+    const d = mgr._dialogs?.[0];
+    const doc = d?._frame?.contentDocument;
+    const dialog = doc?.querySelector("dialog");
+    try {
+      if (dialog?.getButton?.("accept")) {
+        return true;
+      }
+    } catch {
+      // Not ready yet.
+    }
+  }
+  return false;
 }
 
 /**
