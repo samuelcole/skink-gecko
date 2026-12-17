@@ -5,7 +5,7 @@
 // Skink's own right-click menu for pages. Firefox's ContextMenuParent hands the
 // click's details to `window.nsContextMenu.contentData` and opens the popup with
 // id contentAreaContextMenu; Skink fills it with a short list of its own.
-export function installContextMenu(window, { openPane, askAgent }) {
+export function installContextMenu(window, { openPane }) {
   const { document } = window;
   const popup = document.createXULElement("menupopup");
   popup.id = "contentAreaContextMenu";
@@ -40,7 +40,6 @@ export function installContextMenu(window, { openPane, askAgent }) {
     }
     if (selected) {
       items.push(item("Copy", () => command("cmd_copy")));
-      items.push(item("Ask Skink about this", () => askAgent(selected, browser.currentURI.spec)));
     }
     if (context.onEditable) {
       items.push(item("Paste", () => command("cmd_paste")));

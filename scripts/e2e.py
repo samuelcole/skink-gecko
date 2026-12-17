@@ -1,0 +1,721 @@
+"""Run with the Firefox checkout's ./mach python (see README)."""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from marionette_driver.keys import Keys
+from marionette_driver.marionette import Marionette
+
+AGENT = 'const { SkinkAgent: agent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");'
+QUESTION = "What is six times seven?"
+
+
+class Site(SimpleHTTPRequestHandler):
+    """Serve loopback pages and stream a fixed reply only for the submitted question."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in ("fixture","second-model")]}).encode())
+            return
+        if self.path != "/auth":
+            return super().do_GET()
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Test"')
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<title>Unauthorized</title>")
+
+    def do_POST(self):
+        if self.path in ("/geo", "/done.html"):
+            return self.do_GET()
+        if self.path != "/v1/chat/completions":
+            return self.send_error(404)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for text, finish in [("The answer is ", None), ("42.", None), ("", "stop")]:
+            delta = {"role": "assistant", "content": text}
+            chunk = {
+                "id": "test",
+                "model": "fixture",
+                "created": 1,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+class Skink(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.pages = self.root / "pages"
+        self.pages.mkdir()
+        self.downloads = self.root / "downloads"
+        self.downloads.mkdir()
+        handler = partial(Site, directory=self.pages)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.addCleanup(self.stop_agent)
+        self.launch()
+        self.wait(self.window, "Skink window")
+        self.addCleanup(self.screenshot, self.m)
+        self.wait(
+            lambda: self.js("return !!document.getElementById('chat')?.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith('resource://skink-ui/index.html')"),
+            "bundled React document",
+            8,
+        )
+
+    def launch(self):
+        profile = self.root / "profile"
+        data = self.root / "goose"
+        profile.mkdir(exist_ok=True)
+        data.mkdir(exist_ok=True)
+        app = self.root / "Skink Gecko.app"
+        if not app.exists():
+            subprocess.run(["ditto", args.app.resolve(), app], check=True)
+        if self._testMethodName in ("test_chat", "test_shared_history") and not (profile / "user.js").exists():
+            self.seed(data, app / 'Contents/Resources/bin/skink')
+        prefs = {
+            "marionette.port": 0,
+            "skink.goose.dataRoot": str(data),
+            "browser.crashReports.onDemand": False,
+            "browser.crashReports.unsubmittedCheck.enabled": False,
+            "browser.crashReports.cleanupCheck.enabled": False,
+            "toolkit.crashreporter.enabled": False,
+            "browser.download.dir": str(self.downloads),
+            "browser.download.folderList": 2,
+            "browser.download.always_ask_before_handling_new_types": False,
+            "focusmanager.testmode": True,
+            "signon.userInputRequiredToCapture.enabled": False,
+            "signon.rememberSignons": True,
+            "media.navigator.streams.fake": True,
+            "geo.provider.use_corelocation": False,
+            "geo.provider.network.url": self.url + "/geo",
+            "alerts.useSystemBackend": False,
+            "full-screen-api.macos-native-full-screen": False,
+            "security.notification_enable_delay": 0,
+            "print.always_print_silent": True,
+            "print_printer": "Mozilla Save to PDF",
+            "print.printer_Mozilla_Save_to_PDF.print_to_file": True,
+            "print.printer_Mozilla_Save_to_PDF.print_to_filename": str(self.downloads / "printed.pdf"),
+            "devtools.console.stdout.chrome": True,
+        }
+        (profile / "user.js").write_text(
+            "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
+        )
+        env = {
+            "HOME": str(self.root),
+            "PATH": "/usr/bin:/bin",
+            "TMPDIR": str(self.root),
+            "GOOSE_DISABLE_KEYRING": "1",
+            "GOOSE_PATH_ROOT": str(data),
+            "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1",
+            "MOZ_CRASHREPORTER_DISABLE": "1",
+        }
+        # macOS suspends native fullscreen transitions when the screen locks.
+        if self._testMethodName == "test_fullscreen":
+            env["MOZ_HEADLESS"] = "1"
+        log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
+        # Each copy owns its process group, including the bundled agent.
+        self.app = subprocess.Popen(
+            [app / "Contents/MacOS/skink", "--marionette", "--profile", profile, "--no-remote"],
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        self.addCleanup(self.stop, self.app)
+        active_port = profile / "MarionetteActivePort"
+        self.wait(lambda: active_port.exists() and active_port.read_text().isdigit(), "Marionette port", 30)
+        self.m = Marionette(host="127.0.0.1", port=int(active_port.read_text()), socket_timeout=30)
+        # The app has a skink:app window, not a Firefox tab for WebDriver to select.
+        self.m.start_session(capabilities={"moz:windowless": True})
+        self.addCleanup(self.m.delete_session, send_request=False)
+        self.m.set_context(self.m.CONTEXT_CHROME)
+
+    def stop(self, app):
+        try:
+            os.killpg(app.pid, signal.SIGTERM)
+            app.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            os.killpg(app.pid, signal.SIGKILL)
+            app.wait()
+        except ProcessLookupError:
+            app.wait()
+
+    def window(self):
+        for handle in self.m.chrome_window_handles:
+            self.m.switch_to_window(handle)
+            if self.js("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                return True
+
+    def js(self, code, *values):
+        return self.m.execute_script(code, script_args=list(values))
+
+    def wait(self, condition, label, timeout=7):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.app.poll() is not None:
+                self.fail(f"Skink exited with {self.app.returncode} while waiting for {label}")
+            if condition():
+                return
+            time.sleep(0.1)
+        self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
+
+    def wait_js(self, label, code, *values):
+        self.wait(lambda: self.js(code, *values), label)
+
+    def screenshot(self, client):
+        if client is not self.m:
+            return
+        (args.output / f"{self._testMethodName}.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+
+    def stop_agent(self):
+        data = self.root / "goose"
+        binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink"
+        if binary.exists():
+            subprocess.run([binary, "stop"], env={"HOME": str(data), "GOOSE_DISABLE_KEYRING": "1",
+                "SKINK_AGENT_SERVICE_DIR": str(data / "service"),
+                "SKINK_AGENT_SERVICE_GOOSE_PATH_ROOT": str(data)}, check=True)
+
+    def ui(self, code, *values):
+        result = self.m.execute_async_script("""
+          const [code, values, done] = arguments;
+          const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
+          g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"skink", newSandbox:true, timeout:5000})
+            .then(value => done({value}), e => done({error: String(e)}));
+        """, script_args=[code, list(values)])
+        if "error" in result:
+            self.fail(result["error"])
+        return result.get("value")
+
+    def seed(self, data, binary):
+        env = {"HOME": str(self.root), "PATH": "/usr/bin:/bin", "GOOSE_PATH_ROOT": str(data),
+               "GOOSE_DISABLE_KEYRING": "1", "HF_HOME": str(data / "huggingface")}
+        with subprocess.Popen([binary, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, env=env) as proc:
+            def rpc(i, method, params):
+                proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n")
+                proc.stdin.flush()
+                for line in proc.stdout:
+                    msg = json.loads(line)
+                    if msg.get("id") == i:
+                        self.assertNotIn("error", msg)
+                        return msg["result"]
+                self.fail("Agent stopped during fixture setup")
+            try:
+                rpc(1, "initialize", dict(protocolVersion=1, clientCapabilities={}))
+                provider = rpc(2, "_goose/unstable/providers/custom/create", dict(
+                    engine="openai", displayName="Test Provider", apiUrl=self.url + "/v1",
+                    apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
+                    requiresAuth=True, headers={}, toolshim=False))
+                rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
+                if self._testMethodName == "test_shared_history":
+                    other = rpc(4, "session/new", dict(cwd=str(self.pages), mcpServers=[],
+                        _meta=dict(client="other", enabledExtensions=[])))
+                    session = other["sessionId"]
+                    rpc(5, "session/prompt", dict(sessionId=session, prompt=[dict(type="text", text=QUESTION)]))
+                    rpc(6, "_goose/unstable/session/rename", dict(sessionId=session, title="Another workspace"))
+            finally:
+                proc.terminate()
+
+    def text(self):
+        return self.ui("return document.body.innerText")
+
+    def click_ui(self, label):
+        self.wait(lambda: self.ui("""
+            const b = [...document.querySelectorAll('button,[role=menuitem]')].find(b =>
+              (b.innerText.trim() === arguments[0] || b.ariaLabel === arguments[0]) && !b.disabled);
+            if (!b) return false;
+            b.click();
+            return true;
+        """, label), label, 15)
+
+    def send_question(self):
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "chat input", 60)
+        self.ui("""
+            const field = document.querySelector('[data-testid=chat-input]');
+            field.focus();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
+            field.dispatchEvent(new Event("input",{bubbles:true}));
+        """, QUESTION)
+        self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
+            new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def test_chat(self):
+        self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)
+        self.send_question()
+        self.wait(lambda: "The answer is 42." in self.text(), "completed chat reply", 60)
+        self.click_ui("Settings")
+        self.click_ui("Switch models")
+        self.wait(lambda: self.ui("""
+            const option = [...document.querySelectorAll('[role=option],[id*=-option-]')]
+              .find(el => el.innerText.trim() === "second-model");
+            if (option) {
+              option.click();
+              return true;
+            }
+            // Provider discovery replaces the initial control while the dialog opens.
+            const dialog = document.querySelector('[role=dialog]');
+            const model = dialog?.querySelectorAll('input')[1];
+            if (!model || model.disabled || !dialog.innerText.includes("fixture")) return false;
+            model.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(model, "second-model");
+            model.dispatchEvent(new Event("input", {bubbles:true}));
+            return false;
+        """), "second model", 20)
+        self.click_ui("Select model")
+        self.wait(lambda: self.ui("return !document.querySelector('[role=dialog]') && document.body.innerText.includes('second-model')"), "model switch", 20)
+        self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
+            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click()""")
+        toggle = "[aria-label='Developer mode']"
+        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'false'", toggle), "Developer mode initially off")
+        self.click_ui("Developer mode")
+        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'true'", toggle), "enable Developer mode")
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const original = actor.allows;
+            actor.allows = function(method, params) {
+              if (method.endsWith("/session/extensions/remove")) return false;
+              return original.call(this, method, params);
+            };
+        """)
+        self.click_ui("Developer mode")
+        self.wait_js("tool removal refused", "return document.getElementById('notice').textContent.includes('still on')")
+        self.assertEqual(self.ui("return document.querySelector(arguments[0]).ariaChecked", toggle), "true")
+        self.js('delete document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI").allows')
+        self.click_ui("Developer mode")
+        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'false'", toggle), "disable Developer mode")
+        self.click_ui("Back")
+
+        self.wait(lambda: "second-model" in self.text() and "The answer is 42." in self.text(), "active chat model")
+        discovery = self.root / "goose/service/agent-service.json"
+        service = json.loads(discovery.read_text())
+        self.js("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))")
+        self.app.wait(timeout=20)
+        self.launch()
+        self.wait(self.window, "reopened Skink")
+        self.addCleanup(self.screenshot, self.m)
+        self.wait(lambda: "second-model" in self.text(), "saved model", 45)
+        self.wait(lambda: "The answer is 42." in self.text(), "persisted conversation in history")
+        self.open_history("The answer is 42.")
+        self.assertTrue(json.loads(discovery.read_text()) == service, "expected the same supervisor after restart")
+        self.assertFalse(service["secret"] in (args.output / "test_chat.log").read_text(errors="replace"))
+
+    def open_history(self, name):
+        self.wait(lambda: name in self.text(), "chat history", 60)
+        self.ui("""
+            const title = [...document.querySelectorAll('button,span,div')].reverse()
+              .find(el => el.innerText.trim() === arguments[0]);
+            title.click();
+        """, name)
+        self.wait(lambda: QUESTION in self.text(), "restored messages", 20)
+
+    def test_shared_history(self):
+        self.open_history("Another workspace")
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [sessionId, cwd] = [...actor.directories].find(([, path]) => path === arguments[0]);
+            return actor.allows("session/load", { sessionId, cwd })
+              && !actor.allows("session/load", { sessionId, cwd: "/" })
+              && !actor.allows("session/load", { sessionId: "unrelated", cwd });
+        """, str(self.pages)))
+        self.click_ui("New Chat")
+        self.send_question()
+        self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
+
+    def test_onboarding(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.assertFalse(self.js('return document.getElementById("chat").browsingContext.currentWindowGlobal.documentPrincipal.isSystemPrincipal'))
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            api.getAcpConnectionInfo().then(info => {
+              document.body.dataset.private = String(!info.acpUrl && !info.secret);
+            });
+            api.openExternal("file:///").catch(() => document.body.dataset.denied = "yes");
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.private === 'true' && document.body.dataset.denied === 'yes'"), "private connection and denied file link")
+
+
+        if args.local_model:
+            self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
+            self.click_ui("Use " + args.local_model)
+            self.click_ui("Get Started")
+            self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
+            self.send_question()
+            self.wait(lambda: "42" in self.text(), "local model answer", 240)
+
+    def test_chat_crash(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.js("""
+            const b = document.getElementById("chat");
+            const pid = b.browsingContext.currentWindowGlobal.osPid;
+            if (!b.isRemoteBrowser || !pid || pid === Services.appinfo.processID) throw Error('Not a content process');
+            Cc['@mozilla.org/processtools-service;1'].getService(Ci.nsIProcessToolsService).kill(pid);
+        """)
+        self.wait_js("new chat browser", """
+            const b = document.getElementById("chat");
+            return b?.skinkReloadedAfterCrash && b.browsingContext.currentWindowGlobal?.documentURI.spec.startsWith("resource://skink-ui/index.html");
+        """)
+        self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
+
+    def test_bridge(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
+            const chat = { cwd, mcpServers: [], _meta: { enabledExtensions: [] } };
+            return actor.allows("session/new", chat)
+              && !actor.allows("_goose/unstable/config/read", { key: "GOOSE_SERVER__SECRET_KEY" })
+              && !actor.allows("session/new", { ...chat, _meta: { ...chat._meta, recipeId: "example" } })
+              && !actor.allows("session/new", { ...chat, _meta: { enabledExtensions: [{ type: "stdio" }] } })
+              && !actor.allows("session/new", { ...chat, mcpServers: [{ name: "external" }] })
+              && !actor.allows("session/load", { sessionId: "unknown", cwd });
+        """))
+        self.open_page("<p>Ordinary page</p>")
+        self.assertTrue(self.js(AGENT + """
+            const g = agent.host.selected().browsingContext.currentWindowGlobal;
+            try { g.getActor("SkinkUI"); } catch { return true; }
+            return false;
+        """))
+
+    def open_page(self, markup, script=""):
+        name = f"page{len(list(self.pages.glob('page*.html')))}.html"
+        (self.pages / name).write_text(f"""<!doctype html><meta charset=utf-8>
+            <style>body {{ margin:0 }} body > :first-child {{ display:block;width:180px;height:48px }}</style>
+            {markup}
+            <script>{script}
+            onload = () => requestAnimationFrame(() => requestAnimationFrame(() => document.title = '{name}'))
+            </script>""")
+        self.js(AGENT + "agent.host.open(arguments[0], {window:true})", f"{self.url}/{name}")
+        self.title(name)
+        self.js(AGENT + "window.focus(); agent.host.selected().focus()")
+        self.wait_js(
+            "active page",
+            AGENT
+            + """
+            const b = agent.host.selected();
+            return b.docShellIsActive && b.browsingContext.isActive && b.checkVisibility();
+        """,
+        )
+
+    def title(self, text):
+        self.wait_js(
+            f"page title {text!r}",
+            AGENT + "return agent.host.selected()?.contentTitle === arguments[0]",
+            text,
+        )
+
+    def click(self, right=False):
+        # All fixtures put the target in the first 180 x 48 CSS pixels of the pane.
+        self.js(
+            AGENT
+            + """
+            const {x, y} = agent.host.selected().getBoundingClientRect();
+            const button = arguments[0] ? 2 : 0;
+            for (const type of button ? ['mousedown','contextmenu','mouseup'] : ['mousedown','mouseup']) {
+                window.synthesizeMouseEvent(type, x+25, y+16, {button, clickCount:1}, {});
+            }
+        """,
+            right,
+        )
+
+    def test_panes(self):
+        (self.pages / "target.html").write_text("<title>New pane</title>")
+        (self.pages / "login.html").write_text("""<script>
+            opener.postMessage('signed in', location.origin); window.close()
+        </script>""")
+        self.open_page(
+            """<button onclick="if(event.isTrusted) window.open('/login.html')">Sign in</button>""",
+            "onmessage = e => { if (e.origin === location.origin) document.title = e.data }",
+        )
+        self.click()
+        self.title("signed in")
+        self.wait_js("popup closed", "return document.querySelectorAll('#panes browser').length === 1")
+        self.open_page('<a target="_blank" href="/target.html">New pane</a>')
+        self.click()
+        self.title("New pane")
+        self.wait_js(
+            "selected pane identity",
+            """
+            const tab = document.querySelector('#strip [aria-current=true]');
+            return tab?.innerText.includes('127.0.0.1') && tab.innerText.includes('New pane')
+                && tab.checkVisibility() && document.querySelectorAll('#panes browser').length === 3;
+        """,
+        )
+
+    def test_menu_and_find(self):
+        self.open_page('<a href="/target">Unique text</a>')
+        self.click(right=True)
+        self.wait_js(
+            "link menu",
+            """
+            const menu = document.querySelector('#contentAreaContextMenu');
+            return menu?.state === 'open' && !!menu.querySelector('[label="Copy link"]')
+                && !!menu.querySelector('[label="Open link in new pane"]');
+        """,
+        )
+        self.js("document.querySelector('#contentAreaContextMenu').hidePopup()")
+        self.js("""
+            const {event} = ChromeUtils.importESModule('chrome://remote/content/shared/webdriver/Event.sys.mjs');
+            event.sendSingleKey({key:'f',code:'KeyF',location:0,printable:true,metaKey:true},window);
+        """)
+        self.wait_js(
+            "Cmd+F in the active pane",
+            AGENT
+            + """
+            const bar = document.querySelector('findbar');
+            return !bar.hidden && bar.browser === agent.host.selected();
+        """,
+        )
+        field = self.js(
+            AGENT
+            + """
+            const bar = document.querySelector('findbar');
+            const finder = agent.host.selected().finder;
+            const listener = {
+                onMatchesCountResult() {}, onHighlightFinished() {}, onCurrentSelection() {},
+                onFindResult(result) {
+                    if (result.searchString !== 'Unique') return;
+                    bar.dataset.result = result.result;
+                    finder.removeResultListener(listener);
+                }
+            };
+            finder.addResultListener(listener);
+            return bar._findField;
+        """
+        )
+        field.send_keys("Unique")
+        self.wait_js(
+            "text found in this pane",
+            """
+            return document.querySelector('findbar').dataset.result === String(Ci.nsITypeAheadFind.FIND_FOUND);
+        """,
+        )
+
+    def test_download(self):
+        (self.pages / "note.txt").write_text("Only in this profile")
+        self.open_page('<a download href="/note.txt">Download</a>')
+        self.click()
+        self.wait_js(
+            "download notice",
+            "return document.querySelector('#notice').innerText.includes('Downloaded note.txt')",
+        )
+        self.assertEqual((self.downloads / "note.txt").read_text(), "Only in this profile")
+
+    def test_print_and_pdf(self):
+        self.open_page('<button onclick="print()">Print me</button>')
+        self.click()
+        pdf = self.downloads / "printed.pdf"
+        self.wait(lambda: pdf.exists() and b"%%EOF" in pdf.read_bytes(), "print to PDF")
+        self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+        pdf.rename(self.pages / "printed.pdf")
+        self.open_page('<a href="/printed.pdf">View PDF</a>')
+        self.click()
+        self.wait_js(
+            "PDF viewer",
+            AGENT
+            + """
+            const b = agent.host.selected();
+            return b.currentURI.spec.endsWith('/printed.pdf') && b.contentTitle?.includes('printed.pdf')
+                && b.browsingContext.currentWindowGlobal?.documentPrincipal.origin === 'resource://pdf.js';
+        """,
+        )
+
+    def test_permissions(self):
+        (self.pages / "geo").write_text('{"location":{"lat":40,"lng":-73},"accuracy":10}')
+        for label, request, allow, expected in [
+            (
+                "location",
+                "navigator.geolocation.getCurrentPosition(p=>document.title=p.coords.latitude)",
+                True,
+                "40",
+            ),
+            ("notifications", "Notification.requestPermission().then(r=>document.title=r)", False, "denied"),
+            (
+                "camera",
+                """navigator.mediaDevices.getUserMedia({video:true}).then(s=>{
+                document.title=s.getVideoTracks()[0].readyState; s.getTracks().forEach(t=>t.stop())})""",
+                True,
+                "live",
+            ),
+        ]:
+            with self.subTest(label):
+                self.open_page(f'<button onclick="{request}">{label}</button>')
+                self.click()
+                self.wait_js(
+                    label + " permission prompt",
+                    """
+                    const panel = document.querySelector('#notification-popup');
+                    const prompt = panel.querySelector('popupnotification:not([hidden])');
+                    if (panel.state !== 'open' || !prompt) return false;
+                    (arguments[0] ? prompt.button : prompt.secondaryButton).click();
+                    return true;
+                """,
+                    allow,
+                )
+                self.title(expected)
+
+    def test_fullscreen(self):
+        self.open_page(
+            '<button onclick="document.documentElement.requestFullscreen()">Full screen</button>',
+            "document.onfullscreenchange=()=>document.title=document.fullscreenElement?'entered':'left'",
+        )
+        self.wait_js("focused window for fullscreen", "return Services.focus.activeWindow === window")
+        self.click()
+        self.title("entered")
+        self.wait_js(
+            "fullscreen site warning",
+            """
+            return document.documentElement.hasAttribute('inDOMFullscreen')
+                && document.querySelector('#fullscreen-warning').hasAttribute('onscreen')
+                && document.querySelector('#fullscreen-warning .pointerlockfswarning-domain-text')
+                    ?.textContent.includes('127.0.0.1');
+        """,
+        )
+        (args.output / "fullscreen-warning.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.js("document.exitFullscreen()")
+        self.title("left")
+        self.wait_js("fullscreen exit", "return !document.documentElement.hasAttribute('inDOMFullscreen')")
+
+    def test_select(self):
+        self.open_page("<select><option>First</option><option>Second</option></select>")
+        self.click()
+        self.wait_js(
+            "select dropdown",
+            """
+            return [...document.querySelectorAll('menupopup')].some(
+                p => p.state === 'open' && p.querySelector('[label=Second]'));
+        """,
+        )
+
+    def test_password(self):
+        self.open_page("""<form action="/done.html" method="post">
+            <input name=user autocomplete=username value="sample">
+            <input name=pass type=password autocomplete=current-password value="fixture">
+            <button style="position:absolute;top:0;left:0;width:160px;height:40px">Log in</button></form>""")
+        (self.pages / "done.html").write_text("<title>Submitted</title>")
+        self.click()
+        self.wait_js(
+            "save password prompt",
+            """
+            const panel = document.querySelector('#notification-popup');
+            const prompt = panel.querySelector('popupnotification:not([hidden])');
+            if (panel.state !== 'open' || !prompt?.id.includes('password')) return false;
+            prompt.secondaryButton.click();
+            return true;
+        """,
+        )
+
+    def test_auth_and_leave(self):
+        self.open_page('<a href="/auth">Sign in</a>')
+        self.click()
+        self.accept_dialog(cancel=True)
+        self.title("Unauthorized")
+        (self.pages / "away.html").write_text("<title>Destination</title>")
+        self.open_page(
+            """<a href="/away.html">Leave</a>""",
+            "onbeforeunload = e => {e.preventDefault(); e.returnValue = true}",
+        )
+        self.click()
+        self.accept_dialog()
+        self.title("Destination")
+
+    def test_network_error(self):
+        self.open_page('<a href="http://127.0.0.1:1/">Unreachable site</a>')
+        self.click()
+        self.wait_js(
+            "network error page",
+            AGENT
+            + """
+            return agent.host.selected().browsingContext.currentWindowGlobal?.documentURI.spec.startsWith('about:neterror');
+        """,
+        )
+
+    def test_crash_recovery(self):
+        self.open_page("<button>Recover</button>")
+        self.js(
+            AGENT
+            + """
+            const b = agent.host.selected();
+            const pid = b.browsingContext.currentWindowGlobal.osPid;
+            if (!b.isRemoteBrowser || !pid || pid === Services.appinfo.processID) throw Error('Not a content process');
+            Cc['@mozilla.org/processtools-service;1'].getService(Ci.nsIProcessToolsService).kill(pid);
+        """
+        )
+        self.wait_js(
+            "page reload and crash notice",
+            AGENT
+            + """
+            return document.querySelector('#notice').innerText.includes('Skink reloaded it')
+                && agent.host.selected()?.contentTitle === 'page0.html';
+        """,
+        )
+
+    def test_dialogs(self):
+        for dialog, action, expected in [
+            ("alert", "alert('Hello');document.title='dismissed'", "dismissed"),
+            ("confirm", "document.title=confirm('Continue?')", "true"),
+            ("prompt", "document.title=prompt('Name?', 'Skink')", "Skink"),
+        ]:
+            self.open_page(f'<button onclick="{action}">{dialog}</button>')
+            self.click()
+            self.accept_dialog()
+            self.title(expected)
+        self.wait(lambda: "Your account" in self.text(), "setup after modal dialogs", 60)
+        self.wait_js("agent connection after modal dialogs", """
+            const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
+            return !!g.getActor("SkinkUI").socket;
+        """)
+        self.assertNotIn("Could not connect", self.js("return document.getElementById('notice').textContent"))
+
+    def accept_dialog(self, cancel=False):
+        self.wait_js(
+            "dialog",
+            """
+            const dlg = [...Services.wm.getEnumerator(null)]
+                .map(w => w.document.getElementById('commonDialog')).find(Boolean);
+            if (!dlg?._buttons?.accept || dlg._buttons.accept.disabled) return false;
+            if(arguments[0]) dlg.cancelDialog(); else dlg.acceptDialog();
+            return true;
+        """,
+            cancel,
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app", type=Path)
+    parser.add_argument(
+        "--output", type=Path, default=Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    )
+    parser.add_argument("--local-model", help="also choose this installed Ollama model in onboarding")
+    args, tests = parser.parse_known_args()
+    if not (args.app / "Contents/MacOS/skink").is_file():
+        parser.error("expected a packaged Skink Gecko.app")
+    args.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["e2e", *tests], verbosity=2)

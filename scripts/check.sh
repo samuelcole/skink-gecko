@@ -28,8 +28,9 @@ for f in $links; do
   fi
 done
 # Skink's agent ships in the app; nothing outside it is needed.
-goose="$app/Contents/Resources/bin/goose"
-if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled goose runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/goose"; fail=1; fi
+goose="$app/Contents/Resources/bin/skink"
+if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled Skink agent runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/skink"; fail=1; fi
+if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 if [ "$signed" = "--signed" ]; then
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')

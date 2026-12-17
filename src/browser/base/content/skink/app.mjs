@@ -3,13 +3,13 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // Path 1: the pane host for Skink's own Gecko window.
-import { mountChat } from "chrome://browser/content/skink/chat.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
 import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
 const panes = document.getElementById("panes");
 const strip = document.getElementById("strip");
+const pageArea = document.getElementById("pagearea");
 let shown = null;
 let tabContainer = null;
 
@@ -49,26 +49,47 @@ function identity(browser) {
   }
   return { secure: uri.schemeIs("https"), host: host || uri.displaySpec };
 }
+// The page area shows only while a page is open; with none, the chat is the whole window.
+function syncPageArea() {
+  const any = panes.children.length > 0;
+  pageArea.hidden = !any;
+  document.documentElement.toggleAttribute("pages", any);
+}
+let scrolledTo = null;
 function render() {
+  syncPageArea();
   strip.replaceChildren(...[...panes.children].map(b => {
     const t = document.createElement("button");
+    if (b === shown) {
+      t.setAttribute("aria-current", "true");
+    }
     const webRTC = b.sharingState?.webRTC;
     const id = identity(b);
     const title = b.contentTitle || "";
-    let label;
+    const host = document.createElement("span");
+    host.className = "host";
+    const rest = document.createElement("span");
+    rest.className = "title";
     if (!id || (id.host == "about:blank" && !title)) {
-      label = "New tab";
+      host.textContent = "New tab";
     } else {
-      const lock = id.secure ? "\u{1F512} " : "";
-      // Only the title is ever cut, so a long title can't push the host out of view.
-      const room = 28 - lock.length - id.host.length - 3;
-      label = lock + id.host + (title && title !== id.host && room > 0 ? " \u2014 " + title.slice(0, room) : "");
+      // The site never shrinks; only the page's own title is cut short, so a title can't hide where the page is from.
+      host.textContent = (id.secure ? "\u{1F512} " : "") + id.host;
+      rest.textContent = title && title !== id.host ? "\u2014 " + title : "";
     }
-    t.textContent = (webRTC?.sharing && !webRTC.paused ? "● " : "") + label;
-    t.style.fontWeight = b === shown ? "bold" : "normal";
+    if (webRTC?.sharing && !webRTC.paused) {
+      host.textContent = "● " + host.textContent;
+    }
+    t.title = [host.textContent, title].filter(Boolean).join(" \u2014 ");
+    t.append(host, rest);
     t.onclick = () => show(b);
     return t;
   }));
+  // Bring a newly shown pane's label into view once, without fighting the user's own scrolling.
+  if (shown && scrolledTo !== shown) {
+    scrolledTo = shown;
+    strip.children[[...panes.children].indexOf(shown)]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 // Attributes Firefox's tabs carry, so Firefox's own page features find their way back here.
 const PANE_ATTRS = {
@@ -91,6 +112,11 @@ function create({ openWindowInfo, name, remoteType } = {}) {
   } else {
     b.setAttribute("nodefaultsrc", "true");
   }
+  // Shown before the pane joins the window, so it lays out from the start.
+  pageArea.hidden = false;
+  // A new pane stays hidden until show() picks it, or one opened in the
+  // background would cover the current page while the strip marks another.
+  b.style.visibility = "hidden";
   panes.append(b);
   b.addEventListener("pagetitlechanged", render);
   return b;
@@ -191,17 +217,20 @@ installContextMenu(window, {
     b.fixupAndLoadURIString(url, { triggeringPrincipal });
     show(b);
   },
-  // The user asked about text on the page: put it in the chat box for them to finish and send.
-  askAgent(text, url) {
-    const input = document.querySelector("#chat moz-input-text");
-    input.value = `About this text from ${url}: "${text.slice(0, 500)}" `;
-    input.focus();
-  },
 });
 
 // A page's process died: put a fresh pane in its place, reload the page once, and say so.
 window.addEventListener("oop-browser-crashed", e => {
   const old = e.target;
+  if (old === document.getElementById("chat")) {
+    const retry = !old.skinkReloadedAfterCrash;
+    if (retry) {
+      old.remove();
+      createChat().skinkReloadedAfterCrash = true;
+    }
+    SkinkAgent.emit({ text: retry ? "Skink reloaded the chat after a crash." : "Restart Skink to reopen the chat." });
+    return;
+  }
   if (!panes.contains(old)) {
     return;
   }
@@ -237,6 +266,7 @@ const skinkTabs = {
     return shown;
   },
   get selectedTab() {
+    strip.linkedBrowser = shown || document.getElementById("chat");
     return strip;
   },
   // Firefox's page actors (favicons, busy state) mark up a tab per browser; Skink keeps a hidden one per pane.
@@ -293,5 +323,36 @@ window.addEventListener("keydown", e => {
     findbar.onFindCommand();
   }
 });
-mountChat(document, document.getElementById("chat"));
+function showNotice({ text }) {
+  const notice = document.getElementById("notice");
+  notice.textContent = text;
+  notice.hidden = false;
+  setTimeout(() => { if (notice.textContent === text) notice.hidden = true; }, 8000);
+}
+SkinkAgent.views.add(showNotice);
+window.addEventListener("unload", () => SkinkAgent.views.delete(showNotice), { once: true });
+
+if (!SkinkAgent.uiRegistered) {
+  ChromeUtils.registerWindowActor("SkinkUI", {
+    parent: { esModuleURI: "resource:///actors/SkinkUIParent.sys.mjs" },
+    child: {
+      esModuleURI: "resource:///actors/SkinkUIChild.sys.mjs",
+      events: { SkinkRequest: { wantUntrusted: true, capture: true }, pagehide: {} },
+    },
+    messageManagerGroups: ["skink-ui"],
+    safeForUntrustedWebProcess: true,
+  });
+  SkinkAgent.uiRegistered = true;
+}
+function createChat() {
+  const chat = document.createXULElement("browser");
+  chat.id = "chat";
+  chat.setAttribute("type", "content");
+  chat.setAttribute("remote", "true");
+  chat.setAttribute("messagemanagergroup", "skink-ui");
+  chat.setAttribute("src", "resource://skink-ui/index.html");
+  pageArea.before(chat);
+  return chat;
+}
+createChat();
 setInterval(render, 1000);

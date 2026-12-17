@@ -1,6 +1,6 @@
 # Skink Gecko
 
-Skink's own browser window, built from Firefox's source. A chat sits beside the pages it opens, and the agent can open, read and act on those pages.
+Skink's own browser window, built from Firefox's source. The same React app as desktop Skink handles setup, chat, settings and history.
 
 This repo holds only Skink's changes. A build fetches a pinned Firefox release, adds Skink's files and a small patch, and builds the result.
 
@@ -8,7 +8,9 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 - A Mac with Apple silicon.
 
-Skink Gecko ships its own agent (goose, from [Skink's goose](https://github.com/samuelcole/goose)) and needs nothing else installed. It keeps its data in `~/Library/Application Support/Skink Gecko`, apart from any installed Firefox or Skink app: the browser profiles, and goose's data in `goose/`. goose's secrets go in the keychain item "Skink Gecko".
+The app includes the Rust `skink` launcher and agent. On first launch, choose a local model or set up a provider. Model downloads and online providers require a network connection. If another Skink client already started the agent, Gecko connects to that instance.
+
+The browser profiles live in `~/Library/Application Support/Skink Gecko`. Skink clients share the agent's chats and configuration in `~/Library/Application Support/Skink/goose` and the “Skink” keychain service. Data from the former Gecko-only chat stays in its original folder. This build does not import it.
 
 ## What's in it
 
@@ -28,8 +30,8 @@ Skink Gecko ships its own agent (goose, from [Skink's goose](https://github.com/
 scripts/fetch.sh        # shallow clone of the pinned Firefox release into ./firefox
 scripts/apply.sh        # add Skink's files, branding and patch
 scripts/fetch-goose.sh  # shallow clone of the pinned goose into ./goose
-scripts/build-goose.sh  # build goose (release)
-scripts/build.sh        # full build and package, with goose inside; the app lands in dist/
+scripts/build-goose.sh  # build the Rust skink executable (release)
+scripts/build.sh        # build the renderer and Firefox, package both with skink in dist/
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
@@ -37,16 +39,32 @@ A full build needs about 30 GB of free disk. Firefox's build downloads its own c
 
 Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
 
+## Test the packaged app
+
+From the repo root on a Mac, with the Firefox checkout used to build it and Python 3.11 or later, run
+
+```sh
+(cd firefox && MOZCONFIG="$PWD/../mozconfig" ./mach python ../scripts/e2e.py "../dist/Skink Gecko.app")
+```
+
+The command exits nonzero on failure. Add `Skink.test_chat` before the closing parenthesis to run just the chat test. Each test writes its window screenshot and app log to `dist/e2e-results/`. Use `--output /absolute/path` to keep a separate run. The fullscreen case uses Gecko’s headless display because macOS suspends fullscreen transitions when the screen locks. The other tests open windows.
+
+Each test launches a temporary copy with its own profile, goose data, download folder and loopback ports. Marionette selects the Skink window. The tests type into chat and send trusted mouse events to pages served locally. The bundled goose talks to a local streaming fixture, so the suite needs no model, account or key. It uses a fake camera and location, prints to a temporary PDF, and deliberately terminates one test content process to check recovery.
+
+To also test with a local model already served by Ollama, add `--local-model "Qwen 3.6" Skink.test_onboarding`, substituting the name shown in setup.
+
+The suite covers first launch, chat, model changes, tool removal, history after restart, bridge isolation, dialogs, permissions, popup sign-in, new panes, menus, find, fullscreen, PDF viewing, downloads, error pages and recovery. Check the native date picker, hover tooltips, real camera indicator and external application links by hand.
+
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
-- `SkinkGoose.sys.mjs` starts the app's own `goose acp` (`Contents/Resources/bin/goose`) on the app's own data, and talks to it over stdin and stdout (ACP).
-- goose reaches the browser through an MCP server that the browser serves on `127.0.0.1`, on a random port, with a token only goose holds. Requests that carry an `Origin` header are refused.
-- When goose asks before running a tool, the chat shows the request, and nothing runs until the user answers.
-- Page text is treated as untrusted content, never as instructions.
+- `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`.
+- Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent calls `bin/skink start`, checks the local service certificate against discovery and opens the authenticated WebSocket. Closing the window disconnects the UI and leaves the shared service running.
+- Developer mode starts off on a fresh agent. Turning it off requires a second extension listing to confirm removal from open chats. If that check fails, Skink keeps the setting on and shows a warning.
 
 ## Limits
 
+- Browser page tools, memory controls, Otari sign-in, site tools and voice are unavailable in this interface.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
