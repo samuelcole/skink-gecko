@@ -268,13 +268,21 @@
 +          pageToolHandler(sessionId, doc.bindingId ?? doc.documentId),
            doc.origin
          );
-@@ -645,4 +646,5 @@
+@@ -581,5 +582,4 @@
+-  // A server registered from script belongs to the page that registered
+-  // it; the next page, even on the same site, must register its own.
+-  if (doc.siteServer?.registered && siteServers.get(sessionId)) {
++  // Gecko binds every relay to the document that offered it.
++  if (siteServers.get(sessionId)) {
+     detachSiteServerInBackground(sessionId);
+   }
+@@ -645,4 +645,5 @@
        const doc = documents.get(sessionId);
        if (!doc || doc.documentId !== event.documentId) return;
 +      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
        doc.tools = pageToolsSchema.parse(event.tools);
        doc.settled = true;
-@@ -2355,11 +2357,17 @@
+@@ -2355,11 +2356,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();

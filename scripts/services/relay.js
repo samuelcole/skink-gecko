@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { siteServerToolPrefix } from "desktop/acp/extensionKey";
@@ -39,16 +40,35 @@ export class SiteRelay {
       },
     });
     await this.client.connect(transport);
-    const {tools} = await this.client.listTools();
-    if (!this.current() || tools.length > 128) throw new Error("Unavailable site tools");
-    for (const tool of tools) {
-      if (this.tools.has(tool.name)) throw new Error("Duplicate site tool");
-      this.tools.set(tool.name, tool);
-    }
     this.server = AcpTabTools.bindRegistry((name, args, binding, signal) =>
-      this.call(name, args, signal).catch(() => ({text:"Site tool unavailable", isError:true})));
-    this.server.update(tools.map(tool => ({...tool, binding:this.marker})));
+      this.call(name, args, binding, signal).catch(() => ({text:"Site tool unavailable", isError:true})));
+    this.client.setNotificationHandler(ToolListChangedNotificationSchema, () =>
+      this.refresh().catch(() => {
+        if (this.current()) this.server.update([]);
+      }));
+    await this.refresh();
     return {url:this.marker, token:"gecko"};
+  }
+
+  async refresh() {
+    const revision = this.revision = crypto.randomUUID();
+    this.tools.clear();
+    for (const gate of this.gates.values()) gate.cancel();
+    const next = new Map();
+    let cursor;
+    let pages = 0;
+    do {
+      if (++pages > 128) throw new Error("Too many tool pages");
+      const result = await this.client.listTools(cursor ? {cursor} : undefined);
+      if (!this.current() || revision !== this.revision) return;
+      for (const tool of result.tools) {
+        if (next.has(tool.name) || next.size >= 128) throw new Error("Invalid site tool list");
+        next.set(tool.name, tool);
+      }
+      cursor = result.nextCursor;
+    } while (cursor);
+    this.tools = next;
+    this.server.update([...next.values()].map(tool => ({...tool, binding:revision})));
   }
 
   info(name) {
@@ -56,14 +76,18 @@ export class SiteRelay {
     return this.tools.get(name.startsWith(prefix) ? name.slice(prefix.length) : name);
   }
 
-  async call(tool, args, signal) {
+  async call(tool, args, binding, signal) {
     const info = this.tools.get(tool);
-    if (!this.current() || !info || signal.aborted) throw new Error("Site unavailable");
+    if (binding !== this.revision || !this.current() || !info || signal.aborted) throw new Error("Site unavailable");
     const requestId = crypto.randomUUID();
     const answer = await new Promise(resolve => {
       const cancel = () => {
         finish({allow:false, text:"Cancelled"});
-        if (this.current()) this.chat.owner.sendAsyncMessage("Event", {pane:"relay.withdraw", args:[requestId]});
+        try {
+          this.chat.owner.sendAsyncMessage("Event", {pane:"relay.withdraw", args:[requestId]});
+        } catch {
+          // The UI document has already been destroyed.
+        }
       };
       const finish = result => {
         this.gates.delete(requestId);
@@ -78,7 +102,7 @@ export class SiteRelay {
         description, annotations, inputSchema,
       }]});
     });
-    if (answer?.allow !== true || !this.current() || signal.aborted)
+    if (binding !== this.revision || answer?.allow !== true || !this.current() || signal.aborted)
       return {text:answer?.text || "Declined", isError:true};
     const result = await this.client.callTool({name:tool, arguments:args}, undefined, {signal});
     return {text:result.content.map(item => item.type === "text" ? item.text : JSON.stringify(item)).join("\n"),

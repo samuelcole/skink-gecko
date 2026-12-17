@@ -38,6 +38,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     switch (name) {
       case "Skink:Server": {
         const link = doc.querySelector('link[rel~="mcp-server"][href],link[rel~="mcp"][href]');
+        if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;
         return link && {url: link.href, title: link.title.slice(0, 200)};
       }
       case "Skink:Read": {

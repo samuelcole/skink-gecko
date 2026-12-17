@@ -32,6 +32,7 @@ const METHODS = new Set([
     "providers/setup/catalog/list", "providers/catalog/template", "providers/readiness/check",
     "providers/config/read", "providers/config/save", "providers/config/authenticate",
     "providers/config/status", "providers/custom/create", "providers/inventory/refresh",
+    "providers/custom/read", "providers/custom/update", "providers/custom/delete",
     "local-inference/models/list", "local-inference/models/download",
     "local-inference/models/download/progress", "local-inference/models/download/cancel",
     "tools/list", "slash-commands/list", "agent-mentions/list",
@@ -366,6 +367,10 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.memory = null;
     this.otari?.("otari.cancelConnect", []);
     this.otari = null;
+    this.disconnectAgent();
+  }
+
+  disconnectAgent() {
     for (const pages of this.pages.values()) pages.destroy();
     this.pages.clear();
     this.sessionQueries.clear();
@@ -378,6 +383,16 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   allows(method, params) {
     if (!METHODS.has(method)) return false;
+    if (method.startsWith("_goose/unstable/providers/custom/") && !method.endsWith("/create")) {
+      if (typeof params.providerId !== "string" || !params.providerId.startsWith("custom_")) return false;
+      if (method.endsWith("/update")) {
+        if (params.engine !== "openai" || !URL.canParse(params.apiUrl)) return false;
+        const url = new URL(params.apiUrl);
+        return !url.username && !url.password && !url.search && !url.hash &&
+          (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
+          ["/v1/chat/completions", "/api/v1/chat/completions"].includes(url.pathname);
+      }
+    }
     const bundled = ext => ["builtin", "platform"].includes(ext?.type) &&
       ["developer", "analyze", "tutorial", "memory", "autovisualiser", "computercontroller"].includes(ext.name);
     if (method === "session/load" || method === "session/resume") {
@@ -507,7 +522,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       }
       case "open": {
         check(Number.isSafeInteger(key));
-        this.disconnect();
+        this.disconnectAgent();
         this.channel = key;
         const url = await startAgent();
         this.window();
@@ -521,7 +536,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         const forward = (type, text) => {
           if (socket !== this.socket) return;
           this.window();
-          if (type === "close" || type === "error") this.disconnect();
+          if (type === "close" || type === "error") this.disconnectAgent();
           // Other clients can create chats outside our workspace. Only the agent
           // can authorize the original directory for a particular session.
           if (type === "message" && this.sessionQueries.size) {
@@ -565,7 +580,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         return;
       }
       case "close":
-        if (key === this.channel) this.disconnect();
+        if (key === this.channel) this.disconnectAgent();
         return;
       case "send": {
         check(this.socket && key === this.channel && typeof value === "string");
