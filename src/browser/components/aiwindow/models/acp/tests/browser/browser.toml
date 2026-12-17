@@ -1,0 +1,26 @@
+[DEFAULT]
+support-files = [
+  "head.js",
+  "acp_test_agent.mjs",
+  "shop.html",
+  "hostile.html",
+  "tools.html",
+  "tools2.html",
+  "news.html",
+]
+prefs = [
+  "browser.smartwindow.enabled=true",
+  "browser.smartwindow.firstrun.hasCompleted=true",
+]
+# These tests spawn a real Node subprocess (MOZ_NODE_PATH) to run a scripted
+# ACP test-double agent, and drive a WebSocket/TLS-free loopback HTTP server
+# Firefox itself hosts - neither is available on every CI platform this
+# suite otherwise runs on, so they're limited to the platform they were
+# written and verified against.
+skip-if = ["os != 'mac'"]
+
+["browser_acp_core_flow.js"]
+
+["browser_acp_prefoff.js"]
+
+["browser_acp_tab_scope.js"]

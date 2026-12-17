@@ -8,3 +8,11 @@ MOZ_SRC_FILES += [
     "AcpSharedServiceConnection.sys.mjs",
     "AcpTabTools.sys.mjs",
 ]
+
+BROWSER_CHROME_MANIFESTS += [
+    "tests/browser/browser.toml",
+]
+
+XPCSHELL_TESTS_MANIFESTS += [
+    "tests/xpcshell/xpcshell.toml",
+]

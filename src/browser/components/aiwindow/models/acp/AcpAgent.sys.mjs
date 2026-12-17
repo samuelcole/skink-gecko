@@ -478,6 +478,12 @@ async function askPermission(session, { toolCall, options }) {
   return { outcome: "selected", optionId: (ok ? allow : reject).optionId };
 }
 
+// A test-only re-export, named for it like this module's other test seams
+// (see _setLoadPromptForTesting in ChatConversation.sys.mjs): askPermission
+// isn't reached from anywhere outside a live ACP connection, so this is the
+// only way to exercise its no-bound-tab refusal directly.
+export const _askPermissionForTesting = askPermission;
+
 function lastUserText(conversation) {
   const message = conversation.messages.findLast(m => m.role === 0);
   return String(message?.content?.body ?? "");
