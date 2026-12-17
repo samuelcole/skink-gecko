@@ -606,6 +606,29 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
+    def test_otari_search(self):
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.assertIn("Online", self.text())
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const address = arguments[0] + "/v1";
+            const out = document.body.dataset;
+            (async () => {
+              out.insecure = (await api.otari.check("http://example.org", "skink")).status;
+              out.models = (await api.otari.listModels(address, "fixture")).models.join(",");
+              await api.otari.saved(address, "pasted", "fixture");
+              out.revocable = String((await api.otari.keyInfo(address)).revocable);
+              const request = Cu.cloneInto({query:"cedar shelf"}, window);
+              out.search = (await api.search.web(request)).reason;
+              out.disconnect = await api.otari.disconnect(address);
+            })().catch(() => out.failed = "yes");
+        """, self.url)
+        self.wait(lambda: self.ui("return !!(document.body.dataset.disconnect || document.body.dataset.failed)"),
+                  "Otari fixture", 20)
+        for key, expected in [("insecure", "insecure"), ("models", "fixture,second-model"),
+                              ("revocable", "false"), ("search", "unavailable"), ("disconnect", "none")]:
+            self.assertEqual(self.ui("return document.body.dataset[arguments[0]]", key), expected, key)
+
     def test_onboarding(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertFalse(self.js('return document.getElementById("chat").browsingContext.currentWindowGlobal.documentPrincipal.isSystemPrincipal'))
