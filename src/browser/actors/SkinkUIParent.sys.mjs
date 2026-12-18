@@ -1333,7 +1333,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (load) params.mcpServers = [server()];
           const host = win.skinkPaneHost;
           const speechId = params._meta?.skinkSpeech;
-          if (speechId) check(this.nativeVoice && msg.method === "session/prompt");
+          if (speechId) check(this.nativeVoice && host.voicePrompt && msg.method === "session/prompt");
           if (params._meta) {
             delete params._meta.skinkTyped;
             delete params._meta.skinkSpeech;
@@ -1341,8 +1341,9 @@ export class SkinkUIParent extends JSWindowActorParent {
             delete params._meta.skinkControlId;
             delete params._meta.skinkOffline;
           }
-          if (this.nativeVoice && host.voicePrompt && msg.id != null) {
-            if (msg.method === "session/load") {
+          // Typed memory and prompt tracking also run with voice disabled.
+          if (this.localMemory && msg.id != null) {
+            if (host.voicePrompt && msg.method === "session/load") {
               const rows = await host.voiceHistory(params.sessionId);
               check(this.proc && key === this.channel && this.nativeVoice);
               if (rows.length) {
