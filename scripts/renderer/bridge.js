@@ -100,7 +100,15 @@ window.electron = {
     return () => listeners.removeEventListener(name, listener);
   },
   emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
-  logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
+  logInfo() {}, onStartRecipe: inactive,
+  onOpenWebLink(handler) {
+    const next = () => request("nextLink").catch(() => {});
+    const off = window.electron.on("incomingLink", async url => {
+      try { await handler(url); } finally { next(); }
+    });
+    next();
+    return off;
+  },
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
   otari: Object.fromEntries(["searchServers", "connectSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
     "saved", "keyInfo", "openManage", "disconnect"].map(name =>

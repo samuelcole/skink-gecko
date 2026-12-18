@@ -62,6 +62,7 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        self.server.received_post = True
         if self.path == "/v1/live/sessions":
             body = self.rfile.read(int(self.headers["Content-Length"]))
             self.server.offered = self.headers.get("Authorization") == "Bearer fixture-live" and b"m=audio" in body
@@ -307,8 +308,8 @@ class Skink(unittest.TestCase):
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
         command = [app / "Contents/MacOS/skink", "--marionette", "--profile", profile, "--no-remote"]
-        if self._testMethodName == "test_external_links":
-            for name in ("cold", "warm"):
+        if self._testMethodName in ("test_external_links", "test_external_ready"):
+            for name in ("cold", "warm", "browser"):
                 (self.pages / f"{name}.html").write_text(f"<title>{name}</title><h1>{name}</h1>")
             command.extend(["-url", self.url + "/cold.html"])
         self.app = subprocess.Popen(

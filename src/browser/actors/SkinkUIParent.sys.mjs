@@ -814,7 +814,16 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
   historyLoads = new Map();
 
+  deliverLink = () => {
+    if (!this.proc || this.setup || this.reloading || !this.links?.pending.length ||
+        this.links.ready !== this.deliverLink) return;
+    this.window();
+    this.links.ready = null;
+    this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
+  };
+
   disconnect() {
+    if (this.links?.ready === this.deliverLink) this.links.ready = null;
     this.stopWatchingGateway();
     this.cancelModel();
     this.memory?.then(service => service.release(this)).catch(() => {});
@@ -1023,6 +1032,13 @@ export class SkinkUIParent extends JSWindowActorParent {
         const stored = Services.prefs.getStringPref(pref, "");
         return stored ? JSON.parse(stored) : undefined;
       }
+      case "nextLink": {
+        const { skinkLinks } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+        this.links = skinkLinks(win);
+        this.links.ready = this.deliverLink;
+        this.deliverLink();
+        return;
+      }
       case "modelCached":
         return this.setup && !this.damaged && await cachedModel();
       case "cancelModel":
@@ -1165,6 +1181,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         };
         readAgent(proc, forward).catch(() => forward("error"));
         forward("open");
+        this.deliverLink();
         return;
       }
       case "close":
