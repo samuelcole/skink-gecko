@@ -131,7 +131,7 @@ These areas are deep at minimum, whatever the diff size: what pages can reach (p
 **Final gates** are the ones in `AGENTS.md`: `scripts/check.sh "<packaged app>"` exits 0, the issue's rendered check fails before the change and passes after, and one independent review at the tier above. Add the mochitests the change touches. Before trusting a build, unzip the packaged files you changed from `omni.ja` and compare them with `src/`.
 
 - A skip or a timeout is not a pass.
-- There's no CI. Local evidence is the gate.
+- No CI runs on PRs. Local evidence is the gate.
 
 **Rendered checks** follow `AGENTS.md`: a copy of the packaged app in a temporary folder, headless, with its own `--profile`, `--no-remote` and `skink.goose.dataRoot` set to a temporary folder. Use a real model where the behavior depends on one, do the real interaction, serve test pages from `127.0.0.1`, and read the screenshots, the browser console and the agent's data root.
 
