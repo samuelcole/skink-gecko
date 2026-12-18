@@ -172,6 +172,44 @@ export class SkinkPageChild extends JSWindowActorChild {
     return "";
   }
 
+  #installed = false;
+
+  #installPermissions() {
+    const win = this.contentWindow;
+    if (this.#installed || !win.isSecureContext || "agent" in Cu.waiveXrays(win)) return;
+    this.#installed = true;
+    const query = data => new win.Promise((resolve, reject) => {
+      this.sendQuery("Skink:Permissions", data).then(result => {
+        if (result) resolve(Cu.cloneInto(result, win));
+        else reject(new win.DOMException("Permission request unavailable", "NotAllowedError"));
+      }, () => reject(new win.DOMException("Page closed", "AbortError")));
+    });
+    const agent = Cu.createObjectIn(win);
+    const permissions = Cu.createObjectIn(win);
+    Cu.exportFunction(() => query({kind:"list"}), permissions, {defineAs:"list"});
+    Object.defineProperty(Cu.waiveXrays(agent), "permissions", {value:permissions});
+    Cu.exportFunction(options => {
+      const input = Cu.waiveXrays(options);
+      const scopes = input?.scopes;
+      // A page getter can grow the array while its entries are being copied.
+      const count = Array.isArray(scopes) ? scopes.length : 0;
+      const reason = input?.reason ?? "";
+      if (!Number.isInteger(count) || count < 1 || count > 4 ||
+          typeof reason !== "string" || reason.length > 256) {
+        throw new win.TypeError("Expected scopes and an optional short reason");
+      }
+      const names = [];
+      for (let i = 0; i < count; i++) {
+        const scope = scopes[i];
+        if (typeof scope !== "string" || scope.length > 64) throw new win.TypeError("Invalid scope");
+        names.push(scope);
+      }
+      return query({kind:"request", scopes:names, reason});
+    }, agent, {defineAs:"requestPermissions"});
+    Object.defineProperty(Cu.waiveXrays(win), "agent", {value:agent, configurable:true});
+    win.dispatchEvent(new win.CustomEvent("skink-permissions-ready"));
+  }
+
   async receiveMessage({ name, data }) {
     // Embedded documents report takeover only. Inspection and input stay
     // on the top-level HTTP(S) page.
@@ -179,6 +217,9 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
     const doc = this.document;
     switch (name) {
+      case "Skink:InstallPermissions":
+        this.#installPermissions();
+        return;
       case "Skink:Observe": {
         if (this.#observing === data.enabled) return;
         this.#observing = data.enabled;

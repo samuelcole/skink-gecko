@@ -11,6 +11,56 @@ ChromeUtils.defineESModuleGetters(lazy, {
   SkinkAgent: "resource:///actors/SkinkAgent.sys.mjs",
 });
 
+const scopes = new Map([
+  ["model:prompt", "send prompts to a model"],
+  ["model:tools", "use tools with a model"],
+  ["mcp:tools.list", "list tools"],
+  ["mcp:tools.call", "call tools"],
+]);
+
+// A decision belongs to one chat document. It never enables a model or tool.
+class PagePermissions {
+  decisions = new Map();
+
+  revoke() {
+    this.decisions.clear();
+    this.prompt?.remove();
+  }
+
+  async answer(browser, origin, data, current) {
+    const list = data?.kind === "list";
+    const names = list ? [...scopes.keys()] : data?.scopes;
+    if (!Array.isArray(names) || !names.length || names.length > scopes.size ||
+        [...names].some(name => !scopes.has(name))) return null;
+    if (!list) {
+      if (data.kind !== "request" || this.prompt || typeof data.reason !== "string" ||
+          data.reason.length > 256) return null;
+      const requested = [...new Set(names)].filter(name => !this.decisions.has(name));
+      if (requested.length && !names.some(name => this.decisions.get(name) === "denied")) {
+        const actions = requested.map(name => scopes.get(name)).join(", ");
+        const reason = data.reason.replace(/[\x00-\x1f\x7f<>\u202a-\u202e\u2066-\u2069{}]/g, " ").trim();
+        const message = `Allow <> to ${actions} for this page? This records permission only.` +
+          (reason ? ` The site says: “\u2068${reason}\u2069”` : "");
+        const allow = await new Promise(resolve => {
+          this.prompt = browser.ownerDocument.defaultView.PopupNotifications.show(browser, "skink-agent",
+            message, null,
+            {label:"Allow for this page", accessKey:"A", callback:() => resolve(true)},
+            [{label:"Don’t allow", accessKey:"D", callback:() => resolve(false)}],
+            {name:origin, removeOnDismissal:true, eventCallback:event => {
+              if (event === "removed") resolve(false);
+            }});
+        });
+        this.prompt = null;
+        if (!current()) return null;
+        for (const name of requested) this.decisions.set(name, allow ? "granted-once" : "denied");
+      }
+    }
+    const result = Object.fromEntries(names.map(name => [name, this.decisions.get(name) ?? "not-granted"]));
+    const status = list ? {origin} : {granted:names.every(name => result[name] === "granted-once")};
+    return {...status, scopes:result, allowedTools:[]};
+  }
+}
+
 export class SkinkPageParent extends JSWindowActorParent {
   observe() {
     const enabled = !!this.browsingContext.top.embedderElement?.skinkChat?.owner?.localMemory &&
@@ -22,6 +72,20 @@ export class SkinkPageParent extends JSWindowActorParent {
     const browser = this.browsingContext.top.embedderElement;
     if (!browser) {
       return;
+    }
+    if (name === "Skink:Permissions") {
+      const chat = browser.skinkChat;
+      const current = () => chat && chat.browser === browser && browser.isConnected &&
+        this.manager === browser.browsingContext.currentWindowGlobal &&
+        chat.documentId === String(this.manager.innerWindowId) &&
+        chat.host.selected() === browser && browser.docShellIsActive;
+      if (!current()) return null;
+      const principal = this.manager.documentPrincipal;
+      const uri = browser.currentURI;
+      if (!["http", "https"].includes(uri.scheme) || !principal.isOriginPotentiallyTrustworthy ||
+          principal.originNoSuffix !== uri.prePath) return null;
+      const permissions = chat.permissions ??= new PagePermissions();
+      return permissions.answer(browser, uri.prePath, data, () => current() && chat.permissions === permissions);
     }
     if (name === "Skink:Observed") {
       const chat = browser.skinkChat;

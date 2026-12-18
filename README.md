@@ -90,7 +90,7 @@ An interrupted report stays incomplete. A package failure stops the run. A faile
 Use a disposable macOS package and a local Nemotron model. The gateway fixture runs on loopback.
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis)
+(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis Native.test_gateway_page_permissions)
 ```
 
 | Surface | Observed in standalone Gecko |
@@ -98,10 +98,15 @@ Use a disposable macOS package and a local Nemotron model. The gateway fixture r
 | Incoming HTTP(S) link | Skink opens each link in a separate chat as a user navigation, including repeated links. During setup links wait in memory until the provider is ready. Closing the window discards pending links. Opening a link alone sends no chat request. |
 | Other launches | Explicit Firefox and private windows keep Firefox routing. Firefox rejects incoming `chrome:` addresses. Skink skips links containing credentials. |
 | Links inside a pane | A page's popup and `target="_blank"` use Skink panes. Closing a popup removes its pane. See `Native.test_panes`. |
-| Page APIs | The top-level loopback page and its same-origin frame both report `window.agent`, `window.LanguageModel` and `window.agent?.mcp?.register` as undefined. Electron provided these to eligible top-level pages. Without the bridge there is no page permission prompt or model session to revoke. |
+| Page permissions | A secure top-level page in a chat pane can ask for permission. The Firefox prompt shows the verified origin, requested actions and the site's reason. Decisions last until navigation or close. |
+| Page capabilities | Skink exposes no model session, tool calls or server registration through this API. Linked site tools still require separate consent. |
 | Linked site tools | A same-origin `<link rel="mcp-server">` still works after a site grant. See `Native.test_site_relay`. This is separate from registering a server through JavaScript. |
 
-The warm check uses Firefox's command-line handlers in the isolated process. It keeps `--no-remote` and does not change the default browser or exercise macOS Launch Services. The page fixture runs its own script in a chat-owned pane and checks that closing it detaches the chat. Inspect `external-chats.png`, `page-apis.png` and `page-apis.json`.
+The warm check uses Firefox's command-line handlers in the isolated process. It keeps `--no-remote` and does not change the default browser or exercise macOS Launch Services. The page fixture runs its own script in a chat-owned pane and checks that closing it detaches the chat. Inspect `external-chats.png`, `page-apis.png`, `page-apis.json` and the rendered Firefox prompt text in `page-permission.txt`.
+
+On HTTPS or trustworthy loopback pages, check for `window.agent` or listen for `skink-permissions-ready` when the chat attaches. Use `await window.agent.requestPermissions({scopes: ["model:prompt"], reason: "Summarize this recipe"})` to ask and `await window.agent.permissions.list()` to check the current decision. The supported permission names are `model:prompt`, `model:tools`, `mcp:tools.list` and `mcp:tools.call`. A yes records consent only for this page. The API has no execution methods.
+
+Only the selected chat pane can ask. Frames receive no API of their own. As with other web APIs, same-origin scripts can share the top page's JavaScript context. Keep untrusted frames on a separate origin.
 
 ### Individual checks
 

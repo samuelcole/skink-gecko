@@ -130,6 +130,7 @@ class Native(e2e.Skink):
         self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
         self.assertEqual(panes(), [])
         self.click_ui("Use Nemotron")
+        self.wait_for_chat_document("Nemotron")
         self.wait_for_chat()
         check("cold", "warm")
         self.incoming("-url", cold, "-url", warm)
@@ -156,6 +157,85 @@ class Native(e2e.Skink):
         """), "explicit private window", 20)
         check("cold", "warm", "cold", "warm", "cold")
 
+    def test_gateway_page_permissions(self):
+        self.choose_gateway()
+        self.server.received_post = False
+        (self.pages / "ask.html").write_text("""<!doctype html>
+            <button style="width:200px;height:60px">Ask Skink</button>
+            <script>
+            async function showStatus() {
+              try {
+                await agent.requestPermissions({scopes:["browser:tabs"]});
+                document.title = "unexpected permission";
+                return;
+              } catch (error) {
+                if (error.name !== "NotAllowedError") throw error;
+              }
+              const result = await agent.permissions.list();
+              document.title = result.origin === location.origin ? result.scopes["model:prompt"] : "wrong origin";
+            }
+            if (window.agent) showStatus();
+            else addEventListener("skink-permissions-ready", showStatus, {once:true});
+            document.querySelector("button").onclick = async () => {
+              const scopes = [];
+              Object.defineProperty(scopes, 0, {get() {
+                scopes.push("model:tools");
+                return "model:prompt";
+              }});
+              const answer = await agent.requestPermissions({
+                scopes, reason:"Summarize this recipe", origin:"https://wrong.invalid"
+              }).catch(() => null);
+              if (!answer) return;
+              if (!answer.granted) {
+                const mixed = await agent.requestPermissions({scopes:["model:prompt", "model:tools"]});
+                const list = await agent.permissions.list();
+                if (!mixed.granted && list.scopes["model:prompt"] === "denied" &&
+                    list.scopes["model:tools"] === "not-granted") document.title = "refused";
+              } else if (Object.keys(answer.scopes).length === 1 && !answer.allowedTools.length) {
+                await showStatus();
+              }
+            };
+            </script>""")
+        self.incoming("-url", self.url + "/ask.html")
+        self.title("not-granted")
+        prompt = """
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel.querySelector("popupnotification:not([hidden])");
+            if (panel.state !== "open" || !prompt) return false;
+        """
+
+        def ask():
+            self.click()
+            self.wait_js("permission prompt", prompt + """
+                const description = prompt.querySelector(".popup-notification-description");
+                const text = description.textContent;
+                return description.checkVisibility({visibilityProperty:true}) &&
+                    text.includes(arguments[0]) && text.includes("Summarize this recipe") &&
+                    text.includes("send prompts") && !text.includes("use tools") && !text.includes("wrong.invalid");
+            """, self.url)
+
+        ask()
+        (e2e.args.output / "page-permission.txt").write_text(self.js(prompt + """
+            return prompt.querySelector(".popup-notification-description").textContent;
+        """))
+        self.js(prompt + "prompt.secondaryButton.click()")
+        self.title("refused")
+        self.js("window.skinkPaneHost.selected().reload()")
+        self.title("not-granted")
+        ask()
+        self.js(prompt + "prompt.button.click()")
+        self.title("granted-once")
+        self.js("window.skinkPaneHost.selected().reload()")
+        self.title("not-granted")
+        ask()
+        self.js("window.skinkPaneHost.selected().reload()")
+        self.wait_js("withdraw on reload", 'return document.getElementById("notification-popup").state === "closed"')
+        self.title("not-granted")
+        ask()
+        self.js("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
+        self.wait_js("withdraw on close", 'return document.getElementById("notification-popup").state === "closed"')
+        self.assertFalse(self.server.received_post)
+
     def test_page_apis(self):
         self.choose_gateway()
         (self.pages / "probe.html").write_text("""<!doctype html>
@@ -165,12 +245,16 @@ class Native(e2e.Skink):
             <script>
             function probe(w) {
               return {
-                agent: typeof w.agent,
+                agent: typeof w.agent, request: typeof w.agent?.requestPermissions,
                 LanguageModel: typeof w.LanguageModel,
                 register: typeof w.agent?.mcp?.register,
               };
             }
-            onload = () => {
+            onload = async () => {
+              if (!window.agent) await Promise.race([
+                new Promise(resolve => addEventListener("skink-permissions-ready", resolve, {once:true})),
+                new Promise(resolve => setTimeout(resolve, 1500))
+              ]);
               const report = {page:probe(window), frame:probe(frames[0])};
               document.querySelector("pre").textContent = JSON.stringify(report, null, 2);
               document.title = JSON.stringify(report);
@@ -190,8 +274,8 @@ class Native(e2e.Skink):
         report = json.loads(title())
         (e2e.args.output / "page-apis.json").write_text(json.dumps(report, indent=2) + "\n")
         (e2e.args.output / "page-apis.png").write_bytes(self.m.screenshot(format="binary", full=False))
-        absent = dict(agent="undefined", LanguageModel="undefined", register="undefined")
-        self.assertEqual(report, dict(page=absent, frame=absent))
+        absent = dict(agent="undefined", request="undefined", LanguageModel="undefined", register="undefined")
+        self.assertEqual(report, dict(page=dict(absent, agent="object", request="function"), frame=absent))
         self.assertTrue(self.js("""
             const host = window.skinkPaneHost;
             const browser = host.selected();
@@ -200,6 +284,12 @@ class Native(e2e.Skink):
             return !browser.isConnected && !chat.browser && !host.list().length;
         """))
         self.wait_for_chat()
+        self.incoming("-new-window", self.url + "/probe.html")
+        self.wait_js("ordinary browser has no bridge", """
+            const browser = Services.wm.getMostRecentWindow("navigator:browser")?.gBrowser?.selectedBrowser;
+            return browser?.contentTitle?.startsWith("{") &&
+                JSON.parse(browser.contentTitle).page.agent === "undefined";
+        """)
 
     def test_native_recall(self):
         self.wait_for_chat()
@@ -546,6 +636,14 @@ class Native(e2e.Skink):
             number,
         )
 
+    def wait_for_chat_document(self, provider=""):
+        # The chrome window can exist before it has attached the new chat browser.
+        self.wait_js("chat document", """
+            const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+            return chat?.documentURI.spec.startsWith("resource://skink-ui/") &&
+                document.getElementById("model-file")?.textContent.includes(arguments[0]);
+        """, provider)
+
     def restart(self):
         self.js(
             "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
@@ -553,6 +651,7 @@ class Native(e2e.Skink):
         self.app.wait(timeout=20)
         self.launch()
         self.wait(self.window, "reopened")
+        self.wait_for_chat_document()
         self.addCleanup(self.screenshot, self.m)
 
     def open_history(self, number):
@@ -1663,6 +1762,7 @@ if __name__ == "__main__":
                     "Native.test_external_ready",
                     "Native.test_external_links",
                     "Native.test_page_apis",
+                    "Native.test_gateway_page_permissions",
                     "Native.test_installed_model",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",
