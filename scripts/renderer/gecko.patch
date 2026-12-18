@@ -611,3 +611,104 @@
 +    }
    } catch (error) {
      console.warn('The nudge to point at the answer failed:', error);
+--- a/src/components/ChatInput.tsx
++++ b/src/components/ChatInput.tsx
+@@ -144,6 +144,9 @@
+     id: 'chatInput.typeMessage',
+     defaultMessage: 'Type a message to send',
+   },
++  working: { id: 'loadingGoose.consumer.working', defaultMessage: 'Working on it…' },
++  done: { id: 'configSettings.done', defaultMessage: 'Done' },
++  stop: { id: 'microphoneSelector.stop', defaultMessage: 'Stop' },
+   send: {
+     id: 'chatInput.send',
+     defaultMessage: 'Send',
+@@ -1459,6 +1462,16 @@
+     setQueuedMessages((prev) => moveQueuedMessageToFront(prev, messageId));
+     if (onStop) onStop();
+   };
++
++  // The session can briefly go idle while the queue hands off the next prompt.
++  const draining = queuedMessages.length > 0 && !queuePausedRef.current && !queueProcessingBlocked && !liveVoiceBlocksSubmission;
++  const working = hasActiveRun || draining || (isLoading && chatState !== ChatState.LoadingConversation &&
++    chatState !== ChatState.RestartingAgent);
++  const [announcement, setAnnouncement] = useState('');
++  useEffect(() => {
++    setAnnouncement(previous => working ? intl.formatMessage(i18n.working)
++      : previous && intl.formatMessage(i18n.done));
++  }, [working, intl]);
+
+   const handleStop = () => {
+     if (pauseQueueOnStop && queuedMessages.length > 0) {
+@@ -1861,47 +1874,30 @@
+           </Tooltip>
+         )}
+
+-        {/* Right: send / stop — soft gray circle with up-arrow */}
+-        {isLoading && !hasSubmittableContent ? (
+-          <Button
+-            type="button"
+-            onClick={handleStop}
+-            size="sm"
+-            shape="round"
+-            variant="ghost"
+-            aria-label="Stop"
+-            className="bg-background-tertiary text-text-primary hover:bg-background-tertiary/70"
+-          >
+-            <Stop />
+-          </Button>
+-        ) : (
+-          <Tooltip>
+-            <TooltipTrigger asChild>
+-              <span>
+-                <Button
+-                  type="button"
+-                  size="sm"
+-                  shape="round"
+-                  variant="ghost"
+-                  disabled={isSubmitButtonDisabled}
+-                  aria-label={intl.formatMessage(i18n.send)}
+-                  onClick={onFormSubmit}
+-                  className={cn(
+-                    'bg-background-tertiary',
+-                    isSubmitButtonDisabled
+-                      ? 'text-text-secondary cursor-not-allowed opacity-60'
+-                      : 'text-text-primary hover:bg-background-tertiary/70 hover:cursor-pointer'
+-                  )}
+-                >
+-                  <ArrowUp className="w-4 h-4" strokeWidth={2.25} />
+-                </Button>
+-              </span>
+-            </TooltipTrigger>
+-            <TooltipContent>
+-              <p>{getSubmitButtonTooltip()}</p>
+-            </TooltipContent>
+-          </Tooltip>
+-        )}
++        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="turn-status">
++          {announcement}
++        </span>
++        <Tooltip>
++          <TooltipTrigger asChild>
++            <span>
++              <Button
++                type="button"
++                size="sm"
++                shape="round"
++                variant="ghost"
++                disabled={!working && (isLoading || isSubmitButtonDisabled)}
++                aria-label={intl.formatMessage(working ? i18n.stop : i18n.send)}
++                onClick={working ? handleStop : onFormSubmit}
++                className="bg-background-tertiary text-text-primary hover:bg-background-tertiary/70 disabled:text-text-secondary disabled:opacity-60"
++              >
++                {working ? <Stop /> : <ArrowUp className="w-4 h-4" strokeWidth={2.25} />}
++              </Button>
++            </span>
++          </TooltipTrigger>
++          <TooltipContent>
++            <p>{working ? intl.formatMessage(i18n.stop) : getSubmitButtonTooltip()}</p>
++          </TooltipContent>
++        </Tooltip>
+         {sessionId && diagnosticsOpen && (
+           <DiagnosticsModal
+             isOpen={diagnosticsOpen}

@@ -798,6 +798,107 @@ class Native(e2e.Skink):
 
         self.wait(matches, f"search {term!r} for {titles}", 8)
 
+    def test_gateway_composer(self):
+        self.choose_gateway()
+        gates = [threading.Event() for _ in range(5)]
+        for gate in gates:
+            self.addCleanup(gate.set)
+        prompts = []
+
+        def hold(body):
+            index = len(prompts)
+            prompts.append(next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user"))
+            return gates[index].wait(40) and index != 4
+
+        self.server.hold_reply = hold
+
+        def action():
+            return self.ui("""
+                return [...document.querySelectorAll('button[aria-label="Send"],button[aria-label="Stop"]')]
+                    .filter(b => b.getClientRects().length).map(b => b.ariaLabel);
+            """)
+
+        def accessible(label, status):
+            self.wait_js(f"{label} and {status} in the accessibility tree", """
+                const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+                const [label, status] = arguments;
+                let button = false, live = false;
+                function visit(node) {
+                    if (!node) return;
+                    if (node.role === Ci.nsIAccessibleRole.ROLE_PUSHBUTTON && node.name === label) button = true;
+                    if (node.name === status && node.parent?.role === Ci.nsIAccessibleRole.ROLE_STATUSBAR)
+                        live = node.parent.attributes.getStringProperty("live") === "polite";
+                    for (let c = node.firstChild; c; c = c.nextSibling) visit(c);
+                }
+                visit(svc.getAccessibleFor(document.getElementById("chat")));
+                return button && live;
+            """, label, status)
+
+        def turn(index):
+            self.wait(lambda: len(prompts) > index, "gateway turn", 20)
+            self.assertIn(f"step {index}", str(prompts[index]))
+            self.assertEqual(action(), ["Stop"])
+
+        def idle():
+            self.wait(lambda: action() == ["Send"] and self.ui("""
+                return document.querySelector('[data-testid="turn-status"]')?.textContent === "Done";
+            """), "return to Send and announce Done", 20)
+
+        def question(index):
+            return f"{e2e.QUESTION} step {index}"
+
+        self.assertEqual(action(), ["Send"])
+        self.type_question(question(0))
+        self.click_ui("Send")
+        turn(0)
+        accessible("Stop", "Working on it…")
+        self.type_question(question(1))
+        self.assertEqual(action(), ["Stop"])
+        self.ui("""
+            const button = document.querySelector('button[aria-label="Stop"]');
+            const status = document.querySelector('[data-testid="turn-status"]');
+            if (!status || status.getAttribute("aria-live") !== "polite" ||
+                status.textContent !== "Working on it…") throw Error("missing polite working status");
+            const observer = new MutationObserver(() => {
+              if (!button.isConnected || button.ariaLabel !== "Stop" || status.textContent !== "Working on it…")
+                document.body.dataset.earlyIdle = "yes";
+            });
+            observer.observe(document.body, {subtree:true, childList:true, characterData:true,
+                attributes:true, attributeFilter:["aria-label"]});
+            window.wrappedJSObject.turnObserver = observer;
+        """)
+        self.send_question(question(1))
+        self.send_question(question(2))
+        self.assertEqual(len(prompts), 1)
+        (e2e.args.output / "queued.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        for i in range(2):
+            gates[i].set()
+            turn(i + 1)
+        self.assertFalse(self.ui("""
+            window.wrappedJSObject.turnObserver.disconnect();
+            return !!document.body.dataset.earlyIdle;
+        """))
+        gates[2].set()
+        idle()
+        accessible("Send", "Done")
+        self.send_question(question(3))
+        turn(3)
+        self.send_question("queued alpha")
+        self.send_question("queued beta")
+        self.type_question("unsent draft")
+        self.click_ui("Stop")
+        idle()
+        self.assertIn("Paused", self.text())
+        self.assertEqual(len(prompts), 4)
+        self.click_ui("Clear All")
+        gates[3].set()
+        self.assertEqual(self.ui("return document.querySelector('[data-testid=chat-input]').value"), "unsent draft")
+        self.send_question(question(4))
+        turn(4)
+        gates[4].set()
+        idle()
+        self.assertEqual(len(prompts), 5)
+
     def test_gateway_answer(self):
         self.check_gateway_answer(None)
 
@@ -1191,6 +1292,11 @@ class Native(e2e.Skink):
                     {sandboxName:"form", newSandbox:true, timeout:5000}).then(() => done(true), () => done(false));
             """, script_args=[mutation]))
         if choice == "stop":
+            self.assertTrue(self.ui("""
+                const status = document.querySelector('[data-testid="turn-status"]');
+                return status?.textContent === "Working on it…" &&
+                    !!status.parentElement.querySelector('button[aria-label="Stop"]:enabled');
+            """))
             self.click_ui("Stop")
             self.wait(lambda: "Sends a form" not in self.text(), "dismissal")
             self.title("Ready")
@@ -1738,6 +1844,7 @@ if __name__ == "__main__":
                     "Native.test_first_run",
                     "Native.test_gateway",
                     "Native.test_gateway_history",
+                    "Native.test_gateway_composer",
                     "Native.test_gateway_answer",
                     "Native.test_gateway_highlight",
                     "Native.test_gateway_missing_passage",

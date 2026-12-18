@@ -110,6 +110,14 @@ Only the selected chat pane can ask. Frames receive no API of their own. As with
 
 ### Individual checks
 
+The chat composer has one action button. It changes from **Send** to **Stop** during a turn, including while an approval is pending. Type a draft and press Enter to queue it. Stop cancels the current turn, pauses queued messages and leaves an unsent draft in place. The button returns to Send when the queue finishes or pauses.
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/composer Native.test_gateway_composer)
+```
+
+The loopback gateway holds each reply so the check can inspect the queue between turns. It verifies the button and polite status in Firefox’s accessibility tree, including “Working on it…” and “Done”, and checks cancellation and a failed response. Inspect `queued.png` for the visible queue. Spoken output still needs a screen reader check.
+
 To check first-run selection with an existing model, run
 
 ```sh
