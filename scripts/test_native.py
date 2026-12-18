@@ -899,6 +899,102 @@ class Native(e2e.Skink):
         idle()
         self.assertEqual(len(prompts), 5)
 
+    def test_provider_switch(self):
+        self.connect_search()
+        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), e2e.args.gguf)
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
+        self.js('document.getElementById("model-file").click()')
+        self.wait(lambda: self.js("""
+            return document.getElementById("local-options")?.style.display === "none";
+        """), "change provider", 20)
+        self.wait_for_chat_document()
+        self.welcome()
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved sign-in")
+        self.assertIn("Web search sign-in", self.text())
+        self.assertFalse(getattr(self.server, "chat_discovery", False))
+        self.click_ui("Use saved Otari")
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
+        self.assertFalse(getattr(self.server, "chat_discovery", False))
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait(lambda: "Could not connect to Otari" in self.text(), "unavailable chat server", 20)
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
+        self.assertTrue(self.server.chat_discovery)
+        (e2e.args.output / "provider-switch.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.click_ui("Use Nemotron")
+        self.local_answer()
+
+    def test_gateway_revoke(self):
+        log_path = e2e.args.output / "test_gateway_revoke.log"
+        log_start = log_path.stat().st_size
+        self.choose_gateway()
+        (self.pages / "active.html").write_text("<title>Active</title>")
+        self.incoming("-url", self.url + "/active.html")
+        self.title("Active")
+        self.js("""
+            const chat = document.getElementById("chat").browsingContext.currentWindowGlobal;
+            const actor = chat.getActor("SkinkUI");
+            const handle = actor.handleRequest.bind(actor);
+            const reload = actor.prepareReload.bind(actor);
+            actor.prepareReload = async function() {
+                const stopping = reload();
+                const context = await actor.sendQuery("VoiceContext");
+                Services.prefs.setBoolPref("skink.test.childDisconnected", context === false);
+                await actor.receiveMessage({name: "Request", data: {action: "get", args: ["during-reload"]}});
+                await stopping;
+            };
+            actor.handleRequest = function(message) {
+                if (message.data?.args?.[0] === "during-reload") {
+                    Services.prefs.setBoolPref("skink.test.handledDuringReload", true);
+                    return;
+                }
+                if (message.data?.args?.[0] !== "pending-setting") return handle(message);
+                return new Promise(resolve => {
+                    const release = () => {
+                        Services.obs.removeObserver(release, "skink-test-release");
+                        resolve("old provider response");
+                    };
+                    Services.obs.addObserver(release, "skink-test-release");
+                    Services.tm.dispatchToMainThread(() => Services.prefs.clearUserPref("skink.otari.providers"));
+                });
+            };
+        """)
+        self.ui("""
+            window.wrappedJSObject.electron.getSetting("pending-setting").catch(() => {});
+        """)
+        self.wait(lambda: self.js("""
+            return document.getElementById("local-options")?.style.display === "none";
+        """), "revocation", 20)
+        self.wait_for_chat_document()
+        self.welcome()
+        self.assertNotIn("Use saved Otari", self.text())
+        self.assertFalse(self.js('return !!document.querySelector("#panes browser")'))
+        self.ui("""
+            window.addEventListener("SkinkResponse", event => {
+                if (event.detail.includes("old provider response")) document.body.dataset.stale = "yes";
+            }, false, true);
+        """)
+        self.assertTrue(self.js("""
+            const topic = "skink-test-release";
+            if (!Services.obs.enumerateObservers(topic).hasMoreElements()) return false;
+            Services.obs.notifyObservers(null, topic);
+            return !Services.obs.enumerateObservers(topic).hasMoreElements();
+        """))
+        self.ui("""
+            window.wrappedJSObject.electron.getSetting("fresh-setting").then(() => document.body.dataset.fresh = "yes");
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.fresh === 'yes'"), "replacement bridge")
+        self.assertFalse(self.ui("return !!document.body.dataset.stale"))
+        self.assertFalse(self.js('return Services.prefs.getBoolPref("skink.test.handledDuringReload", false)'))
+        self.assertTrue(self.js('return Services.prefs.getBoolPref("skink.test.childDisconnected", false)'))
+        with log_path.open("rb") as current_log:
+            current_log.seek(log_start)
+            log = current_log.read().decode(errors="replace")
+        self.assertNotIn("Error: Skink could not complete this request", log)
+        self.assertFalse("after actor 'SkinkUI' has been destroyed" in log, "reply delivered after teardown")
+
     def test_gateway_answer(self):
         self.check_gateway_answer(None)
 
@@ -1426,6 +1522,15 @@ class Native(e2e.Skink):
         )
         self.welcome()
         self.assertFalse((self.root / "goose/service/native/codex").exists())
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
+        self.assertNotIn("Use saved Otari", self.text())
+        self.click_ui("Use Codex")
+        self.accept_dialog()
+        self.wait_for_chat_document("Codex")
+        self.wait(lambda: "Could not connect to Codex" in self.text(), "missing CLI recovery", 30)
+        self.welcome()
+        self.assertIn("codex login", self.text())
+        (e2e.args.output / "missing-cli.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
     def test_recovery(self):
         self.welcome()
@@ -1507,6 +1612,7 @@ class Native(e2e.Skink):
         self.wait(ready, "chosen model", timeout)
         selected = self.js('return Services.prefs.getStringPref("skink.agent.model")')
         self.assertEqual(Path(selected), self.model_file())
+        self.wait_for_chat_document("Nemotron")
         self.wait_for_chat()
         self.send_question("Repeat just the word marigold.")
         self.wait(lambda: self.ui("""
@@ -1636,15 +1742,16 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
-        if self._testMethodName == "test_codex_memory":
+        if self._testMethodName in ("test_codex_memory", "test_first_run"):
             # Keep the real CLI and home directory out of the child process.
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             agent = app / "Contents/Resources/bin/skink-agent"
             real = agent.rename(agent.with_suffix(".real"))
-            cli = self.root / "codex"
-            cli.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_fixture.py").read_text())
-            cli.chmod(0o700)
+            if self._testMethodName == "test_codex_memory":
+                cli = self.root / "codex"
+                cli.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_fixture.py").read_text())
+                cli.chmod(0o700)
             agent.write_text(
                 f"#!{sys.executable}\nimport os, sys\n"
                 f"os.execve({str(real)!r}, sys.argv, {{'HOME': {str(self.root)!r}, 'PATH': {str(self.root)!r}}})\n"
@@ -1654,7 +1761,7 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
-        if self._testMethodName in ("test_installed_model", "test_choose_local", "test_external_links"):
+        if self._testMethodName in ("test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
             size = source.stat().st_size
@@ -1845,6 +1952,8 @@ if __name__ == "__main__":
                     "Native.test_gateway",
                     "Native.test_gateway_history",
                     "Native.test_gateway_composer",
+                    "Native.test_provider_switch",
+                    "Native.test_gateway_revoke",
                     "Native.test_gateway_answer",
                     "Native.test_gateway_highlight",
                     "Native.test_gateway_missing_passage",

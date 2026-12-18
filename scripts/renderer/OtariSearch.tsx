@@ -44,8 +44,8 @@ export default function OtariSearch() {
       <CardHeader className="pb-0">
         <CardTitle className="mb-1">Web search</CardTitle>
         <CardDescription>
-          {saved?.length ? 'Searches use ' + saved[0] + '.' :
-            'Searches use Keenable until you sign in to Otari. This setting only affects web search.'}
+          {saved?.length ? 'Searches use ' + saved[0] + '. Disconnecting also ends any chat connection using this sign-in.' :
+            'Searches use Keenable until you sign in to Otari. Using Otari for chat requires separate confirmation.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-end gap-3 pt-4 px-4">

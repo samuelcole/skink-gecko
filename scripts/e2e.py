@@ -43,6 +43,7 @@ class Site(SimpleHTTPRequestHandler):
             return
         if self.path == "/v1/models":
             if getattr(self.server, "issued", False):
+                self.server.chat_discovery = True
                 return self.send_error(503)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1123,7 +1124,7 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
-    def test_otari_oauth(self):
+    def connect_search(self):
         self.wait_for_services()
         self.click_ui("Settings")
         self.wait(lambda: self.ui("""
@@ -1150,6 +1151,9 @@ class Skink(unittest.TestCase):
             api.search.web(request).then(found => document.body.dataset.result = found.response.results[0].title);
         """)
         self.wait(lambda: self.ui("return document.body.dataset.result === 'Books'"), "Otari result")
+
+    def test_otari_oauth(self):
+        self.connect_search()
         self.click_ui("Disconnect Otari")
         self.wait(lambda: "Sign in to Otari" in self.text(), "disconnect")
         self.assertTrue(self.server.revoked)
