@@ -22,7 +22,7 @@ export const ANSWER_EVENT = "ai-agent-permission:answer";
  * (`ChatConversation.sys.mjs`'s addUIToolToCurrentMessage/updateToolUI), and
  * answered by bubbling an `AIChatContent:ToolUIUpdate` event up to
  * `ai-window.mjs`, which routes it to `AcpAgent.sys.mjs`'s own
- * handleAcpPermissionUpdate instead of ToolUI.sys.mjs's native tab-tool
+ * handleAgentPermissionUpdate instead of ToolUI.sys.mjs's native tab-tool
  * table.
  *
  * @property {string} question - The question itself, already a complete
