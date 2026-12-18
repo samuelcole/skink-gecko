@@ -1084,7 +1084,11 @@ class Skink(unittest.TestCase):
             self.click_ui("Get Started")
             self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
             self.send_question()
-            self.wait(lambda: "42" in self.text(), "local model answer", 240)
+            # The clock can also show 42 before the model has answered.
+            self.wait(lambda: self.ui(r"""
+                return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+                  .some(message => /\b42\b/.test(message.innerText));
+            """), "local model answer", 240)
 
     def test_chat_crash(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
