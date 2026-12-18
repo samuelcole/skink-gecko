@@ -420,7 +420,17 @@ class ChatPages {
     return { text, isError: text.startsWith("Error:") };
   }
 
+  revokePermissions() {
+    this.permissions?.revoke();
+    this.permissions = null;
+  }
+
   stop() {
+    this.revokePermissions();
+    this.cancelActions();
+  }
+
+  cancelActions() {
     for (const id of this.batches.keys()) {
       this.send("pages.cancel", id);
       this.finish(id, { text: "Stopped", isError: true });
@@ -481,6 +491,7 @@ class ChatPages {
     const uri = b.currentURI;
     const global = b.browsingContext?.currentWindowGlobal;
     if (uri.spec !== this.lastLocation) {
+      this.revokePermissions();
       this.lastLocation = uri.spec;
       this.locationEpoch++;
       this.snapshotGlobal = null;
@@ -488,6 +499,7 @@ class ChatPages {
     const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
     if (!global || !["http", "https"].includes(uri.scheme) ||
         global.documentPrincipal.originNoSuffix !== uri.prePath) {
+      this.revokePermissions();
       if (this.documentId) this.event("documentGone", { documentId: this.documentId });
       this.closeRelay();
       this.documentId = null;
@@ -503,7 +515,9 @@ class ChatPages {
       this.record = null;
       this.leaveDocument();
       this.closeRelay();
+      this.revokePermissions();
       this.documentId = documentId;
+      global.getActor("SkinkPage").sendAsyncMessage("Skink:InstallPermissions");
       global.getActor("SkinkPage").observe().catch(() => {});
 
       if (this.paneTools) this.publishTools();
@@ -1275,7 +1289,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           }
           if (msg.method === "session/cancel") {
             if (this.prompt?.session === params.sessionId) this.prompt.speech?.cancel();
-            pages?.stop();
+            pages?.cancelActions();
           }
           if (msg.method === "session/delete") {
             check(msg.id != null && typeof params.sessionId === "string");
