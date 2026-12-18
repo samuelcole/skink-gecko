@@ -189,7 +189,8 @@ class Native(e2e.Skink):
     def welcome(self):
         self.wait(lambda: "Use Codex" in self.text(), "provider choices", 20)
         self.assertIn("Welcome to Skink", self.text())
-        self.assertIn("Choose a GGUF file", self.text())
+        self.assertIn("Nemotron", self.text())
+        self.assertNotIn("GGUF file", self.text())
         self.assertNotIn("couldn't start", self.text())
         self.assertFalse(
             self.js("return document.getElementById('local-options').checkVisibility()")
@@ -206,40 +207,77 @@ class Native(e2e.Skink):
         self.welcome()
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
+    def test_recovery(self):
+        self.welcome()
+        (self.root / "missing.gguf").symlink_to(e2e.args.gguf)
+        self.js("document.getElementById('chat').reload()")
+        self.wait(
+            lambda: self.js("""
+            const global = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+            if (!global?.documentURI.spec.startsWith("resource://skink-ui/")) return false;
+            const actor = global.getActor("SkinkUI");
+            return !!actor.proc && !actor.setup;
+        """),
+            "recovered agent",
+            60,
+        )
+        self.wait_for_chat()
+        self.assertTrue(
+            self.js("return document.getElementById('model-file').checkVisibility()")
+        )
+
+    def model_file(self):
+        return (
+            self.root
+            / "goose/service/models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
+        )
+
     def test_choose_local(self):
         self.welcome()
         self.wait(
             lambda: "Could not open the saved model" in self.text(), "saved model error"
         )
-        # Substitute only the system file dialog in headless mode.
-        self.js(
-            """
-            const path = arguments[0];
-            const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
-            registrar.registerFactory(Services.uuid.generateUUID(), "Test picker",
-                "@mozilla.org/filepicker;1", {
-                    QueryInterface: ChromeUtils.generateQI(["nsIFactory"]),
-                    createInstance(iid) {
-                        const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-                        file.initWithPath(path);
-                        return {
-                            QueryInterface: ChromeUtils.generateQI(["nsIFilePicker"]),
-                            init() {}, appendFilter() {}, file,
-                            open(cb) { cb.done(Ci.nsIFilePicker.returnOK); }
-                        }.QueryInterface(iid);
-                    }
-                });
-        """,
-            e2e.args.gguf,
+        self.click_ui("Use Nemotron")
+        self.local_answer()
+
+    def test_bad_cache(self):
+        self.welcome()
+        self.click_ui("Use Nemotron")
+        self.wait(lambda: "damaged" in self.text(), "corrupt model rejected", 60)
+        self.assertIn("Download Nemotron", self.text())
+        self.assertFalse(
+            self.js("return Services.prefs.getStringPref('skink.agent.model', '')")
         )
-        self.click_ui("Choose a GGUF file…")
-        self.wait(
-            lambda: self.js(
-                "return document.getElementById('model-file')?.textContent.includes(arguments[0])",
-                Path(e2e.args.gguf).name,
-            ),
-            "chosen model",
-        )
+
+    def test_download(self):
+        # Opt in explicitly. This fetches 5.1 GB from Hugging Face.
+        self.welcome()
+        label = "Download Nemotron · 5.1 GB"
+        self.click_ui(label)
+        self.wait(lambda: "Downloading" in self.text(), "download started", 45)
+        self.click_ui("Cancel")
+        self.wait(lambda: label in self.text(), "cancelled")
+        self.assertFalse(any(self.model_file().parent.iterdir()))
+        self.click_ui(label)
+        self.local_answer(timeout=1800)
+        self.assertEqual(self.model_file().stat().st_size, 5_060_482_240)
+
+    def local_answer(self, timeout=90):
+        def ready():
+            if self.js(
+                "return document.getElementById('model-file')?.textContent.includes('Nemotron')"
+            ):
+                return True
+            if self.js(
+                "return document.getElementById('chat')?.browsingContext?.currentWindowGlobal?.documentURI.spec.startsWith('resource://skink-ui/')"
+            ):
+                error = self.ui(
+                    "return document.querySelector('[role=alert]')?.innerText"
+                )
+                self.assertFalse(error, error)
+            return False
+
+        self.wait(ready, "chosen model", timeout)
         self.wait_for_chat()
         e2e.QUESTION = "Repeat just the word marigold."
         self.send_question()
@@ -309,6 +347,13 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
+        if self._testMethodName == "test_choose_local":
+            self.model_file().parent.mkdir(parents=True, exist_ok=True)
+            self.model_file().symlink_to(e2e.args.gguf)
+        if self._testMethodName == "test_bad_cache":
+            self.model_file().parent.mkdir(parents=True, exist_ok=True)
+            with self.model_file().open("xb") as damaged:
+                damaged.truncate(5_060_482_240)
         super().launch()
 
     def start_stream(self):
@@ -482,6 +527,8 @@ if __name__ == "__main__":
                     "Native.test_missing",
                     "Native.test_first_run",
                     "Native.test_choose_local",
+                    "Native.test_bad_cache",
+                    "Native.test_recovery",
                     "Native.test_page_isolation",
                     "Native.test_bridge",
                     "Native.test_dialogs",

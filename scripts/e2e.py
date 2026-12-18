@@ -145,9 +145,9 @@ class Skink(unittest.TestCase):
             "print.printer_Mozilla_Save_to_PDF.print_to_filename": str(self.downloads / "printed.pdf"),
             "devtools.console.stdout.chrome": True,
         }
-        if self._testMethodName == "test_choose_local":
+        if self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())

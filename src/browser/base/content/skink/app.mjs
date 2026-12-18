@@ -417,25 +417,18 @@ async function switchProvider(source) {
 }
 
 if (modelPath) {
-  const name = modelPath === "--codex" ? "Codex" : PathUtils.filename(modelPath);
+  const name = modelPath === "--codex" ? "Codex" :
+    PathUtils.filename(modelPath).startsWith("NVIDIA-Nemotron-3.5-Bolt-") ? "Nemotron 3.5" : PathUtils.filename(modelPath);
   modelButton.textContent = name + " · Change provider…";
   modelButton.addEventListener("click", () => switchProvider(""));
 } else {
   document.getElementById("local-options").style.display = "none";
 }
 
-window.skinkChooseProvider = async provider => {
-  if (provider === "codex") {
-    if (!Services.prompt.confirm(window, "Use Codex?",
-      "Skink will send messages, tool definitions and page content the agent reads to OpenAI using your Codex CLI sign-in. This choice is saved until you change providers.")) return false;
-    return switchProvider("--codex");
-  }
-  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-  picker.init(window.browsingContext, "Choose a local model", Ci.nsIFilePicker.modeOpen);
-  picker.appendFilter("GGUF model", "*.gguf");
-  const result = await new Promise(resolve => picker.open(resolve));
-  if (result !== Ci.nsIFilePicker.returnOK) return false;
-  return switchProvider(picker.file.path);
+window.skinkChooseProvider = source => {
+  if (source === "--codex" && !Services.prompt.confirm(window, "Use Codex?",
+    "Skink will send messages, tool definitions and page content the agent reads to OpenAI using your Codex CLI sign-in. This choice is saved until you change providers.")) return false;
+  return switchProvider(source);
 };
 createChat();
 setInterval(render, 1000);

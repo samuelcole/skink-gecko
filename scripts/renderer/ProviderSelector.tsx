@@ -11,8 +11,8 @@ const choices = [
     id: 'local',
     icon: Laptop,
     title: 'On this Mac',
-    description: 'Run a local GGUF model. Your messages and page content stay on this Mac during inference.',
-    action: 'Choose a GGUF file…',
+    description: 'Run Nemotron 3.5 on your Mac. Messages and page content stay here for inference. Recommended for Macs with 16 GB of memory or more.',
+    action: 'Download Nemotron · 5.1 GB',
   },
   {
     id: 'codex',
@@ -26,14 +26,24 @@ const choices = [
 export default function ProviderSelector() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [cached, setCached] = useState(false);
+  const [progress, setProgress] = useState('');
   useEffect(() => {
+    window.electron.modelCached().then(setCached).catch(() => {});
+
     window.electron.setupError().then(setError).catch(() => {});
+    return window.electron.on('modelProgress', ([text]) => setProgress(text));
   }, []);
 
   async function choose(id: string) {
     setBusy(id);
+    setProgress('');
+    setError('');
     try {
-      if (await window.electron.chooseProvider(id)) return;
+      const result = await window.electron.chooseProvider(id);
+      if (result === true) return;
+      if (result?.damaged) setCached(false);
+      if (result?.error) setError(result.error);
     } catch {
       setError('Could not switch providers. Please try again.');
     }
@@ -50,8 +60,11 @@ export default function ProviderSelector() {
             <h2 className="text-lg font-medium">{title}</h2>
             <p className="text-sm text-text-muted flex-1 mb-3">{description}</p>
             <Button disabled={!!busy} onClick={() => choose(id)}>
-              {busy === id ? 'Opening…' : action}
+              {busy === id ? progress || 'Opening…' : id === 'local' && cached ? 'Use Nemotron' : action}
             </Button>
+            {busy === 'local' && id === 'local' && (
+              <Button variant="ghost" onClick={() => window.electron.cancelModel()}>Cancel</Button>
+            )}
           </section>
         ))}
       </div>

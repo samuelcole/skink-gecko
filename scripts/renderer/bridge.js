@@ -78,6 +78,8 @@ const notice = text => request("notice", String(text).slice(0, 500));
 window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
 window.electron = {
   chooseProvider: provider => request("chooseProvider", provider),
+  modelCached: () => request("modelCached"),
+  cancelModel: () => request("cancelModel"),
   setupError: () => request("setupError"),
   AgentSocket, removeDeveloperTools, chats: [], currentChat: null,
   platform: "darwin", arch: "arm64",

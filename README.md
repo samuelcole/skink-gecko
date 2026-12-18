@@ -8,7 +8,7 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 - A Mac with Apple silicon.
 
-On first launch, choose **Choose a GGUF file…** for local inference or **Use Codex** for remote inference. Existing local selections still work. **Change provider…** restarts the chat window and returns to setup.
+On first launch, choose **On this Mac** or **Codex**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Change provider…** restarts the chat window and returns to setup.
 
 Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. The CLI selects its default model. A failed startup returns to setup.
 
@@ -64,7 +64,7 @@ To opt in to a live Codex test with synthetic text and a loopback page, run
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_codex)
 ```
 
-The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
+The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
 
 ## How it works
 
