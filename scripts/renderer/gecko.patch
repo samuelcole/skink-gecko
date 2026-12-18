@@ -526,3 +526,88 @@
 +          style={{ maxHeight: 'clamp(5rem, 50vh - 10rem, 20rem)' }}
 +        >
            {prompt.actions.map((action, index) => (
+--- a/src/acp/pointNudge.ts
++++ b/src/acp/pointNudge.ts
+@@ -14,5 +14,19 @@
+
+ const turns = new Map<string, { unpointedRead: boolean }>();
+-const nudging = new Set<string>();
++const nudging = new Map<string, { directions?: string }>();
++
++// Only a failed automatic highlight can add directions. Wait for the full
++// reply so a repeated answer never flashes in the chat while streaming.
++export function capturePointNudgeText(sessionId: string, text: string): boolean {
++  const nudge = nudging.get(sessionId);
++  if (!nudge) return false;
++  if (nudge.directions !== undefined) nudge.directions += text;
++  return true;
++}
++
++export function pointDirections(sessionId: string): string | undefined {
++  return nudging.get(sessionId)?.directions;
++}
++
+ // The nudge asks only for a point, so while it runs the agent may point and
+ // read, and nothing else on the pages server: no opening, acting, closing,
+@@ -40,4 +54,7 @@
+
+ export function notePaneTool(sessionId: string, name: string, ok: boolean): void {
++  if (name === 'webpane_point' && nudging.has(sessionId)) {
++    nudging.set(sessionId, ok ? {} : { directions: '' });
++  }
+   const turn = turns.get(sessionId);
+   if (!turn || !ok) return;
+@@ -57,5 +74,5 @@
+
+ export function startPointNudge(sessionId: string): void {
+-  nudging.add(sessionId);
++  nudging.set(sessionId, {});
+ }
+
+--- a/src/acp/chatNotifications.ts
++++ b/src/acp/chatNotifications.ts
+@@ -11,4 +11,5 @@
+ import { noteSiteServerToolUpdate } from './siteServerReceipts';
+ import { ChatState } from '../types/chatState';
++import { capturePointNudgeText } from './pointNudge';
+
+ export function handleAcpSessionNotification(notification: SessionNotification): Promise<void> {
+@@ -23,4 +24,12 @@
+     acpChatSessionStore.getSnapshot(notification.sessionId)?.chatState ===
+     ChatState.LoadingConversation;
++  if (
++    !replaying &&
++    notification.update.sessionUpdate === 'agent_message_chunk' &&
++    notification.update.content.type === 'text' &&
++    capturePointNudgeText(notification.sessionId, notification.update.content.text)
++  ) {
++    return Promise.resolve();
++  }
+   acpChatSessionActions.applyAcpSessionNotification(notification);
+   maybeHandleLivePlatformEvent(notification);
+--- a/src/acp/chatSessionController.ts
++++ b/src/acp/chatSessionController.ts
+@@ -34,4 +34,5 @@
+   endPointNudge,
+   endPointTurn,
++  pointDirections,
+   pointNudgeBlocks,
+   pointNudgeNeeded,
+@@ -269,5 +270,17 @@
+   startPointNudge(sessionId);
+   try {
++    const answer = rawAssistantText(acpChatSessionStore.getSnapshot(sessionId)?.messages.slice(-1) ?? []);
+     await acpPromptHiddenTurn(sessionId, pointNudgeBlocks());
++    const directions = pointDirections(sessionId);
++    if (
++      directions?.trim() &&
++      directions.trim() !== answer.trim() &&
++      acpChatSessionActions.isCurrentPromptAttempt(sessionId, promptAttemptId)
++    ) {
++      acpChatSessionActions.applyAcpSessionNotification({
++        sessionId,
++        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: directions } },
++      });
++    }
+   } catch (error) {
+     console.warn('The nudge to point at the answer failed:', error);

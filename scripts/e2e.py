@@ -148,8 +148,12 @@ class Site(SimpleHTTPRequestHandler):
             self.server.results = results
             if len(results) == 1:
                 self.server.granted.wait(30)
-            if len(results) < len(self.server.steps):
-                suffix, arguments = self.server.steps[len(results)]
+            steps = self.server.steps
+            if getattr(self.server, "point_at", None) and len(results) == len(steps):
+                if body["messages"][-1]["role"] == "user":
+                    steps = [*steps, ("webpane_point", {"text": self.server.point_at})]
+            if len(results) < len(steps):
+                suffix, arguments = steps[len(results)]
                 name = next((n for n in tools if n.endswith(suffix)), None)
                 if name:
                     call = dict(index=0, id=f"call{len(results)}", type="function",
@@ -160,7 +164,12 @@ class Site(SimpleHTTPRequestHandler):
                         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                     self.wfile.write(b"data: [DONE]\n\n")
                     return
-        for text, finish in [("The answer is ", None), ("42.", None), ("", "stop")]:
+        parts = ["The answer is ", "42."]
+        if hasattr(self.server, "answers"):
+            parts = self.server.answers[len(self.server.sent)]
+            self.server.sent.append("".join(parts))
+        for text in [*parts, ""]:
+            finish = None if text else "stop"
             delta = {"role": "assistant", "content": text}
             chunk = {
                 "id": "test",

@@ -195,6 +195,77 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_answer(self):
+        self.check_gateway_answer(None)
+
+    def test_gateway_highlight(self):
+        self.check_gateway_answer("Open today")
+
+    def test_gateway_missing_passage(self):
+        self.check_gateway_answer("Missing passage")
+
+    def test_gateway_repeated_fallback(self):
+        self.check_gateway_answer("Missing passage", repeat=True)
+
+    def check_gateway_answer(self, passage, repeat=False):
+        self.choose_gateway()
+        url = self.url + "/lookup.html"
+        (self.pages / "lookup.html").write_text("<title>Library</title><p>Open today</p>")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [("webpane_open", {"url": url}), ("webpane_read", {})]
+        self.server.point_at = passage
+        self.server.sent = []
+        answer = ["Very ", "very ", "good. ", "Very very good."]
+        expected = "".join(answer)
+        directions = "Look below the title."
+        missing = passage == "Missing passage"
+        give_directions = missing and not repeat
+        self.server.answers = [answer, [directions] if give_directions else answer]
+        e2e.QUESTION = "Use the library lookup."
+        self.ui("""
+            const root = document.documentElement;
+            window.addEventListener("SkinkResponse", event => {
+                const result = JSON.parse(event.detail);
+                if (result.type !== "message") return;
+                const message = JSON.parse(result.text);
+                const u = message.params?.update;
+                if (u?.sessionUpdate === "agent_message_chunk")
+                    root.dataset.answer = (root.dataset.answer || "") + u.content.text;
+                if (message.result?.stopReason === "end_turn")
+                    root.dataset.ended = String(Number(root.dataset.ended || 0) + 1);
+            }, false, true);
+        """)
+        self.send_question()
+        self.wait(lambda: self.ui("return document.documentElement.dataset.ended === '2'") and
+                  expected in self.text(), "completed answer", 30)
+        self.assertEqual(len(self.server.results), 3 if passage else 2)
+        if passage:
+            self.assertIn("isn't on the page" if missing else "stays highlighted", self.server.results[-1])
+        self.assertEqual(self.server.sent, [expected, directions if give_directions else expected])
+        self.assertEqual(self.ui("return document.documentElement.dataset.answer"), "".join(self.server.sent))
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        turns = [turn for chat in json.loads(store.read_text()).values() for turn in chat["turns"]]
+        self.assertEqual([turn["assistant"] for turn in turns], [expected])
+        self.wait(lambda: self.ui("""
+            return ![...document.querySelectorAll("button")].some(b =>
+                b.getClientRects().length && (b.ariaLabel === "Stop" || b.innerText.trim() === "Stop"));
+        """), "turn settled")
+        if give_directions:
+            self.wait(lambda: directions in self.text(), "directions after failed highlight")
+        live = self.text()
+        (e2e.args.output / f"{self._testMethodName}-live.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat()
+        self.open_history(1)
+        self.wait(lambda: expected in self.text(), "reopened answer", 20)
+        self.assertEqual(self.text().count(expected), 1, "reopened answer")
+        self.assertEqual(live.count(expected), 1, "live answer")
+
     def test_gateway_permission(self):
         self.gateway(True)
 
@@ -1037,6 +1108,10 @@ if __name__ == "__main__":
                     "Native.test_missing",
                     "Native.test_first_run",
                     "Native.test_gateway",
+                    "Native.test_gateway_answer",
+                    "Native.test_gateway_highlight",
+                    "Native.test_gateway_missing_passage",
+                    "Native.test_gateway_repeated_fallback",
                     "Native.test_gateway_actions",
                     "Native.test_gateway_deny",
                     "Native.test_gateway_stale",
