@@ -53,6 +53,10 @@ jobs:
       - name: Check the app
         run: scripts/check.sh dist/skink
 
+      # The packaged app is in dist/skink; the memory runtime needs the room.
+      - name: Free the Firefox build's disk
+        run: rm -rf firefox && df -h /
+
       - name: Build the memory runtime
         run: scripts/prepare-memory.sh && scripts/memory-archive.sh
 
