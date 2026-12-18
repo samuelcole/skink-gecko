@@ -36,6 +36,14 @@ async function read() {
   return JSON.parse(cipher().decryptString(await IOUtils.readUTF8(path())));
 }
 
+function accountLabel(accounts, account) {
+  // Earlier builds stored the registration number with every email.
+  const name = entry => entry.label.replace(/ · \d+$/, "");
+  const label = name(account);
+  const matches = accounts.filter(entry => name(entry) === label);
+  return matches.length === 1 ? label : label + " (account " + (matches.indexOf(account) + 1) + ")";
+}
+
 async function save(data, signal) {
   const encrypted = cipher().encryptString(JSON.stringify(data));
   const tmp = await IOUtils.createUniqueFile(PathUtils.profileDir, "chatgpt.tmp", 0o600);
@@ -81,7 +89,10 @@ export const ChatGPT = {
   },
   async accounts() {
     const data = await read();
-    return data.accounts.map(({id, label, tokens}) => ({id, label, connected: !!tokens, active: data.active === id}));
+    return data.accounts.map(account => ({
+      id: account.id, label: accountLabel(data.accounts, account),
+      connected: !!account.tokens, active: data.active === account.id,
+    }));
   },
   failure(error) {
     return error instanceof SignInError ? error.message : "Check access to saved credentials and try again.";
@@ -114,8 +125,7 @@ export const ChatGPT = {
       if (account) requireValue(account.subject === claims.sub && account.id === id);
       else {
         requireValue(!id);
-        account = {client:issued, id:random(), subject:claims.sub,
-          label:(claims.email || "ChatGPT") + " · " + (data.accounts.length + 1)};
+        account = {client:issued, id:random(), subject:claims.sub, label:claims.email || "ChatGPT"};
         data.accounts.push(account);
       }
       account.tokens = tokens;
@@ -151,7 +161,7 @@ export const ChatGPT = {
     const data = await read();
     const account = data.accounts.find(a => a.id === data.active);
     requireValue(account?.tokens);
-    const service = serveResponses(account, async (body, signal) => {
+    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
       return ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,

@@ -2286,6 +2286,8 @@ class Native(e2e.Skink):
 
     def test_chatgpt(self):
         self.connect_chatgpt("array")
+        self.assertEqual(self.js("return document.getElementById('model-file').textContent"),
+                         "ChatGPT · test@example.org · Change provider…")
         self.wait(lambda: "GPT Test" in self.text(), "ChatGPT display name")
         self.assertNotIn("gateway-", self.text())
         self.assertTrue(self.ui("""
@@ -2340,6 +2342,9 @@ class Native(e2e.Skink):
         self.wait(lambda: self.fixture("return fixture.revoked"), "refresh token revoked")
         self.wait(lambda: "Sign out of ChatGPT" not in self.text(), "sign-out")
         self.assertEqual(self.fixture("return fixture.models"), 0)
+        self.assertEqual(self.ui("""
+            return document.querySelector('select[aria-label="ChatGPT account"]').selectedOptions[0].text;
+        """), "test@example.org")
 
     def test_chatgpt_refusal(self):
         self.welcome()
