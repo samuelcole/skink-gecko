@@ -12,6 +12,8 @@ On first launch, choose **On this Mac** or **Codex**. The local option downloads
 
 Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. The CLI selects its default model. A failed startup returns to setup.
 
+**Use saved Otari** appears only for profiles with encrypted Otari records in `skink.otari.providers`. This build reads existing records and does not add sign-in. Confirm the server before Skink requests its model list. Skink prefers Mistral Large 4 and otherwise uses the first eligible chat model on that server. Messages, tool definitions and tool results can include page content. Removing the saved credential ends the connection. Each server has separate plaintext history in `native/gateways/<endpoint hash>/chats.json`.
+
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
 Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. Codex chats are stored separately in `native/codex/chats.json` under the same support directory. Only one agent can own each store at a time. There is no import of existing Goose history.
@@ -63,6 +65,8 @@ To opt in to a live Codex test with synthetic text and a loopback page, run
 ```sh
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_codex)
 ```
+
+The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
 The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
 

@@ -29,10 +29,16 @@ class Site(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/models":
+            models = ("fixture", "second-model")
+            if getattr(self.server, "require_gateway_key", False):
+                self.server.discovered = True
+                if self.headers.get("Authorization") != "Bearer fixture-key":
+                    return self.send_error(401)
+                models = ("fixture-key", "fixture")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in ("fixture","second-model")]}).encode())
+            self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in models]}).encode())
             return
         if self.path != "/auth":
             return super().do_GET()
@@ -47,6 +53,8 @@ class Site(SimpleHTTPRequestHandler):
             return self.do_GET()
         if self.path != "/v1/chat/completions":
             return self.send_error(404)
+        if getattr(self.server, "require_gateway_key", False) and self.headers.get("Authorization") != "Bearer fixture-key":
+            return self.send_error(401)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):
             return self.send_error(400)
@@ -147,7 +155,7 @@ class Skink(unittest.TestCase):
         }
         if self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache", "test_gateway", "test_gateway_permission"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())

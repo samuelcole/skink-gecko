@@ -1,5 +1,6 @@
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -286,6 +287,102 @@ class Native(e2e.Skink):
         )
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
+    def test_gateway(self):
+        self.gateway(False)
+
+    def test_gateway_permission(self):
+        self.gateway(True)
+
+    def gateway(self, public):
+        self.welcome()
+        self.assertNotIn("Use saved Otari", self.text())
+        self.server.require_gateway_key = True
+        self.js(
+            """
+          const api = arguments[0];
+          const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+          const secret = cipher.encryptString(JSON.stringify({api, key:"fixture-key", manageUrl:null}));
+          Services.prefs.setStringPref("skink.otari.providers", JSON.stringify([[api,{provider:"Otari",secret}]]));
+        """,
+            self.url + "/v1",
+        )
+        self.restart()
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved provider")
+        (e2e.args.output / "otari.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+        self.click_ui("Use saved Otari")
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.assertFalse(hasattr(self.server, "discovered"))
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait(
+            lambda: self.js(
+                "return document.getElementById('model-file')?.textContent.includes(arguments[0])",
+                self.url,
+            ),
+            "gateway",
+            20,
+        )
+        self.wait_for_chat()
+        selection = self.js(
+            'return Services.prefs.getStringPref("skink.agent.gateway")'
+        )
+        self.assertEqual(
+            json.loads(selection), {"api": self.url + "/v1", "model": "fixture"}
+        )
+        if public:
+            url = "https://tale.fyi"
+        else:
+            url = self.url + "/lookup.html"
+            (self.pages / "lookup.html").write_text(
+                "<title>Library</title><p>Book list</p>"
+            )
+        self.server.granted = threading.Event()
+        self.server.steps = [
+            ("webpane_open", {"url": url}),
+            ("webpane_read", {}),
+        ]
+        if public:
+            self.server.steps.append(("search_tales", {"query": "Middlemarch"}))
+        e2e.QUESTION = "Use the library lookup."
+        self.send_question()
+        if public:
+            self.click_ui("This session")
+            self.wait(
+                lambda: self.ui(
+                    "return !!document.querySelector('[data-testid=web-pane-revoke]')"
+                ),
+                "site grant",
+            )
+        self.server.granted.set()
+        if public:
+            self.wait(lambda: "Allow Once" in self.text(), "approval", 20)
+            self.assertEqual(len(self.server.results), 2)
+            (e2e.args.output / "gateway-permission.png").write_bytes(
+                self.m.screenshot(format="binary", full=False)
+            )
+            self.click_ui("Allow Once")
+        self.wait(lambda: "The answer is 42" in self.text(), "gateway answer", 30)
+        self.assertIn("Middlemarch" if public else "Book list", self.server.results[-1])
+        self.assertNotIn("fixture-key", self.text())
+        stores = list(
+            (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        )
+        self.assertEqual(len(stores), 1)
+        self.assertNotIn("fixture-key", stores[0].read_text())
+        self.js('Services.prefs.clearUserPref("skink.otari.providers")')
+        self.wait(
+            lambda: self.js(
+                "return document.getElementById('local-options')?.style.display === 'none'"
+            ),
+            "revocation",
+            20,
+        )
+        self.welcome()
+        self.assertNotIn("Use saved Otari", self.text())
+
     def test_codex(self):
         # Opt-in only. Send synthetic page content through the installed CLI.
         self.welcome()
@@ -526,6 +623,7 @@ if __name__ == "__main__":
                     "Native.test_reload",
                     "Native.test_missing",
                     "Native.test_first_run",
+                    "Native.test_gateway",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",
                     "Native.test_recovery",

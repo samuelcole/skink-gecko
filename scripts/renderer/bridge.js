@@ -77,6 +77,7 @@ const empty = async () => [];
 const notice = text => request("notice", String(text).slice(0, 500));
 window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
 window.electron = {
+  hasOtari: () => request("hasOtari"),
   chooseProvider: provider => request("chooseProvider", provider),
   modelCached: () => request("modelCached"),
   cancelModel: () => request("cancelModel"),

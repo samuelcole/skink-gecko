@@ -106,9 +106,65 @@ async function installModel(job, replace) {
   }
 }
 
-async function startAgent(model) {
+const OTARI_PREF = "skink.otari.providers";
+const GATEWAY_PREF = "skink.agent.gateway";
+
+// Read the encrypted records owned by the Otari sign-in service.
+function savedGateways() {
+  try {
+    const records = new Map(JSON.parse(Services.prefs.getStringPref(OTARI_PREF, "[]")));
+    const endpoint = /^(https:\/\/[a-zA-Z0-9.-]+|https?:\/\/(127\.0\.0\.1|localhost|\[::1\]))(:[0-9]{1,5})?\/(api\/)?v1$/;
+    return new Map([...records].filter(([api, record]) =>
+      typeof api === "string" && api.length <= 512 && endpoint.test(api) &&
+      URL.canParse(api) && new URL(api).href === api && record?.secret));
+  } catch {
+    return new Map();
+  }
+}
+
+function gatewayCredentials(api) {
+  const secret = savedGateways().get(api)?.secret;
+  check(secret);
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  const saved = JSON.parse(cipher.decryptString(secret));
+  check(saved.api === api && typeof saved.key === "string" && /^[!-~]+$/.test(saved.key));
+  return { secret, key: saved.key };
+}
+
+async function chooseGateway(win) {
+  const apis = [...savedGateways().keys()];
+  check(apis.length);
+  const index = { value: 0 };
+  if (apis.length > 1 && !Services.prompt.select(win, "Choose Otari server",
+    "Which server should handle your chats?", apis, index)) return null;
+  const api = apis[index.value];
+  if (!Services.prompt.confirm(win, "Use Otari?",
+    "Skink will send messages, tool definitions and page content the agent reads to " +
+    api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
+  const { secret, key } = gatewayCredentials(api);
+  const controller = new win.AbortController();
+  const timer = win.setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(api + "/models", {
+      headers: { Authorization: "Bearer " + key }, credentials: "omit",
+      redirect: "error", signal: controller.signal,
+    });
+    check(response.ok);
+    const { data } = await response.json();
+    const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
+      (m.type == null || m.type === "chat") &&
+      (m.supported_parameters == null || m.supported_parameters.includes("tools")));
+    const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
+    check(model && savedGateways().get(api)?.secret === secret);
+    return { api, model: model.id };
+  } finally {
+    win.clearTimeout(timer);
+  }
+}
+
+async function startAgent(model, gateway) {
   const { home, dir, testRoot, cwd } = paths();
-  check(model === "--setup" || model === "--codex" || PathUtils.isAbsolute(model));
+  check(model === "--setup" || model === "--codex" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const proc = await Subprocess.call({
@@ -120,6 +176,7 @@ async function startAgent(model) {
     } : { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
   });
   try {
+    if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
     const ready = "skink-agent 0.2.0\n";
     check((await proc.stdout.readString(ready.length)) === ready);
     return proc;
@@ -410,7 +467,29 @@ export class SkinkUIParent extends JSWindowActorParent {
     return this.modelJob.download?.cancel();
   }
 
+  stopWatchingGateway() {
+    if (this.gatewayObserver) {
+      Services.prefs.removeObserver(OTARI_PREF, this.gatewayObserver);
+      this.gatewayObserver = null;
+    }
+  }
+
+  async startGateway(win) {
+    const { api, model } = JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
+    const { secret, key } = gatewayCredentials(api);
+    this.gatewayObserver = () => {
+      if (savedGateways().get(api)?.secret !== secret) {
+        this.proc?.kill().catch(() => {});
+        win.skinkChooseProvider("");
+      }
+    };
+    Services.prefs.addObserver(OTARI_PREF, this.gatewayObserver);
+    win.document.getElementById("model-file").textContent = "Otari · " + api + " · Change provider…";
+    return startAgent("--gateway", { api, model, key });
+  }
+
   disconnect() {
+    this.stopWatchingGateway();
     this.cancelModel();
     for (const pages of this.pages.values()) pages.destroy();
     this.pages.clear();
@@ -538,12 +617,26 @@ export class SkinkUIParent extends JSWindowActorParent {
         return this.cancelModel();
       case "setupError":
         return this.setupError || "";
+      case "hasOtari":
+        return this.setup && savedGateways().size > 0;
       case "chooseProvider": {
         check(this.proc && this.setup && !this.choosing && !this.reloading);
-        check(key === "local" || key === "codex");
+        check(key === "local" || key === "codex" || key === "otari");
         this.choosing = true;
         try {
           if (key === "codex") return await win.skinkChooseProvider("--codex");
+          if (key === "otari") {
+            try {
+              const selection = await chooseGateway(win);
+              if (!selection) return false;
+              this.window();
+              check(this.setup && !this.reloading);
+              Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify(selection));
+              return await win.skinkChooseProvider("--gateway");
+            } catch {
+              return { error: "Could not connect to Otari. Check your sign-in and connection, then try again." };
+            }
+          }
           const job = this.modelJob = {
             progress: text => this.sendAsyncMessage("Event", { pane: "modelProgress", args: [text] }),
           };
@@ -576,10 +669,13 @@ export class SkinkUIParent extends JSWindowActorParent {
         const source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup";
         this.setup = source === "--setup";
         this.setupError = "";
-        const pending = startAgent(source).catch(error => {
+        const pending = (source === "--gateway" ? this.startGateway(win) : startAgent(source)).catch(error => {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
-          this.setupError = source === "--codex"
+          this.stopWatchingGateway();
+          this.setupError = source === "--gateway"
+            ? "Could not open Otari. Check your sign-in or choose another provider."
+            : source === "--codex"
             ? "Could not connect to Codex. Check that the Codex CLI is installed and run codex login with ChatGPT, then try again."
             : "Could not open the saved model. Try Nemotron or use Codex.";
           return startAgent("--setup");
