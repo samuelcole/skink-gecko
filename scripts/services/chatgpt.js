@@ -16,8 +16,19 @@ const path = () => PathUtils.join(PathUtils.profileDir, "skink-chatgpt.json");
 const decode = s => ChromeUtils.base64URLDecode(s, {padding: "reject"});
 const parse = s => JSON.parse(new TextDecoder().decode(decode(s)));
 
-function requireValue(ok) {
-  if (!ok) throw new Error("ChatGPT authorization failed");
+class SignInError extends Error {}
+
+function requireValue(ok, message = "Authorization failed.") {
+  if (!ok) throw new SignInError(message);
+}
+
+async function step(message, task) {
+  try {
+    return await task();
+  } catch (error) {
+    if (error instanceof SignInError || error.name === "BrowserUnavailable") throw error;
+    throw new SignInError(message);
+  }
 }
 
 async function read() {
@@ -72,22 +83,30 @@ export const ChatGPT = {
     const data = await read();
     return data.accounts.map(({id, label, tokens}) => ({id, label, connected: !!tokens, active: data.active === id}));
   },
+  failure(error) {
+    return error instanceof SignInError ? error.message : "Check access to saved credentials and try again.";
+  },
   async connect(id, signal) {
     const host = await update(data => data.host ??= "urn:uuid:" + Services.uuid.generateUUID().toString().slice(1,-1));
     const original = (await read()).accounts.find(a => a.id === id);
     requireValue(!id || original);
     const client = original?.client || dynamic;
     const nonce = random(), state = random(), verifier = random();
-    const config = await discovery(signal);
-    const {code, issued, redirect} = await authorize(config, {client, host, state, nonce, verifier}, signal);
-    const grant = await exchange(config, {grant_type:"authorization_code", code, client_id:issued,
-      code_verifier:verifier, redirect_uri:redirect}, signal);
-    const claims = await verify(config, grant.id_token, issued, nonce, signal);
-    requireValue(!original || original.subject === claims.sub);
+    const config = await step("Could not reach OpenAI sign-in.", () => discovery(signal));
+    const {code, issued, redirect} = await step("Browser sign-in did not finish.", () =>
+      authorize(config, {client, host, state, nonce, verifier}, signal));
+    const grant = await step("Could not exchange the sign-in code.", () =>
+      exchange(config, {grant_type:"authorization_code", code, client_id:issued,
+        code_verifier:verifier, redirect_uri:redirect}, signal));
+    const claims = await step("Could not verify the identity signature.", () =>
+      verify(config, grant.id_token, issued, nonce, signal));
+    requireValue(!original || original.subject === claims.sub, "Choose the same ChatGPT account to reconnect.");
     const tokens = credentials(grant);
-    const catalog = await request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal);
+    const catalog = await step("Could not load ChatGPT models.", () =>
+      request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal));
+    requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
     const model = catalog.models.find(m => m.visibility === "list" && /^[!-~]{1,256}$/.test(m.slug))?.slug;
-    requireValue(model);
+    requireValue(model, "ChatGPT listed no available models.");
     await update(data => {
       signal.throwIfAborted();
       let account = data.accounts.find(a => a.client === issued);
@@ -154,7 +173,10 @@ async function request(url, options, signal) {
   const timeout = AbortSignal.timeout(20000);
   const res = await ChatGPT.fetch(url, {...options, redirect:"error", credentials:"omit",
     signal:signal ? AbortSignal.any([signal, timeout]) : timeout});
-  requireValue(res.ok);
+  if (!res.ok) {
+    const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
+    throw new SignInError(operation + " request failed (HTTP " + res.status + ").");
+  }
   return res.json();
 }
 
@@ -183,7 +205,11 @@ function authorize(config, {client, host, state, nonce, verifier}, signal) {
       }
       const issued = params.get("client_id") || (client === dynamic ? null : client);
       const code = params.get("code");
-      res.write("Return to Skink to finish signing in.");
+      const pageNonce = random();
+      res.setHeader("Content-Type", "text/html; charset=utf-8", false);
+      res.setHeader("Referrer-Policy", "no-referrer", false);
+      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
+      res.write(`<!doctype html><title>Skink</title><script nonce="${pageNonce}">history.replaceState(null, "", "/")</script>Return to Skink to finish signing in.`);
       if (params.has("error") || !code || !issued || issued === dynamic ||
           (client !== dynamic && issued !== client)) return cancel();
       resolve({code, issued, redirect});
@@ -204,6 +230,7 @@ function exchange(config, fields, signal) {
 }
 
 async function verify(config, token, client, nonce, signal) {
+  requireValue(typeof token === "string", "Missing identity token.");
   const parts = token.split(".");
   requireValue(parts.length === 3);
   const header = parse(parts[0]);
@@ -212,18 +239,24 @@ async function verify(config, token, client, nonce, signal) {
   const jwk = keys.find(k => k.kid === header.kid && k.kty === "RSA" && (!k.use || k.use === "sig"));
   const key = await crypto.subtle.importKey("jwk", jwk, {name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"}, false, ["verify"]);
   requireValue(await crypto.subtle.verify(key.algorithm.name, key, decode(parts[2]),
-    new TextEncoder().encode(parts[0] + "." + parts[1])));
+    new TextEncoder().encode(parts[0] + "." + parts[1])), "Invalid identity signature.");
   const claims = parse(parts[1]);
-  requireValue(claims.iss === issuer && claims.aud === client && claims.nonce === nonce &&
-    Number.isFinite(claims.exp) && claims.exp > Date.now()/1000 && typeof claims.sub === "string" && claims.sub);
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  requireValue(claims.iss === issuer, "Unexpected identity issuer.");
+  requireValue(audiences.length === 1 && audiences[0] === client &&
+    (claims.azp === undefined || claims.azp === client), "The sign-in was issued for a different app.");
+  requireValue(claims.nonce === nonce, "The response did not match this sign-in attempt.");
+  requireValue(Number.isFinite(claims.exp) && claims.exp > Date.now()/1000, "The sign-in expired. Try again.");
+  requireValue(typeof claims.sub === "string" && claims.sub, "Missing ChatGPT account identity.");
   return claims;
 }
 
 function credentials(grant) {
   requireValue(grant.token_type?.toLowerCase() === "bearer" && grant.access_token && grant.refresh_token &&
-    Number.isFinite(grant.expires_in) && grant.expires_in > 0);
+    Number.isFinite(grant.expires_in) && grant.expires_in > 0, "Incomplete session credentials.");
   const permissions = new Set(grant.scope?.split(" "));
-  requireValue(permissions.has("chatgpt.tokens.use.direct") && permissions.has("resource.invoke"));
+  requireValue(permissions.has("chatgpt.tokens.use.direct") && permissions.has("resource.invoke"),
+    "ChatGPT plan access was not granted.");
   return {access:grant.access_token, refresh:grant.refresh_token, expires:Date.now()+grant.expires_in*1000,
     scope:grant.scope, identity:grant.id_token};
 }

@@ -49,7 +49,7 @@ ChatGPT.fetch = async (url, options) => {
     if (auth.redirect_uri !== grant.redirect_uri || grant.code !== "fixture" ||
         encode(await crypto.subtle.digest("SHA-256", bytes(grant.code_verifier))) !== auth.code_challenge)
       throw new Error("PKCE failed");
-    const claims = {iss:issuer, sub:"synthetic", email:"test@example.org", aud:client,
+    const claims = {iss:issuer, sub:"synthetic", email:"test@example.org", aud:fixture.mode === "array" ? [client] : fixture.mode === "extra" ? [client, "untrusted"] : client,
       exp:Math.floor(Date.now()/1000)+300, nonce:fixture.mode === "bad" ? "wrong" : auth.nonce};
     const jwt = json({alg:"RS256",kid:"test"}) + "." + json(claims);
     const signature = await crypto.subtle.sign(algorithm, (await pair).privateKey, bytes(jwt));

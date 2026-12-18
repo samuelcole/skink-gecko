@@ -1216,7 +1216,7 @@ export class SkinkUIParent extends JSWindowActorParent {
               if (login.signal.aborted) return false;
               if (error.name === "BrowserUnavailable")
                 return {error:"Could not open sign-in. Choose a different default browser and try again."};
-              return {error:"Could not connect to ChatGPT. Check that your plan allows Skink to use it, then try again."};
+              return {error:"Could not connect to ChatGPT. " + ChatGPT.failure(error)};
             } finally {
               this.login = null;
             }

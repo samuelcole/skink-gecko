@@ -2273,10 +2273,11 @@ class Native(e2e.Skink):
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
         (e2e.args.output / "setup.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
-    def connect_chatgpt(self):
+    def connect_chatgpt(self, mode='ok'):
         self.welcome()
         self.assertIn("Continue with ChatGPT", self.text())
         self.install_chatgpt()
+        self.fixture(f"fixture.mode = '{mode}'")
         self.click_ui("Continue with ChatGPT")
         self.accept_dialog()
         self.wait_for_chat_document("ChatGPT")
@@ -2284,7 +2285,7 @@ class Native(e2e.Skink):
         self.assertEqual(self.fixture("return fixture.invalid"), 400)
 
     def test_chatgpt(self):
-        self.connect_chatgpt()
+        self.connect_chatgpt("array")
         self.js("""
             const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const win = document.defaultView;
@@ -2330,15 +2331,19 @@ class Native(e2e.Skink):
         self.wait(lambda: self.fixture("return fixture.invalid === 400"), "wrong state ignored")
         self.click_ui("Cancel")
         self.wait(lambda: "Continue with ChatGPT" in self.text(), "cancel")
-        for mode in ("deny", "identity", "bad", "signature"):
+        for mode, reason in [("deny", "Browser sign-in did not finish"),
+                             ("identity", "plan access was not granted"),
+                             ("bad", "did not match this sign-in attempt"),
+                             ("signature", "Invalid identity signature"),
+                             ("extra", "issued for a different app")]:
             self.fixture(f"fixture.mode = '{mode}'")
             self.click_ui("Continue with ChatGPT")
             self.accept_dialog()
-            self.wait(lambda: "Could not connect to ChatGPT" in self.text(), mode)
+            self.wait(lambda: reason in self.text(), mode)
             self.assertEqual(self.fixture("return fixture.models"), 0)
             self.assertNotIn("Sign out of ChatGPT", self.text())
             self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
-        self.assertEqual(self.fixture("return fixture.exchanges"), 3)
+        self.assertEqual(self.fixture("return fixture.exchanges"), 4)
         self.welcome()
 
     def test_chatgpt_stop(self):
