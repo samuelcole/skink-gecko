@@ -1612,6 +1612,7 @@ class Native(e2e.Skink):
         self.wait(ready, "chosen model", timeout)
         selected = self.js('return Services.prefs.getStringPref("skink.agent.model")')
         self.assertEqual(Path(selected), self.model_file())
+        self.wait_for_chat_document("Nemotron")
         self.wait_for_chat()
         self.send_question("Repeat just the word marigold.")
         self.wait(lambda: self.ui("""
