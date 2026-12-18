@@ -2,7 +2,7 @@
 # Build, then package. The packaged app lands in dist/Skink Gecko.app (unsigned).
 #
 # The Firefox tree is SKINK_FIREFOX_DIR if set, else ./firefox if it exists
-# (CI, after scripts/fetch.sh and scripts/apply.sh), else a shared build slot
+# (after scripts/fetch.sh and scripts/apply.sh), else a shared build slot
 # (scripts/slot.sh), synced from this worktree first.
 #
 #   scripts/build.sh            full build (incremental once the tree has built)

@@ -96,7 +96,7 @@ It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes th
 
 The signed build packages [skink-memory](https://github.com/samuelcole/skink-memory) from the full commit in `memory.txt`. Goose still supplies the chat UI. The memory build fetches its own source and installs the frozen runtime dependencies without development packages. To use a local clone, set `SKINK_MEMORY_SOURCE` to its absolute path. Only committed files from the pin enter the archive.
 
-To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On Apple silicon, run `RUNNER_TEMP="$(mktemp -d)" scripts/prepare-memory.sh` to check the local build. macOS can quarantine an unsigned interpreter when Gecko installs it. For the installation check, use the matching app and notarized archive from a signed CI build with release publishing disabled. Put both in `dist/` and set MODEL to an absolute GGUF path.
+To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On Apple silicon, run `SKINK_WORK_DIR="$(cd "$(mktemp -d)" && pwd -P)" scripts/prepare-memory.sh` to check the local build. macOS can quarantine an unsigned interpreter when Gecko installs it. For the installation check, use the matching app and notarized archive from `scripts/release.sh` without `--publish`. Put both in `dist/` and set MODEL to an absolute GGUF path.
 
 ```sh
 scripts/check.sh "dist/Skink Gecko.app" --signed
