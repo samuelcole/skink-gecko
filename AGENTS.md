@@ -1,6 +1,8 @@
 # Agent instructions
 
-Skink Gecko is Skink's own browser window, built from Firefox's source. Work here follows Skink's workflow in the goose fork, [`distro/agent-workflow.md`](https://github.com/samuelcole/goose/blob/skink/distro/agent-workflow.md): claims, the ledger, evidence, review depth, and what the maintainer decides. This file adds what's specific to this repo.
+Skink Gecko is Skink's own browser window, built from Firefox's source. Work here follows [`docs/agent-workflow.md`](docs/agent-workflow.md): claims, the ledger, evidence, review depth, and what the maintainer decides. This file adds what's specific to this repo.
+
+The workflow's skills (`start`, `orchestrate`, `finalize`, `merge`, `pre-close`) are in `.agents/skills/`, and its `skink-*` worker presets are in `.claude/agents/` and `.codex/agents/`, with their roles in [`.agents/roles/`](.agents/roles/README.md). `.mcp.json` defines `linear-server-mozilla`, the Linear connection for SKK work.
 
 ## Every change goes through a PR
 
