@@ -291,6 +291,150 @@ class Native(e2e.Skink):
                 JSON.parse(browser.contentTitle).page.agent === "undefined";
         """)
 
+    def test_memory_adoption(self):
+        self.wait_for_chat()
+        legacy = self.root / "profile/skink-memory"
+        legacy.mkdir()
+        old = legacy / "fixture-facts.json"
+        target = self.root / "goose/service/native/memory"
+        fact = dict(content="I prefer cedar bookshelves.",
+                    provenance=dict(source="user_turn", chat_id="first",
+                                    at="2026-01-01T00:00:00Z", site=None, fragment=None))
+        original = json.dumps([fact])
+        old.write_text(original)
+        (legacy / "runtimes").mkdir()
+        (legacy / "runtimes/ignored").write_text("not data")
+        (legacy / "linked").symlink_to(old)
+        self.ui("""
+            const m = window.wrappedJSObject.electron.memory;
+            m.adopt().then(() => document.body.dataset.copy = "unexpected",
+                           () => document.body.dataset.copy = "refused");
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.copy"), "invalid copy response")
+        self.assertEqual(self.ui("return document.body.dataset.copy"), "refused")
+        self.assertEqual(old.read_text(), original)
+        self.assertFalse(target.exists())
+        (legacy / "linked").unlink()
+        self.click_ui("Settings")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=settings-app-tab]')"),
+                  "settings tab")
+        self.ui("""
+            const tab=document.querySelector('[data-testid=settings-app-tab]');
+            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click();
+        """)
+        label = "Copy memory from this browser profile"
+        self.wait(lambda: label in self.text(), "adoption offer")
+        self.ui("document.querySelector('[data-testid=memory-card]').scrollIntoView()")
+        self.click_ui(label)
+        self.wait(lambda: "The original is unchanged." in self.text() and target.exists(),
+                  "adoption receipt")
+        self.assertEqual(old.read_text(), original)
+        self.assertEqual((target / old.name).read_text(), original)
+        self.assertFalse((target / "runtimes").exists())
+        self.assertFalse((target.parent / "memory-enabled").exists())
+        self.wait(lambda: label not in self.text(), "copy offer removed")
+        (e2e.args.output / "adoption-copy.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.exercise_memory(None)
+        self.wait(lambda: self.ui("return !!document.querySelector('[aria-label=\"Memory to forget\"]')"),
+                  "forget control")
+        self.ui("""
+            const field = document.querySelector('[aria-label="Memory to forget"]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "cedar");
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+        """)
+        def recall(session):
+            self.ui("""
+                delete document.body.dataset.hits;
+                window.wrappedJSObject.electron.memory.recallForTurn(arguments[0], "cedar")
+                  .then(hits => document.body.dataset.hits = String(hits.length));
+            """, session)
+            self.wait(lambda: self.ui("return !!document.body.dataset.hits"), "adopted recall")
+            return self.ui("return document.body.dataset.hits")
+
+        self.assertEqual(recall("second"), "1")
+        self.click_ui("Forget")
+        self.wait(lambda: "Forgotten" in self.text(), "forget receipt")
+        self.assertEqual(recall("third"), "0")
+        self.assertEqual(json.loads((target / old.name).read_text()), [])
+        self.assertEqual(old.read_text(), original)
+
+    def test_memory_restart(self):
+        import fcntl
+
+        self.wait_for_chat()
+        self.exercise_memory(None)
+        marker = "zircon-larch-731"
+        fact = f"My preferred bookshelf wood is {marker}. Reply only OK."
+        self.send_question(fact)
+        state = self.root / "goose/service/native"
+        self.wait(lambda: (state / "chats.json").exists() and
+                  json.loads((state / "chats.json").read_text())["native-1"]["turns"],
+                  "completed teaching turn", 90)
+        self.wait(lambda: list(self.root.rglob("fixture-facts.json")), "retained turn", 20)
+        self.screenshot(self.m)
+        self.stop(self.app)
+        # The agent exits on stdin EOF. Wait for the exclusive chat lock.
+        with (state / "chats.json.lock").open() as lock:
+            def released():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    return False
+            deadline = time.monotonic() + 15
+            while not released():
+                self.assertLess(time.monotonic(), deadline, "agent still owns chat store")
+                time.sleep(0.1)
+
+        def records():
+            path, = self.root.rglob("fixture-facts.json")
+            return [r for r in json.loads(path.read_text()) if marker in r["content"]]
+
+        taught, = records()
+        self.assertEqual(taught["content"], fact)
+        self.assertEqual(taught["provenance"]["chat_id"], "native-1")
+        self.assertEqual(taught["provenance"]["source"], "user_turn")
+
+        runtime, = (self.root / "goose/service/runtimes").glob("*/runtime")
+
+        def ask(root):
+            binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink-agent"
+            question = "What is my preferred bookshelf wood? Reply with the exact name including the number."
+            with subprocess.Popen([binary, "acp", e2e.args.gguf, root],
+                                  stdin=-1, stdout=-1, text=True,
+                                  env={"HOME": str(self.root), "PATH": "/usr/bin:/bin",
+                                       "SKINK_MEMORY_RUNTIME": str(runtime)}) as proc:
+                timer = threading.Timer(120, proc.kill)
+                timer.start()
+                try:
+                    def rpc(i, method, **params):
+                        print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)),
+                              file=proc.stdin, flush=True)
+                        chunks = []
+                        for line in proc.stdout:
+                            msg = json.loads(line)
+                            if msg.get("method") == "session/update":
+                                update = msg["params"]["update"]
+                                if update["sessionUpdate"] == "agent_message_chunk":
+                                    chunks.append(update["content"]["text"])
+                            if msg.get("id") == i:
+                                return msg["result"], "".join(chunks)
+                        self.fail("agent disconnected")
+                    rpc(1, "initialize", protocolVersion=1)
+                    sid = rpc(2, "session/new", cwd=str(root), mcpServers=[])[0]["sessionId"]
+                    result, answer = rpc(3, "session/prompt", sessionId=sid,
+                                         prompt=[dict(type="text", text=question)])
+                    self.assertEqual(result["stopReason"], "end_turn")
+                    return answer.lower()
+                finally:
+                    proc.stdin.close()
+                    proc.wait()
+                    timer.cancel()
+
+        self.assertNotIn(marker, ask(self.root / "other"))
+        self.assertIn(marker, ask(state))
+        self.assertEqual(records(), [taught])
+
     def test_native_recall(self):
         self.wait_for_chat()
         self.exercise_memory("second")
@@ -2362,6 +2506,8 @@ if __name__ == "__main__":
                     "Native.test_bridge",
                     "Native.test_dialogs",
                     "Native.test_native_recall",
+                    "Native.test_memory_restart",
+                    "Native.test_memory_adoption",
                     "Native.test_codex_memory",
                     "Native.test_memory_sidecar",
                     "Native.test_memory_bad_archive",

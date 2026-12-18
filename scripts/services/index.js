@@ -6,3 +6,5 @@ export {otariServices, otariKeys} from "./otari.js";
 export {memoryServices, disclosureRefusal} from "./memory.js";
 export {SiteRelay} from "./relay.js";
 export {VoiceServices} from "./voice.js";
+
+export {noteRecalled} from "skink/memory/recalledLedger";
