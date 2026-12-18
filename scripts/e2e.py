@@ -122,6 +122,7 @@ class Skink(unittest.TestCase):
             self.seed(data, app / 'Contents/Resources/bin/skink')
         prefs = {
             "marionette.port": 0,
+            **({"skink.agent.model": args.gguf} if getattr(args, "gguf", None) and self._testMethodName != "test_first_run" else {}),
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -276,15 +277,18 @@ class Skink(unittest.TestCase):
             return true;
         """, label), label, 15)
 
+    def wait_for_chat(self):
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "agent connected", 60)
+
     def send_question(self):
-        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "chat input", 60)
+        self.wait(lambda: self.ui("return !![...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled)"), "chat input", 60)
         self.ui("""
-            const field = document.querySelector('[data-testid=chat-input]');
+            const field = [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled);
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
             field.dispatchEvent(new Event("input",{bubbles:true}));
         """, QUESTION)
-        self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
+        self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 
     def live_action(self, operation, params=None, approve=True):
@@ -586,7 +590,7 @@ class Skink(unittest.TestCase):
         """))
 
     def test_page_notifications(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         self.assertTrue(self.m.execute_async_script("""
             const done = arguments[0];
             const { AcpTabTools } = ChromeUtils.importESModule(
@@ -620,7 +624,7 @@ class Skink(unittest.TestCase):
         """))
 
     def test_page_updates(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         (self.pages / "change.html").write_text("""
             <title>Original</title><script>
             function offer(description) {
@@ -666,7 +670,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(result, [True, True, True])
 
     def test_page_isolation(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         (self.pages / "wait.html").write_text("""
           <title>Waiting</title><script>
           document.modelContext.registerTool({
@@ -700,10 +704,10 @@ class Skink(unittest.TestCase):
               }
               const first = ui.pages.get("first"), second = ui.pages.get("second");
               if (first.server.token === second.server.token) return "shared token";
-              const socket = ui.socket;
+              const proc = ui.proc;
               let sent;
               try {
-                ui.socket = {sendMsg(text) { sent = JSON.parse(text); }};
+                ui.proc = {stdin: {write(text) { sent = JSON.parse(text); }}};
                 for (const id of sessions) {
                   await send("_goose/unstable/session/extensions/add", {
                     sessionId:id, extension:{type:"mcp", server:{type:"http", name:"pages",
@@ -721,7 +725,7 @@ class Skink(unittest.TestCase):
                 await send("session/cancel", {sessionId:"first"});
                 return !first.running.size && second.running.size === 1 ? "ok" : "wrong cancel";
               } finally {
-                ui.socket = socket;
+                ui.proc = proc;
               }
             })().then(done, e => done(e.name));
         """, script_args=[self.url + "/wait.html"]), "ok")
@@ -834,7 +838,7 @@ class Skink(unittest.TestCase):
             self.wait(lambda: "42" in self.text(), "local model answer", 240)
 
     def test_chat_crash(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_chat()
         self.js("""
             const b = document.getElementById("chat");
             const pid = b.browsingContext.currentWindowGlobal.osPid;
@@ -845,10 +849,10 @@ class Skink(unittest.TestCase):
             const b = document.getElementById("chat");
             return b?.skinkReloadedAfterCrash && b.browsingContext.currentWindowGlobal?.documentURI.spec.startsWith("resource://skink-ui/index.html");
         """)
-        self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
+        self.wait_for_chat()
 
     def test_bridge(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_chat()
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
@@ -1150,12 +1154,12 @@ class Skink(unittest.TestCase):
             self.click()
             self.accept_dialog()
             self.title(expected)
-        self.wait(lambda: "Your account" in self.text(), "setup after modal dialogs", 60)
+        self.wait_for_chat()
         self.wait_js("agent connection after modal dialogs", """
             const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
-            return !!g.getActor("SkinkUI").socket;
+            return !!g.getActor("SkinkUI").proc;
         """)
-        self.assertNotIn("Could not connect", self.js("return document.getElementById('notice').textContent"))
+        self.assertNotIn("Could not start", self.js("return document.getElementById('notice').textContent"))
 
     def accept_dialog(self, cancel=False):
         self.wait_js(

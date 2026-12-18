@@ -36,6 +36,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   async receiveMessage({ name, data }) {
     const doc = this.document;
     switch (name) {
+      case "Skink:RequestSucceeded":
+        return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Read": {
         // One extra character lets React distinguish an exact fit from a truncated read.
         const limit = 1_000_001;

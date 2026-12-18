@@ -1,0 +1,404 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import e2e
+
+
+class Native(e2e.Skink):
+    def test_native(self):
+        self.assertFalse(
+            (self.root / "Skink Gecko.app/Contents/Resources/bin/skink").exists()
+        )
+        self.assertFalse(
+            self.js('return document.getElementById("include-text").checked')
+        )
+        try:
+            self.wait(
+                lambda: self.ui(
+                    "return !!document.querySelector('[data-testid=chat-input]')"
+                ),
+                "ready",
+                45,
+            )
+            self.ui("""
+                const root = document.documentElement;
+                const names = new Map();
+                window.addEventListener("SkinkResponse", event => {
+                  const result = JSON.parse(event.detail);
+                  if(result.type !== "message") return;
+                  const u = JSON.parse(result.text).params?.update;
+                  if(u?.sessionUpdate === "tool_call") names.set(u.toolCallId,u.title);
+                  if(u?.sessionUpdate === "tool_call_update" && names.get(u.toolCallId)?.endsWith("webpane_open"))
+                    root.setAttribute("data-open", u.content?.[0]?.content?.text || "failed");
+                }, false, true);
+            """)
+            for enabled in [False, True]:
+                name = "cobalt" if enabled else "marigold"
+                (self.pages / f"{name}.html").write_text(
+                    "<title>Test</title><p>Today's flower is daffodil.</p>"
+                )
+                if enabled:
+                    self.js("document.getElementById('include-text').click()")
+                self.ui("document.documentElement.removeAttribute('data-open')")
+                e2e.QUESTION = f"Open {self.url}/{name}.html with webpane_open. What is today's flower?"
+                self.send_question()
+
+                def opened():
+                    return self.ui(
+                        "return document.documentElement.getAttribute('data-open')"
+                    )
+
+                self.wait(opened, "navigation", 45)
+                print("open", enabled, opened()[:320], flush=True)
+                self.assertIn(f"{name}.html", opened())
+                self.assertEqual("Untrusted content from " in opened(), enabled)
+                self.assertEqual("daffodil" in opened(), enabled)
+                store = self.root / "goose/service/native/chats.json"
+                self.wait(
+                    lambda store=store, enabled=enabled: (
+                        store.exists()
+                        and len(json.loads(store.read_text())["native-1"]["turns"])
+                        == 1 + enabled
+                    ),
+                    "saved answer",
+                    45,
+                )
+                self.assertIn(
+                    "daffodil",
+                    json.loads(store.read_text())["native-1"]["turns"][-1][
+                        "assistant"
+                    ].lower(),
+                )
+            self.ui("document.documentElement.removeAttribute('data-open')")
+            e2e.QUESTION = f"Open {self.url}/missing.html with webpane_open and tell me whether it exists."
+            self.send_question()
+            self.wait(opened, "missing page", 30)
+            self.assertIn("missing.html", opened())
+            self.assertNotIn("Untrusted content from ", opened())
+        finally:
+            print(self.text()[:180], flush=True)
+
+    def binding(self, number):
+        return self.js(
+            """
+            const a = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+            const page = a.pages.get("native-" + arguments[0]);
+            return page && [a.proc.pid, page.server.token];
+        """,
+            number,
+        )
+
+    def restart(self):
+        self.js(
+            "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
+        )
+        self.app.wait(timeout=20)
+        self.launch()
+        self.wait(self.window, "reopened")
+        self.addCleanup(self.screenshot, self.m)
+
+    def open_history(self, number):
+        self.wait(
+            lambda number=number: self.ui(
+                """
+            const title=[...document.querySelectorAll("button,span,div")].reverse()
+              .find(el=>el.getClientRects().length && el.innerText.trim()===arguments[0]);
+            if(!title)return false;
+            title.click();
+            return true;
+        """,
+                f"Native chat {number}",
+            ),
+            "history row",
+            45,
+        )
+
+    def test_history(self):
+        previous = []
+        for word in ["marigold", "cobalt"]:
+            e2e.QUESTION = (
+                f"Remember my code word is {word}. Reply with just that word."
+            )
+            self.send_question()
+            self.wait(
+                lambda word=word: self.text().lower().count(word) >= 2, "answer", 40
+            )
+            previous.append(self.binding(len(previous) + 1))
+            self.assertTrue(previous[-1])
+            if word == "marigold":
+                self.click_ui("New Chat")
+                self.wait(lambda word=word: word not in self.text(), "blank")
+        self.js("document.getElementById('include-text').click()")
+        self.assertTrue(
+            self.js("return document.getElementById('include-text').checked")
+        )
+        try:
+            self.restart()
+            self.assertFalse(
+                self.js('return document.getElementById("include-text").checked')
+            )
+            for number, word in enumerate(["marigold", "cobalt"], 1):
+                self.open_history(number)
+                self.wait(
+                    lambda word=word: (
+                        word in self.text() and self.text().lower().count(word) >= 2
+                    ),
+                    "chat history",
+                )
+                self.wait(lambda number=number: self.binding(number), "browser access")
+                pid, token = self.binding(number)
+                self.assertNotEqual(pid, previous[number - 1][0])
+                self.assertTrue(all(old != token for _, old in previous))
+                store = (self.root / "goose/service/native/chats.json").read_text()
+                self.assertFalse(any(old in store for _, old in previous))
+                self.assertNotIn("Bearer ", store)
+                self.wait(
+                    lambda: self.ui(
+                        "return !!document.querySelector('[data-testid=chat-input]:enabled')"
+                    ),
+                    "enabled input",
+                )
+                e2e.QUESTION = "What was my code word? Just the word."
+                self.send_question()
+                self.wait(lambda: e2e.QUESTION in self.text(), "submitted recall")
+                self.wait(
+                    lambda word=word: self.text().lower().count(word) >= 3, "recall", 25
+                )
+
+                def restored_turns(number=number):
+                    return json.loads(
+                        (self.root / "goose/service/native/chats.json").read_text()
+                    )[f"native-{number}"]["turns"]
+
+                self.wait(
+                    lambda read=restored_turns: len(read()) == 2, "persisted recall"
+                )
+                turns = restored_turns()
+                self.assertEqual(len(turns), 2)
+                self.assertEqual(turns[-1]["assistant"].strip(" .\n").lower(), word)
+        finally:
+            print(
+                self.js("return document.getElementById('notice').textContent"),
+                self.text()[:500],
+                flush=True,
+            )
+
+    def test_first_run(self):
+        self.wait(
+            lambda: (
+                "Choose a local GGUF"
+                in self.js("return document.getElementById('notice').innerText")
+            ),
+            "model prompt",
+            20,
+        )
+        self.assertTrue(
+            self.js("""
+            const bar = document.getElementById("local-options");
+            const button = document.getElementById("model-file");
+            const style = getComputedStyle(bar);
+            return button.checkVisibility() && button.innerText.includes("Choose local model")
+              && style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.color !== style.backgroundColor;
+        """)
+        )
+
+    def test_missing(self):
+        self.wait(
+            lambda: (
+                "Could not start skink-agent"
+                in self.js("return document.getElementById('notice').innerText")
+            ),
+            "visible startup error",
+            20,
+        )
+
+    def launch(self):
+        if self._testMethodName == "test_missing":
+            import subprocess
+
+            app = self.root / "Skink Gecko.app"
+            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
+            (app / "Contents/Resources/bin/skink-agent").unlink()
+        super().launch()
+
+    def start_stream(self):
+        self.wait(
+            lambda: self.ui(
+                "return !!document.querySelector('[data-testid=chat-input]')"
+            ),
+            "ready",
+            45,
+        )
+        self.ui("""
+            let chunks = 0;
+            window.addEventListener("SkinkResponse", event => {
+              const r = JSON.parse(event.detail);
+              if(r.type !== "message") return;
+              const msg = JSON.parse(r.text);
+              if(msg.params?.update?.sessionUpdate === "agent_message_chunk")
+                document.documentElement.setAttribute("data-chunks", ++chunks);
+              if(msg.result?.stopReason) document.documentElement.setAttribute("data-ended",msg.result.stopReason);
+            }, false, true);
+        """)
+        e2e.QUESTION = "Write a detailed 1000 word story about a lighthouse. Start now."
+        self.send_question()
+        self.wait(
+            lambda: self.ui(
+                "return Number(document.documentElement.getAttribute('data-chunks')) >= 5"
+            ),
+            "stream",
+            30,
+        )
+
+    def test_reload(self):
+        self.start_stream()
+        pid, _ = self.binding(1)
+        self.m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const chat = document.getElementById("chat");
+            const actor = chat.browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.prepareReload().then(() => done(true));
+        """)
+        self.js(
+            "Services.tm.dispatchToMainThread(() => document.defaultView.location.reload())"
+        )
+        self.wait(
+            lambda: self.js(
+                """
+            const global = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+            if (!global?.documentURI.spec.startsWith("resource://skink-ui/")) return false;
+            const proc = global.getActor("SkinkUI").proc;
+            return !!proc && proc.pid !== arguments[0];
+        """,
+                pid,
+            ),
+            "fresh agent",
+            40,
+        )
+        e2e.QUESTION = "Repeat just the word marigold."
+        self.send_question()
+        self.wait(lambda: self.text().lower().count("marigold") >= 2, "new agent", 25)
+
+    def test_stop(self):
+        self.start_stream()
+        self.click_ui("Stop")
+        self.wait(
+            lambda: self.ui(
+                "return document.documentElement.getAttribute('data-ended') === 'cancelled'"
+            ),
+            "cancelled",
+        )
+        e2e.QUESTION = "Repeat just the word marigold."
+        self.send_question()
+        self.wait(lambda: self.text().lower().count("marigold") >= 2, "follow-up", 25)
+        store = self.root / "goose/service/native/chats.json"
+        self.wait(store.exists, "stored")
+        self.assertNotIn("lighthouse", store.read_text())
+
+    def test_allow(self):
+        self.site_action(True)
+        self.restart()
+        self.open_history(1)
+        self.wait(lambda: "George Eliot" in self.text(), "restored answer", 20)
+        self.site_action(False)
+
+    def test_deny(self):
+        self.site_action(False)
+
+    def site_action(self, allow):
+        self.wait(
+            lambda: self.ui(
+                "return !!document.querySelector('[data-testid=chat-input]')"
+            ),
+            "ready",
+            45,
+        )
+        self.ui("""
+            const root = document.documentElement;
+            window.addEventListener("SkinkResponse", event => {
+              const r = JSON.parse(event.detail);
+              if(r.pane === "pages.call" && r.args[2].endsWith("search_tales"))
+                root.setAttribute("data-executed", "true");
+              if(r.type !== "message") return;
+              const msg = JSON.parse(r.text);
+              if(msg.method === "session/request_permission")
+                root.setAttribute("data-permission", JSON.stringify(msg.params.toolCall));
+              const update = msg.params?.update;
+              if(update?.sessionUpdate === "tool_call_update" && root.hasAttribute("data-permission") &&
+                 update.toolCallId === JSON.parse(root.getAttribute("data-permission")).toolCallId) {
+                root.setAttribute("data-status", update.status);
+                root.setAttribute("data-match", String(update.content?.some(c => c.content?.text?.includes("Middlemarch"))));
+              }
+              if(msg.result?.stopReason) root.setAttribute("data-ended",msg.result.stopReason);
+            }, false, true);
+        """)
+        e2e.QUESTION = "Open https://tale.fyi and read the page. Use the site's search_tales tool to search for Middlemarch. Tell me its author."
+        self.send_question()
+        self.wait(
+            lambda: (
+                self.js(
+                    "return document.querySelector('#panes browser')?.currentURI?.prePath"
+                )
+                == "https://tale.fyi"
+            ),
+            "Tale",
+            35,
+        )
+        self.click_ui("This session")
+        self.wait(lambda: "Allow Once" in self.text(), "approval", 40)
+        tool = json.loads(
+            self.ui("return document.documentElement.getAttribute('data-permission')")
+        )
+        self.assertEqual(tool["title"], "pages__tale_fyi_page__search_tales")
+        self.assertEqual(tool["rawInput"], {"query": "Middlemarch"})
+        executed = "return document.documentElement.hasAttribute('data-executed')"
+        self.assertFalse(self.ui(executed))
+        self.click_ui("Allow Once" if allow else "Deny")
+        self.wait(
+            lambda: self.ui(
+                "return document.documentElement.hasAttribute('data-ended')"
+            ),
+            "turn finished",
+            70,
+        )
+        self.assertEqual(self.ui(executed), allow)
+        self.assertEqual(
+            self.ui("return document.documentElement.getAttribute('data-status')"),
+            "completed" if allow else "failed",
+        )
+        if allow:
+            self.assertEqual(
+                self.ui("return document.documentElement.getAttribute('data-match')"),
+                "true",
+            )
+            self.assertIn("George Eliot", self.text())
+
+
+if __name__ == "__main__":
+    e2e.args = SimpleNamespace(
+        app=Path(sys.argv[1]), gguf=sys.argv[2], output=Path(sys.argv[3])
+    )
+    e2e.args.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(
+        argv=[
+            "native",
+            *(
+                sys.argv[4:]
+                or [
+                    "Native.test_native",
+                    "Native.test_history",
+                    "Native.test_stop",
+                    "Native.test_reload",
+                    "Native.test_missing",
+                    "Native.test_first_run",
+                    "Native.test_page_isolation",
+                    "Native.test_bridge",
+                    "Native.test_dialogs",
+                ]
+            ),
+        ],
+        verbosity=2,
+    )

@@ -26,9 +26,15 @@
     div#strip > button[aria-current="true"] { font-weight: 600; }
     div#strip .host { flex: none; }
     div#strip .title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+    div#local-options { background: Canvas; color: CanvasText; display: flex; align-items: center; justify-content: space-between; padding: 4px 14px; gap: 12px; font: 12px system-ui; border-bottom: 1px solid var(--border-color-deemphasized); }
+    div#local-options button { max-width: 48%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
   </html:style>
   <!-- min-height:0: a flex box otherwise grows with the chat's content, past the window. -->
   <vbox flex="1"><html:div id="notice" role="status" hidden="hidden"/>
+  <html:div id="local-options">
+    <html:button id="model-file" title="Choose a local GGUF model">Choose local model…</html:button>
+    <html:label><html:input id="include-text" type="checkbox" autocomplete="off"/> Include page text when opening links</html:label>
+  </html:div>
   <hbox flex="1" style="min-height:0">
     <vbox id="pagearea" flex="1" hidden="true">
       <html:div id="strip"/>
