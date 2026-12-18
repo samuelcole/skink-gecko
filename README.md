@@ -79,7 +79,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ## Limits
 
-- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download.
+- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
 - Live voice and dictation need a configured provider and microphone permission. The suite uses fake audio for dictation and checks that a failed WebRTC offer allows a retry. It does not place a real call.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.

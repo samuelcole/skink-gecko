@@ -11,42 +11,52 @@ function records() {
   return new Map(JSON.parse(Services.prefs.getStringPref(PREF, "[]")));
 }
 
-const keys = {
-  get(api) {
-    const record = records().get(api);
-    if (!record?.secret) return record;
-    try {
-      const saved = JSON.parse(cipher().decryptString(record.secret));
-      if (saved.api === api) return { ...record, ...saved };
-    } catch {
-      // A locked key still selects Otari. Never send this query elsewhere.
-    }
-    return { provider: record.provider, key: null };
-  },
-  set(api, {provider, key, manageUrl}) {
-    const data = records();
-    const secret = key ? cipher().encryptString(JSON.stringify({api, key, manageUrl})) : null;
-    data.delete(api);
-    data.set(api, {provider, secret});
-    Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
-  },
-  delete(api) {
-    const data = records();
-    data.delete(api);
-    Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
-  },
-  saved() {
-    return [...records().keys()].reverse();
-  },
-  keyed() {
-    return this.saved().flatMap(api => {
-      const key = this.get(api)?.key;
-      return key ? [{api, key}] : [];
-    });
-  },
-};
+export function otariKeys(encrypt = value => cipher().encryptString(value)) {
+  return {
+    get(api) {
+      const record = records().get(api);
+      if (!record?.secret) return record;
+      try {
+        const saved = JSON.parse(cipher().decryptString(record.secret));
+        if (saved.api === api) return { ...record, ...saved };
+      } catch {
+        // A locked key still selects Otari. Never send this query elsewhere.
+      }
+      return { provider: record.provider, key: null };
+    },
+    set(api, {provider, key, manageUrl}) {
+      const data = records();
+      let secret = null;
+      if (key) {
+        try {
+          secret = encrypt(JSON.stringify({api, key, manageUrl}));
+        } catch {
+          // Cancelling the primary password prompt must not reroute searches.
+        }
+      }
+      data.delete(api);
+      data.set(api, {provider, secret});
+      Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
+    },
+    delete(api) {
+      const data = records();
+      data.delete(api);
+      Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
+    },
+    saved() {
+      return [...records().keys()].reverse();
+    },
+    keyed() {
+      return this.saved().flatMap(api => {
+        const key = this.get(api)?.key;
+        return key ? [{api, key}] : [];
+      });
+    },
+  };
+}
 
 export function otariServices(open) {
+  const keys = otariKeys();
   const handlers = new Map();
   const ipc = {handle: (id, handler) => handlers.set(id, handler)};
   registerOtariIpc(ipc, open, keys);

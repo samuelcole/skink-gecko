@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { disclosureRefusal } from "./memory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { siteServerToolPrefix } from "desktop/acp/extensionKey";
@@ -79,6 +80,8 @@ export class SiteRelay {
   async call(tool, args, binding, signal) {
     const info = this.tools.get(tool);
     if (binding !== this.revision || !this.current() || !info || signal.aborted) throw new Error("Site unavailable");
+    const refused = disclosureRefusal(this.chat.sessionId, args);
+    if (refused) return refused;
     const requestId = crypto.randomUUID();
     const answer = await new Promise(resolve => {
       const cancel = () => {

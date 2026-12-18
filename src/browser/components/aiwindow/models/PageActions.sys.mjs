@@ -251,7 +251,7 @@ async function describeTools(browser, siteOnly = false) {
 // release the approved code when that same actor is ready to run it.
 const waiting = new Map();
 
-async function runLive(browser, name, input, signal) {
+async function runLive(browser, name, input, signal, onDispatch) {
   const wg = currentWindow(browser);
   const origin = liveOrigin(browser);
   const unavailable = "Error: saved tool unavailable.";
@@ -271,6 +271,7 @@ async function runLive(browser, name, input, signal) {
   waiting.set(id, { actor, take() {
     if (signal?.aborted || Date.now() >= expires || !sameDocument(browser, wg, origin) ||
         !activeRecords.includes(saved) || held(browser)) return null;
+    onDispatch?.();
     return { origin, code: saved.code, input: json, expires };
   } });
   let timer, cancel;
@@ -409,8 +410,8 @@ export const PageActions = {
     })));
   },
 
-  runLiveTool(browser, name, input, signal) {
-    return runLive(browser, PREFIX + name, input, signal);
+  runLiveTool(browser, name, input, signal, onDispatch) {
+    return runLive(browser, PREFIX + name, input, signal, onDispatch);
   },
 
   get toolsConfig() {

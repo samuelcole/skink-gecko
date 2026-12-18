@@ -254,9 +254,24 @@
    const response = await client.connection.agent.request(methods.agent.session.new, request);
    const sessionId = String(response.sessionId);
    const sessionInfoResponse = await client.goose.sessionInfo_unstable({ sessionId });
+--- a/src/acp/agentMaps.ts
++++ b/src/acp/agentMaps.ts
+@@ -815,3 +815,3 @@
+-function termsFor(sessionId: string | undefined, origin?: string): PersonalTerms {
++export function termsFor(sessionId: string | undefined, origin?: string): PersonalTerms {
+   const terms = (sessionId && personal.get(sessionId)) || NO_TERMS;
+   if (!origin || terms.said.size === 0) return terms;
 --- a/src/acp/webPane.ts
 +++ b/src/acp/webPane.ts
-@@ -112,3 +112,4 @@
+@@ -58,5 +58,6 @@
+   type GuidePart,
++  termsFor,
+ } from './agentMaps';
+-import { preferSiteTools } from './siteTools';
++import { personalInTool, preferSiteTools } from './siteTools';
+ import {
+   ANSWER_RESULTS,
+@@ -112,3 +113,4 @@
  interface DocumentState {
 +  bindingId?: string;
    documentId: string;
@@ -276,15 +291,29 @@
 +  if (siteServers.get(sessionId)) {
      detachSiteServerInBackground(sessionId);
    }
-@@ -645,4 +645,5 @@
+@@ -590,3 +591,9 @@
+   switch (event.type) {
++    case 'liveDispatch':
++      recordReceipt({
++        id: `page:${sessionId}:${event.id}`, sessionId, origin: event.origin, kind: 'page',
++        tool: event.tool, exposedName: 'webpane_tool_run', received: event.input, madeBy: 'agent',
++      });
++      return;
+     case 'observed':
+       recordObservedAction(sessionId, event.action);
+@@ -645,4 +652,5 @@
        const doc = documents.get(sessionId);
        if (!doc || doc.documentId !== event.documentId) return;
 +      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
        doc.tools = pageToolsSchema.parse(event.tools);
        doc.settled = true;
-@@ -2293,3 +2294,9 @@
+@@ -2293,3 +2301,13 @@
    if (refused) return { text: refused, isError: true };
 +  if (window.electron.webPane.liveTools.some(tool => tool.name === name)) {
++    if (name === 'webpane_tool_save') {
++      const problem = personalInTool(args, termsFor(sessionId).typed);
++      if (problem) return { text: problem, isError: true };
++    }
 +    if (name === 'webpane_tool_run' && currentLevel(sessionId, String(args.site)) === 1) {
 +      return { text: 'Guiding only. This tool may change the site.', isError: true };
 +    }
@@ -292,7 +321,7 @@
 +  }
    if (name === 'webpane_open') return await openWebPaneTool(sessionId, args, callId, calls);
    if (name === 'webpane_read') return await readWebPaneTool(sessionId, args);
-@@ -2355,11 +2362,17 @@
+@@ -2355,11 +2373,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();

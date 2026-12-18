@@ -39,6 +39,8 @@ export class SkinkPageChild extends JSWindowActorChild {
       const field = toObservedField(input);
       action = {kind:"choose", label:field.label, fields:[field]};
     } else if (event.type === "submit" && target.localName === "form") {
+      // requestSubmit() also fires a trusted event, even in a page timer.
+      if (!this.contentWindow.windowUtils.isHandlingUserInput) return;
       const button = event.submitter;
       const label = button ? clampLabel(clickLabel(button)) : "";
       action = {kind:"submit", fields:collectFormFields(target),

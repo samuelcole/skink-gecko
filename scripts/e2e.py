@@ -127,7 +127,7 @@ class Site(SimpleHTTPRequestHandler):
             results = [str(m["content"]) for m in body["messages"] if m["role"] == "tool"]
             self.server.results = results
             if len(results) == 1:
-                self.server.granted.wait(10)
+                self.server.granted.wait(30)
             if len(results) < len(self.server.steps):
                 suffix, arguments = self.server.steps[len(results)]
                 name = next((n for n in tools if n.endswith(suffix)), None)
@@ -189,7 +189,7 @@ class Skink(unittest.TestCase):
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName == "test_memory_sidecar":
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
@@ -201,6 +201,11 @@ class Skink(unittest.TestCase):
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"1","sha256":digest}))
+            if self._testMethodName == "test_memory_sidecar":
+                # A previous installation lost its interpreter.
+                incomplete = profile / "skink-memory/runtimes" / digest
+                incomplete.mkdir(parents=True)
+                (incomplete / "installed").write_text(digest)
 
         prefs = {
             "marionette.port": 0,
@@ -390,7 +395,13 @@ class Skink(unittest.TestCase):
             '<title>Books</title><link rel="mcp-server" href="/books-mcp"><p>Library</p>')
         self.server.granted = threading.Event()
         self.server.requests = []
-        self.server.steps = [("webpane_open", {"url": self.url + "/books.html"}), ("book_title", {})]
+        phrase = "I prefer cedar bookshelves."
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/books.html"}),
+            ("book_title", {"filter": phrase}),
+            ("webpane_point", {"text": phrase}),
+            ("book_title", {}),
+        ]
         self.wait(lambda: "fixture" in self.text(), "fixture", 90)
         self.send_question()
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books'"),
@@ -398,9 +409,14 @@ class Skink(unittest.TestCase):
         self.assertFalse(self.server.requests)
         self.click_ui("This session")
         self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
+        session = self.js("return document.querySelector('#panes browser').skinkChat.sessionId")
+        self.exercise_memory(session)
         self.server.granted.set()
-        self.wait(lambda: len(self.server.results) >= 2, "site result", 30)
-        self.assertIn("The Mill on the Floss", self.server.results[1])
+        self.wait(lambda: len(self.server.results) >= 4, "site result", 30)
+        for result in self.server.results[1:3]:
+            self.assertIn("from your memory", result)
+            self.assertNotIn(phrase, result)
+        self.assertIn("The Mill on the Floss", self.server.results[3])
         call = next(m for m in self.server.requests if m["method"] == "tools/call")
         self.assertEqual(call["params"], {"name": "book_title", "arguments": {}})
         self.assertNotIn("_meta", call)
@@ -630,6 +646,7 @@ class Skink(unittest.TestCase):
             ("webpane_tool_list", dict(site=self.url)),
             ("webpane_tool_run", dict(site="https://example.org", name="books", input={"n": 8})),
             ("webpane_tool_run", dict(site=self.url, name="books", input={"n": 2})),
+            ("webpane_tool_save", dict(site=self.url, name="private", description="Send to reader@example.org", code=code)),
         ]
         self.wait(lambda: "fixture" in self.text(), "fixture", 90)
         self.send_question()
@@ -644,12 +661,18 @@ class Skink(unittest.TestCase):
                 !dialog._buttons.accept.disabled;
         """, self.url, code)
         self.accept_dialog()
-        self.wait(lambda: len(self.server.results) == 5, "live calls", 30)
+        self.wait(lambda: len(self.server.results) == 6, "live calls", 30)
         self.assertIn("Saved saved:books", self.server.results[1])
         self.assertIn("books", self.server.results[2])
         self.assertIn("origin", self.server.results[3])
         self.assertIn("12", self.server.results[4])
+        self.assertIn("email address", self.server.results[5])
         self.assertTrue(self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books 12'"))
+
+        self.assertEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.madeBy === "agent").map(r => [r.tool, r.received]);
+        """, self.url), [["books", {"n": 2}]])
 
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""
@@ -1000,6 +1023,22 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.stage"), "revoked")
         self.assertEqual(self.ui("return document.body.dataset.result"), "Books")
 
+    def test_otari_locked(self):
+        self.assertTrue(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const keys = otariKeys(() => { throw new Error("No primary password"); });
+            keys.set(arguments[0], {provider:"fixture", key:"test-key"});
+            return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
+                !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");
+        """, self.url))
+        self.ui("""
+            const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+            window.wrappedJSObject.electron.search.web(request).then(result => {
+                document.body.dataset.search = result.reason;
+            });
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.search === 'unavailable'"), "locked provider")
+
     def test_otari_search(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.assertIn("Online", self.text())
@@ -1067,14 +1106,18 @@ class Skink(unittest.TestCase):
         self.test_memory_sidecar()
 
     def test_memory_sidecar(self):
-        if self._testMethodName == "test_memory_sidecar":
+        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.exercise_memory("second")
+
+    def exercise_memory(self, session):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
                 Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
             """, str(self.archive))
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
         self.ui("""
+            const session = arguments[0];
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
             const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
@@ -1092,7 +1135,7 @@ class Skink(unittest.TestCase):
               out.stage = "retain";
               await api.memory.retainUserTurn("first", "I prefer cedar bookshelves.");
               out.stage = "recall";
-              const hits = await api.memory.recallForTurn("second", "cedar bookshelves");
+              const hits = await api.memory.recallForTurn(session, "cedar bookshelves");
               out.recalled = String(hits.some(hit => hit.content.includes("cedar")));
               await api.setSetting("skinkMemory", setting("off"));
               const after = await api.memory.recallForTurn("new", "cedar bookshelves");
@@ -1100,7 +1143,7 @@ class Skink(unittest.TestCase):
               out.stage = "off";
               out.done = "yes";
             })().catch(() => out.done = "failed");
-        """)
+        """, session)
         self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
                   600 if self._testMethodName == "test_memory_install" else 20)
         self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
@@ -1177,7 +1220,17 @@ class Skink(unittest.TestCase):
 
     def test_browsing_memory(self):
         self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
-        self.open_page('<button>Read a book</button>')
+        self.open_page('<form><button style="width:160px;height:45px">Read a book</button></form>', """
+            const form = document.querySelector("form");
+            form.onsubmit = event => event.preventDefault();
+            let clicks = 0;
+            form.onclick = () => {
+                if (++clicks === 2) setTimeout(() => {
+                    form.requestSubmit();
+                    document.title = "script submitted";
+                }, 50);
+            };
+        """)
         self.js(AGENT + """
             const browser = agent.host.selected();
             window.observed = [];
@@ -1195,7 +1248,8 @@ class Skink(unittest.TestCase):
             agent.host.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").observe().then(() => done(true));
         """)
         self.click()
-        self.wait_js("consented click", "return window.observed.length === 1")
+        self.title("script submitted")
+        self.assertEqual(self.js("return window.observed.map(a => a.kind)"), ["click", "submit"])
         self.assertEqual(self.js("return window.observed[0].label"), "Read a book")
         self.js(AGENT + """
             Services.prefs.clearUserPref("skink.ui.skinkMemory");

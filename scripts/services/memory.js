@@ -3,8 +3,19 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import {createMemoryHost, registerMemoryIpc, withPackagedDefault} from "skink/memory/memoryHost";
-import {registerDisclosureIpc} from "skink/memory/disclosureGuard";
-import {recalledTexts} from "skink/memory/recalledLedger";
+import {argumentsToCheck, DISCLOSURE_REFUSAL_MESSAGE, disclosesRecalledMemory,
+  registerDisclosureIpc} from "skink/memory/disclosureGuard";
+import {recalledTexts, typedTexts} from "skink/memory/recalledLedger";
+
+export function disclosureRefusal(session, args, paneTool) {
+  const recalled = recalledTexts(session);
+  // Remote servers choose their own tool names, including names of pane tools.
+  const outbound = paneTool ? argumentsToCheck(paneTool, args, recalled) : args;
+  if (disclosesRecalledMemory(outbound, recalled, typedTexts(session))) {
+    return {text: DISCLOSURE_REFUSAL_MESSAGE, isError: true};
+  }
+  return null;
+}
 
 const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
@@ -62,6 +73,13 @@ class Runtime {
       if (exitCode || !await IOUtils.exists(join(stage, "runtime", "python", "bin", "python3.12")))
         throw new Error("Invalid memory archive");
       await IOUtils.writeUTF8(join(stage, "installed"), this.digest);
+      if (this.cancelled) return;
+      // A partially removed installation can still have a directory at this
+      // digest. Move it aside only after its replacement has been verified.
+      if (await IOUtils.exists(this.root)) {
+        await IOUtils.move(this.root, join(stage, "incomplete"), {noOverwrite:true});
+        await IOUtils.remove(join(stage, "incomplete"), {recursive:true});
+      }
       if (this.cancelled) return;
       await IOUtils.move(stage, this.root, {noOverwrite:true});
       this.state = {state:"installed"};

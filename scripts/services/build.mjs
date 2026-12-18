@@ -31,7 +31,7 @@ await build({
         const source = readFileSync(path, "utf8");
         // Gecko hides the status of a manual redirect behind an opaque response.
         const contents = source.replace("return response.status >= 300", 'return response.type === "opaqueredirect" || response.status >= 300')
-          .replaceAll("await fetch(", "await anonymousFetch(");
+          .replaceAll("fetch(", "anonymousFetch(");
         if (contents === source) throw new Error("Otari fetch changed");
         return {loader: "ts", contents: contents + '\nfunction anonymousFetch(url, init) { return fetch(url, {...init, credentials:"omit"}); }'};
       });
