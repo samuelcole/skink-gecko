@@ -38,11 +38,8 @@ jobs:
         run: scripts/fetch-goose.sh
 
       - name: Fetch standalone agent sources
-        env:
-          SKINK_AGENT_REPO: ${{ vars.SKINK_AGENT_REPO }}
         run: |
-          : "${SKINK_AGENT_REPO:?Set the agent repository URL before building}"
-          git clone --no-checkout "$SKINK_AGENT_REPO" "$RUNNER_TEMP/skink-agent"
+          git clone --no-checkout https://github.com/samuelcole/skink-agent.git "$RUNNER_TEMP/skink-agent"
           echo "SKINK_AGENT_SOURCE=$RUNNER_TEMP/skink-agent" >> "$GITHUB_ENV"
 
       # The runner's Xcode SDK is older than Firefox needs, and Firefox's own SDK download can't survive Apple cutting it short.

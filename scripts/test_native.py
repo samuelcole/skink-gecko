@@ -91,6 +91,31 @@ class Native(e2e.Skink):
             number,
         )
 
+    def restart(self):
+        self.js(
+            "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
+        )
+        self.app.wait(timeout=20)
+        self.launch()
+        self.wait(self.window, "reopened")
+        self.addCleanup(self.screenshot, self.m)
+
+    def open_history(self, number):
+        self.wait(
+            lambda number=number: self.ui(
+                """
+            const title=[...document.querySelectorAll("button,span,div")].reverse()
+              .find(el=>el.getClientRects().length && el.innerText.trim()===arguments[0]);
+            if(!title)return false;
+            title.click();
+            return true;
+        """,
+                f"Native chat {number}",
+            ),
+            "history row",
+            45,
+        )
+
     def test_history(self):
         previous = []
         for word in ["marigold", "cobalt"]:
@@ -111,31 +136,12 @@ class Native(e2e.Skink):
             self.js("return document.getElementById('include-text').checked")
         )
         try:
-            self.js(
-                "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
-            )
-            self.app.wait(timeout=20)
-            self.launch()
-            self.wait(self.window, "reopened")
-            self.addCleanup(self.screenshot, self.m)
+            self.restart()
             self.assertFalse(
                 self.js('return document.getElementById("include-text").checked')
             )
             for number, word in enumerate(["marigold", "cobalt"], 1):
-                self.wait(
-                    lambda number=number: self.ui(
-                        """
-                    const title=[...document.querySelectorAll("button,span,div")].reverse()
-                      .find(el=>el.getClientRects().length && el.innerText.trim()===arguments[0]);
-                    if(!title)return false;
-                    title.click();
-                    return true;
-                """,
-                        f"Native chat {number}",
-                    ),
-                    "history row",
-                    45,
-                )
+                self.open_history(number)
                 self.wait(
                     lambda word=word: (
                         word in self.text() and self.text().lower().count(word) >= 2
@@ -161,9 +167,16 @@ class Native(e2e.Skink):
                 self.wait(
                     lambda word=word: self.text().lower().count(word) >= 3, "recall", 25
                 )
-                turns = json.loads(
-                    (self.root / "goose/service/native/chats.json").read_text()
-                )[f"native-{number}"]["turns"]
+
+                def restored_turns(number=number):
+                    return json.loads(
+                        (self.root / "goose/service/native/chats.json").read_text()
+                    )[f"native-{number}"]["turns"]
+
+                self.wait(
+                    lambda read=restored_turns: len(read()) == 2, "persisted recall"
+                )
+                turns = restored_turns()
                 self.assertEqual(len(turns), 2)
                 self.assertEqual(turns[-1]["assistant"].strip(" .\n").lower(), word)
         finally:
@@ -172,6 +185,25 @@ class Native(e2e.Skink):
                 self.text()[:500],
                 flush=True,
             )
+
+    def test_first_run(self):
+        self.wait(
+            lambda: (
+                "Choose a local GGUF"
+                in self.js("return document.getElementById('notice').innerText")
+            ),
+            "model prompt",
+            20,
+        )
+        self.assertTrue(
+            self.js("""
+            const bar = document.getElementById("local-options");
+            const button = document.getElementById("model-file");
+            const style = getComputedStyle(bar);
+            return button.checkVisibility() && button.innerText.includes("Choose local model")
+              && style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.color !== style.backgroundColor;
+        """)
+        )
 
     def test_missing(self):
         self.wait(
@@ -268,6 +300,10 @@ class Native(e2e.Skink):
 
     def test_allow(self):
         self.site_action(True)
+        self.restart()
+        self.open_history(1)
+        self.wait(lambda: "George Eliot" in self.text(), "restored answer", 20)
+        self.site_action(False)
 
     def test_deny(self):
         self.site_action(False)
@@ -290,6 +326,12 @@ class Native(e2e.Skink):
               const msg = JSON.parse(r.text);
               if(msg.method === "session/request_permission")
                 root.setAttribute("data-permission", JSON.stringify(msg.params.toolCall));
+              const update = msg.params?.update;
+              if(update?.sessionUpdate === "tool_call_update" && root.hasAttribute("data-permission") &&
+                 update.toolCallId === JSON.parse(root.getAttribute("data-permission")).toolCallId) {
+                root.setAttribute("data-status", update.status);
+                root.setAttribute("data-match", String(update.content?.some(c => c.content?.text?.includes("Middlemarch"))));
+              }
               if(msg.result?.stopReason) root.setAttribute("data-ended",msg.result.stopReason);
             }, false, true);
         """)
@@ -323,7 +365,15 @@ class Native(e2e.Skink):
             70,
         )
         self.assertEqual(self.ui(executed), allow)
+        self.assertEqual(
+            self.ui("return document.documentElement.getAttribute('data-status')"),
+            "completed" if allow else "failed",
+        )
         if allow:
+            self.assertEqual(
+                self.ui("return document.documentElement.getAttribute('data-match')"),
+                "true",
+            )
             self.assertIn("George Eliot", self.text())
 
 
@@ -343,6 +393,10 @@ if __name__ == "__main__":
                     "Native.test_stop",
                     "Native.test_reload",
                     "Native.test_missing",
+                    "Native.test_first_run",
+                    "Native.test_page_isolation",
+                    "Native.test_bridge",
+                    "Native.test_dialogs",
                 ]
             ),
         ],

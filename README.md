@@ -34,11 +34,12 @@ scripts/fetch.sh        # shallow clone of the pinned Firefox release into ./fir
 scripts/apply.sh        # add Skink's files, branding and patch
 scripts/fetch-goose.sh  # shallow clone of the pinned goose into ./goose
 export SKINK_AGENT_SOURCE="$HOME/Code/skink-agent"
+git clone https://github.com/samuelcole/skink-agent.git "$SKINK_AGENT_SOURCE"
 scripts/build.sh        # build the renderer and Firefox, package both with skink in dist/
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-Install CMake 3.24+ and Ninja. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision and packages the resulting binary in `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI needs a cloneable repository URL in the SKINK_AGENT_REPO variable once the agent is published.
+Install CMake 3.24+ and Ninja. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision and packages the resulting binary in `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
 
 A full build needs about 30 GB of free disk. Firefox's build downloads its own compilers and macOS SDK on the first run.
 
@@ -55,7 +56,7 @@ python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny. The older Goose-specific e2e tests require the retired service and do not cover this build.
+The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
 
 ## How it works
 
