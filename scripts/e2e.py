@@ -1,6 +1,7 @@
 """Run with the Firefox checkout's ./mach python (see README)."""
 
 import argparse
+import base64
 import json
 import os
 import signal
@@ -376,11 +377,26 @@ class Skink(unittest.TestCase):
         self.wait_js("origin and permission details", """
             const dialog = [...Services.wm.getEnumerator(null)]
               .map(w => w.document.getElementById("commonDialog")).find(Boolean);
-            const text = dialog?.ownerDocument.documentElement.textContent || "";
-            return text.includes("signed-in") && text.includes(arguments[0]) && text.includes(arguments[1]);
+            const title = dialog?.ownerDocument.getElementById("infoTitle");
+            const body = dialog?.ownerDocument.getElementById("infoBody");
+            return title?.checkVisibility() && body?.checkVisibility() &&
+                title.textContent.includes(arguments[0]) && body.textContent.includes("signed-in") &&
+                body.textContent.includes(arguments[1]) && dialog._buttons.accept.label === "Allow tool" &&
+                dialog._buttons.accept.checkVisibility() && !dialog._buttons.accept.disabled;
         """, self.url, self.books["code"])
-        self.screenshot(self.m)
-        (args.output / "test_live_tool_review.png").replace(args.output / "live-grant.png")
+        # The system prompt is a separate window with a transparent background.
+        image = self.js("""
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .find(w => w.document.getElementById("commonDialog"));
+            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            canvas.width = dialog.innerWidth;
+            canvas.height = dialog.innerHeight;
+            const dark = dialog.matchMedia("(prefers-color-scheme: dark)").matches;
+            canvas.getContext("2d").drawWindow(dialog, 0, 0, canvas.width, canvas.height,
+                dark ? "#282828" : "white");
+            return canvas.toDataURL().split(",")[1];
+        """)
+        (args.output / "live-grant.png").write_bytes(base64.b64decode(image))
         self.accept_dialog()
         self.wait_js("saved grant", "return window.savedResult?.includes('saved:books')")
         self.click(right=True)
