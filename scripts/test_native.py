@@ -673,6 +673,123 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_restore(self):
+        self.choose_gateway()
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.visits = []
+        self.server.statuses = {}
+
+        def saved():
+            return self.ui("""return JSON.parse(window.wrappedJSObject.localStorage.getItem("skink.webPanes") || "{}")""")
+
+        def visible(name):
+            return self.js("""
+                const pane = window.skinkPaneHost.selected();
+                return pane?.contentTitle === arguments[0] && pane.checkVisibility({visibilityProperty:true}) &&
+                    pane.skinkChat.sessionId;
+            """, name)
+
+        def visit(name):
+            path = f"/{name}.html"
+            (self.pages / path[1:]).write_text(f"<title>{name}</title><p>Book {name}</p>")
+            self.server.steps = [("webpane_open", {"url": self.url + path}), ("webpane_read", {})]
+            self.send_question(f"{e2e.QUESTION} Look up {name}")
+            self.wait(lambda: "The answer is 42" in self.text(), "reply", 30)
+            self.assertIn("Book " + name, self.server.results[-1])
+            self.wait(lambda: visible(name), "visible read " + name)
+            session = visible(name)
+            self.assertEqual(saved().get(session), self.url + path)
+            return session
+
+        def next_chat():
+            self.click_ui("Open navigation")
+            self.click_ui("New Chat")
+            self.wait(lambda: "The answer is 42" not in self.text(), "new chat")
+
+        first = visit("Orchid")
+        next_chat()
+        second = visit("Cobalt")
+        next_chat()
+        third = visit("Cedar")
+        next_chat()
+        fourth = visit("Maple")
+        next_chat()
+        fifth = visit("Juniper")
+        self.assertEqual(len({first, second, third, fourth, fifth}), 5)
+        self.server.visits.clear()
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        self.assertFalse(self.server.visits)
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const handle = actor.handleRequest.bind(actor);
+            const raceSession = arguments[0];
+            window.restored = {};
+            actor.handleRequest = async function(message) {
+                const result = await handle(message);
+                const {action, args} = message.data || {};
+                if (action === "pane.open" && args[3]?.restoring) {
+                    window.restored[args[0]] = result.shown !== false;
+                    if (args[0] === raceSession) {
+                        await new Promise(resolve => window.releaseRestore = resolve);
+                    }
+                }
+                if (action === "pane.go") window.navigated = true;
+                return result;
+            };
+        """, fifth)
+
+        def reopen(number):
+            self.ui("""document.querySelector('button[aria-label="Open navigation"]')?.click()""")
+            self.click_ui("Session History")
+            self.open_history(number)
+
+        reopen(1)
+        self.wait(lambda: visible("Orchid") == first, "restored first pane", 15)
+        self.assertEqual(self.server.visits, ["/Orchid.html"])
+        (e2e.args.output / "restored.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.click_ui("Close web pane")
+        self.wait(lambda: first not in saved(), "closed page forgotten")
+        (self.pages / "Cobalt.html").unlink()
+        reopen(2)
+        self.wait(lambda: "/Cobalt.html" in self.server.visits, "requested removed page")
+        self.wait(lambda: second not in saved(), "missing page forgotten")
+        self.wait(lambda: self.js('return !document.querySelector("#panes browser")'), "404 closed")
+        self.server.statuses["/Cedar.html"] = 410
+        reopen(3)
+        self.wait(lambda: "/Cedar.html" in self.server.visits, "requested gone page")
+        self.wait(lambda: third not in saved(), "gone page forgotten")
+        self.wait(lambda: self.js('return !document.querySelector("#panes browser")'), "410 closed")
+        self.server.statuses["/Maple.html"] = 503
+        reopen(4)
+        self.wait(lambda: visible("Error response") == fourth, "temporary error visible")
+        self.wait(lambda: self.js("return window.restored[arguments[0]] === true", fourth), "503 retained")
+        self.assertEqual(saved().get(fourth), self.url + "/Maple.html")
+        self.click_ui("Close web pane")
+        self.wait(lambda: fourth not in saved(), "temporary error closed")
+
+        self.server.statuses["/Juniper.html"] = 404
+        reopen(5)
+        self.wait(lambda: self.js("return !!window.releaseRestore"), "held missing result")
+        self.ui("""
+            const address = document.querySelector('[data-testid=web-pane-address]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(address, arguments[0]);
+            address.dispatchEvent(new Event("input", {bubbles:true}));
+            address.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+        """, self.url + "/Orchid.html")
+        self.wait(lambda: self.js("return !!window.navigated"), "user navigation completed")
+        self.js("window.releaseRestore()")
+        self.ui("""
+            window.wrappedJSObject.electron.getSetting("language").then(() => document.body.dataset.roundtrip = 'ok');
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.roundtrip === 'ok'"), "bridge round trip")
+        self.assertEqual(saved(), {fifth: self.url + "/Orchid.html"})
+        self.assertEqual(visible("Orchid"), fifth)
+
     def test_gateway_history(self):
         self.choose_gateway()
         for question in ["keep-orchid", "remove-cobalt"]:
@@ -2057,6 +2174,7 @@ if __name__ == "__main__":
                     "Native.test_first_run",
                     "Native.test_gateway",
                     "Native.test_gateway_history",
+                    "Native.test_gateway_restore",
                     "Native.test_gateway_keyboard",
                     "Native.test_gateway_appearance",
                     "Native.test_gateway_composer",

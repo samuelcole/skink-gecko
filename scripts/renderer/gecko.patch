@@ -276,6 +276,10 @@
 +  bindingId?: string;
    documentId: string;
    host: string;
+@@ -271,2 +272,3 @@
+ async function closePane(sessionId: string): Promise<void> {
++  pendingRestores.delete(sessionId);
+   forgetWebPane(sessionId);
 @@ -348,29 +348,7 @@
    // mid-flight still finds it and queues its removal after this add.
    siteServers.set(sessionId, { origin: parsed.origin, key: extensionKeyFor(name), url, tools });
@@ -358,6 +362,18 @@
 +      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
        doc.tools = pageToolsSchema.parse(event.tools);
        doc.settled = true;
+@@ -685,2 +693,3 @@
+     case 'closed': {
++      pendingRestores.delete(sessionId);
+       forgetLongReads(sessionId);
+@@ -1178,2 +1187,3 @@
++const pendingRestores = new Map<string, object>();
+ const opensInFlight = new Map<string, Set<object>>();
+ const mainLoading = new Set<string>();
+@@ -1184,2 +1194,3 @@
+ function beginOpen(sessionId: string): () => void {
++  pendingRestores.delete(sessionId);
+   const open = {};
 @@ -1585,3 +1593,4 @@
        sessionId,
 -      parsed.map((action) => action.ref)
@@ -397,7 +413,44 @@
 -      });
 +      }, callId);
      } catch {
-@@ -2293,3 +2318,13 @@
+@@ -1965,5 +1994,10 @@
+ async function openForApp(
+   sessionId: string,
+-  url: string
++  url: string,
++  restoring = false
+ ): Promise<'shown' | 'missing' | 'failed' | 'superseded'> {
++  const options = { by: 'app' as const, restoring };
++  if (restoring) pendingRestores.set(sessionId, options);
++  else pendingRestores.delete(sessionId);
++  const superseded = () => restoring && pendingRestores.get(sessionId) !== options;
+   const previous = panes.get(sessionId);
+@@ -1982,4 +2016,6 @@
+-    if (opensInFlight.has(sessionId) || panes.get(sessionId)?.url !== url) return 'superseded';
+-    const page = await window.electron.webPane.open(sessionId, guestId, url, { by: 'app' });
++    if (superseded() || opensInFlight.has(sessionId) || panes.get(sessionId)?.url !== url) return 'superseded';
++    const page = await window.electron.webPane.open(sessionId, guestId, url, options);
++    // The user may have opened another page while the old reply was in transit.
++    if (superseded() || (restoring && panes.get(sessionId)?.url !== page.url)) return 'superseded';
+     adopted.add(sessionId);
+     if (page.shown === false) return 'missing';
+@@ -1990,7 +2026,9 @@
+   } catch (error) {
++    if (superseded()) return 'superseded';
+     console.error('Failed to open the web pane:', error);
+     return 'failed';
+   } finally {
+-    const current = panes.get(sessionId);
++    const current = superseded() ? undefined : panes.get(sessionId);
++    if (restoring && !superseded()) pendingRestores.delete(sessionId);
+     if (current?.loading) {
+       panes.set(sessionId, { ...current, loading: false });
+@@ -2082,3 +2109,3 @@
+-  const opened = await openForApp(sessionId, url);
++  const opened = await openForApp(sessionId, url, true);
+   if (opened === 'missing') {
+     await closePane(sessionId);
+@@ -2293,3 +2320,13 @@
    if (refused) return { text: refused, isError: true };
 +  if (window.electron.webPane.liveTools.some(tool => tool.name === name)) {
 +    if (name === 'webpane_tool_save') {
@@ -411,7 +464,7 @@
 +  }
    if (name === 'webpane_open') return await openWebPaneTool(sessionId, args, callId, calls);
    if (name === 'webpane_read') return await readWebPaneTool(sessionId, args);
-@@ -2355,11 +2390,17 @@
+@@ -2355,11 +2392,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();

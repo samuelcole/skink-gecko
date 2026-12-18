@@ -33,6 +33,10 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if hasattr(self.server, "visits") and self.path.endswith(".html"):
+            self.server.visits.append(self.path)
+            if self.path in self.server.statuses:
+                return self.send_error(self.server.statuses[self.path])
         if self.path.startswith("/v1/oauth/apps/authorize?"):
             fields = parse_qs(urlsplit(self.path).query)
             self.server.challenge = fields["code_challenge"][0]
