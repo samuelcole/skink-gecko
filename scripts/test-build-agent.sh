@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Exercise the packager with a small local agent instead of building llama.cpp.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/gecko/scripts" "$tmp/agent"
+cp scripts/build-agent.sh "$tmp/gecko/scripts/"
+export SKINK_AGENT_SOURCE="$tmp/agent"
+cd "$tmp/agent"
+git init -q
+cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.24)
+project(probe CXX)
+add_executable(skink-agent main.cpp)
+install(TARGETS skink-agent RUNTIME DESTINATION bin COMPONENT Agent)
+CMAKE
+cat > main.cpp <<'CPP'
+#include <iostream>
+int main(int argc, char **) {
+  if (argc == 2) std::cout << "skink-agent 0.2.0";
+  else std::cout << "first-" << SETTING;
+}
+CPP
+pin() {
+  git add main.cpp CMakeLists.txt
+  git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm probe
+  git rev-parse HEAD > ../gecko/agent.txt
+}
+build() {
+  ../gecko/scripts/build-agent.sh "test bin" > "$tmp/build.log"
+  test "$("../gecko/test bin/skink-agent")" = "$1"
+}
+pin
+export CXXFLAGS=-DSETTING=1
+build first-1
+build first-1
+grep -F 'no work to do' "$tmp/build.log"
+export CXXFLAGS=-DSETTING=2
+build first-2
+sed 's/first-/second-/' main.cpp > next.cpp
+mv next.cpp main.cpp
+pin
+build second-2
