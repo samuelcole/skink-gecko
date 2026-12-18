@@ -126,7 +126,7 @@ index 8979a2e4e8..70289fbc6e 100644
 --- a/browser/moz.configure
 +++ b/browser/moz.configure
 @@ -13,6 +13,23 @@ imply_option("MOZ_PROFILE_MIGRATOR", True)
-
+ 
  imply_option("MOZ_APP_VENDOR", "Mozilla")
  imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
 +
@@ -160,7 +160,7 @@ index 8979a2e4e8..70289fbc6e 100644
 +pref("browser.smartwindow.pageActions.enabled", false);
 +pref("browser.smartwindow.pageActions.logLevel", "Warn");
  pref("places.semanticHistory.smartwindow.featureGate", false);
-
+ 
  // Semantic distance threshold for Smart Window history search only.
 diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/components/DesktopActorRegistry.sys.mjs
 index d82a1a9413..87346c2e0a 100644
