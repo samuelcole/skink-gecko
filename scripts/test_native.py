@@ -798,6 +798,72 @@ class Native(e2e.Skink):
 
         self.wait(matches, f"search {term!r} for {titles}", 8)
 
+    def test_gateway_keyboard(self):
+        self.welcome()
+        self.js("""
+            Services.prefs.setIntPref("accessibility.tabfocus", 7);
+            Services.prefs.setIntPref("browser.display.document_color_use", 2);
+        """)
+        self.wait(lambda: self.ui("return matchMedia('(forced-colors: active)').matches"), "forced colors")
+        self.ui("document.querySelector('button').focus()")
+
+        def key(value):
+            self.m.actions.sequence("key", "keyboard").key_down(value).key_up(value).perform()
+
+        key(e2e.Keys.TAB)
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use Codex'"), "Tab to Codex")
+        self.assertTrue(self.ui("""
+            const el = document.activeElement;
+            const style = getComputedStyle(el);
+            return el.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+                parseFloat(style.outlineWidth) >= 2;
+        """))
+        (e2e.args.output / "keyboard.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        key(e2e.Keys.ENTER)
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.js('Services.prefs.clearUserPref("browser.display.document_color_use")')
+        self.choose_gateway()
+        self.wait_js("named composer", """
+            const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+            function named(node) {
+                if (!node) return false;
+                if (node.role === Ci.nsIAccessibleRole.ROLE_ENTRY && node.name === "What would you like to do?") return true;
+                for (let c = node.firstChild; c; c = c.nextSibling) if (named(c)) return true;
+                return false;
+            }
+            return named(svc.getAccessibleFor(document.getElementById("chat")));
+        """)
+        self.js('document.getElementById("chat").focus()')
+        self.type_question(e2e.QUESTION)
+        key(e2e.Keys.RETURN)
+        self.wait(lambda: "The answer is 42" in self.text(), "keyboard reply", 20)
+
+    def test_gateway_appearance(self):
+        self.welcome()
+
+        def scheme(value):
+            self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', value)
+            self.wait(lambda: self.ui("return matchMedia('(prefers-color-scheme: ' + arguments[0] + ')').matches", value), value)
+
+        def theme(value):
+            self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", value), value + " theme")
+            return self.ui("return getComputedStyle(document.body).backgroundColor")
+
+        scheme("dark")
+        dark = theme("dark")
+        (e2e.args.output / "dark.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        scheme("light")
+        self.assertNotEqual(dark, theme("light"))
+        self.js("""
+            Services.prefs.setStringPref("skink.ui.useSystemTheme", "false");
+            Services.prefs.setStringPref("skink.ui.theme", '"dark"');
+        """)
+        self.restart()
+        self.welcome()
+        scheme("light")
+        self.assertEqual(dark, theme("dark"))
+
     def test_gateway_composer(self):
         self.choose_gateway()
         gates = [threading.Event() for _ in range(5)]
@@ -1951,6 +2017,8 @@ if __name__ == "__main__":
                     "Native.test_first_run",
                     "Native.test_gateway",
                     "Native.test_gateway_history",
+                    "Native.test_gateway_keyboard",
+                    "Native.test_gateway_appearance",
                     "Native.test_gateway_composer",
                     "Native.test_provider_switch",
                     "Native.test_gateway_revoke",

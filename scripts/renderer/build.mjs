@@ -82,9 +82,12 @@ await build({
         return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
 ` + place);
       }
+      if (id.endsWith("/src/contexts/ThemeContext.tsx"))
+        return replace(code, "useSystemTheme ? 'system' : theme", "(useSystemTheme ?? defaultSettings.useSystemTheme) ? 'system' : theme");
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(readFileSync(overrides.get(id), "utf8"), "{/* Left: working directory", "{/* Spacer */}"),
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
+          .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
@@ -129,7 +132,11 @@ await build({
           .replace("<ListeningCard />", "<OtariSearch />")
           .replace("<MemoryCard />", '{window.appConfig.get("localMemory") && <MemoryCard />}');
       }
-      if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "");
+      if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "") + `
+        @media (forced-colors: active) {
+          :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+        }
+      `;
     },
   }],
 });
