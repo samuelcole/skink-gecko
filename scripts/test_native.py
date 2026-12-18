@@ -1180,6 +1180,78 @@ class Native(e2e.Skink):
 
         self.wait(matches, f"search {term!r} for {titles}", 8)
 
+    def press_tab(self):
+        self.m.actions.sequence("key", "keyboard").key_down(e2e.Keys.TAB).key_up(e2e.Keys.TAB).perform()
+
+    def focus_ring(self):
+        return self.ui("""
+            const el = document.activeElement;
+            const style = getComputedStyle(el);
+            return el.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+                parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'rgba(0, 0, 0, 0)';
+        """)
+
+    def test_gateway_focus(self):
+        self.welcome()
+        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use Codex")]:
+            self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', scheme)
+            self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", scheme), scheme)
+            self.press_tab()
+            self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith(arguments[0])", label), label)
+            (e2e.args.output / f"focus-{scheme}.png").write_bytes(self.m.screenshot(format="binary", full=False))
+            self.assertTrue(self.focus_ring(), label)
+
+    def test_composer_focus(self):
+        self.wait_for_chat()
+        self.js('document.getElementById("chat").focus()')
+        self.type_question("draft")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.getAttribute('aria-haspopup') === 'menu'"), "model menu")
+        model = self.ui("return [document.activeElement.ariaLabel, document.activeElement.innerText]")
+        model_ring = self.focus_ring()
+        (e2e.args.output / "model.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.ariaLabel === 'Send'"), "Send")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-slot=tooltip-content]')"), "visible tooltip")
+        (e2e.args.output / "send.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        with self.subTest("model"):
+            self.assertIn("Current model", model[0] or "", model)
+            self.assertIn("on this computer", model[1], model)
+        with self.subTest("focus rings"):
+            self.assertTrue(model_ring and self.focus_ring())
+        with self.subTest("no duplicate tooltip announcement"):
+            self.assertTrue(self.ui("""
+                return !!document.querySelector('[data-slot=tooltip-content]')?.closest('[aria-hidden=true]');
+            """))
+
+    def test_gateway_spoken_reply(self):
+        self.choose_gateway()
+        self.server.answers = [["The answer ", "is 42."]] * 2
+        self.server.sent = []
+        self.js('document.getElementById("chat").focus()')
+        self.ui("""
+            const root = document.body;
+            const observer = new MutationObserver(() => {
+                const region = document.querySelector('[data-testid=reply-status]');
+                if (region && region.textContent && region.firstChild !== observer.last) {
+                    observer.last = region.firstChild;
+                    root.dataset.spoken = JSON.stringify([...JSON.parse(root.dataset.spoken || '[]'), region.textContent]);
+                }
+            });
+            observer.observe(root, {subtree:true, childList:true, characterData:true});
+            window.wrappedJSObject.replyObserver = observer;
+        """)
+        for count in (1, 2):
+            self.send_question(e2e.QUESTION)
+            self.wait(lambda: len(self.server.sent) == count, "streamed response", 20)
+            self.wait(lambda: self.ui("""
+                return document.querySelectorAll(".assistant .agent-message-bubble").length >= arguments[0] &&
+                    !!document.querySelector('button[aria-label=Send]');
+            """, count), "completed reply", 20)
+            self.assertEqual(self.ui("return JSON.parse(document.body.dataset.spoken || '[]')"), ["The answer is 42."] * count)
+            self.assertTrue(self.ui("return document.activeElement.matches('[data-testid=chat-input]')"))
+        self.ui("window.wrappedJSObject.replyObserver.disconnect()")
+
     def test_gateway_keyboard(self):
         self.welcome()
         self.js("""
@@ -2468,6 +2540,9 @@ if __name__ == "__main__":
                     "Native.test_gateway",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_focus",
+                    "Native.test_composer_focus",
+                    "Native.test_gateway_spoken_reply",
                     "Native.test_gateway_keyboard",
                     "Native.test_gateway_appearance",
                     "Native.test_gateway_composer",
