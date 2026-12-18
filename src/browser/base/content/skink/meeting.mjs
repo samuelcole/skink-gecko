@@ -66,7 +66,7 @@ export function installMeeting(win) {
   const toggle = get("meeting");
   const panel = get("meetingPanel");
   const source = get("meetingSource");
-  const consent = get("meetingConsent");
+  const reminder = get("meetingReminder");
   const start = get("meetingStart");
   const stop = get("meetingStop");
   const status = get("meetingStatus");
@@ -77,9 +77,7 @@ export function installMeeting(win) {
   toggle.hidden = false;
 
   function reset() {
-    consent.checked = false;
-    start.disabled = true;
-    start.hidden = source.disabled = consent.disabled = toggle.disabled = false;
+    start.hidden = reminder.hidden = source.disabled = toggle.disabled = false;
     stop.hidden = true;
     toggle.textContent = transcript.textContent ? "Clear meeting" : "Meeting";
   }
@@ -96,10 +94,9 @@ export function installMeeting(win) {
     panel.hidden = !panel.hidden;
     if (!panel.hidden) source.focus();
   };
-  consent.onchange = () => { start.disabled = !consent.checked; };
 
   retry.onclick = async () => {
-    retry.hidden = start.hidden = source.disabled = toggle.disabled = consent.disabled = true;
+    retry.hidden = start.hidden = reminder.hidden = source.disabled = toggle.disabled = true;
     status.textContent = "Summarizing on this Mac…";
     try {
       notes.textContent = await summarize(win, transcript.textContent);
@@ -113,14 +110,14 @@ export function installMeeting(win) {
   };
 
   start.onclick = async () => {
-    if (!consent.checked || start.hidden) return;
+    if (panel.hidden || start.hidden) return;
     if (listen.getAttribute("aria-pressed") === "true") {
       status.textContent = "Stop voice commands first.";
       return;
     }
     const mode = source.value;
     if (!["mic", "mac", "both"].includes(mode)) return;
-    retry.hidden = start.hidden = source.disabled = consent.disabled = toggle.disabled = listen.disabled = true;
+    retry.hidden = start.hidden = reminder.hidden = source.disabled = toggle.disabled = listen.disabled = true;
     notes.textContent = transcript.textContent = "";
     stop.hidden = false;
     stop.focus();

@@ -466,12 +466,21 @@ class Native(e2e.Skink):
         """)
         click = lambda name: self.js("document.getElementById(arguments[0]).click()", name)
         field = lambda name, key="textContent": self.js("return document.getElementById(arguments[0])[arguments[1]]", name, key)
-        self.assertTrue(field("meetingStart", "disabled"))
-        click("meetingConsent")
+        self.assertEqual(field("meetingStart"), "Start recording")
         self.assertFalse(field("meetingStart", "disabled"))
+        self.assertTrue(self.js("""
+            const start = document.getElementById("meetingStart");
+            const reminder = document.getElementById(start.getAttribute("aria-describedby"));
+            const button = start.getBoundingClientRect();
+            const note = reminder.getBoundingClientRect();
+            return !document.querySelector("#meetingPanel input[type=checkbox]") &&
+                reminder.textContent === "Make sure everyone knows you’re recording." &&
+                note.height > 0 && note.top >= button.bottom && note.left < button.right;
+        """))
+        (e2e.args.output / "start.png").write_bytes(self.m.screenshot(format="binary", full=False))
         click("meeting")
         click("meeting")
-        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertFalse(field("meetingStart", "hidden"))
         self.assertEqual(self.js("return document.defaultView.fixture.calls"), 0)
         self.assertFalse((self.root / "opened").exists())
         opened = self.root / "opened"
@@ -486,21 +495,20 @@ class Native(e2e.Skink):
         stall = self.root / "stall"
         stall.touch()
         self.js("document.getElementById('meetingSource').value = 'mac'")
-        click("meetingConsent")
         click("meetingStart")
         self.wait(opened.exists, "starting Mac audio", 30)
         self.assertEqual(self.js("return document.defaultView.fixture.calls"), 0)
         click("meetingStop")
         self.wait(exited, "canceled helper")
-        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertFalse(field("meetingStart", "hidden"))
         stall.unlink()
         opened.unlink()
         self.js("document.getElementById('meetingSource').value = 'both'")
-        click("meetingConsent")
         click("meetingStart")
         self.wait(lambda: field("meetingStatus").startswith("Recording ·"), "both sources with silent Mac", 12)
         self.assertTrue((self.root / "opened").exists())
         self.assertTrue(field("listen", "disabled"))
+        self.assertTrue(field("meetingReminder", "hidden"))
         self.assertTrue(self.js("""
             const b = document.getElementById('meetingStop');
             const r = b.getBoundingClientRect();
@@ -532,17 +540,16 @@ class Native(e2e.Skink):
         self.assertIn("tuesday", transcript)
         self.assertIn("budget", transcript)
         self.assertIn("tuesday", field("meetingNotes").lower(), field("meetingStatus"))
-        self.assertFalse(field("meetingConsent", "checked"))
-        self.assertTrue(field("meetingStart", "disabled"))
+        self.assertFalse(field("meetingStart", "hidden"))
+        self.assertFalse(field("meetingStart", "disabled"))
         click("meeting")
         self.assertEqual(field("meetingTranscript"), "")
         self.assertEqual(field("meetingNotes"), "")
         click("meeting")
-        click("meetingConsent")
         click("meetingStart")
         self.wait(lambda: "access" in field("meetingStatus"), "refusal", 30)
         self.assertFalse(field("listen", "disabled"))
-        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertFalse(field("meetingStart", "hidden"))
         self.assertTrue(exited())
 
     def test_voice_controls(self):

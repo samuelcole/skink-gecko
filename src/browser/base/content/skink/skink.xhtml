@@ -51,8 +51,10 @@
         <html:option value="mac">Mac audio</html:option>
         <html:option value="both">Microphone and Mac audio</html:option>
       </html:select>
-      <html:label><html:input id="meetingConsent" type="checkbox" autocomplete="off"/> Everyone agreed to recording and summarization.</html:label>
-      <html:button id="meetingStart" disabled="disabled">Start meeting</html:button>
+      <html:div style="display:inline-block;vertical-align:top">
+        <html:button id="meetingStart" aria-describedby="meetingReminder">Start recording</html:button>
+        <html:div id="meetingReminder" style="font-size:12px;margin:2px 4px 6px">Make sure everyone knows you’re recording.</html:div>
+      </html:div>
       <html:button id="meetingRetry" hidden="hidden">Summarize transcript</html:button>
     </html:div>
     <html:div>Mac audio includes other apps. Transcription and summaries stay on this Mac. Closing this panel or starting again clears the notes.</html:div>
