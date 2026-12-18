@@ -1,0 +1,294 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { randomBytes, createHash, setTimeout } from "./gecko.js";
+import { serveResponses } from "./responses.js";
+
+const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
+const issuer = "https://auth.openai.com";
+const resource = "https://api.openai.com/v1";
+const dynamic = "dynamic_agent_client";
+const scopes = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const random = () => randomBytes(32).toString("base64url");
+const cipher = () => Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+const path = () => PathUtils.join(PathUtils.profileDir, "skink-chatgpt.json");
+const decode = s => ChromeUtils.base64URLDecode(s, {padding: "reject"});
+const parse = s => JSON.parse(new TextDecoder().decode(decode(s)));
+
+class SignInError extends Error {}
+
+function requireValue(ok, message = "Authorization failed.") {
+  if (!ok) throw new SignInError(message);
+}
+
+async function step(message, task) {
+  try {
+    return await task();
+  } catch (error) {
+    if (error instanceof SignInError || error.name === "BrowserUnavailable") throw error;
+    throw new SignInError(message);
+  }
+}
+
+async function read() {
+  if (!await IOUtils.exists(path())) return {accounts: []};
+  return JSON.parse(cipher().decryptString(await IOUtils.readUTF8(path())));
+}
+
+function accountLabel(accounts, account) {
+  // Earlier builds stored the registration number with every email.
+  const name = entry => entry.label.replace(/ · \d+$/, "");
+  const label = name(account);
+  const matches = accounts.filter(entry => name(entry) === label);
+  return matches.length === 1 ? label : label + " (account " + (matches.indexOf(account) + 1) + ")";
+}
+
+async function save(data, signal) {
+  const encrypted = cipher().encryptString(JSON.stringify(data));
+  const tmp = await IOUtils.createUniqueFile(PathUtils.profileDir, "chatgpt.tmp", 0o600);
+  try {
+    await IOUtils.writeUTF8(tmp, encrypted);
+    signal?.throwIfAborted();
+    await IOUtils.move(tmp, path(), {noOverwrite:false});
+  } finally {
+    await IOUtils.remove(tmp, {ignoreAbsent:true});
+  }
+}
+
+// One profile owns the registration file. Serialize rotating refresh tokens and
+// account changes, but never hold the lock while waiting for browser consent.
+let pending = Promise.resolve();
+function update(fn, signal) {
+  const result = pending.then(async () => {
+    const data = await read();
+    const previous = signal && JSON.stringify(data);
+    const value = await fn(data);
+    await save(data, signal);
+    if (signal?.aborted) {
+      await save(JSON.parse(previous));
+      signal.throwIfAborted();
+    }
+    return value;
+  });
+  pending = result.catch(() => {});
+  return result;
+}
+
+export const ChatGPT = {
+  fetch: (url, options) => fetch(url, options),
+  open(url) {
+    const external = Cc["@mozilla.org/uriloader/external-protocol-service;1"].getService(Ci.nsIExternalProtocolService);
+    const handler = external.getProtocolHandlerInfoFromOS("https", {});
+    handler.preferredAction = Ci.nsIHandlerInfo.useSystemDefault;
+    try {
+      handler.launchWithURI(Services.io.newURI(url));
+    } catch {
+      throw new DOMException("Cannot launch default browser", "BrowserUnavailable");
+    }
+  },
+  async accounts() {
+    const data = await read();
+    return data.accounts.map(account => ({
+      id: account.id, label: accountLabel(data.accounts, account),
+      connected: !!account.tokens, active: data.active === account.id,
+    }));
+  },
+  failure(error) {
+    return error instanceof SignInError ? error.message : "Check access to saved credentials and try again.";
+  },
+  async connect(id, signal) {
+    const host = await update(data => data.host ??= "urn:uuid:" + Services.uuid.generateUUID().toString().slice(1,-1));
+    const original = (await read()).accounts.find(a => a.id === id);
+    requireValue(!id || original);
+    const client = original?.client || dynamic;
+    const nonce = random(), state = random(), verifier = random();
+    const config = await step("Could not reach OpenAI sign-in.", () => discovery(signal));
+    const {code, issued, redirect} = await step("Browser sign-in did not finish.", () =>
+      authorize(config, {client, host, state, nonce, verifier}, signal));
+    const grant = await step("Could not exchange the sign-in code.", () =>
+      exchange(config, {grant_type:"authorization_code", code, client_id:issued,
+        code_verifier:verifier, redirect_uri:redirect}, signal));
+    const claims = await step("Could not verify the identity signature.", () =>
+      verify(config, grant.id_token, issued, nonce, signal));
+    requireValue(!original || original.subject === claims.sub, "Choose the same ChatGPT account to reconnect.");
+    const tokens = credentials(grant);
+    const catalog = await step("Could not load ChatGPT models.", () =>
+      request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal));
+    requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
+    const model = catalog.models.find(m => m.visibility === "list" &&
+      typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
+    requireValue(model, "ChatGPT listed no available models.");
+    await update(data => {
+      signal.throwIfAborted();
+      let account = data.accounts.find(a => a.client === issued);
+      if (account) requireValue(account.subject === claims.sub && account.id === id);
+      else {
+        requireValue(!id);
+        account = {client:issued, id:random(), subject:claims.sub, label:claims.email || "ChatGPT"};
+        data.accounts.push(account);
+      }
+      account.tokens = tokens;
+      account.model = model.slug;
+      account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
+      data.active = account.id;
+    }, signal);
+  },
+  async signOut(id) {
+    return update(async data => {
+      const account = data.accounts.find(a => a.id === id);
+      requireValue(account?.tokens);
+      let revoked = false;
+      for (let attempt = 0; attempt < 2 && !revoked; attempt++) {
+        try {
+          if (attempt) await new Promise(resolve => setTimeout(resolve, 500));
+          const config = await discovery();
+          const url = config.revocation_endpoint;
+          requireValue(new URL(url).origin === issuer);
+          const res = await ChatGPT.fetch(url, {method:"POST", redirect:"error", credentials:"omit",
+            signal:AbortSignal.timeout(10000), body:new URLSearchParams({client_id:account.client,
+              token:account.tokens.refresh, token_type_hint:"refresh_token"})});
+          revoked = res.status === 200;
+          if (res.status < 500) break;
+        } catch {}
+      }
+      delete account.tokens;
+      if (data.active === id) delete data.active;
+      return revoked;
+    });
+  },
+  async start() {
+    const data = await read();
+    const account = data.accounts.find(a => a.id === data.active);
+    requireValue(account?.tokens);
+    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
+      const access = await currentAccess(account.id, signal);
+      signal.throwIfAborted();
+      return ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
+        headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
+    });
+    try {
+      if (!account.port) await update(latest => {
+        const current = latest.accounts.find(a => a.id === account.id);
+        requireValue(current?.tokens && !current.port);
+        current.port = service.port;
+      });
+      return service;
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+  },
+};
+
+async function request(url, options, signal) {
+  const timeout = AbortSignal.timeout(20000);
+  const res = await ChatGPT.fetch(url, {...options, redirect:"error", credentials:"omit",
+    signal:signal ? AbortSignal.any([signal, timeout]) : timeout});
+  if (!res.ok) {
+    const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
+    throw new SignInError(operation + " request failed (HTTP " + res.status + ").");
+  }
+  return res.json();
+}
+
+async function discovery(signal) {
+  const config = await request(issuer + "/.well-known/openid-configuration", {}, signal);
+  requireValue(config.issuer === issuer);
+  for (const key of ["authorization_endpoint","token_endpoint","jwks_uri"])
+    requireValue(new URL(config[key]).origin === issuer);
+  return config;
+}
+
+function authorize(config, {client, host, state, nonce, verifier}, signal) {
+  signal.throwIfAborted();
+  const server = new HttpServer();
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(new Error("Sign-in cancelled"));
+    signal.addEventListener("abort", cancel, {once:true});
+    server.registerPathHandler("/auth/callback", (req, res) => {
+      res.setHeader("Cache-Control", "no-store", false);
+      res.setHeader("Content-Type", "text/plain; charset=utf-8", false);
+      const params = new URLSearchParams(req.queryString);
+      if (req.method !== "GET" || req.getHeader("Host") !== "127.0.0.1:" + server.identity.primaryPort ||
+          params.getAll("state").length !== 1 || params.get("state") !== state) {
+        res.setStatusLine(req.httpVersion, 400, "Invalid callback");
+        return;
+      }
+      const issued = params.get("client_id") || (client === dynamic ? null : client);
+      const code = params.get("code");
+      const pageNonce = random();
+      res.setHeader("Content-Type", "text/html; charset=utf-8", false);
+      res.setHeader("Referrer-Policy", "no-referrer", false);
+      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
+      res.write(`<!doctype html><title>Skink</title><script nonce="${pageNonce}">history.replaceState(null, "", "/")</script>Return to Skink to finish signing in.`);
+      if (params.has("error") || !code || !issued || issued === dynamic ||
+          (client !== dynamic && issued !== client)) return cancel();
+      resolve({code, issued, redirect});
+    });
+    server.start(-1);
+    const redirect = "http://127.0.0.1:" + server.identity.primaryPort + "/auth/callback";
+    const url = new URL(config.authorization_endpoint);
+    url.search = new URLSearchParams({client_id:client, ext_agent_host_id:host,
+      ...(client === dynamic ? {agent_name_hint:"Skink"} : {}), response_type:"code",
+      redirect_uri:redirect, scope:scopes, resource, state, nonce,
+      code_challenge_method:"S256", code_challenge:createHash("sha256").update(verifier).digest()});
+    Promise.resolve(ChatGPT.open(url.href)).catch(reject);
+  }).finally(() => server.stop(() => {}));
+}
+
+function exchange(config, fields, signal) {
+  return request(config.token_endpoint, {method:"POST", body:new URLSearchParams({...fields, resource})}, signal);
+}
+
+async function verify(config, token, client, nonce, signal) {
+  requireValue(typeof token === "string", "Missing identity token.");
+  const parts = token.split(".");
+  requireValue(parts.length === 3);
+  const header = parse(parts[0]);
+  requireValue(header.alg === "RS256" && typeof header.kid === "string");
+  const {keys} = await request(config.jwks_uri, {}, signal);
+  const jwk = keys.find(k => k.kid === header.kid && k.kty === "RSA" && (!k.use || k.use === "sig"));
+  const key = await crypto.subtle.importKey("jwk", jwk, {name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"}, false, ["verify"]);
+  requireValue(await crypto.subtle.verify(key.algorithm.name, key, decode(parts[2]),
+    new TextEncoder().encode(parts[0] + "." + parts[1])), "Invalid identity signature.");
+  const claims = parse(parts[1]);
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  requireValue(claims.iss === issuer, "Unexpected identity issuer.");
+  requireValue(audiences.length === 1 && audiences[0] === client &&
+    (claims.azp === undefined || claims.azp === client), "The sign-in was issued for a different app.");
+  requireValue(claims.nonce === nonce, "The response did not match this sign-in attempt.");
+  requireValue(Number.isFinite(claims.exp) && claims.exp > Date.now()/1000, "The sign-in expired. Try again.");
+  requireValue(typeof claims.sub === "string" && claims.sub, "Missing ChatGPT account identity.");
+  return claims;
+}
+
+function credentials(grant) {
+  requireValue(grant.token_type?.toLowerCase() === "bearer" && grant.access_token && grant.refresh_token &&
+    Number.isFinite(grant.expires_in) && grant.expires_in > 0, "Incomplete session credentials.");
+  const permissions = new Set(grant.scope?.split(" "));
+  requireValue(permissions.has("chatgpt.tokens.use.direct") && permissions.has("resource.invoke"),
+    "ChatGPT plan access was not granted.");
+  return {access:grant.access_token, refresh:grant.refresh_token, expires:Date.now()+grant.expires_in*1000,
+    scope:grant.scope, identity:grant.id_token};
+}
+
+async function currentAccess(id, signal) {
+  const data = await read();
+  const account = data.accounts.find(a => a.id === id);
+  requireValue(account?.tokens && data.active === id);
+  if (account.tokens.expires > Date.now()+30000) return account.tokens.access;
+  return update(async latest => {
+    const current = latest.accounts.find(a => a.id === id);
+    requireValue(current?.tokens && latest.active === id);
+    if (current.tokens.expires <= Date.now()+30000) {
+      const config = await discovery(signal);
+      const result = await exchange(config, {grant_type:"refresh_token", client_id:current.client,
+        refresh_token:current.tokens.refresh});
+      const next = credentials(result);
+      next.identity = current.tokens.identity;
+      current.tokens = next;
+    }
+    return current.tokens.access;
+  });
+}
