@@ -60,13 +60,13 @@ python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
+The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
+
 To opt in to a live Codex test with synthetic text and a loopback page, run
 
 ```sh
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_codex)
 ```
-
-The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
 The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
 

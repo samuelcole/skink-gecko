@@ -29,15 +29,13 @@ class Site(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/models":
-            models = ("fixture", "second-model")
-            if getattr(self.server, "require_gateway_key", False):
-                self.server.discovered = True
-                if self.headers.get("Authorization") != "Bearer fixture-key":
-                    return self.send_error(401)
-                models = ("fixture-key", "fixture")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
+            models = ("fixture", "second-model")
+            if getattr(self.server, "require_gateway_key", False):
+                self.server.discovered = self.headers.get("Authorization") == "Bearer fixture-key"
+                models = ("fixture-key", "fixture")
             self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in models]}).encode())
             return
         if self.path != "/auth":
@@ -153,9 +151,11 @@ class Skink(unittest.TestCase):
             "print.printer_Mozilla_Save_to_PDF.print_to_filename": str(self.downloads / "printed.pdf"),
             "devtools.console.stdout.chrome": True,
         }
-        if self._testMethodName in ("test_choose_local", "test_recovery"):
+        if self._testMethodName.startswith("test_gateway"):
+            prefs["skink.agent.model"] = ""
+        elif self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache", "test_gateway", "test_gateway_permission"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
