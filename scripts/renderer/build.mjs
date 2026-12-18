@@ -185,8 +185,12 @@ await build({
           .replace("<MemoryCard />", '{window.appConfig.get("localMemory") && <MemoryCard />}');
       }
       if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "") + `
+        :focus-visible {
+          outline: 2px solid light-dark(#0959c7, #87c5ff);
+          outline-offset: 2px;
+        }
         @media (forced-colors: active) {
-          :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+          :focus-visible { outline-color: Highlight; }
         }
       `;
     },

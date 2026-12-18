@@ -1095,6 +1095,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     switch (action) {
       case "config":
         return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd,
+          isNemotron: this.localMemory && PathUtils.filename(this.source) === MODEL,
           localMemory: this.localMemory, liveTools: PageActions.liveEnabled() ? liveTools : [] };
       case "ollama": {
         const get = async path => {
