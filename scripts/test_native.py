@@ -206,6 +206,10 @@ class Native(e2e.Skink):
                 self.wait(lambda: "keep-orchid" not in self.text(), "blank")
         store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
         first, second = sorted(json.loads(store.read_text()))
+        local = self.root / "goose/service/native/chats.json"
+        other = json.loads(store.read_text())[first]
+        other.update(title="Local only", turns=[{"user": "foreign", "assistant": "42"}])
+        local.write_text(json.dumps({"native-1": other}))
         self.click_ui("Session History")
 
         def visible(selector):
@@ -240,6 +244,11 @@ class Native(e2e.Skink):
         self.click_ui("Save")
         self.wait(lambda: json.loads(store.read_text())[first]["title"] == "Orchid", "persisted rename")
         self.wait(lambda: "Orchid" in self.text(), "renamed chat")
+        self.search_history("absent\u00a0COBA", ["Native chat 2"])
+        self.search_history("chat foreign", [])
+        self.search_history("KEEP-", ["Orchid"])
+        (e2e.args.output / "filter.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.search_history("", ["Native chat 2", "Orchid"])
         action("Native chat 2", "Delete session")
         visible('[role="dialog"]')
         self.click_ui("Cancel")
@@ -284,9 +293,32 @@ class Native(e2e.Skink):
         self.assertNotIn("Native chat 2", self.text())
         self.assertFalse(self.ui('return !!document.querySelector("button[title=\'Export session\']")'))
         (e2e.args.output / "history.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.search_history("cobalt", [])
+        self.search_history("42", ["Orchid"])
         self.ui("""[...document.querySelectorAll("h3")].find(h => h.innerText === "Orchid").click()""")
         self.wait(lambda: "keep-orchid" in self.text(), "surviving chat")
         self.assertNotIn("remove-cobalt", self.text())
+
+    def search_history(self, term, titles):
+        self.ui("""
+            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", metaKey:true}));
+        """)
+        self.wait(lambda: self.ui("""
+            const field = document.querySelector('input[placeholder="Search history..."]');
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """, term), "history search field")
+
+        def matches():
+            if not titles:
+                return "No matching sessions found" in self.text()
+            return sorted(self.ui("""
+                return [...document.querySelectorAll("[data-search-scroll-area] h3")].map(h => h.innerText);
+            """)) == titles
+
+        self.wait(matches, f"search {term!r} for {titles}", 8)
 
     def test_gateway_answer(self):
         self.check_gateway_answer(None)
