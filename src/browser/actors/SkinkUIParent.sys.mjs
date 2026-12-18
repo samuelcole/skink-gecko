@@ -147,6 +147,12 @@ async function chooseGateway(win) {
   if (!Services.prompt.confirm(win, "Use Otari?",
     "Skink will send messages, tool definitions and page content the agent reads to " +
     api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
+  const models = await gatewayModels(win, api);
+  const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
+  return { api, model: model.id };
+}
+
+async function gatewayModels(win, api) {
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), 15000);
@@ -160,9 +166,8 @@ async function chooseGateway(win) {
     const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
       (m.type == null || m.type === "chat") &&
       (m.supported_parameters == null || m.supported_parameters.includes("tools")));
-    const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
-    check(model && savedGateways().get(api)?.secret === secret);
-    return { api, model: model.id };
+    check(models.length && savedGateways().get(api)?.secret === secret);
+    return models;
   } finally {
     win.clearTimeout(timer);
   }
@@ -829,9 +834,96 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
   }
 
+  modelMenus = new Map();
+
+  defaultRoute() {
+    if (this.source === "--chatgpt") {
+      return {provider:"ChatGPT", destination:"OpenAI · " + this.chatGPT.label,
+        model:this.chatGPT.gateway.model, name:this.chatGPT.modelName || this.chatGPT.gateway.model};
+    }
+    if (this.source === "--gateway") {
+      const {api, model} = JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
+      return {provider:"Otari", destination:api, model, name:model};
+    }
+    check(this.localMemory);
+    return {provider:"Local", destination:"This Mac", model:"local",
+      name:PathUtils.filename(this.source) === MODEL ? "Nemotron 3.5" : "Local model"};
+  }
+
+  async chatModels(session, choice) {
+    const win = this.window();
+    const proc = this.proc;
+    check(proc && !this.prompt && !this.setup && !this.reloading);
+    const current = this.currentRoute(session);
+    const target = choice ? this.modelMenus.get(session)?.get(choice) : current;
+    check(target && (!choice || !target.model));
+    const options = new Map();
+    this.modelMenus.set(session, options);
+    const add = (route, label, selected = false) => {
+      const id = Services.uuid.generateUUID().toString();
+      options.set(id, route);
+      return {choice:id, label, selected};
+    };
+    const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const destinations = [...savedGateways().keys()].map(destination => ({provider:"Otari", destination}));
+    const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
+    if (account) destinations.push({provider:"ChatGPT", destination:"OpenAI · " + account.label});
+    if (this.localMemory || await cachedModel()) destinations.push({provider:"Local", destination:"This Mac"});
+    const providers = destinations.filter(d => d.destination !== target.destination)
+      .map(d => add(d, d.provider + " · " + d.destination));
+    const verify = () => {
+      this.window();
+      check(this.proc === proc && !this.reloading && !this.prompt && this.modelMenus.get(session) === options);
+    };
+    verify();
+    const result = {current:current.provider + " · " + current.name, providers, models:[]};
+    if (target.provider === "Otari" && target.destination !== current.destination &&
+        !Services.prompt.confirm(win, "Load Otari models?",
+          "Use your saved sign-in to request the model list from " + target.destination +
+          "? No chat messages will be sent.")) return this.chatModels(session);
+    verify();
+    let models;
+    if (target.provider === "Otari") {
+      models = (await gatewayModels(win, target.destination)).map(({id}) => ({model:id, name:id}));
+    } else if (target.provider === "ChatGPT") {
+      models = await ChatGPT.models();
+    } else {
+      models = [{model:"local", name:this.localMemory ? this.defaultRoute().name : "Nemotron 3.5"}];
+    }
+    verify();
+    result.models = models.map(({model, name}) => add({...target, model, name}, name,
+      current.destination === target.destination && current.model === model));
+    return result;
+  }
+
+
+  currentRoute(session) {
+    check(this.proc && !this.setup && typeof session === "string" && session);
+    const route = this.defaultRoute();
+    const selected = this.chatGPT?.selection(session);
+    return selected ? {...route, ...selected} : route;
+  }
+
+  confirmRoute(session, choice) {
+    const win = this.window();
+    const current = this.currentRoute(session);
+    const target = this.modelMenus.get(session)?.get(choice);
+    check(target?.model && !this.prompt && !this.reloading && this.pages.has(session));
+    this.modelMenus.delete(session);
+    if (target.provider !== "Local" && current.destination !== target.destination &&
+        !Services.prompt.confirm(win, "Share this conversation?",
+          "Switch this chat to " + target.name + " at " + target.destination + "? " +
+          "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
+          "including any page content or tool results in them. Other chats and saved credentials stay private."))
+      return null;
+    this.window();
+    check(!this.prompt && !this.reloading && this.pages.has(session));
+    return target;
+  }
+
   async startChatGPT(win) {
     const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    const service = await ChatGPT.start();
+    const service = await ChatGPT.start(() => this.prompt?.session);
     try {
       win.document.getElementById("model-file").textContent = "ChatGPT · " + service.label + " · Change provider…";
       const proc = await startAgent("--gateway", service.gateway);
@@ -952,6 +1044,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.sessionQueries.clear();
     this.pendingDeletes.clear();
     this.directories.clear();
+    this.modelMenus.clear();
     this.voice?.controller.abort();
     this.voice = null;
     this.channel = null;
@@ -1176,6 +1269,24 @@ export class SkinkUIParent extends JSWindowActorParent {
         this.deliverLink();
         return;
       }
+      case "chatModel": {
+        const route = this.currentRoute(key);
+        return route.provider + " · " + route.name;
+      }
+      case "selectChatModel": {
+        const route = this.confirmRoute(key, value);
+        if (!route) return null;
+        check(this.chatGPT && route.provider === "ChatGPT" && !this.switching);
+        this.switching = true;
+        try {
+          await this.chatGPT.select(key, {model:route.model, name:route.name});
+          return route.provider + " · " + route.name;
+        } finally {
+          this.switching = false;
+        }
+      }
+      case "chatModels":
+        return this.chatModels(key, value);
       case "modelCached":
         return this.setup && !this.damaged && await cachedModel();
       case "cancelModel":
@@ -1354,6 +1465,8 @@ export class SkinkUIParent extends JSWindowActorParent {
                 this.pages.get(id)?.destroy();
                 this.pages.delete(id);
                 this.directories.delete(id);
+                this.modelMenus.delete(id);
+                this.chatGPT?.select(id, null).catch(Cu.reportError);
               }
             }
             if (!reply.method && this.sessionQueries.has(reply.id)) {
@@ -1442,7 +1555,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             delete params._meta.skinkOffline;
           }
           // Typed memory and prompt tracking also run with voice disabled.
-          if ((this.localMemory || this.chatGPT) && msg.id != null) {
+          if (!this.setup && msg.id != null) {
             if (this.localMemory && host.voicePrompt && msg.method === "session/load") {
               const rows = await host.voiceHistory(params.sessionId);
               check(this.proc && key === this.channel && this.nativeVoice);
@@ -1453,7 +1566,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             }
             // Native ACP has one worker shared by every chat. Refuse just
             // this request if another chat won the race to the worker.
-            if (msg.method === "session/prompt" && this.prompt) {
+            if (msg.method === "session/prompt" && (this.prompt || this.switching)) {
               this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify({
                 jsonrpc:"2.0", id:msg.id, error:{code:-32603, message:"Another chat is busy"}
               })});
@@ -1496,6 +1609,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (msg.method === "session/close") {
             pages?.destroy();
             this.pages.delete(params.sessionId);
+            this.modelMenus.delete(params.sessionId);
           }
         } else {
           check(msg.id != null && ("result" in msg || "error" in msg));

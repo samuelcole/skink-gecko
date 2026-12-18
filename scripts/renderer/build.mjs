@@ -141,6 +141,15 @@ await build({
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
           .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
+      if (id.endsWith("/settings/models/bottom_bar/ModelsBottomBar.tsx")) {
+        const picker = readFileSync(new URL("ChatModel.tsx", import.meta.url), "utf8");
+        return replace(readFileSync(overrides.get(id), "utf8"), "export default function ModelsBottomBar({",
+          picker + `
+export default function ModelsBottomBar(props: ModelsBottomBarProps) {
+  return props.sessionId ? <ChatModel key={props.sessionId} {...props} /> : <DefaultModel {...props} />;
+}
+function DefaultModel({`);
+      }
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/OnboardingGuard.tsx"))
         return replace(code, "max-w-2xl w-full mx-auto", "max-w-5xl w-full mx-auto");

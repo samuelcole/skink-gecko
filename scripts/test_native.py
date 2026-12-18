@@ -1055,6 +1055,51 @@ class Native(e2e.Skink):
         self.assertEqual(saved(), {fifth: self.url + "/Orchid.html"})
         self.assertEqual(visible("Orchid"), fifth)
 
+    def open_chat_models(self):
+        self.js('document.getElementById("chat").focus()')
+        self.ui("""document.querySelector('button[aria-label="Current model, Otari · fixture"]').focus()""")
+        key = e2e.Keys.RETURN
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+        self.wait(lambda: "second-model" in self.text(), "eligible Otari models")
+        self.assertNotIn("fixture-key", self.text())
+        (e2e.args.output / "models.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+    def test_gateway_switch_refusal(self):
+        self.choose_gateway()
+        server = self.enterContext(e2e.ThreadingHTTPServer(("127.0.0.1", 0), e2e.Site))
+        e2e.threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        api = f"http://127.0.0.1:{server.server_port}/v1"
+        self.js("""
+            const pref = "skink.otari.providers";
+            const entries = JSON.parse(Services.prefs.getStringPref(pref));
+            const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+            const secret = cipher.encryptString(JSON.stringify({api:arguments[0], key:"other-key"}));
+            entries.push([arguments[0], {provider:"Otari", secret}]);
+            Services.prefs.setStringPref(pref, JSON.stringify(entries));
+        """, api)
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "first reply", 20)
+        self.type_question("draft stays here")
+        self.open_chat_models()
+        self.click_ui("Otari · " + api)
+        self.assertFalse(hasattr(server, "model_requests"))
+        self.accept_dialog()
+        self.wait(lambda: getattr(server, "model_requests", 0) == 1, "model discovery")
+        self.click_ui("second-model")
+        self.wait_js("destination and disclosure", """
+            const body = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("infoBody")).find(Boolean);
+            return body?.textContent.includes(arguments[0]) && body.textContent.includes("second-model") &&
+                body.textContent.includes("earlier messages") && body.textContent.includes("page") &&
+                body.textContent.includes("tool");
+        """, api)
+        self.accept_dialog(cancel=True)
+        self.assertFalse(getattr(server, "received_post", False))
+        self.assertEqual(self.ui("return document.querySelector('[data-testid=chat-input]').value"), "draft stays here")
+        self.click_ui("Send")
+        self.wait(lambda: self.text().count("The answer is 42") == 2, "original provider still usable", 20)
+        self.assertFalse(getattr(server, "received_post", False))
+
     def test_gateway_switch_model(self):
         self.choose_gateway()
         requests = []
@@ -1062,7 +1107,7 @@ class Native(e2e.Skink):
         self.send_question()
         self.wait(lambda: "The answer is 42" in self.text(), "first reply", 20)
         self.type_question("second question")
-        self.click_ui("Otari · fixture")
+        self.open_chat_models()
         self.click_ui("second-model")
         self.wait(lambda: "Otari · second-model" in self.text(), "new selection")
         self.assertIn("The answer is 42", self.text())
@@ -2389,11 +2434,49 @@ class Native(e2e.Skink):
         self.assertEqual(self.fixture("return fixture.exchanges"), 4)
         self.welcome()
 
+    def test_chatgpt_switch_model(self):
+        self.connect_chatgpt()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "An orchid." in self.text(), "first turn", 20)
+        self.type_question("Which flower?")
+        self.js('document.getElementById("chat").focus()')
+        self.ui("""document.querySelector('button[aria-label="Current model, ChatGPT · GPT Test"]').focus()""")
+        key = e2e.Keys.RETURN
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+        self.wait(lambda: "GPT Second" in self.text(), "available models")
+        self.assertNotIn("Unavailable", self.text())
+        self.click_ui("GPT Second")
+        self.wait(lambda: "ChatGPT · GPT Second" in self.text(), "new model")
+        self.assertEqual(self.ui("return document.querySelector('[data-testid=chat-input]').value"), "Which flower?")
+        self.assertEqual(self.fixture("return fixture.requests.length"), 1)
+        self.click_ui("Send")
+        self.wait(lambda: self.text().count("An orchid.") == 2, "continued conversation", 20)
+        self.assertEqual(self.fixture("return fixture.requests.map(r => r.model)"), ["fixture", "second"])
+        self.assertIn("An orchid.", self.fixture("return JSON.stringify(fixture.requests[1].input)"))
+        self.restart()
+        self.wait_for_chat()
+        self.install_chatgpt()
+        self.open_history(1)
+        self.wait(lambda: "ChatGPT · GPT Second" in self.text(), "restored selection")
+        self.send_question("Once more.")
+        self.wait(lambda: self.fixture("return fixture.requests.length") > 0, "turn after restart", 20)
+        self.assertEqual(self.fixture("return fixture.requests[0].model"), "second")
+        self.wait(lambda: self.text().count("An orchid.") == 3, "reply after restart")
+        self.click_ui("New Chat")
+        self.wait(lambda: "Once more." not in self.text(), "new conversation")
+        self.send_question("Unrelated message")
+        self.wait(lambda: self.fixture("return fixture.requests.length") == 2, "new request", 20)
+        self.assertEqual(self.fixture("return fixture.requests[1].model"), "fixture")
+        self.assertNotIn("Which flower?", self.fixture("return JSON.stringify(fixture.requests[1].input)"))
+
     def test_chatgpt_stop(self):
         self.connect_chatgpt()
         self.fixture("fixture.mode = 'stream'")
         self.send_question("Wait for Stop.")
         self.wait(lambda: self.fixture("return fixture.requests.length === 1"), "active request")
+        self.wait(lambda: self.ui("""
+            return document.querySelector('button[aria-label="Current model, ChatGPT · GPT Test"]')?.disabled;
+        """), "model switch locked during reply")
         self.click_ui("Stop")
         self.wait(lambda: self.fixture("return fixture.stopped"), "upstream cancellation")
         self.fixture("fixture.mode = 'ok'")

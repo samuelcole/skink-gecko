@@ -61,14 +61,16 @@ ChatGPT.fetch = async (url, options) => {
     fixture.revoked = options.body.get("token") === "refresh2";
     return new Response("");
   }
-  if (url === api + "/models" && options.headers.Authorization === "Bearer access1") {
+  if (url === api + "/models" && ["Bearer access1", "Bearer access2"].includes(options.headers.Authorization)) {
     fixture.models++;
-    return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"}]});
+    return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"},
+      {slug:"second", display_name:"GPT Second", visibility:"list"},
+      {slug:"hidden", display_name:"Unavailable", visibility:"hide"}]});
   }
   if (url !== api + "/responses" || options.headers.Authorization !== "Bearer access2")
     throw new Error("Unexpected destination or credential");
   const body = JSON.parse(options.body);
-  if (body.store !== false || !body.stream || body.model !== "fixture") throw new Error("Invalid request");
+  if (body.store !== false || !body.stream || !["fixture", "second"].includes(body.model)) throw new Error("Invalid request");
   fixture.requests.push(body);
   if (fixture.mode === "stream") return new Promise((_, reject) => {
     options.signal.addEventListener("abort", () => {
