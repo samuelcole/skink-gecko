@@ -73,6 +73,19 @@ await build({
           export default function ChatSettingsSection() {
             return <div className="space-y-4"><p>Dictation sends audio to the provider you choose. Live voice uses your OpenAI dictation key and starts a separate conversation without chat history or tools.</p><LiveVoiceSettings /><DictationSettings /></div>;
           }`;
+      if (id.endsWith("/src/components/sessions/SessionListView.tsx")) {
+        // The native store supports rename and confirmed deletion only.
+        const button = handler => '<button\n            onClick={' + handler + '}';
+        code = omit(code, button("handleOpenInNewWindowClick"), button("handleEditClick"));
+        code = omit(code, button("handleDuplicateClick"), button("handleDeleteClick"));
+        code = omit(code, '<DropdownMenu>', '</div>\n      </Card>');
+        code = omit(code, '<div className="flex items-center gap-2">\n                  <Button',
+          '<div className="flex-1 min-h-0 relative">', '</div></div></div>');
+        code = omit(code, '<input\n        ref={fileInputRef}', '<EditSessionModal');
+        return replace(code, 'opacity-0 group-hover:opacity-100 has-data-[state=open]:opacity-100 transition-opacity', '');
+      }
+      if (id.endsWith("/src/components/SessionActionsHeader.tsx"))
+        return omit(code, '<DropdownMenuItem disabled={isDuplicating}', '</DropdownMenuContent>');
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
