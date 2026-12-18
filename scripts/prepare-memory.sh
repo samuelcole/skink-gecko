@@ -17,9 +17,21 @@ mkdir "$project"
 git -C "$source_dir" archive "$revision" | tar -x -C "$project"
 
 # Same uv release and SHA-256 as the previous Goose runtime builder.
-[[ "$(uname -m)" == arm64 ]] || { echo "The packaged memory runtime requires Apple silicon" >&2; exit 1; }
-sha=d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c
-archive=uv-aarch64-apple-darwin
+os=$(uname -s)
+case "$os-$(uname -m)" in
+  Darwin-arm64)
+    sha=d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c
+    archive=uv-aarch64-apple-darwin
+    ;;
+  Linux-x86_64)
+    sha=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+    archive=uv-x86_64-unknown-linux-gnu
+    ;;
+  *)
+    echo "The packaged memory runtime requires Apple silicon or Linux x86-64" >&2
+    exit 1
+    ;;
+esac
 curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" -o "$stage/uv.tar.gz"
 echo "$sha  $stage/uv.tar.gz" | shasum -a 256 -c -
 tar -xzf "$stage/uv.tar.gz" -C "$stage" "$archive/uv"
@@ -32,8 +44,16 @@ mkdir -p "$(dirname "$root")"
 mkdir "$root"
 base=$("$stage/venv/bin/python" -I -c 'import sys; print(sys.base_prefix)')
 [[ "$base" == "$stage/python/"* ]]
-ditto "$base" "$root/python"
-ditto "$stage/venv/lib/python3.12/site-packages" "$root/python/lib/python3.12/site-packages"
+copy_tree() {
+  if [[ "$os" == Darwin ]]; then
+    ditto "$1" "$2"
+  else
+    mkdir -p "$2"
+    cp -a "$1/." "$2/"
+  fi
+}
+copy_tree "$base" "$root/python"
+copy_tree "$stage/venv/lib/python3.12/site-packages" "$root/python/lib/python3.12/site-packages"
 python="$root/python/bin/python3.12"
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HOME="$root/hf-cache"
 export HF_HUB_CACHE="$HF_HOME/hub" SENTENCE_TRANSFORMERS_HOME="$HF_HOME/hub"

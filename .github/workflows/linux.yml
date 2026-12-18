@@ -53,11 +53,16 @@ jobs:
       - name: Check the app
         run: scripts/check.sh dist/skink
 
+      - name: Build the memory runtime
+        run: scripts/prepare-memory.sh && scripts/memory-archive.sh
+
       - name: Make the Debian package
         run: scripts/package-linux.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skink-gecko-linux
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/Skink-Memory-linux-x86_64.tar.gz
           if-no-files-found: error
