@@ -372,7 +372,7 @@ index 0a0e564..d970898 100644
      "actors/SmartFormFillParent.sys.mjs",
      "actors/SmartFormFillReviewChild.sys.mjs",
 diff --git a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
-index 16eeeeae8a..02d5fa0517 100644
+index 16eeeeae8a..252050062b 100644
 --- a/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
 +++ b/browser/components/aiwindow/ui/components/ai-window/ai-window.mjs
 @@ -24,6 +24,8 @@ const { XPCOMUtils } = ChromeUtils.importESModule(
@@ -440,6 +440,18 @@ index 16eeeeae8a..02d5fa0517 100644
        },
      };
      this.#sendModelResponseTelemetryEvent(
+@@ -3928,6 +3951,11 @@ export class AIWindow extends MozLitElement {
+       return;
+     }
+ 
++    if (lazy.AcpAgent.isAgentPermissionUpdate(data)) {
++      lazy.AcpAgent.handleAgentPermissionUpdate(data, this.#conversation);
++      return;
++    }
++
+     const success = await lazy.ToolUI.handleUpdate(
+       data,
+       this.#conversation,
 diff --git a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs b/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
 index 301539aeb1..4bdfd9805a 100644
 --- a/browser/components/aiwindow/ui/components/input-model-select/input-model-select.mjs
@@ -839,13 +851,47 @@ index b0409d5d7f..39169cdac7 100644
      .description = { -brand-short-name } can learn from your activity to create memories. They’re used to help personalize responses and are stored locally on this device.
 
 diff --git a/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs b/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
-index 41e11d7c80..fa55a3288a 100644
+index 41e11d7c80..e888f6b397 100644
 --- a/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
 +++ b/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
-@@ -369,6 +369,11 @@ export class AIChatContent extends MozLitElement {
+@@ -26,6 +26,8 @@ import "chrome://browser/content/aiwindow/components/ai-chat-message.mjs";
+ // eslint-disable-next-line import-x/no-unassigned-import
+ import "chrome://browser/content/aiwindow/components/ai-action-confirmation.mjs";
+ // eslint-disable-next-line import-x/no-unassigned-import
++import "chrome://browser/content/aiwindow/components/ai-agent-permission.mjs";
++// eslint-disable-next-line import-x/no-unassigned-import
+ import "chrome://browser/content/aiwindow/components/kit-mention.mjs";
+ // eslint-disable-next-line import-x/no-unassigned-import
+ import "chrome://browser/content/aiwindow/components/agent-monitor-item.mjs";
+@@ -62,6 +64,7 @@ const UI_TYPES = {
+   ACTION_LOG: "action-log",
+   RETRY_COMPONENT: "retry-component",
+   AGENT_MONITOR: "agent-monitor-item",
++  AGENT_PERMISSION_CONFIRMATION: "agent-permission-confirmation",
+ };
+ /**
+  * UI update types for communicating user interactions with tool UIs back to the actor.
+@@ -84,6 +87,7 @@ const UI_UPDATE_TYPES = {
+   PAUSE_WATCH: "pause-watch",
+   CHECK_WATCH: "check-watch",
+   SAVE_WATCH_DRAFT: "save-watch-draft",
++  AGENT_PERMISSION_ANSWER: "agent-permission-answer",
+ };
+ 
+ const CONFIRMATION_UI_TYPES = [
+@@ -189,6 +193,8 @@ export class AIChatContent extends MozLitElement {
+       [UI_TYPES.CANCELLED_COMPONENT]: () => this.#renderCancelledComponent(),
+       [UI_TYPES.RETRY_COMPONENT]: msg => this.#renderRetryComponent(msg),
+       [UI_TYPES.AGENT_MONITOR]: msg => this.#renderAgentMonitorComponent(msg),
++      [UI_TYPES.AGENT_PERMISSION_CONFIRMATION]: msg =>
++        this.#renderAgentPermission(msg),
+     };
+ 
+     /**
+@@ -369,6 +375,11 @@ export class AIChatContent extends MozLitElement {
        this.openAccountSignInAfterError.bind(this)
      );
-
+ 
 +    this.addEventListener(
 +      "aiChatError:open-settings",
 +      this.openSettingsAfterError.bind(this)
@@ -854,10 +900,10 @@ index 41e11d7c80..fa55a3288a 100644
      this.addEventListener("ai-chat-message:complete", event => {
        const { messageId, text } = event.detail ?? {};
        if (messageId && messageId === this.#pendingAnnouncementMessageId) {
-@@ -1250,6 +1255,14 @@ export class AIChatContent extends MozLitElement {
+@@ -1250,6 +1261,14 @@ export class AIChatContent extends MozLitElement {
      this.dispatchEvent(event);
    }
-
+ 
 +  openSettingsAfterError() {
 +    const event = new CustomEvent("AIChatContent:OpenSettings", {
 +      bubbles: true,
@@ -869,6 +915,48 @@ index 41e11d7c80..fa55a3288a 100644
    #buildTabsRow(labelL10nId, tabs) {
      return tabs.length
        ? [
+@@ -1534,6 +1553,15 @@ export class AIChatContent extends MozLitElement {
+     });
+   };
+ 
++  #handleAgentPermissionAnswer = (event, messageId, toolCallId) => {
++    this.#dispatchToolUIUpdate({
++      messageId,
++      toolCallId,
++      updateType: UI_UPDATE_TYPES.AGENT_PERMISSION_ANSWER,
++      updateData: event.detail,
++    });
++  };
++
+   #handleMonitorSubmit = (event, messageId, toolCallId) => {
+     // The display card reuses submit for edits; create only happens from the
+     // "create" card.
+@@ -1706,6 +1734,25 @@ export class AIChatContent extends MozLitElement {
+     `;
+   }
+ 
++  #renderAgentPermission(msg) {
++    const toolUIData = msg.toolUIData;
++    const properties = toolUIData.properties ?? {};
++
++    return html`
++      <ai-agent-permission
++        .question=${properties.question ?? ""}
++        .detail=${properties.detail ?? ""}
++        .answered=${!!properties.answered}
++        @ai-agent-permission:answer=${event =>
++          this.#handleAgentPermissionAnswer(
++            event,
++            msg.messageId,
++            toolUIData.toolCallId
++          )}
++      ></ai-agent-permission>
++    `;
++  }
++
+   #renderActionResult(msg) {
+     const { messageId, toolUIData } = msg;
+     // Extract the confirmed selections and operation data
 diff --git a/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs b/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs
 index 2d2807f88f..904d054e82 100644
 --- a/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs
@@ -998,3 +1086,44 @@ index 16cf4987a3..cda954e00e 100644
  
  ## Assistant Message footer
  
+diff --git a/browser/components/aiwindow/ui/jar.mn b/browser/components/aiwindow/ui/jar.mn
+index 94eeb525d3..359f996d30 100644
+--- a/browser/components/aiwindow/ui/jar.mn
++++ b/browser/components/aiwindow/ui/jar.mn
+@@ -12,6 +12,8 @@ browser.jar:
+   content/browser/aiwindow/components/ai-action-confirmation.mjs    (components/ai-action-confirmation/ai-action-confirmation.mjs)
+   content/browser/aiwindow/components/ai-action-result.css          (components/ai-action-result/ai-action-result.css)
+   content/browser/aiwindow/components/ai-action-result.mjs          (components/ai-action-result/ai-action-result.mjs)
++  content/browser/aiwindow/components/ai-agent-permission.css       (components/ai-agent-permission/ai-agent-permission.css)
++  content/browser/aiwindow/components/ai-agent-permission.mjs       (components/ai-agent-permission/ai-agent-permission.mjs)
+   content/browser/aiwindow/components/ai-chat-card.css              (components/ai-chat-card/ai-chat-card.css)
+   content/browser/aiwindow/components/ai-chat-card.mjs              (components/ai-chat-card/ai-chat-card.mjs)
+   content/browser/aiwindow/components/ai-chat-content.css           (components/ai-chat-content/ai-chat-content.css)
+diff --git a/browser/locales/en-US/browser/aiWindow.ftl b/browser/locales/en-US/browser/aiWindow.ftl
+index 807070d806..1ed8faa081 100644
+--- a/browser/locales/en-US/browser/aiWindow.ftl
++++ b/browser/locales/en-US/browser/aiWindow.ftl
+@@ -344,6 +344,23 @@ smart-window-confirm-close-tabs =
+        *[other] Close { $count } tabs
+     }
+ 
++## Agent permission confirmation
++##
++## One chat card asking to allow or deny a single action, whether the ask
++## comes from an agent's own mode or from Firefox's own rule for an
++## agent-driven call (or both, for the same action, sharing one card). The
++## question itself is plain text set by the caller (an agent's name and
++## tool, or a site host and its tool), not localized here - only these two
++## button labels are.
++
++agent-permission-confirmation-allow =
++    .aria-label = Allow
++    .label = Allow
++
++agent-permission-confirmation-deny =
++    .aria-label = Deny
++    .label = Deny
++
+ ## Natural Language action callouts
+ 
+ # Shown after the Smart Window closes the user’s current tab in response to a

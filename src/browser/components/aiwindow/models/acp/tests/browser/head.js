@@ -592,27 +592,34 @@ async function turn(win, text, opts) {
   return waitTurn(win, opts);
 }
 
-/** Whether PageActions' (or askPermission's) tab-modal confirm dialog is ready to answer on any tab of `win`. */
+/**
+ * The agent-permission card (AcpAgent's askPermission, or an ACP-driven
+ * PageActions confirm) still waiting for an answer, read from the
+ * conversation's own toolUIData. ai-chat-content renders the card in a
+ * separate content document reached only through the AIChatContent actor,
+ * so these helpers read and answer it on the parent side instead of
+ * clicking it; the rendered check on the packaged app covers the click.
+ */
+function pendingPermissionCard(win) {
+  const el = chatWindow(win);
+  const msg = (el?.conversation?.messages ?? []).findLast(
+    m =>
+      m.toolUIData?.uiType === "agent-permission-confirmation" &&
+      !m.toolUIData.properties?.answered
+  );
+  return msg ? { el, toolUIData: msg.toolUIData } : null;
+}
+
+/** Whether PageActions' (or askPermission's) permission card is waiting for an answer. */
 function dialogShowing(win) {
-  for (const tab of win.gBrowser.tabs) {
-    const mgr = win.gBrowser.getTabDialogBox(tab.linkedBrowser).getTabDialogManager();
-    const d = mgr._dialogs?.[0];
-    const doc = d?._frame?.contentDocument;
-    const dialog = doc?.querySelector("dialog");
-    try {
-      if (dialog?.getButton?.("accept")) {
-        return true;
-      }
-    } catch {
-      // Not ready yet.
-    }
-  }
-  return false;
+  return !!pendingPermissionCard(win);
 }
 
 /**
- * Answers the tab-modal confirm dialog PageActions (or askPermission) shows,
- * if one is open on any tab, within a short poll.
+ * Answers the agent-permission card PageActions (or askPermission) shows,
+ * if one is pending, within a short poll - through ai-window's own
+ * handleToolUIUpdate, the parent-side entry the card's buttons reach via
+ * the AIChatContent actor.
  *
  * @param {Window} win
  * @param {boolean} accept
@@ -620,23 +627,16 @@ function dialogShowing(win) {
  */
 async function answerConfirm(win, accept) {
   for (let i = 0; i < 100; i++) {
-    for (const tab of win.gBrowser.tabs) {
-      const mgr = win.gBrowser.getTabDialogBox(tab.linkedBrowser).getTabDialogManager();
-      const d = mgr._dialogs?.[0];
-      const doc = d?._frame?.contentDocument;
-      const dialog = doc?.querySelector("dialog");
-      let ready = false;
-      try {
-        ready = !!dialog?.getButton?.("accept");
-      } catch {
-        ready = false;
-      }
-      if (ready) {
-        const text = doc.getElementById("infoBody")?.textContent ?? doc.body?.textContent;
-        const title = doc.getElementById("infoTitle")?.textContent;
-        dialog.getButton(accept ? "accept" : "cancel").click();
-        return { answered: accept ? "accept" : "cancel", title, text: (text ?? "").slice(0, 400) };
-      }
+    const card = pendingPermissionCard(win);
+    if (card) {
+      const { el, toolUIData } = card;
+      el.handleToolUIUpdate({
+        toolCallId: toolUIData.toolCallId,
+        updateType: "agent-permission-answer",
+        updateData: { allow: accept },
+      });
+      const { question, detail } = toolUIData.properties;
+      return { answered: accept ? "accept" : "cancel", title: question, text: (detail ?? "").slice(0, 400) };
     }
     await sleep(100);
   }

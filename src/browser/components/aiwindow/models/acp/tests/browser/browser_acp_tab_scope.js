@@ -10,8 +10,10 @@
 // that hook stands between a tab switch and acting on the wrong page.
 //
 // Also covers the live AcpTabTools.bind() `get browser()`: after the bound
-// tab moves to another window, a tool-call permission request must target
-// that new window, not the one the tab left.
+// tab moves to another window, a tool-call permission request must still
+// be asked (not refused or left stuck on the stale browser). The ask is a
+// card in the chat that made it, so it shows there, in the chat's own
+// window, not in the window the tab moved to.
 
 add_task(async function test_tab_scope_bound_tab_not_selected_tab() {
   await useAcpTestAgent();
@@ -58,7 +60,7 @@ add_task(async function test_tab_scope_bound_tab_not_selected_tab() {
   await waitTurn(win);
 });
 
-add_task(async function test_askPermission_targets_the_tab_after_it_moves() {
+add_task(async function test_askPermission_still_asks_after_the_tab_moves() {
   await useAcpTestAgent();
   const win = window;
   await openSidebarBeside(win, fixtureUrl("shop.html"));
@@ -82,18 +84,18 @@ add_task(async function test_askPermission_targets_the_tab_after_it_moves() {
 
   let primaryError;
   try {
-    // The dialog this asks for is a tab modal on the moved tab's own
-    // browsingContext, which only resolves to the new window if
-    // AcpTabTools.bind()'s `browser` getter is read live. Wait for it there
-    // on its own short, named bound, rather than falling through to
-    // answerConfirm's and waitTurn's own (much longer, unnamed) polls: a
-    // regression here should fail fast with a clear cause, not eat the
-    // whole file's timeout budget and come out as a bare "Test timed out".
+    // askPermission refuses outright without a bound browser, so this card
+    // appears only if AcpTabTools.bind()'s `browser` getter is read live
+    // after the move. Wait for it on its own short, named bound, rather than
+    // falling through to answerConfirm's and waitTurn's own (much longer,
+    // unnamed) polls: a regression here should fail fast with a clear
+    // cause, not eat the whole file's timeout budget and come out as a bare
+    // "Test timed out".
     await typeAndSend(win, "ask write_note");
     try {
       await TestUtils.waitForCondition(
-        () => dialogShowing(newWin),
-        "the permission dialog appears in the window the tab moved to, not the one it left"
+        () => dialogShowing(win),
+        "after the bound tab moves windows, the agent's ask still shows as a card in its own chat"
       );
     } catch (e) {
       // Only once the wait above has actually failed: a permission request
@@ -105,24 +107,19 @@ add_task(async function test_askPermission_targets_the_tab_after_it_moves() {
       await sleep(500);
       throw e;
     }
-    const c = await answerConfirm(newWin, true);
+    const c = await answerConfirm(win, true);
     const t = await waitTurn(win);
     Assert.equal(
       c.answered,
       "accept",
-      "after the tab moves to another window, the permission dialog shows there, not where the tab used to be"
+      "after the tab moves to another window, the chat's permission card is answered"
     );
     Assert.ok(
       /allow\./.test(lastAssistantText(t)),
-      "the agent sees the allow outcome once the moved tab's dialog is answered"
+      "the agent sees the allow outcome once the card is answered"
     );
 
-    const stillOld = await answerConfirm(win, true);
-    Assert.equal(
-      stillOld.answered,
-      null,
-      "no dialog is left behind in the window the tab moved out of"
-    );
+    Assert.ok(!dialogShowing(win), "no card is left waiting once it's answered");
   } catch (e) {
     primaryError = e;
     throw e;

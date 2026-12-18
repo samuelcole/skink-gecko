@@ -14,6 +14,11 @@
 //                             window on the client side without needing the
 //                             turn itself to be cancelled or slow to set up
 //   tool <name> <json args>   call a client-supplied MCP tool without asking, report it
+//   askandcall <name> <json>  ask permission (like ask), then on allow call
+//                             the named MCP tool with those args, like a real
+//                             agent whose own ask-first mode covers a call
+//                             Firefox's own rule asks about too; on deny,
+//                             report the permission outcome without calling
 //   remember <text> / recall  session state across turns
 //   die                       exit the process mid-turn (crash, for the crash/resume unit)
 //
@@ -77,7 +82,7 @@ async function runPrompt(id, { sessionId, prompt }) {
   (s.stops ??= new Set()).add(op);
   try {
     const text = prompt.filter(p => p.type === "text").map(p => p.text).join("\n");
-    const line = text.split("\n").find(l => /^(stream|asknoreject|ask|slow|burst|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
+    const line = text.split("\n").find(l => /^(stream|asknoreject|askandcall|ask|slow|burst|tool|preset|later|remember|recall|mode|die)\b/.test(l.trim()))?.trim() ?? `stream I got: ${text}`;
     const [cmd, ...rest] = line.split(" ");
     const arg = rest.join(" ");
     // Crash/resume evidence only: exits the agent process itself, so a test
@@ -129,6 +134,30 @@ async function runPrompt(id, { sessionId, prompt }) {
       const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
       update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: outcome === "allow" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
       await say(sessionId, `Permission outcome: ${outcome}.`, op);
+    }
+    if (cmd === "askandcall") {
+      // The agent's own ask-first mode, for the exact call it's about to
+      // make - unlike "ask", which only ever reports the outcome, this
+      // dispatches the real client-supplied tool on allow, so a non-read-
+      // only one (like call_page_tool/increment) reaches Firefox's own
+      // confirm too, reproducing the double-ask SKK-302 fixes.
+      const [name, ...json] = arg.split(" ");
+      const input = JSON.parse(json.join(" ") || "{}");
+      const toolCallId = `t${++n}`;
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: `firefox: ${name}`, kind: "other", status: "pending", rawInput: input });
+      const r = await ask("session/request_permission", { sessionId, toolCall: { toolCallId, title: `firefox: ${name}`, rawInput: input },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+      const outcome = r.result?.outcome?.outcome === "selected" ? r.result.outcome.optionId : "cancelled";
+      if (outcome !== "allow") {
+        update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: `permission: ${outcome}` } }] });
+        await say(sessionId, `Permission outcome: ${outcome}.`, op);
+      } else {
+        const server = s.mcpServers.find(m => m.type === "http");
+        const callR = server ? await mcp(server, "tools/call", { name, arguments: input }, s) : { error: "no MCP server" };
+        const result = callR.result?.content?.[0]?.text ?? JSON.stringify(callR.error ?? callR);
+        update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: callR.result?.isError || callR.error ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: result } }] });
+        await say(sessionId, `Tool ${name} said: ${result.slice(0, 600)}`, op);
+      }
     }
     if (cmd === "preset") {
       const [name, args] = PRESETS[arg];

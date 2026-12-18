@@ -424,6 +424,7 @@ async function sessionFor(conversation, browsingContext) {
   const session = {
     sessionId,
     conversationId: conversation.id,
+    conversation,
     connection: conn,
     tools,
     modes: modes ?? null,
@@ -487,17 +488,57 @@ function announceStatus(session) {
   );
 }
 
+// toolCallId -> resolve(allow: boolean), for each chat card askInChat has
+// shown (whether askPermission's own ask or PageActions.sys.mjs's) that's
+// still awaiting the user's click.
+const pendingPermissionCards = new Map();
+
+const AGENT_PERMISSION_UI_TYPE = "agent-permission-confirmation";
+const AGENT_PERMISSION_UPDATE_TYPE = "agent-permission-answer";
+// How long after the agent's own card grants permission a following
+// non-read-only call is still treated as the same action (see
+// AcpAgent.consumeRecentGrant).
+const RECENT_GRANT_MS = 10_000;
+
 /**
- * The agent's own approval request (from its permission mode): a
- * browser-owned tab-modal dialog on the bound tab, since Smart Window's
- * confirmation cards are specific to its own tools. Without a bound tab —
- * the browsing context had no window, or the window had no selected tab,
- * when the session started — there's nothing to show a tab-modal dialog on,
- * and Firefox never answers on the user's behalf, so a request refuses: the
- * reject option if the agent offered one, otherwise a plain cancellation.
- * The same refusal answers a "No" click when the agent offered no reject
- * option to select instead - this never throws, so the agent's request
- * always gets an answer.
+ * Shows one chat card asking `question` (already a complete sentence), the
+ * same way every other confirmation card in this window is shown: attached
+ * as toolUIData on the turn's current assistant message. Resolves once the
+ * card is answered (handleAgentPermissionUpdate below).
+ */
+function askInChat(conversation, { toolCallId, question, detail }) {
+  conversation.addUIToolToCurrentMessage(
+    toolCallId,
+    { uiType: AGENT_PERMISSION_UI_TYPE, properties: { question, detail, answered: false } },
+    { emitComplete: false }
+  );
+  lazy.ChatStore.updateConversation(conversation).catch(() => {});
+  return new Promise(resolve => pendingPermissionCards.set(toolCallId, resolve));
+}
+
+/**
+ * Finds the already-shown card for `toolCallId`, if there still is one
+ * pending, and resolves it without an answer from the user - used to clean
+ * up a card left over from a cancelled turn.
+ */
+function cancelPermissionCard(toolCallId) {
+  const resolve = pendingPermissionCards.get(toolCallId);
+  if (resolve) {
+    pendingPermissionCards.delete(toolCallId);
+    resolve(false);
+  }
+}
+
+/**
+ * The agent's own approval request (from its permission mode): a chat card
+ * in this chat's conversation, keyed by the agent's own toolCallId. Without
+ * a bound tab — the browsing context had no window, or the window had no
+ * selected tab, when the session started — there's no tab for the agent's
+ * tool to reach either, and Firefox never answers on the user's behalf, so
+ * a request refuses: the reject option if the agent offered one, otherwise
+ * a plain cancellation. The same refusal answers a "Deny" click when the
+ * agent offered no reject option to select instead - this never throws, so
+ * the agent's request always gets an answer.
  */
 async function askPermission(session, { toolCall, options }) {
   const allow =
@@ -509,31 +550,36 @@ async function askPermission(session, { toolCall, options }) {
   if (session.cancelled || !allow) {
     return { outcome: "cancelled" };
   }
-  const browser = session.tools?.browser;
-  if (!browser) {
+  if (!session.tools?.browser) {
     return reject
       ? { outcome: "selected", optionId: reject.optionId }
       : { outcome: "cancelled" };
   }
   const title = toolCall?.title ?? "a tool";
-  const pending = Services.prompt
-    .asyncConfirm(
-      browser.browsingContext,
-      Services.prompt.MODAL_TYPE_TAB,
-      `Allow ${agentName()} to use “${title}”?`,
-      `${agentName()} asked first. Input: ${JSON.stringify(toolCall?.rawInput ?? {}).slice(0, 400)}`
-    )
-    .then(bag => bag.getProperty("ok"));
+  const toolCallId = toolCall?.toolCallId ?? Services.uuid.generateUUID().toString();
+  const pending = askInChat(session.conversation, {
+    toolCallId,
+    question: `Allow ${agentName()} to use \u201c${title}\u201d?`,
+    detail: `${agentName()} asked first. Input: ${JSON.stringify(toolCall?.rawInput ?? {}).slice(0, 400)}`,
+  });
   const cancelled = new Promise(r => (session.permission = r));
   const ok = await Promise.race([pending, cancelled.then(() => null)]);
   session.permission = null;
   if (ok === null) {
+    cancelPermissionCard(toolCallId);
     return { outcome: "cancelled" };
   }
   if (!ok && !reject) {
     // The agent offered no way to decline, so a "No" click can't select
     // one - cancel outright, rather than reading .optionId off undefined.
     return { outcome: "cancelled" };
+  }
+  if (ok) {
+    // PageActions.sys.mjs's confirm(), for a non-read-only tool the agent
+    // calls right after this grant, treats it as already answered instead
+    // of showing a second card for the same action - consumeRecentGrant
+    // reads and clears this.
+    session.lastGrantedAt = Date.now();
   }
   return { outcome: "selected", optionId: (ok ? allow : reject).optionId };
 }
@@ -579,6 +625,73 @@ export const AcpAgent = {
 
   isEnabled() {
     return Services.prefs.getBoolPref(ACP_PREF, false);
+  },
+
+  /**
+   * Whether an ACP agent is actually driving this conversation (a session
+   * exists for it), as opposed to isEnabled's pref check alone.
+   */
+  hasSession(conversationId) {
+    return sessions.has(conversationId);
+  },
+
+  /**
+   * Shows the same chat card askPermission uses, for PageActions.sys.mjs's
+   * own ask about an ACP-driven call that consumeRecentGrant didn't already
+   * cover.
+   */
+  askInChat(conversation, data) {
+    return askInChat(conversation, data);
+  },
+
+  /**
+   * Consumes this conversation's most recent agent-granted permission, if
+   * it's still fresh, so PageActions.sys.mjs's confirm() can skip asking a
+   * second time right after the agent's own card already allowed the call
+   * it's now making. There's no protocol-level id shared between the
+   * agent's session/request_permission and its following tools/call to
+   * match on, so recency is the only signal available - this assumes a
+   * grant is for whatever non-read-only call follows it within the window.
+   */
+  consumeRecentGrant(conversationId) {
+    const session = sessions.get(conversationId);
+    if (!session?.lastGrantedAt) {
+      return false;
+    }
+    const fresh = Date.now() - session.lastGrantedAt < RECENT_GRANT_MS;
+    session.lastGrantedAt = null;
+    return fresh;
+  },
+
+  isAgentPermissionUpdate(data) {
+    return data?.updateType === AGENT_PERMISSION_UPDATE_TYPE;
+  },
+
+  /**
+   * Answers the pending card for data.toolCallId (if there still is one)
+   * and marks its message answered so the card disables its buttons -
+   * mirrors AgentUI.sys.mjs's own isAgentUpdate/handleUpdate pair, which
+   * ai-window.mjs's handleToolUIUpdate checks first.
+   */
+  handleAgentPermissionUpdate(data, conversation) {
+    const resolve = pendingPermissionCards.get(data.toolCallId);
+    if (!resolve) {
+      return false;
+    }
+    pendingPermissionCards.delete(data.toolCallId);
+    resolve(!!data.updateData?.allow);
+    const message = conversation?.messages.findLast(
+      m => m.toolUIData?.toolCallId === data.toolCallId
+    );
+    if (message) {
+      conversation.updateToolUI(
+        message,
+        { properties: { answered: true } },
+        AGENT_PERMISSION_UI_TYPE
+      );
+      lazy.ChatStore.updateConversation(conversation).catch(() => {});
+    }
+    return true;
   },
 
   /**

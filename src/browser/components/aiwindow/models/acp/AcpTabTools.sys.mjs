@@ -461,7 +461,9 @@ async function callTool(binding, name, args, signal) {
         !(await PA.confirm(
           browser,
           `Allow the agent to open ${url.host}?`,
-          `You didn't name this site. The agent wants to load ${url.href.slice(0, 300)} in this tab.`
+          `You didn't name this site. The agent wants to load ${url.href.slice(0, 300)} in this tab.`,
+          undefined,
+          { conversation }
         ))
       ) {
         return "The user declined. Nothing was opened.";

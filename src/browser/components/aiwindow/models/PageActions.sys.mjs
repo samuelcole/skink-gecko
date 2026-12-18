@@ -16,6 +16,8 @@ import { MESSAGE_ROLE } from "moz-src:///browser/components/aiwindow/models/Conv
 const lazy = XPCOMUtils.declareLazy({
   AIWindow:
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+  AcpAgent:
+    "moz-src:///browser/components/aiwindow/models/acp/AcpAgent.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   console: () =>
@@ -335,16 +337,31 @@ function installReviewMenu(win) {
 
 export const PageActions = {
   /**
-   * Asks the user to allow an action. Spike: a browser-owned tab-modal
-   * confirm on the page's tab; Smart Window's chat cards are the real target.
+   * Asks the user to allow an action: a chat card when an ACP agent is
+   * driving `conversation` (unless the agent's own card just granted this
+   * same action - see AcpAgent.consumeRecentGrant), otherwise a
+   * browser-owned tab-modal confirm on the page's tab, as before.
    *
    * @param {MozBrowser} browser The page the action is for
    * @param {string} title
    * @param {string} text
-   * @param {string} [action] Custom confirmation label
+   * @param {string} [action] Custom confirmation label (tab-modal only)
+   * @param {object} [opts]
+   * @param {ChatConversation} [opts.conversation] The chat conversation the
+   *   action is on behalf of, if any.
    * @returns {Promise<boolean>}
    */
-  async confirm(browser, title, text, action) {
+  async confirm(browser, title, text, action, { conversation } = {}) {
+    if (conversation && lazy.AcpAgent.hasSession(conversation.id)) {
+      if (lazy.AcpAgent.consumeRecentGrant(conversation.id)) {
+        return true;
+      }
+      return lazy.AcpAgent.askInChat(conversation, {
+        toolCallId: Services.uuid.generateUUID().toString(),
+        question: title,
+        detail: text,
+      });
+    }
     if (action) {
       const ps = Services.prompt;
       const result = await ps.asyncConfirmEx(
@@ -530,7 +547,9 @@ export const PageActions = {
       const ok = await PageActions.confirm(
         browser,
         `Allow ${new URL(origin).host} to run “${name}”?`,
-        `${tool.description.slice(0, 300)}\n\nInput: ${JSON.stringify(input).slice(0, 300)}`
+        `${tool.description.slice(0, 300)}\n\nInput: ${JSON.stringify(input).slice(0, 300)}`,
+        undefined,
+        { conversation }
       );
       if (!ok) {
         return "The user declined. Nothing was run.";
@@ -637,7 +656,9 @@ export const PageActions = {
       !(await PageActions.confirm(
         browser,
         `Allow the assistant to click “${chosen.name}”?`,
-        `You didn't name this control. The assistant chose it on ${browser.currentURI.host}.`
+        `You didn't name this control. The assistant chose it on ${browser.currentURI.host}.`,
+        undefined,
+        { conversation }
       ))
     ) {
       return "The user declined. Nothing was clicked.";
@@ -656,12 +677,12 @@ export const PageActions = {
 
   async saveSiteTool({ name, description, code }, conversation, signal, _mode, _id, bc) {
     const browser = bc?.siteOnly ? null : pageBrowser(bc);
-    const result = await PageActions.saveLiveTool(browser, { name, description, code }, signal);
+    const result = await PageActions.saveLiveTool(browser, { name, description, code }, signal, conversation);
     if (result.startsWith("Saved ")) conversation.securityProperties.setUntrustedInput();
     return result;
   },
 
-  async saveLiveTool(browser, { name, description, code }, signal) {
+  async saveLiveTool(browser, { name, description, code }, signal, conversation) {
     const origin = browser && liveOrigin(browser);
     if (!origin || !liveEnabled() || signal?.aborted) {
       return "Error: live tools unavailable here.";
@@ -681,7 +702,7 @@ export const PageActions = {
     if (!sameDocument(browser, wg, origin) || signal?.aborted) return "Nothing was saved.";
     const ok = await PageActions.confirm(browser,
       `${previous ? "Replace" : "Allow"} ${name} for ${origin}?`,
-      `${NOTICE}\n\n${description}\n\n${code}`, "Allow tool");
+      `${NOTICE}\n\n${description}\n\n${code}`, "Allow tool", { conversation });
     if (!ok) return "The user declined. Nothing was saved.";
     const stored = await updateTools(all => {
       if (signal?.aborted || !sameDocument(browser, wg, origin) ||

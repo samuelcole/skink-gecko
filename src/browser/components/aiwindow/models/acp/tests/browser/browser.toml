@@ -45,6 +45,8 @@ skip-if = ["os != 'mac'"]
 
 ["browser_acp_log_redaction.js"]
 
+["browser_acp_merged_permission.js"]
+
 ["browser_acp_permission_no_reject.js"]
 
 ["browser_acp_move_rebind.js"]
