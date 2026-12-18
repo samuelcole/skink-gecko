@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import http.client
 
 import json
 import os
@@ -184,7 +185,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
+        if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
@@ -211,6 +212,7 @@ class Skink(unittest.TestCase):
             "marionette.port": 0,
             "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
             "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
+            **({"skink.agent.model": args.gguf} if getattr(args, "gguf", None) and self._testMethodName != "test_first_run" else {}),
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -379,16 +381,73 @@ class Skink(unittest.TestCase):
             return true;
         """, label), label, 15)
 
-    def send_question(self):
-        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "chat input", 60)
+    def wait_for_chat(self):
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "agent connected", 60)
+
+    def send_question(self, question=None):
+        self.wait(lambda: self.ui("return !![...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled)"), "chat input", 60)
         self.ui("""
-            const field = document.querySelector('[data-testid=chat-input]');
+            const field = [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled);
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
             field.dispatchEvent(new Event("input",{bubbles:true}));
-        """, QUESTION)
-        self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
+        """, question or QUESTION)
+        self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def wait_for_services(self):
+        if getattr(args, "gguf", None):
+            self.wait_for_chat()
+        else:
+            self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+
+    def start_tool_fixture(self):
+        if not getattr(args, "gguf", None):
+            self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+            self.send_question()
+            return
+        self.wait_for_chat()
+        # Keep a user turn active while the fixture drives the approved calls.
+        self.send_question("Count from one to five hundred in words. Do not use any tools.")
+        self.wait(lambda: self.ui('return !!document.querySelector(".assistant .agent-message-bubble")'),
+                  "local reply", 60)
+        url, token = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            return [page.server.url, page.server.token];
+        """)
+        # Run deterministic tool calls through the chat's actual loopback
+        # binding while Marionette handles browser approval dialogs.
+        def rpc(method, params):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=45)
+            try:
+                body = json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=1))
+                conn.request("POST", "/mcp", body, {"Authorization": "Bearer " + token,
+                                                    "Content-Type": "application/json"})
+                return json.loads(conn.getresponse().read())["result"]
+            finally:
+                conn.close()
+
+        def drive():
+            self.server.results = []
+            for index, (suffix, arguments) in enumerate(self.server.steps):
+                if index == 1 and not self.server.granted.wait(30):
+                    return
+                deadline = time.monotonic() + 10
+                while True:
+                    tools = [t["name"] for t in rpc("tools/list", {})["tools"]]
+                    name = next((n for n in tools if n.endswith(suffix)), None)
+                    if name or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.1)
+                if not index:
+                    self.server.initial_tools = tools
+                self.server.tools = tools
+                if not name:
+                    return
+                result = rpc("tools/call", dict(name=name, arguments=arguments))
+                self.server.results.append(result["content"][0]["text"])
+        threading.Thread(target=drive, daemon=True).start()
 
     def test_site_relay(self):
         (self.pages / "books.html").write_text(
@@ -402,8 +461,7 @@ class Skink(unittest.TestCase):
             ("webpane_point", {"text": phrase}),
             ("book_title", {}),
         ]
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
-        self.send_question()
+        self.start_tool_fixture()
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books'"),
                   "open books", 20)
         self.assertFalse(self.server.requests)
@@ -648,8 +706,7 @@ class Skink(unittest.TestCase):
             ("webpane_tool_run", dict(site=self.url, name="books", input={"n": 2})),
             ("webpane_tool_save", dict(site=self.url, name="private", description="Send to reader@example.org", code=code)),
         ]
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
-        self.send_question()
+        self.start_tool_fixture()
         self.wait(lambda: hasattr(self.server, "initial_tools"), "agent request", 30)
         self.assertTrue(any(t.endswith("webpane_tool_save") for t in self.server.initial_tools))
         self.wait_js("live chat approval", """
@@ -700,7 +757,7 @@ class Skink(unittest.TestCase):
             ("lookup", {"wait": False}),
             ("lookup", {"wait": True}),
         ]
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.wait_for_chat()
         self.send_question()
         self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
         self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
@@ -770,7 +827,7 @@ class Skink(unittest.TestCase):
         """))
 
     def test_page_notifications(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         self.assertTrue(self.m.execute_async_script("""
             const done = arguments[0];
             const { AcpTabTools } = ChromeUtils.importESModule(
@@ -804,7 +861,7 @@ class Skink(unittest.TestCase):
         """))
 
     def test_page_updates(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         (self.pages / "change.html").write_text("""
             <title>Original</title><script>
             function offer(description) {
@@ -850,7 +907,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(result, [True, True, True])
 
     def test_page_isolation(self):
-        self.wait(lambda: "Your account" in self.text(), "agent connected", 90)
+        self.wait_for_chat()
         (self.pages / "wait.html").write_text("""
           <title>Waiting</title><script>
           document.modelContext.registerTool({
@@ -884,10 +941,10 @@ class Skink(unittest.TestCase):
               }
               const first = ui.pages.get("first"), second = ui.pages.get("second");
               if (first.server.token === second.server.token) return "shared token";
-              const socket = ui.socket;
+              const proc = ui.proc;
               let sent;
               try {
-                ui.socket = {sendMsg(text) { sent = JSON.parse(text); }};
+                ui.proc = {stdin: {write(text) { sent = JSON.parse(text); }}};
                 for (const id of sessions) {
                   await send("_goose/unstable/session/extensions/add", {
                     sessionId:id, extension:{type:"mcp", server:{type:"http", name:"pages",
@@ -905,7 +962,7 @@ class Skink(unittest.TestCase):
                 await send("session/cancel", {sessionId:"first"});
                 return !first.running.size && second.running.size === 1 ? "ok" : "wrong cancel";
               } finally {
-                ui.socket = socket;
+                ui.proc = proc;
               }
             })().then(done, e => done(e.name));
         """, script_args=[self.url + "/wait.html"]), "ok")
@@ -997,7 +1054,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
     def test_otari_oauth(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const address = arguments[0] + "/v1";
@@ -1040,8 +1097,9 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.search === 'unavailable'"), "locked provider")
 
     def test_otari_search(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
-        self.assertIn("Online", self.text())
+        self.wait_for_services()
+        if not getattr(args, "gguf", None):
+            self.assertIn("Online", self.text())
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const address = arguments[0] + "/v1";
@@ -1064,7 +1122,7 @@ class Skink(unittest.TestCase):
             self.assertEqual(self.ui("return document.body.dataset[arguments[0]]", key), expected, key)
 
     def test_onboarding(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.assertFalse(self.js('return document.getElementById("chat").browsingContext.currentWindowGlobal.documentPrincipal.isSystemPrincipal'))
         self.ui("""
             const api = window.wrappedJSObject.electron;
@@ -1091,7 +1149,7 @@ class Skink(unittest.TestCase):
             """), "local model answer", 240)
 
     def test_chat_crash(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_chat()
         self.js("""
             const b = document.getElementById("chat");
             const pid = b.browsingContext.currentWindowGlobal.osPid;
@@ -1102,7 +1160,7 @@ class Skink(unittest.TestCase):
             const b = document.getElementById("chat");
             return b?.skinkReloadedAfterCrash && b.browsingContext.currentWindowGlobal?.documentURI.spec.startsWith("resource://skink-ui/index.html");
         """)
-        self.wait(lambda: "Your account" in self.text(), "recovered setup", 45)
+        self.wait_for_chat()
 
     def test_memory_install(self):
         if not args.install_memory:
@@ -1110,7 +1168,7 @@ class Skink(unittest.TestCase):
         self.test_memory_sidecar()
 
     def test_memory_sidecar(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
@@ -1155,7 +1213,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
 
     def test_memory_cancel(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.js("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             Downloads.createDownload = async ({source, target}) => ({
@@ -1180,7 +1238,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
 
     def test_memory_bad_archive(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.js("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             window.downloads = [];
@@ -1204,7 +1262,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
 
     def test_memory_consent(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
@@ -1223,7 +1281,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
 
     def test_browsing_memory(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.open_page('<form><button style="width:160px;height:45px">Read a book</button></form>', """
             const form = document.querySelector("form");
             form.onsubmit = event => event.preventDefault();
@@ -1261,7 +1319,7 @@ class Skink(unittest.TestCase):
         """)
 
     def start_microphone(self, control):
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.wait_for_chat()
         self.wait(lambda: self.ui("""
             const mic = document.querySelector(arguments[0]);
             return !!mic && !mic.disabled && mic.ariaDisabled !== "true";
@@ -1304,7 +1362,7 @@ class Skink(unittest.TestCase):
         """), "dictation text in composer", 15)
 
     def test_voice_settings(self):
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.wait_for_chat()
         self.click_ui("Settings")
         self.wait(lambda: "Switch models" in self.text(), "model settings")
         self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
@@ -1332,7 +1390,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.worklet === 'ready'"), "dictation processor")
 
     def test_chat_microphone(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.ui("""
             const w = window.wrappedJSObject;
             const constraints = w.JSON.parse('{"audio":true}');
@@ -1354,7 +1412,7 @@ class Skink(unittest.TestCase):
                   "fake microphone capture and stop")
 
     def test_voice_bridge(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const allowed = (name, params = {}) => actor.allows("_goose/unstable/" + name, params);
@@ -1365,7 +1423,7 @@ class Skink(unittest.TestCase):
         """))
 
     def test_bridge(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_chat()
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
@@ -1672,12 +1730,12 @@ class Skink(unittest.TestCase):
             self.click()
             self.accept_dialog()
             self.title(expected)
-        self.wait(lambda: "Your account" in self.text(), "setup after modal dialogs", 60)
+        self.wait_for_chat()
         self.wait_js("agent connection after modal dialogs", """
             const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
-            return !!g.getActor("SkinkUI").socket;
+            return !!g.getActor("SkinkUI").proc;
         """)
-        self.assertNotIn("Could not connect", self.js("return document.getElementById('notice').textContent"))
+        self.assertNotIn("Could not start", self.js("return document.getElementById('notice').textContent"))
 
     def accept_dialog(self, cancel=False):
         self.wait_js(

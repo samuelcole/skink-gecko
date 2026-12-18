@@ -79,6 +79,8 @@ export class SkinkPageChild extends JSWindowActorChild {
         if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;
         return link && {url: link.href, title: link.title.slice(0, 200)};
       }
+      case "Skink:RequestSucceeded":
+        return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Read": {
         // One extra character lets React distinguish an exact fit from a truncated read.
         const limit = 1_000_001;

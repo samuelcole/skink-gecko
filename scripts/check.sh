@@ -28,8 +28,13 @@ for f in $links; do
   fi
 done
 # Skink's agent ships in the app; nothing outside it is needed.
-goose="$app/Contents/Resources/bin/skink"
-if [ -x "$goose" ] && v=$("$goose" --version 2>/dev/null) && [ -n "$v" ]; then echo "ok   bundled Skink agent runs: $v"; else echo "FAIL no runnable goose at Contents/Resources/bin/skink"; fail=1; fi
+agent="$res/bin/skink-agent"
+if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
+if v=$("$agent" --version 2>/dev/null); then
+  expect "agent version" "$v" "skink-agent 0.1.0"
+else
+  echo "FAIL missing or broken skink-agent"; fail=1
+fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
   if has "$res/browser/omni.ja" "$asset"; then

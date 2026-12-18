@@ -406,6 +406,22 @@ function createChat() {
   pageArea.before(chat);
   return chat;
 }
+const modelButton = document.getElementById("model-file");
+const modelPath = Services.prefs.getStringPref("skink.agent.model", "");
+if (modelPath) modelButton.textContent = PathUtils.filename(modelPath);
+modelButton.addEventListener("click", () => {
+  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+  picker.init(window.browsingContext, "Choose a local model", Ci.nsIFilePicker.modeOpen);
+  picker.appendFilter("GGUF model", "*.gguf");
+  picker.open(async result => {
+    if (result !== Ci.nsIFilePicker.returnOK) return;
+    modelButton.disabled = true;
+    const chat = document.getElementById("chat");
+    await chat.browsingContext.currentWindowGlobal.getActor("SkinkUI").prepareReload();
+    Services.prefs.setStringPref("skink.agent.model", picker.file.path);
+    window.location.reload();
+  });
+});
 createChat();
 // Chat and page can both be visible. Follow keyboard focus for permission prompts.
 window.addEventListener("focus", event => {

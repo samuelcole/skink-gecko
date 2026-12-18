@@ -8,11 +8,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { siteServerToolPrefix } from "desktop/acp/extensionKey";
 
-const { AcpTabTools } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
-);
-
-// Two separate MCP sessions keep the agent's metadata and credentials local.
 export class SiteRelay {
   gates = new Map();
   tools = new Map();
@@ -41,11 +36,9 @@ export class SiteRelay {
       },
     });
     await this.client.connect(transport);
-    this.server = AcpTabTools.bindRegistry((name, args, binding, signal) =>
-      this.call(name, args, binding, signal).catch(() => ({text:"Site tool unavailable", isError:true})));
     this.client.setNotificationHandler(ToolListChangedNotificationSchema, () =>
       this.refresh().catch(() => {
-        if (this.current()) this.server.update([]);
+        if (this.current()) this.chat.publishTools();
       }));
     await this.refresh();
     return {url:this.marker, token:"gecko"};
@@ -54,6 +47,7 @@ export class SiteRelay {
   async refresh() {
     const revision = this.revision = crypto.randomUUID();
     this.tools.clear();
+    this.chat.publishTools();
     for (const gate of this.gates.values()) gate.cancel();
     const next = new Map();
     let cursor;
@@ -69,7 +63,7 @@ export class SiteRelay {
       cursor = result.nextCursor;
     } while (cursor);
     this.tools = next;
-    this.server.update([...next.values()].map(tool => ({...tool, binding:revision})));
+    this.chat.publishTools();
   }
 
   info(name) {
@@ -114,7 +108,7 @@ export class SiteRelay {
 
   close() {
     for (const gate of this.gates.values()) gate.cancel();
-    if (this.server) AcpTabTools.revoke(this.server.token);
+    this.tools.clear();
     void this.client.close().catch(() => {});
   }
 }

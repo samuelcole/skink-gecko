@@ -1,0 +1,14 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -240,7 +240,10 @@
+   for (auto &t : available) {
+     auto name = "pages__" + t.at("name").get<string>();
+     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
+-        name == "pages__webpane_point" || name == searchName) {
++        name == "pages__webpane_point" || name == "pages__webpane_close" ||
++        name == "pages__web_search" || name == "pages__webpane_tool_save" ||
++        name == "pages__webpane_tool_list" || name == "pages__webpane_tool_run" ||
++        name.starts_with("pages__linked__") || name == searchName) {
+       t["name"] = name;
+       list.push_back(t);
+     }
