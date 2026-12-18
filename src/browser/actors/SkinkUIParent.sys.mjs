@@ -269,7 +269,14 @@ class ChatPages {
     }
     if (name.startsWith("linked__")) {
       try {
-        if (this.relay) return await this.relay.call(name.slice(8), args, binding, signal);
+        if (this.relay) {
+          const reply = await this.relay.call(name.slice(8), args, binding, signal);
+          if (name === "linked__open_reader" && this.owner.nativeVoice && !reply.isError) {
+            return { ...reply, text: "Remote reader result only. The visible page did not move. " +
+              "Use the page's go_to tool to navigate.\n" + reply.text };
+          }
+          return reply;
+        }
       } catch {
         // The document may have changed while waiting for permission.
       }
@@ -614,7 +621,16 @@ class ChatPages {
           const spokenPlay = name === "play" && turn?.session === this.sessionId &&
             turn.speech?.playCall === id && turn.binding === this.bindingId && !turn.speech.cancelled && !turn.speech.multiple &&
             turn.speech.valid() && this.host.selected() === b && !Object.keys(input ?? {}).length;
-          const reply = await page.actor.sendQuery("PageActions:Call", { id, tool: name, input, revision: page.revision, spokenPlay });
+          // Only the reader contract ties anchors to DOM IDs and narration to audio.
+          const verify = this.owner.nativeVoice && (name === "play" || name === "go_to") &&
+            ["outline_tale", "reading_position", "go_to"].every(key => page.tools.some(t => t.name === key));
+          const reply = await page.actor.sendQuery("PageActions:Call", {
+            id, tool: name, input, revision: page.revision, spokenPlay, verify,
+          });
+          if (verify &&
+              (this.host.selected() !== b || page !== this.record)) {
+            return { text: "Page changed before verification.", isError: true };
+          }
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
