@@ -40,7 +40,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a ta
      cd ../skink-gecko-wt/skk-<n>-<slug>
      ```
 
-   - A new worktree has no Firefox tree. Before the first full build, check `df -h ~` (keep 15 GiB free after about 30 GB for the build) and that no other session's build is running (`pgrep -fl "mach build"`). Then run `scripts/fetch.sh`, `scripts/apply.sh` and `scripts/build.sh` as `AGENTS.md` says. Record the tree in the ledger. If the work needs tests, plan the separate test objdir now.
+   - A worktree has no Firefox tree of its own and shouldn't get one. Check `df -h ~` (keep 15 GiB free), run `scripts/fetch-goose.sh`, then `scripts/build.sh`, which builds in a shared build slot as `AGENTS.md` says. Record the slot it used in the ledger. If the work needs tests, plan the test objdir in the slot now.
    - Don't silence a failing step, and don't skip parts of it to get past a failure. If it still fails, stop and record the error in the ledger.
    - To compare against the base, add a detached worktree at the base SHA. Never use `git stash`.
    - Record in the ledger the ports, the temporary profiles and the `skink.goose.dataRoot` folders you'll use.

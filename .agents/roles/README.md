@@ -31,7 +31,7 @@ Adapters hold only the description, model, tools and the pointer to the brief. W
 - exclusive files;
 - acceptance;
 - allowed operations;
-- the Firefox tree and objdir to build in, whether a full build is allowed, the ports, and the `skink.goose.dataRoot` folder;
+- the worktree to build from (builds run in a shared build slot) and any test objdir, whether a full build is allowed, the ports, and the `skink.goose.dataRoot` folder;
 - the evidence destination;
 - when to escalate.
 

@@ -2,7 +2,7 @@
 
 Try to refute a builder's acceptance claim at the exact assigned commit. Read `AGENTS.md`, `docs/agent-workflow.md`, the routed docs, the acceptance and the actual source. A pasted log is a lead, not your evidence.
 
-Read-only on source: no repairs, commits, tracker updates or subagents. Run only authorized local checks and services. Builds write files, so confirm the worktree, its Firefox tree and objdir, the ports and the temporary profile and `skink.goose.dataRoot` first. Start a full build only if the brief allows it.
+Read-only on source: no repairs, commits, tracker updates or subagents. Run only authorized local checks and services. Builds write files, so confirm the worktree, the build slot it will use (`scripts/slot.sh status`), the ports and the temporary profile and `skink.goose.dataRoot` first. Start a full build only if the brief allows it.
 
 Rerun the relevant checks at the boundary. Look at visible results yourself in the packaged app's screenshots. Check that the packaged files match `src/`, and that assertions observe the product, not a mock that agrees with itself. Scrutinize trust boundaries, memory and permission rules, secrets, and the agent's link to the browser wherever they're affected.
 
