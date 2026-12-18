@@ -940,6 +940,8 @@ class Native(e2e.Skink):
             const reload = actor.prepareReload.bind(actor);
             actor.prepareReload = async function() {
                 const stopping = reload();
+                const context = await actor.sendQuery("VoiceContext");
+                Services.prefs.setBoolPref("skink.test.childDisconnected", context === false);
                 await actor.receiveMessage({name: "Request", data: {action: "get", args: ["during-reload"]}});
                 await stopping;
             };
@@ -986,6 +988,7 @@ class Native(e2e.Skink):
         self.wait(lambda: self.ui("return document.body.dataset.fresh === 'yes'"), "replacement bridge")
         self.assertFalse(self.ui("return !!document.body.dataset.stale"))
         self.assertFalse(self.js('return Services.prefs.getBoolPref("skink.test.handledDuringReload", false)'))
+        self.assertTrue(self.js('return Services.prefs.getBoolPref("skink.test.childDisconnected", false)'))
         with log_path.open("rb") as current_log:
             current_log.seek(log_start)
             log = current_log.read().decode(errors="replace")
