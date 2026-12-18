@@ -437,7 +437,7 @@ if (voiceEnabled) {
   document.getElementById("voice").style.display = "none";
 }
 if (modelPath) {
-  const name = modelPath === "--codex" ? "Codex" :
+  const name = modelPath === "--codex" ? "ChatGPT" :
     modelPath === "--gateway" ? "Otari" :
     PathUtils.filename(modelPath).startsWith("NVIDIA-Nemotron-3.5-Bolt-") ? "Nemotron 3.5" : PathUtils.filename(modelPath);
   modelButton.textContent = name + " · Change provider…";
@@ -447,8 +447,8 @@ if (modelPath) {
 }
 
 window.skinkChooseProvider = source => {
-  if (source === "--codex" && !Services.prompt.confirm(window, "Use Codex?",
-    "Skink will send messages, tool definitions and page content the agent reads to OpenAI using your Codex CLI sign-in. This choice is saved until you change providers.")) return false;
+  if (source === "--codex" && !Services.prompt.confirm(window, "Use ChatGPT?",
+    "Skink will send messages, tool definitions and page content the agent reads to OpenAI through Codex using your ChatGPT account. This choice is saved until you change providers.")) return false;
   return switchProvider(source);
 };
 createChat();

@@ -19,7 +19,7 @@ const choices = [
     id: 'codex',
     icon: Cloud,
     title: 'ChatGPT',
-    description: 'Requires the Codex CLI and a ChatGPT sign-in. Messages, tool definitions and any page content the agent reads go to OpenAI. Saved memories are not supplied to Codex.',
+    description: 'Install the Codex command-line tool and sign in with ChatGPT. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your Mac.',
     action: 'Use ChatGPT',
   },
 ];

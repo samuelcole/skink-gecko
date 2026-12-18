@@ -2277,10 +2277,11 @@ class Native(e2e.Skink):
         self.assertNotIn("Use saved Otari", self.text())
         self.click_ui("Use ChatGPT")
         self.accept_dialog()
-        self.wait_for_chat_document("Codex")
-        self.wait(lambda: "Could not connect to Codex" in self.text(), "missing CLI recovery", 30)
+        self.wait_for_chat_document("ChatGPT")
+        self.wait(lambda: "Could not connect to ChatGPT" in self.text(), "missing CLI recovery", 30)
         self.welcome()
-        self.assertIn("codex login", self.text())
+        self.assertIn("Open Terminal, run codex login", self.text())
+        self.assertNotIn("CLI", self.text())
         (e2e.args.output / "missing-cli.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
     def test_recovery(self):
@@ -2380,7 +2381,7 @@ class Native(e2e.Skink):
             lambda: self.js(
                 """
                 const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
-                return document.getElementById('model-file')?.textContent.includes('Codex') &&
+                return document.getElementById('model-file')?.textContent.includes('ChatGPT') &&
                     chat?.documentURI.spec.startsWith("resource://skink-ui/") && !!chat.getActor("SkinkUI").proc;
                 """
             ),

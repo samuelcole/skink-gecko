@@ -1226,8 +1226,8 @@ export class SkinkUIParent extends JSWindowActorParent {
           this.setupError = source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--codex"
-            ? "Could not connect to Codex. Check that the Codex CLI is installed and run codex login with ChatGPT, then try again."
-            : "Could not open the saved model. Try Nemotron or use Codex.";
+            ? "Could not connect to ChatGPT. Make sure the Codex command-line tool is installed. Open Terminal, run codex login and sign in with ChatGPT, then try again."
+            : "Could not open the saved model. Try Nemotron or use ChatGPT.";
           return startAgent("--setup");
         });
         this.starting = pending;
