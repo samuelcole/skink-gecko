@@ -91,6 +91,19 @@ The install test substitutes a local file for the download and checks it against
 
 To roll back, restore the previous reviewed SHA in `memory.txt` and repeat these checks before rebuilding. For the first extraction, revert the packaging change to restore the previous Goose build path. Keep stores and existing runtime directories intact.
 
+### Verify the memory download separately
+
+In GitHub Actions, choose **Verify offline memory** and run it on `main`. This manual check uses the repository’s Apple signing secrets on a fresh hosted Apple silicon runner. It builds the pinned Python runtime, signs it and submits it for notarization. It skips Firefox and has read-only repository access.
+
+Download the `memory-verification` artifact within seven days. In the extracted directory, run
+
+```sh
+digest=$(plutil -extract sha256 raw skink-memory.json)
+echo "$digest  Skink-Memory.zip" | shasum -a 256 -c -
+```
+
+The manifest uses the workflow run number for testing. The check verifies that the ZIP matches that manifest. Only a signed app binds the digest to the browser. Keep these files out of release builds.
+
 ## Test the packaged app
 
 Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3.5 Bolt E4B Q4_K_XL. With Python 3.11+ and the Firefox build checkout, run
