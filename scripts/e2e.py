@@ -122,6 +122,7 @@ class Skink(unittest.TestCase):
             self.seed(data, app / 'Contents/Resources/bin/skink')
         prefs = {
             "marionette.port": 0,
+            **({"skink.agent.model": args.gguf} if hasattr(args, "gguf") else {}),
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -277,14 +278,14 @@ class Skink(unittest.TestCase):
         """, label), label, 15)
 
     def send_question(self):
-        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "chat input", 60)
+        self.wait(lambda: self.ui("return !![...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled)"), "chat input", 60)
         self.ui("""
-            const field = document.querySelector('[data-testid=chat-input]');
+            const field = [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled);
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
             field.dispatchEvent(new Event("input",{bubbles:true}));
         """, QUESTION)
-        self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
+        self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 
     def live_action(self, operation, params=None, approve=True):
