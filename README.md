@@ -12,6 +12,8 @@ In **Session History**, press Command+F to search saved messages from the select
 
 The native history view omits archive, export, import, duplication and opening a separate window. Each provider directory keeps a numeric `chat-sequence` beside `chats.json` so deleted chat IDs are never assigned again.
 
+After a restart, revisiting a chat reopens its last saved web address. Chats you leave unopened make no restore requests. Closing the pane forgets its address. If a restored page returns HTTP 404 or 410, Skink closes the pane and forgets the address. A temporary error such as 503 keeps the address available for retry. Entering another address takes priority over a pending restore.
+
 ## What you need to run it
 
 - A Mac with Apple silicon.
@@ -162,6 +164,14 @@ The default tests use temporary profiles, synthetic loopback pages and the refer
 Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
 After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history.
+
+To check page restoration with a loopback provider, run
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/restore Native.test_gateway_restore)
+```
+
+The fixture checks five visible page reads, restarts the app and records each page request. It verifies the selected chat, explicit close, missing and temporary responses, and a delayed 404 that arrives after the user opens another page. Inspect `restored.png` for the reopened chat and page.
 
 ## Acting on a page
 

@@ -239,6 +239,8 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voiceSnapshot(data.resultsOnly);
       case "Skink:Voice":
         return this.#voice(data);
+      case "Skink:ResponseStatus":
+        return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
       case "Skink:RequestSucceeded":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":
