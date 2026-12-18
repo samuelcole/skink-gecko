@@ -17,9 +17,10 @@ install(TARGETS skink-agent RUNTIME DESTINATION bin COMPONENT Agent)
 CMAKE
 cat > main.cpp <<'CPP'
 #include <iostream>
+#include <setting.h>
 int main(int argc, char **) {
   if (argc == 2) std::cout << "skink-agent 0.2.0";
-  else std::cout << "first-" << SETTING;
+  else std::cout << "first-" << SETTING << SUFFIX;
 }
 CPP
 pin() {
@@ -32,13 +33,29 @@ build() {
   test "$("../gecko/test bin/skink-agent")" = "$1"
 }
 pin
+mkdir a b
+echo '#define SUFFIX "a"' > a/setting.h
+echo '#define SUFFIX "b"' > b/setting.h
+export CPATH="$PWD/a"
 export CXXFLAGS=-DSETTING=1
-build first-1
-build first-1
+build first-1a
+build first-1a
 grep -F 'no work to do' "$tmp/build.log"
 export CXXFLAGS=-DSETTING=2
-build first-2
+build first-2a
+export CPATH="$PWD/b"
+build first-2b
 sed 's/first-/second-/' main.cpp > next.cpp
 mv next.cpp main.cpp
 pin
-build second-2
+build second-2b
+
+# A failed readiness check must leave the previous executable intact.
+echo 'int main() { std::cout << "skink-agent 0.2.0"; return 1; }' > bad.cpp
+echo '#include <iostream>' > main.cpp
+cat bad.cpp >> main.cpp
+pin
+if ../gecko/scripts/build-agent.sh "test bin" > "$tmp/build.log"; then
+  exit 1
+fi
+test "$("../gecko/test bin/skink-agent")" = "second-2b"

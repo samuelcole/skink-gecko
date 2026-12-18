@@ -11,7 +11,11 @@ options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=O
 key=$({
   printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
-    "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}"
+    "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
+    "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}"
+  if [[ -n ${CMAKE_TOOLCHAIN_FILE-} ]]; then
+    shasum -a 256 "$CMAKE_TOOLCHAIN_FILE"
+  fi
   cmake --version
   uname -m
   if [[ $(uname) == Darwin ]]; then
@@ -31,9 +35,12 @@ trap 'rm -rf "$tmp"; rmdir "$cache/lock"' EXIT
 mkdir "$tmp/src"
 git -C "$source_dir" archive "$revision" | tar -xf - -C "$tmp/src"
 rsync -rc --delete "$tmp/src/" "$cache/src/"
+# The archived dependencies must not inherit the enclosing Gecko revision.
+export GIT_CEILING_DIRECTORIES="$cache"
 cmake -S "$cache/src" -B "$cache/build" "${options[@]}"
 cmake --build "$cache/build" --target skink-agent -j 6
 cmake --install "$cache/build" --component Agent --prefix "$tmp/stage"
 agent="$tmp/stage/bin/skink-agent"
-test "$("$agent" --version)" = "skink-agent 0.2.0"
+version=$("$agent" --version)
+test "$version" = "skink-agent 0.2.0"
 mv -f "$agent" "$1/skink-agent"
