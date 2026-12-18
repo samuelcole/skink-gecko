@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-(cd goose && source bin/activate-hermit >/dev/null && cd ui/desktop && node scripts/prepare-memory-runtime.mjs)
-project="$PWD/goose/ui/desktop/src/skink-memory-runtime"
+revision=$(cat memory.txt)
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 stage=$(mktemp -d)
 stage=$(cd "$stage" && pwd -P)
 trap 'rm -rf "$stage"' EXIT
+# Build only the committed tree. Local checkouts can contain test stores and venvs.
+source_dir=${SKINK_MEMORY_SOURCE:-"$stage/source"}
+if [[ -z "${SKINK_MEMORY_SOURCE:-}" ]]; then
+  git init -q "$source_dir"
+  git -C "$source_dir" fetch --no-tags --depth 1 https://github.com/samuelcole/skink-memory.git "$revision"
+fi
+project="$stage/project"
+mkdir "$project"
+git -C "$source_dir" archive "$revision" | tar -x -C "$project"
+
+# Same uv release and SHA-256 as the previous Goose runtime builder.
+[[ "$(uname -m)" == arm64 ]] || { echo "The packaged memory runtime requires Apple silicon" >&2; exit 1; }
+sha=d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c
+archive=uv-aarch64-apple-darwin
+curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" -o "$stage/uv.tar.gz"
+echo "$sha  $stage/uv.tar.gz" | shasum -a 256 -c -
+tar -xzf "$stage/uv.tar.gz" -C "$stage" "$archive/uv"
+
 export UV_PROJECT_ENVIRONMENT="$stage/venv" UV_PYTHON_INSTALL_DIR="$stage/python"
 export UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1
-"$project/bin/uv" sync --frozen --project "$project"
+"$stage/$archive/uv" sync --frozen --no-dev --no-editable --python 3.12.13 --project "$project"
 root="${RUNNER_TEMP:?}/skink-memory/runtime"
 mkdir -p "$(dirname "$root")"
 mkdir "$root"
@@ -18,6 +36,7 @@ ditto "$base" "$root/python"
 ditto "$stage/venv/lib/python3.12/site-packages" "$root/python/lib/python3.12/site-packages"
 python="$root/python/bin/python3.12"
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HOME="$root/hf-cache"
+export HF_HUB_CACHE="$HF_HOME/hub" SENTENCE_TRANSFORMERS_HOME="$HF_HOME/hub"
 "$python" -I -B - <<'PY'
 import os
 from pathlib import Path
