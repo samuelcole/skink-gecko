@@ -101,7 +101,21 @@ window.electron = {
   emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
   logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
-  memory: { getState: async () => ({ install: null }), onModelRequest: inactive, getSettings: async () => ({ backend: "off", mode: "turn" }), noteTyped: async () => {} },
+  otari: Object.fromEntries(["searchServers", "connectSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
+    "saved", "keyInfo", "openManage", "disconnect"].map(name =>
+      [name, (...args) => request("otari." + name, ...args)])),
+  search: { web: query => request("search.web", query) },
+  memory: {
+    ...Object.fromEntries(["getState", "getSettings", "retryInstall", "recallForTurn",
+      "retainUserTurn", "retainObserved", "retainInferred", "containsRecalled", "noteTyped",
+      "listMaps", "putMap", "deleteMap", "getSiteTool", "putSiteTool", "deleteSiteTool"]
+      .map(name => [name, (...args) => request("memory." + name, ...args)])),
+    onModelRequest: handler => window.electron.on("memory.model", async ([id, input]) => {
+      let text;
+      try { text = await handler(input); } catch { text = null; }
+      await request("memory.modelResult", id, text);
+    }),
+  },
   pages: {
     attach: id => request("pages.attach", id),
     setTools: (id, tools) => request("pages.tools", id, tools),
@@ -113,8 +127,21 @@ window.electron = {
     }),
     onCancel: handler => window.electron.on("pages.cancel", args => handler(...args)),
   },
-  siteRelay: { onGate: inactive, onGateWithdraw: inactive },
+  siteRelay: {
+    open: (...args) => request("relay.open", ...args),
+    close: id => request("relay.close", id),
+    isOpen: url => request("relay.active", url),
+    getToolInfo: (id, name) => request("relay.info", id, name),
+    onGate: handler => window.electron.on("relay.gate", async ([gate]) => {
+      let answer;
+      try { answer = await handler(gate); } catch { answer = {allow:false}; }
+      await request("relay.answer", gate.sessionId, gate.requestId, answer);
+    }),
+    onGateWithdraw: handler => window.electron.on("relay.withdraw", ([id]) => handler(id)),
+  },
   webPane: {
+    liveTools: config.liveTools,
+    live: (session, id) => request("pane.live", session, id),
     onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
     ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","point","callTool","cancelTool"]
       .map(name => [name, (...args) => request("pane." + name, ...args)])),

@@ -1,5 +1,7 @@
 import json
+import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +10,74 @@ import e2e
 
 
 class Native(e2e.Skink):
+    def test_voice_peer(self):
+        self.server.answer_ready = threading.Event()
+        self.addCleanup(self.server.answer_ready.set)
+        self.start_microphone("[data-testid=live-voice-button]")
+        self.wait(lambda: hasattr(self.server, "offer"), "loopback offer", 20)
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const peer = new w.RTCPeerConnection();
+            w.testPeer = peer;
+            const out = document.body.dataset;
+            const offer = arguments[0];
+            (async () => {
+                peer.ondatachannel = event => {
+                    const channel = event.channel;
+                    const ready = () => channel.send(JSON.stringify({type:"session.started"}));
+                    if (channel.readyState === "open") ready();
+                    else channel.onopen = ready;
+                };
+                await peer.setRemoteDescription(w.JSON.parse(JSON.stringify({type:"offer",sdp:offer})));
+                const input = peer.getReceivers().find(r => r.track?.kind === "audio");
+                peer.addTrack(input.track);
+                await peer.setLocalDescription(await peer.createAnswer());
+                if (peer.iceGatheringState !== "complete") await new Promise(resolve => {
+                    peer.onicegatheringstatechange = () => {
+                        if (peer.iceGatheringState === "complete") resolve();
+                    };
+                });
+                out.answer = peer.localDescription.sdp;
+            })().catch(e => out.peerError = String(e));
+        """, self.server.offer)
+        self.wait(lambda: self.ui("return !!(document.body.dataset.answer || document.body.dataset.peerError)"),
+                  "loopback answer", 12)
+        self.assertIsNone(self.ui("return document.body.dataset.peerError"))
+        self.server.answer = self.ui("return document.body.dataset.answer")
+        self.server.answer_ready.set()
+        self.wait(lambda: self.ui("""return !!document.querySelector('[data-testid=live-voice-mute-button]:enabled')"""),
+                  "connected live audio", 20)
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const check = async () => {
+                const stats = await w.testPeer.getStats();
+                let sent = false, received = false;
+                stats.forEach(item => {
+                    if (item.type === "outbound-rtp" && item.packetsSent > 0) sent = true;
+                    if (item.type === "inbound-rtp" && item.packetsReceived > 0) received = true;
+                });
+                if (sent && received) document.body.dataset.audioFlow = "yes";
+                else if (w.testPeer.connectionState !== "closed") window.setTimeout(check, 200);
+            };
+            check();
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.audioFlow === 'yes'"), "two-way packets")
+        self.ui("""document.querySelector('[data-testid=live-voice-button]').click()""")
+        self.wait(lambda: self.ui("""return !document.querySelector('[data-testid=live-voice-mute-button]')"""),
+                  "voice stopped")
+        self.ui("window.wrappedJSObject.testPeer.close()")
+
+    def test_native_recall(self):
+        self.wait_for_chat()
+        self.exercise_memory("second")
+        self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
+        store = self.root / "goose/service/native/chats.json"
+        self.wait(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
+                  "saved answer", 60)
+        turn = json.loads(store.read_text())["native-1"]["turns"][0]
+        self.assertNotIn("cedar", turn["user"].lower())
+        self.assertIn("cedar", turn["assistant"].lower())
+
     def test_native(self):
         self.assertFalse(
             (self.root / "Skink Gecko.app/Contents/Resources/bin/skink").exists()
@@ -286,19 +356,85 @@ class Native(e2e.Skink):
         )
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
-    def test_codex(self):
-        # Opt-in only. Send synthetic page content through the installed CLI.
+    def choose_codex(self):
         self.welcome()
         self.click_ui("Use Codex")
         self.accept_dialog()
         self.wait(
             lambda: self.js(
-                "return document.getElementById('model-file')?.textContent.includes('Codex')"
+                """
+                const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+                return document.getElementById('model-file')?.textContent.includes('Codex') &&
+                    chat?.documentURI.spec.startsWith("resource://skink-ui/") && !!chat.getActor("SkinkUI").proc;
+                """
             ),
             "provider reload",
             20,
         )
         self.wait_for_chat()
+
+    def test_codex_memory(self):
+        self.choose_codex()
+        self.js("""
+            Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
+        """)
+        self.ui("""
+            const m = window.wrappedJSObject.electron.memory;
+            Promise.all([m.getSettings(), m.listMaps(), m.recallForTurn("codex-1","wood")])
+                .then(([settings,maps,hits]) => document.body.dataset.memory =
+                    JSON.stringify([settings.backend,maps,hits]));
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.memory"), "hosted memory status")
+        self.assertEqual(self.ui("return document.body.dataset.memory"), '["off",null,[]]')
+        self.assertTrue(self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            return !ui.memory && !ui.localMemory;
+        """))
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0];
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const original = ui.sendAsyncMessage;
+            ui.sendAsyncMessage = function(name, event) {
+                if (event.type === "message") {
+                    const reply = JSON.parse(event.text);
+                    if (reply.id === "memory-probe" && !reply.method) {
+                        delete ui.sendAsyncMessage;
+                        return done(!!reply.error);
+                    }
+                }
+                return original.call(this, name, event);
+            };
+            ui.handleRequest({name:"Request", data:{action:"send", args:[ui.channel, JSON.stringify({
+                jsonrpc:"2.0", id:"memory-probe", method:"_goose/unstable/providers/complete",
+                params:{messages:[{role:"user", text:"private sampling probe"}]}
+            })]}});
+        """))
+        self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const allows = ui.allows;
+            ui.allows = function(method, params) {
+                if (method === "session/prompt") {
+                    params.prompt.unshift({type:"resource", annotations:{audience:["assistant"]},
+                        resource:{uri:"skink-memory://recall/0", mimeType:"text/plain", text:"cedar"}});
+                    document.documentElement.dataset.recalled = "yes";
+                }
+                return allows.call(this, method, params);
+            };
+        """)
+        self.send_question("What wood do I prefer for bookshelves?")
+        self.wait(lambda: "orchid" in self.text(), "offline Codex answer", 30)
+        root = self.root / "goose/service/native"
+        log = (root / "codex/workspace/inputs").read_text()
+        self.assertEqual(self.js("return document.documentElement.dataset.recalled"), "yes")
+        self.assertNotIn("private sampling probe", log)
+        self.assertIn("What wood do I prefer", log)
+        self.assertNotIn("cedar", log.lower())
+        self.assertIn("pages__web_search", log)
+        self.assertFalse((root / "chats.json").exists())
+
+    def test_codex(self):
+        # Opt-in only. Send synthetic page content through the installed CLI.
+        self.choose_codex()
         self.assertFalse(
             self.js("return document.getElementById('include-text').checked")
         )
@@ -341,9 +477,21 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName == "test_codex_memory":
+            # Keep the real CLI and home directory out of the child process.
+            app = self.root / "Skink Gecko.app"
+            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
+            agent = app / "Contents/Resources/bin/skink-agent"
+            real = agent.rename(agent.with_suffix(".real"))
+            cli = self.root / "codex"
+            cli.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_fixture.py").read_text())
+            cli.chmod(0o700)
+            agent.write_text(
+                f"#!{sys.executable}\nimport os, sys\n"
+                f"os.execve({str(real)!r}, sys.argv, {{'HOME': {str(self.root)!r}, 'PATH': {str(self.root)!r}}})\n"
+            )
+            agent.chmod(0o700)
         if self._testMethodName == "test_missing":
-            import subprocess
-
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
@@ -532,6 +680,30 @@ if __name__ == "__main__":
                     "Native.test_page_isolation",
                     "Native.test_bridge",
                     "Native.test_dialogs",
+                    "Native.test_native_recall",
+                    "Native.test_codex_memory",
+                    "Native.test_memory_sidecar",
+                    "Native.test_memory_bad_archive",
+                    "Native.test_memory_cancel",
+                    "Native.test_memory_consent",
+                    "Native.test_browsing_memory",
+                    "Native.test_otari_locked",
+                    "Native.test_otari_search",
+                    "Native.test_otari_oauth",
+                    "Native.test_live_chat",
+                    "Native.test_site_relay",
+                    "Native.test_voice_settings",
+                    "Native.test_voice_bridge",
+                    "Native.test_chat_microphone",
+                    "Native.test_dictation",
+                    "Native.test_live_voice",
+                    "Native.test_voice_peer",
+                    "Native.test_live_tools",
+                    "Native.test_live_tool_limits",
+                    "Native.test_live_tool_review",
+                    "Native.test_live_tool_deadline",
+                    "Native.test_live_tool_scope",
+                    "Native.test_onboarding",
                 ]
             ),
         ],

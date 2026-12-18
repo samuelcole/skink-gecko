@@ -12,9 +12,35 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 export class SkinkPageParent extends JSWindowActorParent {
+  observe() {
+    const enabled = !!this.browsingContext.top.embedderElement?.skinkChat?.owner?.localMemory &&
+      JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend === "milamem";
+    return this.sendQuery("Skink:Observe", {enabled});
+  }
+
   receiveMessage({ name, data }) {
     const browser = this.browsingContext.top.embedderElement;
     if (!browser) {
+      return;
+    }
+    if (name === "Skink:Observed") {
+      const chat = browser.skinkChat;
+      if (!chat?.owner?.localMemory || this.manager !== browser.browsingContext.currentWindowGlobal ||
+          chat.documentId !== String(this.manager.innerWindowId) ||
+          JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend !== "milamem") return;
+      const url = new URL(browser.currentURI.spec);
+      if (!["http:", "https:"].includes(url.protocol) || this.manager.documentPrincipal.originNoSuffix !== url.origin) return;
+      const now = Date.now();
+      if (!this.start || now - this.start >= 1000) {
+        this.start = now;
+        this.count = 0;
+      }
+      if (++this.count > 20) return;
+      const { sanitizeIncomingPayload } = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+      const action = sanitizeIncomingPayload(data);
+      if (!action) return;
+      const title = url.search || url.hash || url.username || url.password ? "" : browser.contentTitle.slice(0, 256);
+      chat.event("observed", {action:{...action, by:"user", at:now, url:url.origin + url.pathname, title}});
       return;
     }
     if (name === "Skink:Input") {

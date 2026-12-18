@@ -65,15 +65,27 @@ await build({
         return replace(replace(code, "return appsExtensionEnabled;", "return false;"),
           "return developerModeEnabled;", "return false;");
       if (id.endsWith("/src/components/settings/SettingsView.tsx"))
-        return code.replace(/<TabsTrigger\s+value="(chat|sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
+        return code.replace(/<TabsTrigger\s+value="(sharing|prompts|keyboard|auth|websites)"[\s\S]*?<\/TabsTrigger>/g, "");
+      if (id.endsWith("/src/components/settings/chat/ChatSettingsSection.tsx"))
+        return `
+          import { DictationSettings } from "../dictation/DictationSettings";
+          import { LiveVoiceSettings } from "./LiveVoiceSettings";
+          export default function ChatSettingsSection() {
+            return <div className="space-y-4"><p>Dictation sends audio to the provider you choose. Live voice uses your OpenAI dictation key and starts a separate conversation without chat history or tools.</p><LiveVoiceSettings /><DictationSettings /></div>;
+          }`;
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
-          "{/* Right: extension selector */}", "{/* Right: send / stop", "</>)}");
+          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
+          .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
+      if (id.endsWith("/src/components/settings/app/ListeningCard.tsx"))
+        return readFileSync(new URL("OtariSearch.tsx", import.meta.url), "utf8");
       if (id.endsWith("/src/components/settings/app/AppSettingsSection.tsx")) {
         const app = omit(code, '<div className="flex items-center justify-between">', "{/* Developer mode */}");
         return omit(app, '<Card className="rounded-lg">\n        <CardHeader className="pb-0">\n          <CardTitle className="mb-1">{intl.formatMessage(i18n.helpTitle)}', "{/* Version Section")
-          .replace(/<MemoryCard \/>|<ListeningCard \/>/g, "");
+          .replace("import ListeningCard", "import OtariSearch")
+          .replace("<ListeningCard />", "<OtariSearch />")
+          .replace("<MemoryCard />", '{window.appConfig.get("localMemory") && <MemoryCard />}');
       }
       if (id.endsWith("/src/styles/main.css")) return code.replace(/@font-face\s*\{[^}]*cash-f\.squarecdn\.com[^}]*\}/g, "");
     },

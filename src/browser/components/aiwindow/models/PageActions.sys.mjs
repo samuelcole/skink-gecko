@@ -251,7 +251,7 @@ async function describeTools(browser, siteOnly = false) {
 // release the approved code when that same actor is ready to run it.
 const waiting = new Map();
 
-async function runLive(browser, name, input, signal) {
+async function runLive(browser, name, input, signal, onDispatch) {
   const wg = currentWindow(browser);
   const origin = liveOrigin(browser);
   const unavailable = "Error: saved tool unavailable.";
@@ -271,6 +271,7 @@ async function runLive(browser, name, input, signal) {
   waiting.set(id, { actor, take() {
     if (signal?.aborted || Date.now() >= expires || !sameDocument(browser, wg, origin) ||
         !activeRecords.includes(saved) || held(browser)) return null;
+    onDispatch?.();
     return { origin, code: saved.code, input: json, expires };
   } });
   let timer, cancel;
@@ -398,6 +399,19 @@ export const PageActions = {
   currentTools(browser) {
     const id = currentWindow(browser)?.innerWindowId;
     return stateFor(browser).byWindow.get(id) ?? [];
+  },
+
+  liveEnabled,
+
+  async listLiveTools(browser) {
+    const tools = await describeTools(browser);
+    return clip(tools.filter(t => t.from === "saved").map(t => ({
+      name: t.name.slice(PREFIX.length), description: t.description,
+    })));
+  },
+
+  runLiveTool(browser, name, input, signal, onDispatch) {
+    return runLive(browser, PREFIX + name, input, signal, onDispatch);
   },
 
   get toolsConfig() {
@@ -641,9 +655,15 @@ export const PageActions = {
   },
 
   async saveSiteTool({ name, description, code }, conversation, signal, _mode, _id, bc) {
-    const browser = pageBrowser(bc);
+    const browser = bc?.siteOnly ? null : pageBrowser(bc);
+    const result = await PageActions.saveLiveTool(browser, { name, description, code }, signal);
+    if (result.startsWith("Saved ")) conversation.securityProperties.setUntrustedInput();
+    return result;
+  },
+
+  async saveLiveTool(browser, { name, description, code }, signal) {
     const origin = browser && liveOrigin(browser);
-    if (bc?.siteOnly || !origin || !liveEnabled() || signal?.aborted) {
+    if (!origin || !liveEnabled() || signal?.aborted) {
       return "Error: live tools unavailable here.";
     }
     if (typeof name !== "string" || !NAME.test(name) ||
@@ -669,7 +689,6 @@ export const PageActions = {
       return [...all.filter(t => !matches(t)), {origin, name, description, code}];
     });
     if (!stored) return "The page or tool changed. Nothing was saved.";
-    conversation.securityProperties.setUntrustedInput();
     return `Saved ${PREFIX}${name} for ${origin}.`;
   },
 };

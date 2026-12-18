@@ -58,6 +58,10 @@ jobs:
       - name: Check the app
         run: scripts/check.sh "dist/Skink Gecko.app"
 
+      - name: Prepare locked memory project
+        if: env.SIGNED == 'true'
+        run: scripts/prepare-memory.sh
+
       - name: Import the Developer ID
         if: env.SIGNED == 'true'
         env:
@@ -85,7 +89,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/sign.sh
+        run: |
+          scripts/memory-archive.sh
+          scripts/sign.sh
 
       - name: Check the signed app
         if: env.SIGNED == 'true'
@@ -115,6 +121,6 @@ jobs:
         run: |
           tag="build-${GITHUB_RUN_NUMBER}"
           source firefox.txt
-          gh release create "$tag" dist/Skink-Gecko.zip --prerelease --target "$GITHUB_SHA" \
+          gh release create "$tag" dist/Skink-Gecko.zip dist/Skink-Memory.zip --prerelease --target "$GITHUB_SHA" \
             --title "Skink Gecko ${tag#build-}" \
-            --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes. Needs the Skink app installed and signed in to a model."
+            --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes. Memory downloads separately when you turn it on."

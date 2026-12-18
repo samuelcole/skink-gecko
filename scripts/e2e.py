@@ -2,9 +2,13 @@
 
 import argparse
 import base64
+import hashlib
+import http.client
+
 import json
 import os
 import signal
+import sys
 import subprocess
 import tempfile
 import threading
@@ -13,6 +17,7 @@ import unittest
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
@@ -28,7 +33,17 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/v1/oauth/apps/authorize?"):
+            fields = parse_qs(urlsplit(self.path).query)
+            self.server.challenge = fields["code_challenge"][0]
+            callback = fields["redirect_uri"][0]
+            self.send_response(302)
+            self.send_header("Location", callback + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
+            self.end_headers()
+            return
         if self.path == "/v1/models":
+            if getattr(self.server, "issued", False):
+                return self.send_error(503)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -43,6 +58,71 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if self.path == "/v1/live/sessions":
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.server.offered = self.headers.get("Authorization") == "Bearer fixture-live" and b"m=audio" in body
+            if getattr(self.server, "answer_ready", None) and self.server.offered:
+                self.server.offer = json.loads(body)["transport"]["sdp"]
+                if self.server.answer_ready.wait(20):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"session":{"id":"local"},
+                                                "transport":{"sdp":self.server.answer}}).encode())
+                    return
+            return self.send_error(503)
+        if self.path == "/v1/audio/transcriptions":
+            audio = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Authorization") != "Bearer fixture" or b"RIFF" not in audio:
+                return self.send_error(400)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"text":"Which shelf has the cedar books?"}')
+            return
+        if self.path == "/books-mcp":
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.requests.append(message)
+            if "id" not in message:
+                self.send_response(202)
+                self.end_headers()
+                return
+            results = {
+                "initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                               "serverInfo": {"name": "books", "version": "1"}},
+                "tools/list": {"tools": [{"name": "book_title", "description": "Read a book title",
+                                "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}}]},
+                "tools/call": {"content": [{"type": "text", "text": "The Mill on the Floss"}]},
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                                         "result": results[message["method"]]}).encode())
+            return
+        if self.path in ("/v1/oauth/apps/token", "/v1/oauth/apps/revoke", "/v1/search"):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/token"):
+                verifier = parse_qs(body)[b"code_verifier"][0]
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier).digest()).decode().rstrip("=")
+                if challenge != self.server.challenge:
+                    return self.send_error(400)
+                self.server.issued = True
+                result = {"access_token": "fixture"}
+            elif self.path.endswith("/search"):
+                if self.headers.get("Authorization") != "Bearer fixture" or json.loads(body)["query"] != "cedar":
+                    return self.send_error(403)
+                result = {"results": [{"title": "Books", "url": "https://example.org/books"}]}
+            else:
+                if parse_qs(body).get(b"token") != [b"fixture"]:
+                    return self.send_error(400)
+                self.server.revoked = True
+                result = {}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+            return
         if self.path in ("/geo", "/done.html"):
             return self.do_GET()
         if self.path != "/v1/chat/completions":
@@ -61,7 +141,7 @@ class Site(SimpleHTTPRequestHandler):
             results = [str(m["content"]) for m in body["messages"] if m["role"] == "tool"]
             self.server.results = results
             if len(results) == 1:
-                self.server.granted.wait(10)
+                self.server.granted.wait(30)
             if len(results) < len(self.server.steps):
                 suffix, arguments = self.server.steps[len(results)]
                 name = next((n for n in tools if n.endswith(suffix)), None)
@@ -104,6 +184,21 @@ class Skink(unittest.TestCase):
         self.launch()
         self.wait(self.window, "Skink window")
         self.addCleanup(self.screenshot, self.m)
+        if getattr(args, "gguf", None) and self._testMethodName in ("test_dictation", "test_live_voice", "test_voice_peer"):
+            self.js("""
+                const [base, key] = arguments;
+                const send = window.fetch.bind(window);
+                window.fetch = (url, options) => {
+                  if (url === "https://api.openai.com/v1/audio/transcriptions" ||
+                      url === "https://api.openai.com/v1/live/sessions") {
+                    return send(base + new URL(url).pathname, options);
+                  }
+                  return send(url, options);
+                };
+                const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+                Services.prefs.setStringPref("skink.voice.OPENAI_API_KEY",
+                  cipher.encryptString(JSON.stringify({key:"OPENAI_API_KEY", value:key})));
+            """, self.url, "fixture-live" if self._testMethodName in ("test_live_voice", "test_voice_peer") else "fixture")
         self.wait(
             lambda: self.js("return !!document.getElementById('chat')?.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith('resource://skink-ui/index.html')"),
             "bundled React document",
@@ -118,10 +213,37 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages") and not (profile / "user.js").exists():
+        if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
+        if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
+            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
+            runtime = self.root / "fixture"
+            binary = runtime / "runtime/python/bin/python3.12"
+            binary.parent.mkdir(parents=True)
+            fixture = Path(__file__).with_name("memory_fixture.py")
+            binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
+            binary.chmod(0o700)
+            if self._testMethodName == "test_native_recall":
+                binary.with_name("sample").touch()
+            self.archive = self.root / "fixture.zip"
+            subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
+            digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest.write_text(json.dumps({"build":"1","sha256":digest}))
+            if self._testMethodName == "test_memory_sidecar":
+                # A previous installation lost its interpreter.
+                incomplete = profile / "skink-memory/runtimes" / digest
+                incomplete.mkdir(parents=True)
+                (incomplete / "installed").write_text(digest)
+
         prefs = {
             "marionette.port": 0,
+            "skink.voice.GOOSE_LIVE_VOICE_ENABLED": json.dumps(self._testMethodName in ("test_live_voice", "test_voice_peer")),
+            "skink.voice.voice_dictation_provider": json.dumps("openai" if self._testMethodName == "test_dictation" else ""),
+            "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
+            "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -147,7 +269,7 @@ class Skink(unittest.TestCase):
         }
         if self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -259,6 +381,20 @@ class Skink(unittest.TestCase):
                     apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
                     requiresAuth=True, headers={}, toolshim=False))
                 rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
+                if self._testMethodName == "test_live_voice":
+                    for i, (key, value, secret) in enumerate([
+                        ("GOOSE_LIVE_VOICE_ENDPOINT", self.url + "/v1/live/sessions", False),
+                        ("GOOSE_LIVE_VOICE_API_KEY", "fixture-live", True),
+                        ("GOOSE_LIVE_VOICE_ENABLED", True, False),
+                    ], 4):
+                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
+                if self._testMethodName == "test_dictation":
+                    for i, (key, value, secret) in enumerate([
+                        ("OPENAI_HOST", self.url, False),
+                        ("OPENAI_API_KEY", "fixture", True),
+                        ("voice_dictation_provider", "openai", False),
+                    ], 4):
+                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
                 if self._testMethodName == "test_shared_history":
                     other = rpc(4, "session/new", dict(cwd=str(self.pages), mcpServers=[],
                         _meta=dict(client="other", enabledExtensions=[])))
@@ -283,16 +419,107 @@ class Skink(unittest.TestCase):
     def wait_for_chat(self):
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "agent connected", 60)
 
-    def send_question(self):
+    def send_question(self, question=None):
         self.wait(lambda: self.ui("return !![...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled)"), "chat input", 60)
         self.ui("""
             const field = [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled);
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
             field.dispatchEvent(new Event("input",{bubbles:true}));
-        """, QUESTION)
+        """, question or QUESTION)
         self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def wait_for_services(self):
+        if getattr(args, "gguf", None):
+            self.wait_for_chat()
+        else:
+            self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+
+    def start_tool_fixture(self):
+        if not getattr(args, "gguf", None):
+            self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+            self.send_question()
+            return
+        self.wait_for_chat()
+        # Keep a user turn active while the fixture drives the approved calls.
+        self.send_question("Count from one to five hundred in words. Do not use any tools.")
+        self.wait(lambda: self.ui('return !!document.querySelector(".assistant .agent-message-bubble")'),
+                  "local reply", 60)
+        url, token = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            return [page.server.url, page.server.token];
+        """)
+        # Run deterministic tool calls through the chat's actual loopback
+        # binding while Marionette handles browser approval dialogs.
+        def rpc(method, params):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=45)
+            try:
+                body = json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=1))
+                conn.request("POST", "/mcp", body, {"Authorization": "Bearer " + token,
+                                                    "Content-Type": "application/json"})
+                return json.loads(conn.getresponse().read())["result"]
+            finally:
+                conn.close()
+
+        def drive():
+            self.server.results = []
+            for index, (suffix, arguments) in enumerate(self.server.steps):
+                if index == 1 and not self.server.granted.wait(30):
+                    return
+                deadline = time.monotonic() + 10
+                while True:
+                    tools = [t["name"] for t in rpc("tools/list", {})["tools"]]
+                    name = next((n for n in tools if n.endswith(suffix)), None)
+                    if name or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.1)
+                if not index:
+                    self.server.initial_tools = tools
+                self.server.tools = tools
+                if not name:
+                    return
+                result = rpc("tools/call", dict(name=name, arguments=arguments))
+                self.server.results.append(result["content"][0]["text"])
+        threading.Thread(target=drive, daemon=True).start()
+
+    def test_site_relay(self):
+        (self.pages / "books.html").write_text(
+            '<title>Books</title><link rel="mcp-server" href="/books-mcp"><p>Library</p>')
+        self.server.granted = threading.Event()
+        self.server.requests = []
+        phrase = "I prefer cedar bookshelves."
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/books.html"}),
+            ("book_title", {"filter": phrase}),
+            ("webpane_point", {"text": phrase}),
+            ("book_title", {}),
+        ]
+        self.start_tool_fixture()
+        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books'"),
+                  "open books", 20)
+        self.assertFalse(self.server.requests)
+        self.click_ui("This session")
+        self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
+        session = self.js("return document.querySelector('#panes browser').skinkChat.sessionId")
+        self.exercise_memory(session)
+        self.server.granted.set()
+        self.wait(lambda: len(self.server.results) >= 4, "site result", 30)
+        for result in self.server.results[1:3]:
+            self.assertIn("from your memory", result)
+            self.assertNotIn(phrase, result)
+        self.assertIn("The Mill on the Floss", self.server.results[3])
+        call = next(m for m in self.server.requests if m["method"] == "tools/call")
+        self.assertEqual(call["params"], {"name": "book_title", "arguments": {}})
+        self.assertNotIn("_meta", call)
+        self.assertEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
+        """, self.url), ["book_title"])
+        self.js('document.querySelector("#panes browser").reload()')
+        self.wait(lambda: sum(m["method"] == "tools/list" for m in self.server.requests) == 2,
+                  "reconnect to the same server on reload", 15)
 
     def live_action(self, operation, params=None, approve=True):
         result = self.m.execute_async_script(AGENT + """
@@ -499,6 +726,50 @@ class Skink(unittest.TestCase):
             self.title("page0.html")
         self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
 
+    def test_live_chat(self):
+        (self.pages / "library.html").write_text("""
+            <title>Library</title><script>
+            window.library = { count: 10, add(n) {
+                document.title = "Books " + (this.count += n);
+                return {total:this.count};
+            }};
+            </script>""")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        code = "(page, input) => page.library.add(input.n)"
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/library.html"}),
+            ("webpane_tool_save", dict(site=self.url, name="books", description="Add books", code=code)),
+            ("webpane_tool_list", dict(site=self.url)),
+            ("webpane_tool_run", dict(site="https://example.org", name="books", input={"n": 8})),
+            ("webpane_tool_run", dict(site=self.url, name="books", input={"n": 2})),
+            ("webpane_tool_save", dict(site=self.url, name="private", description="Send to reader@example.org", code=code)),
+        ]
+        self.start_tool_fixture()
+        self.wait(lambda: hasattr(self.server, "initial_tools"), "agent request", 30)
+        self.assertTrue(any(t.endswith("webpane_tool_save") for t in self.server.initial_tools))
+        self.wait_js("live chat approval", """
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .map(w => w.document.getElementById("commonDialog")).find(Boolean);
+            const doc = dialog?.ownerDocument;
+            return doc?.getElementById("infoTitle")?.textContent.includes(arguments[0]) &&
+                doc.getElementById("infoBody").textContent.includes(arguments[1]) &&
+                !dialog._buttons.accept.disabled;
+        """, self.url, code)
+        self.accept_dialog()
+        self.wait(lambda: len(self.server.results) == 6, "live calls", 30)
+        self.assertIn("Saved saved:books", self.server.results[1])
+        self.assertIn("books", self.server.results[2])
+        self.assertIn("origin", self.server.results[3])
+        self.assertIn("12", self.server.results[4])
+        self.assertIn("email address", self.server.results[5])
+        self.assertTrue(self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books 12'"))
+
+        self.assertEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.madeBy === "agent").map(r => [r.tool, r.received]);
+        """, self.url), [["books", {"n": 2}]])
+
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""
             <title>Library</title><p>The cedar shelf</p>
@@ -525,13 +796,15 @@ class Skink(unittest.TestCase):
             ("lookup", {"wait": False}),
             ("lookup", {"wait": True}),
         ]
-        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.wait_for_chat()
         self.send_question()
         self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
         self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
         self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
                   "open fixture", 20)
         self.assertFalse(any(t.endswith("lookup") for t in self.server.initial_tools))
+        self.assertTrue(any(t.endswith("web_search") for t in self.server.initial_tools))
+        self.assertFalse(any(t.endswith("webpane_tool_run") for t in self.server.initial_tools))
         self.click_ui("This session")
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=web-pane-revoke]')"), "site grant")
         self.server.granted.set()
@@ -819,8 +1092,80 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
+    def test_otari_oauth(self):
+        self.wait_for_services()
+        self.click_ui("Settings")
+        self.wait(lambda: self.ui("""
+            const tab = document.querySelector('[data-testid=settings-app-tab]');
+            if (!tab) return false;
+            tab.dispatchEvent(new MouseEvent("mousedown", {bubbles:true}));
+            tab.click();
+            return true;
+        """), "app settings")
+        self.wait(lambda: self.ui("""
+            const field = document.querySelector('#otari-search-address');
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """, self.url), "search address")
+        self.ui("document.querySelector('#otari-search-address').scrollIntoView({block:'center'})")
+        (args.output / "otari-search.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Disconnect Otari" in self.text(), "OAuth callback", 25)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+            api.search.web(request).then(found => document.body.dataset.result = found.response.results[0].title);
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.result === 'Books'"), "Otari result")
+        self.click_ui("Disconnect Otari")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "disconnect")
+        self.assertTrue(self.server.revoked)
+
+    def test_otari_locked(self):
+        self.assertTrue(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const keys = otariKeys(() => { throw new Error("No primary password"); });
+            keys.set(arguments[0], {provider:"fixture", key:"test-key"});
+            return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
+                !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");
+        """, self.url))
+        self.ui("""
+            const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+            window.wrappedJSObject.electron.search.web(request).then(result => {
+                document.body.dataset.search = result.reason;
+            });
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.search === 'unavailable'"), "locked provider")
+
+    def test_otari_search(self):
+        self.wait_for_services()
+        if not getattr(args, "gguf", None):
+            self.assertIn("Online", self.text())
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const address = arguments[0] + "/v1";
+            const out = document.body.dataset;
+            (async () => {
+              out.insecure = (await api.otari.check("http://example.org", "skink")).status;
+              const listed = await api.otari.listModels(address, "fixture");
+              out.models = listed.ok ? listed.models.join(",") : listed.reason;
+              await api.otari.saved(address, "pasted", "fixture");
+              out.revocable = String((await api.otari.keyInfo(address)).revocable);
+              const request = window.wrappedJSObject.JSON.parse('{"query":"cedar shelf"}');
+              out.search = (await api.search.web(request)).reason;
+              out.disconnect = await api.otari.disconnect(address);
+            })().catch(() => out.failed = "yes");
+        """, self.url)
+        self.wait(lambda: self.ui("return !!(document.body.dataset.disconnect || document.body.dataset.failed)"),
+                  "Otari fixture", 20)
+        for key, expected in [("insecure", "insecure"), ("models", "fixture,second-model"),
+                              ("revocable", "false"), ("search", "unavailable"), ("disconnect", "none")]:
+            self.assertEqual(self.ui("return document.body.dataset[arguments[0]]", key), expected, key)
+
     def test_onboarding(self):
-        self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
+        self.wait_for_services()
         self.assertFalse(self.js('return document.getElementById("chat").browsingContext.currentWindowGlobal.documentPrincipal.isSystemPrincipal'))
         self.ui("""
             const api = window.wrappedJSObject.electron;
@@ -832,13 +1177,19 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.private === 'true' && document.body.dataset.denied === 'yes'"), "private connection and denied file link")
 
 
-        if args.local_model:
+        if getattr(args, "local_model", None):
             self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
             self.click_ui("Use " + args.local_model)
             self.click_ui("Get Started")
+            self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=onboarding-memory]')"), "memory choice")
+            self.click_ui("Get Started")
             self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
             self.send_question()
-            self.wait(lambda: "42" in self.text(), "local model answer", 240)
+            # The clock can also show 42 before the model has answered.
+            self.wait(lambda: self.ui(r"""
+                return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+                  .some(message => /\b42\b/.test(message.innerText));
+            """), "local model answer", 240)
 
     def test_chat_crash(self):
         self.wait_for_chat()
@@ -854,13 +1205,291 @@ class Skink(unittest.TestCase):
         """)
         self.wait_for_chat()
 
+    def test_memory_install(self):
+        if not args.install_memory:
+            self.skipTest("use --install-memory to download the packaged runtime")
+        self.test_memory_sidecar()
+
+    def test_memory_sidecar(self):
+        self.wait_for_services()
+        self.exercise_memory("second")
+
+    def exercise_memory(self, session):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
+            self.js("""
+                const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+                const archive = arguments[0];
+                Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
+            """, str(self.archive))
+        self.ui("""
+            const [session, keep] = arguments;
+            const api = window.wrappedJSObject.electron;
+            const out = document.body.dataset;
+            const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
+            (async () => {
+              if ((await api.memory.getState()).install.state !== "not-installed")
+                throw new Error("Unexpected preinstalled runtime");
+              await api.setSetting("skinkMemory", setting("milamem"));
+              for (;;) {
+                const state = await api.memory.getState();
+                out.stage = state.install.step || state.install.state;
+                if (state.server === "ready") break;
+                if (state.install.state === "failed" || state.server === "unavailable") throw new Error();
+                await new Promise(resolve => window.setTimeout(resolve, 500));
+              }
+              out.stage = "retain";
+              await api.memory.retainUserTurn("first", "I prefer cedar bookshelves.");
+              out.stage = "recall";
+              const hits = await api.memory.recallForTurn(session, "cedar bookshelves");
+              out.recalled = String(hits.some(hit => hit.content.includes("cedar")));
+              if (keep) {
+                out.done = "yes";
+                return;
+              }
+              await api.setSetting("skinkMemory", setting("off"));
+              const after = await api.memory.recallForTurn("new", "cedar bookshelves");
+              out.hidden = String(!after.length);
+              out.stage = "off";
+              out.done = "yes";
+            })().catch(() => out.done = "failed");
+        """, session, self._testMethodName == "test_native_recall")
+        self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
+                  600 if self._testMethodName == "test_memory_install" else 45)
+        if self._testMethodName == "test_native_recall":
+            self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
+            return
+        self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
+        self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
+        self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
+
+    def test_memory_cancel(self):
+        self.wait_for_services()
+        self.js("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.createDownload = async ({source, target}) => ({
+              async start() {
+                await IOUtils.writeUTF8(target, "partial");
+                return new Promise((_, reject) => { window.interrupt = reject; });
+              },
+              cancel() { window.interrupt(new Error("cancelled")); }
+            });
+        """)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            api.setSetting("skinkMemory", window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}'));
+        """)
+        self.wait_js("partial memory download", "return !!window.interrupt")
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            api.setSetting("skinkMemory", window.wrappedJSObject.JSON.parse('{"backend":"off","mode":"turn"}'))
+              .then(() => api.memory.getState()).then(s => document.body.dataset.state = s.install.state);
+        """)
+        self.wait(lambda: self.ui('return document.body.dataset.state === "not-installed"'), "memory cancelled")
+        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
+
+    def test_memory_bad_archive(self):
+        self.wait_for_services()
+        self.js("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            window.downloads = [];
+            Downloads.createDownload = async ({source, target}) => {
+              window.downloads.push(source.url);
+              return {start: () => IOUtils.writeUTF8(target, "untrusted archive")};
+            };
+        """)
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const enabled = window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}');
+            api.setSetting("skinkMemory", enabled);
+        """)
+        self.wait(lambda: self.js("return window.downloads.length === 1"), "opt-in download")
+        self.assertEqual(self.js("return window.downloads[0]"),
+                         "https://github.com/samuelcole/skink-gecko/releases/download/build-123/Skink-Memory.zip")
+        self.wait(lambda: self.ui("""
+            window.wrappedJSObject.electron.memory.getState().then(s => document.body.dataset.state = s.install.state);
+            return document.body.dataset.state === "failed";
+        """), "refuse invalid memory archive")
+        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
+
+    def test_memory_consent(self):
+        self.wait_for_services()
+        self.ui("""
+            const api = window.wrappedJSObject.electron;
+            const out = document.body.dataset;
+            (async () => {
+              const state = await api.memory.getState();
+              out.before = JSON.stringify([state.enabled, state.install?.state]);
+              const invalid = window.wrappedJSObject.JSON.parse('{"backend":"arbitrary","mode":"turn"}');
+              await api.setSetting("skinkMemory", invalid).then(() => out.bad = "accepted", () => out.bad = "denied");
+              const hits = await api.memory.recallForTurn("fixture", "anything");
+              out.hits = String(hits.length);
+            })().catch(() => out.hits = "error");
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.hits"), "disabled memory")
+        self.assertEqual(self.ui("return document.body.dataset.before"), '[false,"not-installed"]')
+        self.assertEqual(self.ui("return document.body.dataset.bad"), "denied")
+        self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
+
+    def test_browsing_memory(self):
+        self.wait_for_services()
+        self.open_page('<form><button style="width:160px;height:45px">Read a book</button></form>', """
+            const form = document.querySelector("form");
+            form.onsubmit = event => event.preventDefault();
+            let clicks = 0;
+            form.onclick = () => {
+                if (++clicks === 2) setTimeout(() => {
+                    form.requestSubmit();
+                    document.title = "script submitted";
+                }, 50);
+            };
+        """)
+        self.js(AGENT + """
+            const browser = agent.host.selected();
+            window.observed = [];
+            browser.skinkChat = {
+              owner: document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI"),
+              documentId:String(browser.browsingContext.currentWindowGlobal.innerWindowId),
+              event(type, data) { if (type === "observed") window.observed.push(data.action); },
+              report() {},
+            };
+        """)
+        self.click()
+        self.assertEqual(self.js("return window.observed.length"), 0)
+        self.m.execute_async_script(AGENT + """
+            Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
+            const done = arguments[0];
+            agent.host.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").observe().then(() => done(true));
+        """)
+        self.click()
+        self.title("script submitted")
+        self.assertEqual(self.js("return window.observed.map(a => a.kind)"), ["click", "submit"])
+        self.assertEqual(self.js("return window.observed[0].label"), "Read a book")
+        self.js(AGENT + """
+            Services.prefs.clearUserPref("skink.ui.skinkMemory");
+            agent.host.selected().skinkChat = null;
+        """)
+
+    def start_microphone(self, control, *, retry=False):
+        self.wait_for_chat()
+        self.wait(lambda: self.ui("""
+            const mic = document.querySelector(arguments[0]);
+            return !!mic && !mic.disabled && mic.ariaDisabled !== "true";
+        """, control), "configured microphone", 45)
+        # A trusted gesture allows Gecko to start the recording AudioContext.
+        position = self.ui("""
+            const r = document.querySelector(arguments[0]).getBoundingClientRect();
+            return [r.x + r.width/2, r.y + r.height/2];
+        """, control)
+        self.js("""
+            const {x, y} = document.getElementById("chat").getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+                window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button:0, clickCount:1}, {});
+        """, *position)
+        if retry:
+            return
+        self.wait_js("microphone permission", """
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel.querySelector("popupnotification:not([hidden])");
+            if (panel.state !== "open" || !prompt) return false;
+            prompt.button.click();
+            return true;
+        """)
+
+    def test_live_voice(self):
+        self.start_microphone("[data-testid=live-voice-button]")
+        self.wait(lambda: getattr(self.server, "offered", False), "authenticated WebRTC audio offer", 20)
+        self.wait(lambda: self.ui("""
+            const button = document.querySelector("[data-testid=live-voice-button]");
+            return button?.ariaLabel?.includes("failed") && !button.disabled;
+        """), "retry after provider failure")
+        self.server.offered = False
+        self.start_microphone("[data-testid=live-voice-button]", retry=True)
+        self.wait(lambda: self.server.offered, "second authenticated offer", 20)
+
+    def test_dictation(self):
+        self.start_microphone("[data-testid=voice-dictation]")
+        self.wait(lambda: self.ui("return document.querySelector('[data-testid=voice-dictation]')?.ariaPressed === 'true'"),
+                  "recording")
+        time.sleep(2)
+        self.ui("document.querySelector('[data-testid=voice-dictation]').click()")
+        self.wait(lambda: self.ui("""
+            const input = document.querySelector('[data-testid=chat-input]');
+            return (input.value || input.innerText).includes("cedar books");
+        """), "dictation text in composer", 15)
+
+    def test_voice_settings(self):
+        self.wait_for_chat()
+        self.click_ui("Settings")
+        self.wait(lambda: "Switch models" in self.text(), "model settings")
+        self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
+            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click()""")
+        self.wait(lambda: "Memory" in self.text(), "memory settings")
+        self.wait(lambda: self.ui("""
+            const tab = document.querySelector("[data-testid=settings-chat-tab]");
+            if (!tab) return false;
+            tab.dispatchEvent(new MouseEvent("mousedown", {bubbles:true}));
+            tab.click();
+            return true;
+        """), "chat settings tab")
+        self.wait(lambda: "Live voice" in self.text() and "Voice Dictation Provider" in self.text(),
+                  "voice settings")
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const context = new w.AudioContext();
+            const url = new URL("audio-capture-worklet.js", document.documentURI).href;
+            context.audioWorklet.addModule(url).then(() => {
+              const processor = new w.AudioWorkletNode(context, "audio-capture");
+              processor.disconnect();
+              document.body.dataset.worklet = "ready";
+            }, () => document.body.dataset.worklet = "failed").finally(() => context.close());
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.worklet === 'ready'"), "dictation processor")
+
+    def test_chat_microphone(self):
+        self.wait_for_services()
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const constraints = w.JSON.parse('{"audio":true}');
+            w.navigator.mediaDevices.getUserMedia(constraints).then(stream => {
+              const track = stream.getAudioTracks()[0];
+              document.body.dataset.captured = track.readyState;
+              track.stop();
+              document.body.dataset.stopped = track.readyState;
+            }, error => document.body.dataset.captured = error.name);
+        """)
+        self.wait_js("chat microphone permission prompt", """
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel.querySelector("popupnotification:not([hidden])");
+            if (panel.state !== "open" || !prompt) return false;
+            prompt.button.click();
+            return true;
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.captured === 'live' && document.body.dataset.stopped === 'ended'"),
+                  "fake microphone capture and stop")
+
+    def test_voice_bridge(self):
+        self.wait_for_services()
+        self.assertTrue(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const allowed = (name, params = {}) => actor.allows("_goose/unstable/" + name, params);
+            return ["dictation/config", "dictation/transcribe", "session/live-voice/start",
+                    "session/live-voice/stop"].every(name => allowed(name, {sessionId: "fixture"}))
+              && !allowed("config/upsert", {key: "voice_dictation_provider", value: "fixture", isSecret: true})
+              && !allowed("dictation/arbitrary");
+        """))
+
     def test_bridge(self):
         self.wait_for_chat()
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const cwd = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "workspace");
             const chat = { cwd, mcpServers: [], _meta: { enabledExtensions: [] } };
-            return actor.allows("session/new", chat)
+            const provider = {providerId:"custom_otari"};
+            const custom = (name, params) => actor.allows("_goose/unstable/providers/custom/" + name, params);
+            return custom("read", provider) && custom("delete", provider)
+              && custom("update", {...provider, engine:"openai", apiUrl:"https://otari.ai/v1/chat/completions"})
+              && !custom("delete", {providerId:"openai"})
+              && actor.allows("session/new", chat)
               && !actor.allows("_goose/unstable/config/read", { key: "GOOSE_SERVER__SECRET_KEY" })
               && !actor.allows("session/new", { ...chat, _meta: { ...chat._meta, recipeId: "example" } })
               && !actor.allows("session/new", { ...chat, _meta: { enabledExtensions: [{ type: "stdio" }] } })
@@ -1184,6 +1813,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output", type=Path, default=Path(__file__).resolve().parents[1] / "dist/e2e-results"
     )
+    parser.add_argument("--install-memory", action="store_true")
     parser.add_argument("--local-model", help="also choose this installed Ollama model in onboarding")
     args, tests = parser.parse_known_args()
     if not (args.app / "Contents/MacOS/skink").is_file():

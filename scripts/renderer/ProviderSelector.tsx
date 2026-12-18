@@ -18,7 +18,7 @@ const choices = [
     id: 'codex',
     icon: Cloud,
     title: 'Codex',
-    description: 'Use the Codex CLI with your ChatGPT sign-in. Messages, tool definitions and any page content the agent reads go to OpenAI.',
+    description: 'Use the Codex CLI with your ChatGPT sign-in. Messages, tool definitions and any page content the agent reads go to OpenAI. Saved memories are not supplied to Codex.',
     action: 'Use Codex',
   },
 ];
