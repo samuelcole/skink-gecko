@@ -571,7 +571,14 @@
  // The goose tool name a site's own MCP server tool is exposed under: goose
 --- a/src/components/WebPane/ActingControls.tsx
 +++ b/src/components/WebPane/ActingControls.tsx
-@@ -136,3 +136,6 @@
+@@ -19,4 +19,5 @@
+ import { defineMessages, useIntl } from '../../i18n';
+ import { Button } from '../ui/button';
++import { grantedTools, revokeTool, subscribeToToolGrants } from '../../acp/toolGrants';
+ import { siteLabel, QuestionCard } from '../PendingQuestions/QuestionCard';
+
+@@ -135,5 +136,8 @@
+     >
        {prompt.kind === 'actions' ? (
 -        <ol className="mt-2 max-h-80 space-y-2 overflow-y-auto">
 +        <ol
@@ -579,6 +586,52 @@
 +          style={{ maxHeight: 'clamp(5rem, 50vh - 10rem, 20rem)' }}
 +        >
            {prompt.actions.map((action, index) => (
+             <li key={index} className="rounded-md border border-border-primary p-2">
+@@ -205,4 +209,7 @@
+   const { level, ceiling } = useSiteLevel(sessionId, origin);
+   const own = prefs.origins[origin];
++  const remembered = useSyncExternalStore(subscribeToToolGrants, () =>
++    JSON.stringify(grantedTools(origin).filter(key => key.startsWith('page:')))
++  );
+   const select =
+     'rounded-md border border-border-primary bg-background-primary px-1 py-0.5 text-xs text-text-primary';
+@@ -229,8 +236,8 @@
+       </label>
+       <label className="flex items-center gap-2">
+-        {intl.formatMessage(i18n.siteCeiling)}
++        Site default and limit
+         <select
+           className={select}
+-          value={own ? own.ceiling : 'overall'}
++          value={own ? (own.useAsDefault ? own.ceiling : 'limit') : 'overall'}
+           onChange={(event) => {
+             const value = event.target.value;
+@@ -241,9 +248,12 @@
+                 : {
+                     ceiling: Number(value) as ActingLevel,
++                    useAsDefault: true,
+                     askBeforeRaising: own?.askBeforeRaising ?? prefs.askBeforeRaising,
+                   }
+             );
++            changeLevel(sessionId, origin, value === 'overall' ? 3 : Number(value) as ActingLevel, 'user');
+           }}
+         >
++          {own && !own.useAsDefault && <option disabled value="limit">Limit only · {label(own.ceiling)}</option>}
+           <option value="overall">
+             {intl.formatMessage(i18n.useOverall, { level: label(prefs.ceiling) })}
+@@ -256,4 +266,12 @@
+         </select>
+       </label>
++      {level === 4 && remembered !== '[]' && (
++        <span>Just do it still allows routine actions after removal.</span>
++      )}
++      {(JSON.parse(remembered) as string[]).map(key => (
++        <Button key={key} size="sm" variant="ghost" onClick={() => revokeTool(origin, key)}>
++          Remove saved approval for {key.slice(5)}
++        </Button>
++      ))}
+     </div>
+   );
 --- a/src/acp/pointNudge.ts
 +++ b/src/acp/pointNudge.ts
 @@ -14,5 +14,19 @@
@@ -843,3 +896,107 @@
                >
                  {triggerProvider && (
                    <>
+--- a/src/acp/siteLevels.ts
++++ b/src/acp/siteLevels.ts
+@@ -12,4 +12,5 @@
+ export interface OriginPrefs {
+   ceiling: ActingLevel;
++  useAsDefault?: boolean;
+   askBeforeRaising: boolean;
+ }
+@@ -47,5 +48,5 @@
+   const ceiling = stored === MERGED_INTO_GUIDING ? 1 : stored;
+   if (!isActingLevel(ceiling)) return null;
+-  return { ceiling, askBeforeRaising: askBeforeRaising !== false };
++  return { ceiling, askBeforeRaising: askBeforeRaising !== false, useAsDefault: (value as OriginPrefs).useAsDefault === true };
+ }
+
+@@ -130,5 +131,7 @@
+ // lowers every level above it at once.
+ export function currentLevel(sessionId: string, origin: string): ActingLevel {
+-  const level = levels.get(siteKey(sessionId, origin)) ?? 3;
++  // Old ceilings were limits only. Only explicit new site choices set a default.
++  const site = prefs.origins[origin];
++  const level = levels.get(siteKey(sessionId, origin)) ?? (site?.useAsDefault ? site.ceiling : 3);
+   return Math.min(level, ceilingFor(origin)) as ActingLevel;
+ }
+--- a/src/acp/pagesRegistry.ts
++++ b/src/acp/pagesRegistry.ts
+@@ -612,10 +612,13 @@
+   annotations: Record<string, unknown> | undefined,
+   args: Record<string, unknown>,
+-  yours?: { description: string; revision?: string }
++  yours?: { description: string; revision?: string },
++  pageRevision?: string,
++  pageDescription?: string
+ ): Promise<true | PagesToolResult> {
+   const destructive = classifyTool(annotations) === 'destructive';
+   // "Don't ask again" covers one of the agent's own tools exactly as it was
+   // loaded for this call, and never one that may pay, post, send or delete.
+-  const grantable = yours?.revision !== undefined && !destructive ? yours.revision : undefined;
++  const grantable = destructive ? undefined : yours?.revision ?? pageRevision;
++  const grantKey = yours ? toolName : 'page:' + toolName;
+   const asked = askApproval({
+     kind: 'actions',
+@@ -627,5 +630,5 @@
+         args,
+         alwaysAsks: destructive ? ['site'] : [],
+-        ...(yours ? { yours: true, description: yours.description } : {}),
++        ...(yours ? { yours: true, description: yours.description } : { description: pageDescription }),
+       },
+     ],
+@@ -646,5 +649,7 @@
+     if (typeof answer !== 'string') return answer;
+     if (answer !== 'yes') return ANSWER_RESULTS[answer];
+-    if (grantable !== undefined && asked.always()) grantTool(origin, toolName, grantable);
++    const current = decide(sessionId, origin, toolName, annotations);
++    if (current.kind === 'refuse') return { text: current.text, isError: true };
++    if (grantable !== undefined && asked.always()) grantTool(origin, grantKey, grantable);
+     return true;
+   } finally {
+@@ -840,9 +845,14 @@
+       }
+     }
+-    const granted =
+-      entry.yours &&
+-      revision !== undefined &&
+-      classifyTool(annotations) !== 'destructive' &&
+-      hasToolGrant(entry.origin, exposed.toolName, revision);
++    if (!userRun && decision.kind === 'run') {
++      decision = decide(sessionId, entry.origin, exposed.toolName, annotations);
++      if (decision.kind === 'refuse') return { text: decision.text, isError: true };
++    }
++    const pageRevision = !entry.yours && !userRun && classifyTool(annotations) === 'act'
++      ? pageToolRevision(exposed.descriptor) : undefined;
++    const granted = entry.yours
++      ? revision !== undefined && classifyTool(annotations) !== 'destructive' &&
++        hasToolGrant(entry.origin, exposed.toolName, revision)
++      : pageRevision !== undefined && hasToolGrant(entry.origin, 'page:' + exposed.toolName, pageRevision);
+     if (decision.kind === 'ask' && !granted) {
+       const answer = await askBeforeCall(
+@@ -860,5 +870,7 @@
+               ...(revision !== undefined ? { revision } : {}),
+             }
+-          : undefined
++          : undefined,
++        pageRevision,
++        exposed.descriptor.description
+       );
+       if (answer !== true) return answer;
+--- a/src/acp/pageGrants.ts
++++ b/src/acp/pageGrants.ts
+@@ -3,4 +3,6 @@
+ // trust invariant). A grant widens what the agent can reach, so only the
+ // user's own answer -- "This session", "Always" or "No" -- can create one.
++import { grantedTools, revokeTool } from './toolGrants';
++
+ const ALWAYS_ORIGINS_KEY = 'goose.pages.alwaysOrigins';
+
+@@ -89,4 +91,7 @@
+   alwaysOrigins.delete(origin);
+   persistAlways();
++  for (const key of grantedTools(origin)) {
++    if (key.startsWith('page:')) revokeTool(origin, key);
++  }
+   for (const origins of sessionOrigins.values()) origins.delete(origin);
+   for (const [sessionId, banner] of banners) {

@@ -141,6 +141,11 @@ await build({
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
           .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
+      if (/\/src\/acp\/(pageGrants|siteLevels|toolGrants)\.ts$/.test(id)) {
+        const source = overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code;
+        return source.replaceAll("localStorage.getItem(", "window.electron.permissions.getItem(")
+          .replaceAll("localStorage.setItem(", "window.electron.permissions.setItem(");
+      }
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/OnboardingGuard.tsx"))
         return replace(code, "max-w-2xl w-full mx-auto", "max-w-5xl w-full mx-auto");

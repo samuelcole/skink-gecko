@@ -43,11 +43,18 @@ export class SkinkUIChild extends JSWindowActorChild {
       const event = new win.CustomEvent("SkinkSpeech", { detail: JSON.stringify(data), cancelable: true });
       return win.dispatchEvent(event) ? "busy" : "accepted";
     }
+    if (name === "BrowserApproval" || name === "WithdrawApproval") {
+      const api = Cu.waiveXrays(this.contentWindow).electron;
+      if (name === "WithdrawApproval") return api.withdrawApproval(data);
+      return api.approveBrowserAction(JSON.stringify(data));
+    }
     if (name === "VoiceAllowed") {
-      const prefs = JSON.parse(this.contentWindow.localStorage.getItem("skink.acting") || "{}");
+
       const { session, origin } = data;
       const api = Cu.waiveXrays(this.contentWindow).electron;
-      if (data.agent && !api.agentMayDrivePane?.(session)) return false;
+      const prefs = JSON.parse(api.permissions.getItem("skink.acting") || "{}");
+      if (data.agent && (api.currentChat !== session || !api.agentMayDrivePane?.(session))) return false;
+      if (data.automatic && api.currentLevel?.(session, origin) !== 4) return false;
       return [3, 4].includes(prefs.origins?.[origin]?.ceiling ?? prefs.ceiling ?? 3) &&
         [3, 4].includes(api.currentLevel?.(session, origin));
     }

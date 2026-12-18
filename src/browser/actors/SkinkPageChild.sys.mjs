@@ -78,7 +78,8 @@ export class SkinkPageChild extends JSWindowActorChild {
       el.type === "text" || el.localName === "textarea" ? "textbox" : "button";
     const name = (el.getAttribute("aria-label") || el.innerText || el.labels?.[0]?.innerText ||
       el.placeholder || el.title || "").replace(/\s+/g, " ").trim().slice(0, 200);
-    return { role, name, url: link ? el.href : "", form: el.form?.action, type: el.type };
+    const { clickAlwaysAsks } = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    return { role, name, alwaysAsks: clickAlwaysAsks.call(el), url: link ? el.href : "", form: el.form?.action, type: el.type };
   }
 
   #voiceSnapshot(resultsOnly) {
@@ -138,6 +139,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const item = this.#voiceTargets.get(ref);
     if (!item || item.epoch !== this.#inputEpoch || JSON.stringify(this.#voiceDescription(item.el)) !== JSON.stringify(item.info)) return "Page changed.";
     const { el, info } = item;
+    if (kind === "approval") return { name: info.name, url: info.url, alwaysAsks: info.alwaysAsks };
     if (kind === "highlight") el.scrollIntoView({ block: "center", behavior: "instant" });
     const r = el.getBoundingClientRect();
     const hit = doc.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
