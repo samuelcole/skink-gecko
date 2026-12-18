@@ -79,37 +79,6 @@ index 3c71921c79..96c24919a6 100644
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
      if (chromeParam) {
        // Handle old preference dialog URLs.
-diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/components/DesktopActorRegistry.sys.mjs
-index d82a1a9413..3cbe1b954f 100644
---- a/browser/components/DesktopActorRegistry.sys.mjs
-+++ b/browser/components/DesktopActorRegistry.sys.mjs
-@@ -79,6 +79,26 @@ let JSPROCESSACTORS = {
-  * available at https://firefox-source-docs.mozilla.org/dom/ipc/jsactors.html
-  */
- let JSWINDOWACTORS = {
-+  // Skink spike: a WebMCP host and the agent's hands in http(s) pages.
-+  SkinkPage: {
-+    parent: { esModuleURI: "resource:///actors/SkinkPageParent.sys.mjs" },
-+    child: {
-+      esModuleURI: "resource:///actors/SkinkPageChild.sys.mjs",
-+      events: {
-+        DOMWindowCreated: {},
-+        pointerdown: { capture: true, mozSystemGroup: true },
-+        mousedown: { capture: true, mozSystemGroup: true },
-+        keydown: { capture: true, mozSystemGroup: true },
-+        wheel: { capture: true, mozSystemGroup: true, passive: true },
-+      },
-+    },
-+    matches: ["http://*/*", "https://*/*"],
-+    messageManagerGroups: ["browsers", "skink"],
-+    // Required for any actor in a web content process: the parent must treat
-+    // everything the child sends as untrusted (SkinkPageParent caps and checks it).
-+    safeForUntrustedWebProcess: true,
-+  },
-+
-   Megalist: {
-     parent: {
-       esModuleURI: "resource://gre/actors/MegalistParent.sys.mjs",
 diff --git a/browser/moz.configure b/browser/moz.configure
 index 8979a2e4e8..70289fbc6e 100644
 --- a/browser/moz.configure
@@ -191,13 +160,48 @@ index fb7faf2..d35f4ab 100644
  
  // Semantic distance threshold for Smart Window history search only.
 diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/components/DesktopActorRegistry.sys.mjs
-index d82a1a9..03affa3 100644
+index d82a1a9413..87346c2e0a 100644
 --- a/browser/components/DesktopActorRegistry.sys.mjs
 +++ b/browser/components/DesktopActorRegistry.sys.mjs
-@@ -299,6 +299,32 @@ let JSWINDOWACTORS = {
+@@ -79,6 +79,26 @@ let JSPROCESSACTORS = {
+  * available at https://firefox-source-docs.mozilla.org/dom/ipc/jsactors.html
+  */
+ let JSWINDOWACTORS = {
++  // Skink spike: a WebMCP host and the agent's hands in http(s) pages.
++  SkinkPage: {
++    parent: { esModuleURI: "resource:///actors/SkinkPageParent.sys.mjs" },
++    child: {
++      esModuleURI: "resource:///actors/SkinkPageChild.sys.mjs",
++      events: {
++        DOMWindowCreated: {},
++        pointerdown: { capture: true, mozSystemGroup: true },
++        mousedown: { capture: true, mozSystemGroup: true },
++        keydown: { capture: true, mozSystemGroup: true },
++        wheel: { capture: true, mozSystemGroup: true, passive: true },
++      },
++    },
++    matches: ["http://*/*", "https://*/*"],
++    messageManagerGroups: ["browsers", "skink"],
++    // Required for any actor in a web content process: the parent must treat
++    // everything the child sends as untrusted (SkinkPageParent caps and checks it).
++    safeForUntrustedWebProcess: true,
++  },
++
+   Megalist: {
+     parent: {
+       esModuleURI: "resource://gre/actors/MegalistParent.sys.mjs",
+@@ -247,6 +267,7 @@ let JSWINDOWACTORS = {
+         "AIChatContent:OpenTabGroup": { wantUntrusted: true },
+         "AIChatContent:DispatchNewChat": { wantUntrusted: true },
+         "AIChatContent:AccountSignIn": { wantUntrusted: true },
++        "AIChatContent:OpenSettings": { wantUntrusted: true },
+         "AIChatContent:ToolUIUpdate": { wantUntrusted: true },
+         "AIChatContent:RequestAssets": { wantUntrusted: true },
+         "AIChatContent:HistoryGridRender": { wantUntrusted: true },
+@@ -299,6 +320,32 @@ let JSWINDOWACTORS = {
      enablePreference: "browser.smartwindow.aitab.enabled",
    },
- 
+
 +  // The one WebMCP host in http(s) pages, for Smart Window's
 +  // page actions and for Skink's own window (Path 1, SkinkAgent). Registered
 +  // unconditionally, as SkinkPage was, so Path 1 has it with Smart Window's
@@ -831,14 +835,100 @@ index b0409d5d7f..39169cdac7 100644
      .label = Memories
      .description = { -brand-short-name } can learn from your activity to create memories. They’re used to help personalize responses and are stored locally on this device.
 
+diff --git a/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs b/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
+index 41e11d7c80..fa55a3288a 100644
+--- a/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
++++ b/browser/components/aiwindow/ui/components/ai-chat-content/ai-chat-content.mjs
+@@ -369,6 +369,11 @@ export class AIChatContent extends MozLitElement {
+       this.openAccountSignInAfterError.bind(this)
+     );
+
++    this.addEventListener(
++      "aiChatError:open-settings",
++      this.openSettingsAfterError.bind(this)
++    );
++
+     this.addEventListener("ai-chat-message:complete", event => {
+       const { messageId, text } = event.detail ?? {};
+       if (messageId && messageId === this.#pendingAnnouncementMessageId) {
+@@ -1250,6 +1255,14 @@ export class AIChatContent extends MozLitElement {
+     this.dispatchEvent(event);
+   }
+
++  openSettingsAfterError() {
++    const event = new CustomEvent("AIChatContent:OpenSettings", {
++      bubbles: true,
++      composed: true,
++    });
++    this.dispatchEvent(event);
++  }
++
+   #buildTabsRow(labelL10nId, tabs) {
+     return tabs.length
+       ? [
+diff --git a/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs b/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs
+index 2d2807f88f..904d054e82 100644
+--- a/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs
++++ b/browser/components/aiwindow/ui/actors/AIChatContentChild.sys.mjs
+@@ -51,6 +51,7 @@ export class AIChatContentChild extends JSWindowActorChild {
+     "AIChatContent:OpenTabGroup",
+     "AIChatContent:DispatchNewChat",
+     "AIChatContent:AccountSignIn",
++    "AIChatContent:OpenSettings",
+     "AIChatContent:ToolUIUpdate",
+     "AIChatContent:RequestAssets",
+     "AIChatContent:HistoryGridRender",
+diff --git a/browser/components/aiwindow/ui/actors/AIChatContentParent.sys.mjs b/browser/components/aiwindow/ui/actors/AIChatContentParent.sys.mjs
+index 27d944ca64..95db8ea467 100644
+--- a/browser/components/aiwindow/ui/actors/AIChatContentParent.sys.mjs
++++ b/browser/components/aiwindow/ui/actors/AIChatContentParent.sys.mjs
+@@ -114,6 +114,10 @@ export class AIChatContentParent extends JSWindowActorParent {
+         this.#handleAccountSignIn();
+         break;
+
++      case "AIChatContent:OpenSettings":
++        this.#handleOpenSettings();
++        break;
++
+       case "AIChatContent:ToolUIUpdate":
+         this.#handleToolUIUpdate(data);
+         break;
+@@ -275,6 +279,12 @@ export class AIChatContentParent extends JSWindowActorParent {
+     }
+   }
+
++  #handleOpenSettings() {
++    this.browsingContext.topChromeWindow.openPreferences(
++      "personalizeSmartWindow"
++    );
++  }
++
+   #handleRetryAfterError() {
+     try {
+       const aiWindow = this.#getAIWindowElement();
 diff --git a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
-index 003f7d20a5..685f80c416 100644
+index 003f7d20a5..3a29643890 100644
 --- a/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
 +++ b/browser/components/aiwindow/ui/components/ai-chat-content/chat-assistant-error/chat-assistant-error.mjs
-@@ -95,6 +95,36 @@ export class ChatAssistantError extends MozLitElement {
+@@ -61,6 +61,14 @@ export class ChatAssistantError extends MozLitElement {
+     this.dispatchEvent(event);
+   }
+
++  openSettings() {
++    const event = new CustomEvent("aiChatError:open-settings", {
++      bubbles: true,
++      composed: true,
++    });
++    this.dispatchEvent(event);
++  }
++
+   retryAssistantMessage() {
+     const event = new CustomEvent("aiChatError:retry-message", {
+       bubbles: true,
+@@ -95,6 +103,39 @@ export class ChatAssistantError extends MozLitElement {
        return;
      }
- 
+
 +    // The ACP agent that runs this chat (AcpAgent.sys.mjs)
 +    // is missing, or crashed mid-turn. Named by agentName, never the
 +    // generic header, so the user knows which agent and what to do.
@@ -853,7 +943,10 @@ index 003f7d20a5..685f80c416 100644
 +            : "smartwindow-assistant-error-acp-missing-header",
 +        args: { agent: this.error.agentName ?? "" },
 +      };
-+      this.actionButton = null;
++      this.actionButton = {
++        label: "smartwindow-open-settings-btn",
++        action: this.openSettings.bind(this),
++      };
 +      return;
 +    }
 +
@@ -873,10 +966,10 @@ index 003f7d20a5..685f80c416 100644
        case ERROR_CODES.CHAT_MAX_LENGTH:
          this.errorText = {
 diff --git a/browser/locales/en-US/browser/aiWindowContent.ftl b/browser/locales/en-US/browser/aiWindowContent.ftl
-index 16cf4987a3..438f683430 100644
+index 16cf4987a3..cda954e00e 100644
 --- a/browser/locales/en-US/browser/aiWindowContent.ftl
 +++ b/browser/locales/en-US/browser/aiWindowContent.ftl
-@@ -27,6 +27,21 @@ smartwindow-assistant-error-request-blocked-header = { -smart-window-brand-name
+@@ -27,9 +27,25 @@ smartwindow-assistant-error-request-blocked-header = { -smart-window-brand-name
  # Variables:
  #   $status (Number) - HTTP status code returned by the inference back-end
  smartwindow-assistant-error-http-header = Server error (HTTP { $status }). Please try again.
@@ -898,3 +991,7 @@ index 16cf4987a3..438f683430 100644
  smartwindow-retry-btn = Try Again
  smartwindow-clear-btn = New chat
  smartwindow-signin-btn = Sign in
++smartwindow-open-settings-btn = Open settings
+ 
+ ## Assistant Message footer
+ 
