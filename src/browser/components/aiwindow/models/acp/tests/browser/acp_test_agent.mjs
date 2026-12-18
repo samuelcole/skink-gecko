@@ -140,7 +140,7 @@ async function runPrompt(id, { sessionId, prompt }) {
       // make - unlike "ask", which only ever reports the outcome, this
       // dispatches the real client-supplied tool on allow, so a non-read-
       // only one (like call_page_tool/increment) reaches Firefox's own
-      // confirm too, reproducing the double-ask SKK-302 fixes.
+      // confirm too, reproducing the double ask a single card replaces.
       const [name, ...json] = arg.split(" ");
       const input = JSON.parse(json.join(" ") || "{}");
       const toolCallId = `t${++n}`;

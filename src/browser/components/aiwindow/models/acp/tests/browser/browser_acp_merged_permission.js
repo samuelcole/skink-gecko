@@ -3,7 +3,7 @@
 
 "use strict";
 
-// SKK-302: when an agent's own ask-first mode and Firefox's own rule for a
+// When an agent's own ask-first mode and Firefox's own rule for a
 // non-read-only publisher tool both fire for the same real call, the user
 // used to see two separate dialogs asking the same thing. Now the agent's
 // own card is the only one shown: PageActions.sys.mjs's confirm() treats a

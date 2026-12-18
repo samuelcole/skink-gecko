@@ -116,6 +116,7 @@ The default asks for approval of the whole batch. Guide mode blocks actions. If 
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - Use **Settings → App → Web search** to sign in to Otari or disconnect. This does not switch chat providers. A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
+- When an outside agent drives Firefox's Smart Window (`browser.smartwindow.acp.enabled`), every approval is an Allow/Deny card in that chat: the agent's own ask-first requests and Firefox's own checks on its calls (a site tool that can change the page, a control or site you didn't name). An Allow on the agent's card also covers the one call that follows it within 10 seconds, so the same action isn't asked twice. Stop or deleting the chat settles any card still waiting as not allowed.
 - The pinned standalone agent supports web search, pane close, approved linked server tools and saved site tools. Recalled text is supplied for one turn. Memory service requests use the local model without chat history or tools.
 
 ## Live site tools

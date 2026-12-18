@@ -3,7 +3,7 @@
 
 "use strict";
 
-// SKK-302: every permission ask while an outside agent drives the chat is
+// Every permission ask while an outside agent drives the chat is
 // an Allow/Deny card. These cover what the cards do around the edges: a
 // grant's reuse window expiring, Stop settling a card Firefox raised, only
 // the card's own chat answering it, and a saved card nothing waits on.
