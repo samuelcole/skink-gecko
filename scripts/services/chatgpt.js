@@ -157,22 +157,22 @@ export const ChatGPT = {
       return revoked;
     });
   },
-  async models() {
+  async models(account) {
     const {active} = await read();
+    requireValue(active === account);
     const token = await currentAccess(active);
     const catalog = await request(resource + "/models", {headers:{Authorization:"Bearer " + token}});
     return catalog.models.filter(m => m.visibility === "list" && typeof m.slug === "string" &&
       /^[!-~]{1,256}$/.test(m.slug)).map(m => ({model:m.slug, name:m.display_name?.trim() || m.slug}));
   },
-  async start(currentSession) {
+  async start(currentRoute) {
     const data = await read();
     const account = data.accounts.find(a => a.id === data.active);
     requireValue(account?.tokens);
-    const selections = new Map(account.selections);
     const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
-      const session = currentSession();
-      requireValue(session);
-      body.model = selections.get(session)?.model || account.model;
+      const route = currentRoute();
+      requireValue(route?.provider === "ChatGPT" && route.account === account.id);
+      body.model = route.model;
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
       return ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
@@ -184,23 +184,7 @@ export const ChatGPT = {
         requireValue(current?.tokens && !current.port);
         current.port = service.port;
       });
-      return {
-        ...service,
-        selection: session => selections.get(session),
-        async select(session, choice) {
-          if (!choice && !selections.has(session)) return;
-          await update(latest => {
-            const current = latest.accounts.find(a => a.id === account.id);
-            requireValue(current?.tokens && latest.active === account.id);
-            const next = new Map(current.selections);
-            if (choice) next.set(session, choice);
-            else next.delete(session);
-            current.selections = [...next];
-          });
-          if (choice) selections.set(session, choice);
-          else selections.delete(session);
-        },
-      };
+      return {...service, account:account.id};
     } catch (error) {
       service.close();
       throw error;

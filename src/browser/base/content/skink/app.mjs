@@ -442,7 +442,8 @@ if (modelPath) {
   const name = modelPath === "--chatgpt" ? "ChatGPT" :
     modelPath === "--gateway" ? "Otari" :
     PathUtils.filename(modelPath).startsWith("NVIDIA-Nemotron-3.5-Bolt-") ? "Nemotron 3.5" : PathUtils.filename(modelPath);
-  modelButton.textContent = name + " · Change provider…";
+  modelButton.title = "Manage providers and choose the default for new chats";
+  modelButton.textContent = "Default · " + name + " · Manage providers…";
   modelButton.addEventListener("click", () => switchProvider(""));
 } else {
   document.getElementById("local-options").style.display = "none";

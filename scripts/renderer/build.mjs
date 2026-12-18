@@ -118,6 +118,18 @@ await build({
         </div>}
         {notice && <p role="status">{notice}</p>}`);
       }
+      // The renderer caches settings for a chat. Recheck its destination
+      // before using saved site notes, even when settings were cached locally.
+      if (id.endsWith("/src/skink/memory/memoryBridge.ts")) {
+        return replace(code, "export function getSessionMemorySettings(sessionId: string): Promise<MemorySettings> {",
+          `export async function getSessionMemorySettings(sessionId: string): Promise<MemorySettings> {
+  if (!(await window.electron.chatLocalMemory(sessionId).catch(() => false))) return OFF_SETTINGS;`);
+      }
+      if (id.endsWith("/src/acp/webPane.ts")) {
+        const run = "    return await runSiteToolTool(sessionId, args, callId, siteToolsHost);";
+        return replace(code, run,
+          '    if (!(await learnedMapsOn(sessionId))) return {text:"Saved tools unavailable.", isError:true};\n' + run);
+      }
       if (id.endsWith("/src/skink/memory/turnMemory.ts")) {
         // Keep the typed-message claim and disclosure exception. The agent
         // supplies its own context and writes once after a successful turn.

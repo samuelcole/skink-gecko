@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 type ModelEntry = { label: string; choice: string; selected: boolean };
-type ChatOptions = { current: string; models: ModelEntry[]; providers: ModelEntry[] };
+type ChatOptions = { unavailable?: boolean; current: string; models: ModelEntry[]; providers: ModelEntry[] };
 
 function ChatModel({ sessionId, disabled, dropdownRef }: ModelsBottomBarProps) {
   const [current, setCurrent] = useState('');
@@ -20,7 +20,13 @@ function ChatModel({ sessionId, disabled, dropdownRef }: ModelsBottomBarProps) {
     window.electron.chatModel(sessionId).then(label => {
       if (generation.current === id) setCurrent(label);
     }).catch(() => setError('Could not read the current model.'));
-    return () => { generation.current++; };
+    const unsubscribe = window.electron.on('chat.route', ([session, label]) => {
+      if (session === sessionId) {
+        setCurrent(label);
+        setError('The switch didn’t finish. Your previous model is selected.');
+      }
+    });
+    return () => { generation.current++; unsubscribe(); };
   }, [sessionId]);
 
   async function load(provider?: string) {
@@ -31,6 +37,7 @@ function ChatModel({ sessionId, disabled, dropdownRef }: ModelsBottomBarProps) {
       const list = await window.electron.chatModels(sessionId, provider);
       if (generation.current !== id) return;
       setOptions(list);
+      if (list.unavailable) setError("Models unavailable. Check your sign-in or choose another provider.");
       if (provider) setOpen(true);
       setCurrent(list.current);
     } catch {

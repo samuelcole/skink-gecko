@@ -1055,29 +1055,202 @@ class Native(e2e.Skink):
         self.assertEqual(saved(), {fifth: self.url + "/Orchid.html"})
         self.assertEqual(visible("Orchid"), fifth)
 
-    def open_chat_models(self):
+    def open_picker(self, label):
         self.js('document.getElementById("chat").focus()')
-        self.ui("""document.querySelector('button[aria-label="Current model, Otari · fixture"]').focus()""")
+        self.ui("""document.querySelector('button[aria-label="Current model, ' + arguments[0] + '"]').focus()""", label)
         key = e2e.Keys.RETURN
         self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+
+    def open_chat_models(self):
+        self.open_picker("Otari · fixture")
         self.wait(lambda: "second-model" in self.text(), "eligible Otari models")
         self.assertNotIn("fixture-key", self.text())
         (e2e.args.output / "models.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
-    def test_gateway_switch_refusal(self):
-        self.choose_gateway()
+    def other_gateway(self):
         server = self.enterContext(e2e.ThreadingHTTPServer(("127.0.0.1", 0), e2e.Site))
         e2e.threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         api = f"http://127.0.0.1:{server.server_port}/v1"
         self.js("""
             const pref = "skink.otari.providers";
-            const entries = JSON.parse(Services.prefs.getStringPref(pref));
+            const entries = JSON.parse(Services.prefs.getStringPref(pref, "[]"));
             const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
             const secret = cipher.encryptString(JSON.stringify({api:arguments[0], key:"other-key"}));
             entries.push([arguments[0], {provider:"Otari", secret}]);
             Services.prefs.setStringPref(pref, JSON.stringify(entries));
         """, api)
+        server.expected_key = "other-key"
+        return server, api
+
+    def switch_server(self, current, api, model):
+        self.open_picker(current)
+        self.click_ui("Otari · " + api)
+        self.accept_dialog()
+        self.click_ui(model)
+        self.accept_dialog()
+        self.wait(lambda: "Otari · " + model in self.text(), "server switched")
+
+    def test_chatgpt_switch_local(self):
+        self.connect_chatgpt()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
+        self.open_picker("ChatGPT · GPT Test")
+        self.click_ui("Local · This Mac")
+        self.click_ui("Nemotron 3.5")
+        self.wait(lambda: "Local · Nemotron 3.5" in self.text(), "local selection")
+        self.send_question("Reply with only the name of that flower.")
+        self.wait(lambda: self.text().lower().count("orchid") >= 2, "local recall", 90)
+        self.assertEqual(self.fixture("return fixture.requests.length"), 1)
+        self.wait(lambda: self.ui("""
+            return document.querySelector('button[aria-label="Current model, Local · Nemotron 3.5"]')?.disabled === false;
+        """), "local reply complete", 60)
+        self.open_picker("Local · Nemotron 3.5")
+        self.click_ui("ChatGPT · OpenAI · test@example.org")
+        self.click_ui("GPT Test")
+        self.accept_dialog()
+        self.wait(lambda: "ChatGPT · GPT Test" in self.text(), "back to ChatGPT")
+        self.send_question("Continue.")
+        self.wait(lambda: self.fixture("return fixture.requests.length") == 2, "return request", 20)
+        self.assertIn("only the name", self.fixture("return JSON.stringify(fixture.requests[1].input)"))
+
+    def test_gateway_switch_chatgpt(self):
+        self.connect_chatgpt()
+        self.js("document.getElementById('model-file').click()")
+        self.wait(lambda: self.js("return document.getElementById('local-options')?.style.display === 'none'"), "setup")
+        self.wait_for_chat_document()
+        self.choose_gateway()
+        self.install_chatgpt()
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "first reply", 20)
+        self.open_chat_models()
+        self.click_ui("ChatGPT · OpenAI · test@example.org")
+        self.click_ui("GPT Second")
+        self.accept_dialog()
+        self.wait(lambda: "ChatGPT · GPT Second" in self.text(), "ChatGPT selection")
+        self.assertEqual(self.fixture("return fixture.requests.length"), 0)
+        self.send_question("Continue on ChatGPT.")
+        self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
+        self.assertEqual(self.fixture("return fixture.requests[0].model"), "second")
+        self.assertIn("The answer is 42", self.fixture("return JSON.stringify(fixture.requests[0].input)"))
+        self.assertNotIn("fixture-key", self.fixture("return JSON.stringify(fixture.requests)"))
+
+    def test_chatgpt_switch_provider(self):
+        self.connect_chatgpt()
+        server, api = self.other_gateway()
+        requests = []
+        server.hold_reply = lambda body: not requests.append(body)
+        self.send_question()
+        self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
+        self.type_question("keep this draft")
+        self.switch_server("ChatGPT · GPT Test", api, "second-model")
+        self.assertFalse(getattr(server, "received_post", False))
+        self.click_ui("Send")
+        self.wait(lambda: "The answer is 42" in self.text(), "Otari reply", 20)
+        self.assertEqual(requests[0]["model"], "second-model")
+        turns = [m["content"] for m in requests[0]["messages"] if m["role"] in ("user", "assistant")]
+        self.assertEqual(turns, [e2e.QUESTION, "An orchid.", "keep this draft"])
+        self.restart()
+        self.wait_for_chat()
+        self.install_chatgpt()
+        self.open_history(1)
+        self.wait(lambda: "Otari · second-model" in self.text(), "restored provider")
+        self.send_question("after restart")
+        self.wait(lambda: self.text().count("The answer is 42") == 2, "continued after restart", 20)
+        self.assertEqual(len(requests), 2)
+        self.open_picker("Otari · second-model")
+        self.click_ui("ChatGPT · OpenAI · test@example.org")
+        self.click_ui("GPT Second")
+        self.accept_dialog()
+        self.wait(lambda: "ChatGPT · GPT Second" in self.text(), "back to ChatGPT")
+        self.assertEqual(self.fixture("return fixture.requests.length"), 0)
+        self.send_question("back again")
+        self.wait(lambda: self.text().count("An orchid.") == 2, "ChatGPT continued", 20)
+        self.assertIn("The answer is 42", self.fixture("return JSON.stringify(fixture.requests[0].input)"))
+        self.assertEqual(self.fixture("return fixture.requests[0].model"), "second")
+
+    def test_switch_local_memory(self):
+        self.wait_for_chat()
+        server, api = self.other_gateway()
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const handle = actor.handleRequest.bind(actor);
+            const origin = arguments[0];
+            actor.handleRequest = request => {
+                if (request.data?.action === "memory.getSettings") return {backend:"milamem", mode:"turn"};
+                if (request.data?.action === "memory.listMaps") {
+                    window.mapsLoaded = true;
+                    return {[origin]: {version:1, "x-skink":{guide:{text:"LOCAL-ONLY-SITE-NOTE"}}}};
+                }
+                return handle(request);
+            };
+        """, self.url)
+        self.send_question("Reply only with the word orchid.")
+        self.wait_js("local maps loaded", "return window.mapsLoaded")
+        self.wait(lambda: self.ui("""
+            return document.querySelector('button[aria-label="Current model, Local · Nemotron 3.5"]')?.disabled === false;
+        """), "local turn complete", 90)
+        self.switch_server("Local · Nemotron 3.5", api, "second-model")
+        (self.pages / "library.html").write_text("<title>Library</title><h1>Visible shelf</h1>")
+        server.granted = threading.Event()
+        server.granted.set()
+        server.steps = [("webpane_open", {"url": self.url + "/library.html"}), ("webpane_read", {})]
+        requests = []
+        server.hold_reply = lambda body: not requests.append(body)
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "hosted reply", 30)
+        self.assertIn("Visible shelf", str(server.results))
+        self.assertNotIn("LOCAL-ONLY-SITE-NOTE", str(requests))
+
+    def test_gateway_switch_replacement(self):
+        self.choose_gateway()
+        server, api = self.other_gateway()
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "original answer", 20)
+        self.switch_server("Otari · fixture", api, "second-model")
+        self.send_question("first account")
+        self.wait(lambda: self.text().count("The answer is 42") == 2, "new server reply", 20)
+        self.js("""
+            const pref = "skink.otari.providers";
+            const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref)));
+            const api = arguments[0];
+            const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+            entries.get(api).secret = cipher.encryptString(JSON.stringify({api, key:"replacement"}));
+            Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
+        """, api)
+        server.expected_key = "replacement"
+        server.received_post = False
+        before = server.model_requests
+        self.open_picker("Otari · second-model")
+        self.wait(lambda: "Models unavailable" in self.text(), "sign-in changed")
+        self.assertEqual(server.model_requests, before)
+        self.click_ui("Otari · " + api)
+        self.accept_dialog()
+        self.click_ui("fixture")
+        self.accept_dialog(cancel=True)
+        self.assertFalse(server.received_post)
+        self.send_question("must stay private")
+        self.wait(lambda: self.ui("""
+            return document.querySelector('button[aria-label="Current model, Otari · second-model"]')?.disabled === false;
+        """), "failed closed")
+        self.assertFalse(server.received_post)
+
+    def test_gateway_switch_failure(self):
+        self.choose_gateway()
+        server, api = self.other_gateway()
+        server.hold_reply = lambda body: False
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "original answer", 20)
+        self.switch_server("Otari · fixture", api, "second-model")
+        self.send_question("failed turn")
+        self.wait(lambda: "Otari · fixture" in self.text(), "previous model restored", 20)
+        self.assertTrue(server.received_post)
+        self.send_question("original server again")
+        self.wait(lambda: self.text().count("The answer is 42") == 2, "usable after failure", 20)
+
+    def test_gateway_switch_refusal(self):
+        self.choose_gateway()
+        server, api = self.other_gateway()
         self.send_question()
         self.wait(lambda: "The answer is 42" in self.text(), "first reply", 20)
         self.type_question("draft stays here")
@@ -2351,7 +2524,7 @@ class Native(e2e.Skink):
     def test_chatgpt(self):
         self.connect_chatgpt("array")
         self.assertEqual(self.js("return document.getElementById('model-file').textContent"),
-                         "ChatGPT · test@example.org · Change provider…")
+                         "Default · ChatGPT · test@example.org · Manage providers…")
         self.wait(lambda: "GPT Test" in self.text(), "ChatGPT display name")
         self.assertNotIn("gateway-", self.text())
         self.assertTrue(self.ui("""
@@ -2696,7 +2869,7 @@ sys.stdin.read()
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
-        if self._testMethodName in ("test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
+        if self._testMethodName in ("test_chatgpt_switch_local", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
             size = source.stat().st_size
@@ -2885,6 +3058,15 @@ if __name__ == "__main__":
                     "Native.test_missing",
                     "Native.test_first_run",
                     "Native.test_gateway",
+                    "Native.test_gateway_switch_model",
+                    "Native.test_gateway_switch_refusal",
+                    "Native.test_gateway_switch_replacement",
+                    "Native.test_switch_local_memory",
+                    "Native.test_gateway_switch_failure",
+                    "Native.test_chatgpt_switch_local",
+                    "Native.test_gateway_switch_chatgpt",
+                    "Native.test_chatgpt_switch_provider",
+                    "Native.test_chatgpt_switch_model",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
                     "Native.test_gateway_onboarding",

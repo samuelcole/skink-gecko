@@ -14,15 +14,23 @@ The native history view omits archive, export, import, duplication and opening a
 
 After a restart, revisiting a chat reopens its last saved web address. Chats you leave unopened make no restore requests. Closing the pane forgets its address. If a restored page returns HTTP 404 or 410, Skink closes the pane and forgets the address. A temporary error such as 503 keeps the address available for retry. Entering another address takes priority over a pending restore.
 
+## Switch models during a chat
+
+After the first reply, use the model name beside the message box to pick a model for your next message. Finish or stop a reply first. The menu includes the installed local model, saved Otari servers and the active ChatGPT sign-in. Use **Manage providers…** at the top to return to setup and change the default for new chats.
+
+Your draft stays in place. Loading another Otari server’s model list asks for permission and sends no messages. Before a hosted destination changes, Skink asks whether to share earlier messages and replies, including anything quoted from pages, tools or memory. Only the selected chat goes with you. Raw tool results and private memory records stay behind. The new model can request page content through the usual tools.
+
+The first completed reply saves the choice for this chat. If switching fails, Skink keeps the previous choice and does not resend your message. Reopen the conversation from the original provider’s **Session History**.
+
 ## What you need to run it
 
 - A Mac with Apple silicon.
 
-On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Change provider…** restarts the chat window and returns to setup.
+On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Manage providers…** restarts the chat window and returns to setup.
 
 Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your Mac. Cancel or decline to return to setup.
 
-Skink encrypts account registrations and rotating credentials in the Firefox profile using Gecko’s secret decoder ring. The native agent gets a temporary key to a loopback adapter. To sign out, choose **Change provider…**, select the account and choose **Sign out of ChatGPT**. This clears local tokens and requests revocation. If revocation fails, disconnect Skink in ChatGPT settings too. Skink retains the registration and local history for later sign-in.
+Skink encrypts account registrations and rotating credentials in the Firefox profile using Gecko’s secret decoder ring. The native agent gets a temporary key to a loopback adapter. To sign out, choose **Manage providers…**, select the account and choose **Sign out of ChatGPT**. This clears local tokens and requests revocation. If revocation fails, disconnect Skink in ChatGPT settings too. Skink retains the registration and local history for later sign-in.
 
 **Settings → App → Memory** controls memory for this Skink across local clients. If you have memories in this browser profile and the Skink has no store yet, choose **Copy memory from this browser profile** before turning memory on. Skink checks the copy and leaves the original in place. Copying does not turn on memory. A failed copy leaves the profile usable. The browser never combines two existing stores.
 
@@ -32,7 +40,7 @@ With memory on, the agent looks up relevant records before a typed turn and save
 
 Signing in for chat leaves web search unchanged. To use the same account for search, choose **Use chat sign-in for search** in **Settings → App → Web search**.
 
-**Use saved Otari** appears only for profiles with encrypted Otari records in `skink.otari.providers`. Signing in under **Settings → App → Web search** saves a record and leaves chat unchanged. To use that account for chat, choose **Change provider…**, select **Use saved Otari** and confirm the server. Only then does Skink request its model list. If the server offers search alone, return to a local model or ChatGPT. Skink prefers Mistral Large 4 and otherwise uses the first eligible chat model on that server. Messages, tool definitions and tool results can include page content. Disconnecting the active account in Web search ends its chat connection and returns you to setup. Each server has separate plaintext history in `native/gateways/<endpoint hash>/chats.json`.
+**Use saved Otari** appears only for profiles with encrypted Otari records in `skink.otari.providers`. Signing in under **Settings → App → Web search** saves a record and leaves chat unchanged. To use that account for chat, choose **Manage providers…**, select **Use saved Otari** and confirm the server. Only then does Skink request its model list. If the server offers search alone, return to a local model or ChatGPT. Skink prefers Mistral Large 4 and otherwise uses the first eligible chat model on that server. Messages, tool definitions and tool results can include page content. Disconnecting the active account in Web search ends its chat connection and returns you to setup. Each server has separate plaintext history in `native/gateways/<endpoint hash>/chats.json`.
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
