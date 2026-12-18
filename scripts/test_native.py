@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -237,7 +238,9 @@ class Native(e2e.Skink):
         else:
             url = self.url + "/lookup.html"
             (self.pages / "lookup.html").write_text(
-                "<title>Library</title><p>Book list</p>"
+                "<title>Library</title><h1>Book list</h1>"
+                "<form><label>Book title <input name=title></label>"
+                "<button>Search</button></form>"
             )
         self.server.granted = threading.Event()
         self.server.steps = [
@@ -265,7 +268,10 @@ class Native(e2e.Skink):
             )
             self.click_ui("Allow Once")
         self.wait(lambda: "The answer is 42" in self.text(), "gateway answer", 30)
-        self.assertIn("Middlemarch" if public else "Book list", self.server.results[-1])
+        if public:
+            self.assertIn("Middlemarch", self.server.results[-1])
+        else:
+            self.check_page_tools(url)
         self.assertNotIn("fixture-key", self.text())
         stores = list(
             (self.root / "goose/service/native/gateways").glob("*/chats.json")
@@ -282,6 +288,52 @@ class Native(e2e.Skink):
         )
         self.welcome()
         self.assertNotIn("Use saved Otari", self.text())
+
+    def check_page_tools(self, url):
+        completed = len(self.server.results)
+        offered = set(self.server.tools)
+        required = {"pages__webpane_open", "pages__webpane_read", "pages__webpane_point"}
+        required.update(
+            name.strip() for name in os.getenv("SKINK_REQUIRE_TOOLS", "").split(",")
+            if name.strip()
+        )
+        tracked = required | {
+            "pages__webpane_snapshot", "pages__webpane_act",
+            "pages__webpane_guide_read", "pages__webpane_map_save",
+            "pages__webpane_tool_save", "pages__webpane_tool_list",
+            "pages__webpane_tool_run",
+        }
+        report = {
+            "provider": "loopback gateway",
+            "before_open": sorted(self.server.initial_tools),
+            "after_read": sorted(offered) if completed == 2 else None,
+            "last_catalog": sorted(offered),
+            "tool_results": completed,
+            "absent": sorted(tracked - offered),
+            "missing_required": sorted(required - offered),
+        }
+        (e2e.args.output / "page-tools.json").write_text(
+            json.dumps(report, indent=2) + "\n"
+        )
+        self.assertEqual(completed, 2, report)
+        self.assertIn("Book list", self.server.results[-1])
+        self.assertIn("Book title", self.server.results[-1])
+        self.assertIn("Search", self.server.results[-1])
+        self.wait_js(
+            "visible library form",
+            e2e.AGENT + """
+            const pane = agent.host.selected();
+            return pane?.currentURI.spec === arguments[0] &&
+                pane.contentTitle === "Library" && pane.checkVisibility() &&
+                pane.browsingContext.isActive && pane.getBoundingClientRect().width > 0 &&
+                pane.getBoundingClientRect().height > 0;
+            """,
+            url,
+        )
+        (e2e.args.output / "page-form.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+        self.assertFalse(report["missing_required"], report)
 
     def test_history(self):
         previous = []
@@ -759,6 +811,9 @@ if __name__ == "__main__":
         app=Path(sys.argv[1]), gguf=sys.argv[2], output=Path(sys.argv[3])
     )
     e2e.args.output.mkdir(exist_ok=True, parents=True)
+    if not sys.argv[4:] or "Native.test_gateway" in sys.argv[4:]:
+        for artifact in ("page-tools.json", "page-form.png"):
+            (e2e.args.output / artifact).unlink(missing_ok=True)
     unittest.main(
         argv=[
             "native",

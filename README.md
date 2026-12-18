@@ -62,7 +62,15 @@ python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resourc
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
+The default gateway test uses an encrypted fixture and a loopback server. It opens and reads a local library form in the packaged chat. Inspect `page-form.png` and `page-tools.json` in the output directory for the visible pane and the tool names received by the simulated provider before navigation and after reading. Only open and read are exercised. The catalog also checks for point. An absent optional tool is reported without failing the test.
+
+To require additional tools, pass their exact names separated by commas. This example intentionally fails on builds without snapshot and act. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
+
+```sh
+(cd firefox && SKINK_REQUIRE_TOOLS=pages__webpane_snapshot,pages__webpane_act ./mach python ../scripts/test_native.py "$app" unused ../dist/native-results Native.test_gateway)
+```
+
+Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
 To opt in to a live Codex test with synthetic text and a loopback page, run
 

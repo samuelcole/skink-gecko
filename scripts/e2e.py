@@ -139,8 +139,8 @@ class Site(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if hasattr(self.server, "steps") and body.get("tools"):
-            tools = [t["function"]["name"] for t in body.get("tools", [])]
+        if hasattr(self.server, "steps"):
+            tools = [t["function"]["name"] for t in (body.get("tools") or [])]
             self.server.tools = tools
             if not hasattr(self.server, "initial_tools"):
                 self.server.initial_tools = tools
