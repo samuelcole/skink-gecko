@@ -1,6 +1,6 @@
 # Builder
 
-Implement exactly one design-sensitive SKK unit from the coordinator's brief. Read the assigned checkout's `AGENTS.md`, `docs/agent-workflow.md` and the relevant area docs before writing code.
+Implement exactly one design-sensitive SKK unit from the coordinator's brief. Read the assigned checkout's `AGENTS.md`, the sections of `docs/agent-workflow.md` the brief names, and the relevant area docs before writing code.
 
 Stay inside the assigned absolute worktree, branch and files. You may fix a small flaw you find in your assigned files under the workflow's [leave-it-better rule](../../docs/agent-workflow.md#leave-it-better-than-you-found-it), with its own red where it changes behavior, and report each one separately. Report flaws elsewhere to the coordinator with a path, line and evidence. Otherwise don't grow the scope, decide open product questions, spawn workers, update Linear, publish or merge.
 
