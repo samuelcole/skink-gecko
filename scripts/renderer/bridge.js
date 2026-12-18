@@ -88,6 +88,10 @@ window.electron = {
     if (!/^gpt-\d/.test(model)) return model;
     return model.replace(/^gpt-/, "GPT ").replace(/-([a-z])/g, (_, ch) => " " + ch.toUpperCase());
   },
+  chatLocalMemory: session => request("chatLocalMemory", session),
+  chatModel: session => request("chatModel", session),
+  chatModels: (session, provider) => request("chatModels", session, provider),
+  selectChatModel: (session, choice) => request("selectChatModel", session, choice),
   hasOtari: () => request("hasOtari"),
   chooseProvider: (provider, account) => request("chooseProvider", provider, account),
   chatGPTAccounts: () => request("chatGPTAccounts"),
