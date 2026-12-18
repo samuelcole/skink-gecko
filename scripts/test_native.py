@@ -824,6 +824,9 @@ class Native(e2e.Skink):
         self.welcome()
         self.js('Services.prefs.clearUserPref("browser.display.document_color_use")')
         self.choose_gateway()
+        self.assertEqual(self.ui("""
+            return document.querySelector('[data-testid=chat-input]').ariaLabel;
+        """), "What would you like to do?")
         self.wait_js("named composer", """
             const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
             function named(node) {
@@ -835,9 +838,28 @@ class Native(e2e.Skink):
             return named(svc.getAccessibleFor(document.getElementById("chat")));
         """)
         self.js('document.getElementById("chat").focus()')
+        self.server.answers = [["The answer is ", "**42**."]]
+        self.server.sent = []
         self.type_question(e2e.QUESTION)
         key(e2e.Keys.RETURN)
-        self.wait(lambda: "The answer is 42" in self.text(), "keyboard reply", 20)
+        self.wait(lambda: self.ui("""
+            return document.querySelector(".assistant .agent-message-bubble strong")?.textContent === "42";
+        """), "formatted keyboard reply", 20)
+
+        self.wait(lambda: self.ui("""
+            const button = [...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'New Chat');
+            if (!button) return false;
+            button.focus();
+            return document.activeElement === button;
+        """), "sidebar")
+        for _ in range(12):
+            key(e2e.Keys.TAB)
+            if self.ui("return document.activeElement.innerText.trim() === 'Settings'"):
+                break
+        else:
+            self.fail("Settings is unreachable from New Chat")
+        key(e2e.Keys.RETURN)
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=settings-app-tab]')"), "settings")
 
     def test_gateway_appearance(self):
         self.welcome()
@@ -1173,6 +1195,7 @@ class Native(e2e.Skink):
             "gateway",
             20,
         )
+        self.wait_for_chat_document(self.url)
         self.wait_for_chat()
         self.assertTrue(self.server.discovered)
         selection = self.js(
