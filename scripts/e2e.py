@@ -286,7 +286,7 @@ class Skink(unittest.TestCase):
             prefs["skink.agent.model"] = ""
         elif self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_installed_model", "test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -1193,21 +1193,6 @@ class Skink(unittest.TestCase):
         """)
         self.wait(lambda: self.ui("return document.body.dataset.private === 'true' && document.body.dataset.denied === 'yes'"), "private connection and denied file link")
 
-
-        if getattr(args, "local_model", None):
-            self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
-            self.click_ui("Use " + args.local_model)
-            self.click_ui("Get Started")
-            self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=onboarding-memory]')"), "memory choice")
-            self.click_ui("Get Started")
-            self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
-            self.send_question()
-            # The clock can also show 42 before the model has answered.
-            self.wait(lambda: self.ui(r"""
-                return [...document.querySelectorAll(".assistant .agent-message-bubble")]
-                  .some(message => /\b42\b/.test(message.innerText));
-            """), "local model answer", 240)
-
     def test_chat_crash(self):
         self.wait_for_chat()
         self.js("""
@@ -1831,8 +1816,10 @@ if __name__ == "__main__":
         "--output", type=Path, default=Path(__file__).resolve().parents[1] / "dist/e2e-results"
     )
     parser.add_argument("--install-memory", action="store_true")
-    parser.add_argument("--local-model", help="also choose this installed Ollama model in onboarding")
+    parser.add_argument("--local-model", help=argparse.SUPPRESS)
     args, tests = parser.parse_known_args()
+    if args.local_model is not None:
+        parser.error("Ollama selection has been retired. Run scripts/test_native.py APP GGUF OUTPUT Native.test_installed_model with the installed Nemotron file.")
     if not (args.app / "Contents/MacOS/skink").is_file():
         parser.error("expected a packaged Skink Gecko.app")
     args.output.mkdir(exist_ok=True, parents=True)
