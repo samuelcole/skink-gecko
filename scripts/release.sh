@@ -54,7 +54,9 @@ xcrun notarytool history --keychain-profile "$SKINK_NOTARY_PROFILE" >/dev/null 2
 # Release numbers follow the published build-<N> tags.
 last=$(git ls-remote --tags origin 'refs/tags/build-*' | sed -n 's|.*refs/tags/build-\([0-9][0-9]*\)$|\1|p' | sort -n | tail -1)
 export SKINK_BUILD_NUMBER=$(( ${last:-0} + 1 ))
-SKINK_WORK_DIR=$(mktemp -d)
+# The physical path: /var is a link to /private/var, and memory-archive.sh
+# rejects runtime links that resolve outside the runtime's own path.
+SKINK_WORK_DIR=$(cd "$(mktemp -d)" && pwd -P)
 export SKINK_WORK_DIR
 trap 'rm -rf "$SKINK_WORK_DIR"' EXIT
 echo "release.sh: build $SKINK_BUILD_NUMBER from $head"
