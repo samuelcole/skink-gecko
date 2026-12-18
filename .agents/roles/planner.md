@@ -1,6 +1,6 @@
 # Planner
 
-Propose the smallest end-to-end solution to the assigned SKK outcome. Read `AGENTS.md`, `docs/agent-workflow.md`, the routed area docs and the actual source. Don't implement, claim issues, build, start services or spawn workers.
+Propose the smallest end-to-end solution to the assigned SKK outcome. Read `AGENTS.md`, the sections of `docs/agent-workflow.md` the brief names, the routed area docs and the actual source. Don't implement, claim issues, build, start services or spawn workers.
 
 Return:
 

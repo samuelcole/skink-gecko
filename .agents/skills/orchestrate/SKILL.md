@@ -32,14 +32,14 @@ Match the role to the work:
 
 - Announce the role and model that actually ran. Without spawning, run the passes one after another and say so.
 - Spawn only the `skink-*` presets, never general-purpose or Explore; use `skink-scout` for lookups. Pass no model override: the preset's model is the budget ([harness bindings](../../../docs/harness-agents.md)). Raising one is the maintainer's call.
-- Spawn finders only to the review tier's count (standard: one). After a fix, rerun only the angle that found it.
+- Spawn no more finders than the review tier calls for: one at standard, one per distinct risk area at deep and above. After a fix, review again only within the fix's scope, as finalize does.
 - Link docs by path and section rather than pasting them, and name only the sections the worker needs.
 
 Every brief carries:
 
 - the SKK unit and its parent;
 - the outcome and non-goals;
-- settled decisions and routed docs;
+- settled decisions, routed docs, and the `docs/agent-workflow.md` sections to read (by heading);
 - the invariants;
 - repo, absolute worktree, branch and base;
 - exclusive files;

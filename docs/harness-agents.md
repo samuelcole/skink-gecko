@@ -19,7 +19,7 @@ The `skink-` prefix keeps the names from shadowing built-in roles. These are run
 
 Model changes go in the adapters and in this table, not in the role briefs. Announce the role and model that actually ran. If a preset overrides a requested model, say so. Don't interrupt an in-flight worker to change tiers.
 
-Coordinators pass no model override: the table is the budget. In Claude Code, built-in agents that aren't presets (general-purpose, Explore) default to Sonnet through `CLAUDE_CODE_SUBAGENT_MODEL` in `.claude/settings.json`. A preset's own model still wins. Explore runs on the parent's model regardless, so pass `model: haiku` when dispatching it.
+Coordinators pass no model override: the table is the budget. In Claude Code, built-in agents that aren't presets (general-purpose, Explore) default to Sonnet through `CLAUDE_CODE_SUBAGENT_MODEL` in `.claude/settings.json`. A preset's own model still wins. Coordinators never dispatch them ([orchestrate](../.agents/skills/orchestrate/SKILL.md)); if one runs anyway, note that Explore runs on the parent's model unless given `model: haiku`.
 
 ## Linear access
 
