@@ -373,6 +373,9 @@ class Native(e2e.Skink):
     def test_gateway_enter(self):
         self.form_task("enter")
 
+    def test_gateway_srcdoc(self):
+        self.form_task("srcdoc")
+
     def test_gateway_frame(self):
         self.form_task("frame")
 
@@ -419,6 +422,8 @@ class Native(e2e.Skink):
             form = form.replace('method="post"', 'method="get"').replace(
                 "</form>", '<input type="password" value="never-in-outline"></form>'
             )
+        if choice == "srcdoc":
+            form += '<iframe srcdoc="<p>Frame</p>"></iframe>'
         if choice == "frame":
             form += '<iframe src="/frame.html"></iframe>'
         (self.pages / "form.html").write_text(form)
@@ -489,6 +494,13 @@ class Native(e2e.Skink):
         self.title("Ready")
         if choice == "allow":
             (e2e.args.output / "approval.png").write_bytes(self.m.screenshot(format="binary", full=False))
+            self.assertTrue(self.ui("""
+                const buttons = document.querySelectorAll('[data-testid="question-acting-approval"] button');
+                return buttons.length >= 3 && [...buttons].every(button => {
+                    const r = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(r.x + r.width / 2, r.bottom - 2));
+                });
+            """), "approval buttons visible without scrolling")
         if choice == "handback":
             self.js(e2e.AGENT + """
                 agent.host.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
@@ -511,13 +523,13 @@ class Native(e2e.Skink):
             return
         denied = choice in ("deny", "sensitive")
         self.click_ui("No" if denied else "Yes")
-        if choice in ("takeover", "frame"):
+        if choice in ("takeover", "frame", "srcdoc"):
             self.title("Typed Orchid")
             self.js(e2e.AGENT + """
                 const top = agent.host.selected().browsingContext;
                 const context = arguments[0] ? top.children[0] : top;
                 context.currentWindowGlobal.getActor("SkinkPage").sendAsyncMessage("Skink:SimUser");
-            """, choice == "frame")
+            """, choice != "takeover")
         self.wait(lambda: "The answer is 42" in self.text(), "answer", 30)
         self.assertEqual(len(self.server.results), 4 if autonomous else 3)
         result = self.server.results[-1]
@@ -526,7 +538,7 @@ class Native(e2e.Skink):
             self.title("Reserved Orchid")
             if choice == "allow":
                 (e2e.args.output / "result.png").write_bytes(self.m.screenshot(format="binary", full=False))
-        elif choice in ("takeover", "frame"):
+        elif choice in ("takeover", "frame", "srcdoc"):
             self.assertNotIn("2. Done", result)
             self.title("Typed Orchid")
         else:
@@ -1039,6 +1051,7 @@ if __name__ == "__main__":
                     "Native.test_gateway_space",
                     "Native.test_gateway_nested",
                     "Native.test_gateway_handback",
+                    "Native.test_gateway_srcdoc",
                     "Native.test_gateway_frame",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",

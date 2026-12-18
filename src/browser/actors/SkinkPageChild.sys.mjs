@@ -57,6 +57,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       // longer has anything to do at window creation.
       return;
     }
+    if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
@@ -64,7 +65,10 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   async receiveMessage({ name, data }) {
+    // Embedded documents report takeover only. Inspection and input stay
+    // on the top-level HTTP(S) page.
     if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
+    if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
     const doc = this.document;
     switch (name) {
       case "Skink:Observe": {

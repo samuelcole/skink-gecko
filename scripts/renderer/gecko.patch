@@ -516,3 +516,13 @@
  }
 
  // The goose tool name a site's own MCP server tool is exposed under: goose
+--- a/src/components/WebPane/ActingControls.tsx
++++ b/src/components/WebPane/ActingControls.tsx
+@@ -136,3 +136,6 @@
+       {prompt.kind === 'actions' ? (
+-        <ol className="mt-2 max-h-80 space-y-2 overflow-y-auto">
++        <ol
++          className="mt-2 space-y-2 overflow-y-auto"
++          style={{ maxHeight: 'clamp(5rem, 50vh - 10rem, 20rem)' }}
++        >
+           {prompt.actions.map((action, index) => (
