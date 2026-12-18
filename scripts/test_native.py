@@ -291,6 +291,80 @@ class Native(e2e.Skink):
                 JSON.parse(browser.contentTitle).page.agent === "undefined";
         """)
 
+    def test_memory_restart(self):
+        import fcntl
+
+        self.wait_for_chat()
+        self.exercise_memory(None)
+        marker = "zircon-larch-731"
+        fact = f"My preferred bookshelf wood is {marker}. Reply only OK."
+        self.send_question(fact)
+        state = self.root / "goose/service/native"
+        self.wait(lambda: (state / "chats.json").exists() and
+                  json.loads((state / "chats.json").read_text())["native-1"]["turns"],
+                  "completed teaching turn", 90)
+        self.wait(lambda: list(self.root.rglob("fixture-facts.json")), "retained turn", 20)
+        self.screenshot(self.m)
+        self.stop(self.app)
+        # The agent exits on stdin EOF. Wait for the exclusive chat lock.
+        with (state / "chats.json.lock").open() as lock:
+            def released():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    return False
+            deadline = time.monotonic() + 15
+            while not released():
+                self.assertLess(time.monotonic(), deadline, "agent still owns chat store")
+                time.sleep(0.1)
+
+        def records():
+            path, = self.root.rglob("fixture-facts.json")
+            return [r for r in json.loads(path.read_text()) if marker in r["content"]]
+
+        taught, = records()
+        self.assertEqual(taught["content"], fact)
+        self.assertEqual(taught["provenance"]["chat_id"], "native-1")
+        self.assertEqual(taught["provenance"]["source"], "user_turn")
+
+        def ask(root):
+            binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink-agent"
+            question = "What is my preferred bookshelf wood? Reply with the exact name including the number."
+            with subprocess.Popen([binary, "acp", e2e.args.gguf, root],
+                                  stdin=-1, stdout=-1, text=True,
+                                  env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"}) as proc:
+                timer = threading.Timer(120, proc.kill)
+                timer.start()
+                try:
+                    def rpc(i, method, **params):
+                        print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)),
+                              file=proc.stdin, flush=True)
+                        chunks = []
+                        for line in proc.stdout:
+                            msg = json.loads(line)
+                            if msg.get("method") == "session/update":
+                                update = msg["params"]["update"]
+                                if update["sessionUpdate"] == "agent_message_chunk":
+                                    chunks.append(update["content"]["text"])
+                            if msg.get("id") == i:
+                                return msg["result"], "".join(chunks)
+                        self.fail("agent disconnected")
+                    rpc(1, "initialize", protocolVersion=1)
+                    sid = rpc(2, "session/new", cwd=str(root), mcpServers=[])[0]["sessionId"]
+                    result, answer = rpc(3, "session/prompt", sessionId=sid,
+                                         prompt=[dict(type="text", text=question)])
+                    self.assertEqual(result["stopReason"], "end_turn")
+                    return answer.lower()
+                finally:
+                    proc.stdin.close()
+                    proc.wait()
+                    timer.cancel()
+
+        self.assertNotIn(marker, ask(self.root / "other"))
+        self.assertIn(marker, ask(state))
+        self.assertEqual(records(), [taught])
+
     def test_native_recall(self):
         self.wait_for_chat()
         self.exercise_memory("second")

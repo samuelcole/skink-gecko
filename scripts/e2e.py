@@ -241,7 +241,7 @@ class Skink(unittest.TestCase):
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
@@ -336,6 +336,8 @@ class Skink(unittest.TestCase):
         self.m.set_context(self.m.CONTEXT_CHROME)
 
     def stop(self, app):
+        if app.poll() is not None:
+            return
         try:
             os.killpg(app.pid, signal.SIGTERM)
             app.wait(timeout=8)
@@ -368,7 +370,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.js(code, *values), label)
 
     def screenshot(self, client):
-        if client is not self.m:
+        if client is not self.m or self.app.poll() is not None:
             return
         (args.output / f"{self._testMethodName}.png").write_bytes(
             self.m.screenshot(format="binary", full=False)
@@ -1239,14 +1241,14 @@ class Skink(unittest.TestCase):
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
                 Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
             """, str(self.archive))
         self.ui("""
-            const [session, keep] = arguments;
+            const [session, keep, installOnly] = arguments;
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
             const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
@@ -1261,6 +1263,7 @@ class Skink(unittest.TestCase):
                 if (state.install.state === "failed" || state.server === "unavailable") throw new Error();
                 await new Promise(resolve => window.setTimeout(resolve, 500));
               }
+              if (installOnly) { out.done = "yes"; return; }
               out.stage = "retain";
               await api.memory.retainUserTurn("first", "I prefer cedar bookshelves.");
               out.stage = "recall";
@@ -1276,9 +1279,12 @@ class Skink(unittest.TestCase):
               out.stage = "off";
               out.done = "yes";
             })().catch(() => out.done = "failed");
-        """, session, self._testMethodName == "test_native_recall")
+        """, session, self._testMethodName == "test_native_recall", session is None)
         self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
                   600 if self._testMethodName == "test_memory_install" else 45)
+        if session is None:
+            self.assertEqual(self.ui("return document.body.dataset.done"), "yes")
+            return
         if self._testMethodName == "test_native_recall":
             self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
             return
