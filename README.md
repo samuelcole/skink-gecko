@@ -108,6 +108,18 @@ On HTTPS or trustworthy loopback pages, check for `window.agent` or listen for `
 
 Only the selected chat pane can ask. Frames receive no API of their own. As with other web APIs, same-origin scripts can share the top page's JavaScript context. Keep untrusted frames on a separate origin.
 
+### Keyboard and appearance
+
+New profiles follow the system appearance. Choosing a theme in Settings overrides it. Tool calls start as compact rows. Press Return on a row to inspect the call, or choose the detailed response style in Settings. In forced-colors mode, keyboard focus uses a solid system highlight outline.
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/keyboard Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer)
+```
+
+The keyboard check starts focus on the first provider, tabs to Codex and opens the confirmation. It cancels, connects to a loopback provider, checks the composer name in Firefox’s accessibility tree, submits with Return and checks the formatted reply. From New Chat it tabs to Settings and opens it. Inspect `keyboard.png` for focus and `dark.png` for system appearance.
+
+For a Mac acceptance pass, use VoiceOver to navigate setup, chat and Settings without a mouse. Check the composer name after typing, Send and Stop during a reply, and whether new answers are announced once. Check native menus, window controls and trackpad scrolling separately.
+
 ### Individual checks
 
 The chat composer has one action button. It changes from **Send** to **Stop** during a turn, including while an approval is pending. Type a draft and press Enter to queue it. Stop cancels the current turn, pauses queued messages and leaves an unsent draft in place. The button returns to Send when the queue finishes or pauses.
