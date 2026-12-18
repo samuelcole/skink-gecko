@@ -1,0 +1,84 @@
+name: Verify offline memory
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare pinned memory runtime
+        shell: bash
+        run: |
+          # Resolve /var symlinks before the archive's runtime containment check.
+          export SKINK_WORK_DIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          echo "SKINK_WORK_DIR=$SKINK_WORK_DIR" >> "$GITHUB_ENV"
+          echo "SKINK_BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          mkdir -p "dist/Skink Gecko.app/Contents/Resources"
+          scripts/prepare-memory.sh
+
+      - name: Sign and notarize memory
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          : "${APPLE_CERTIFICATE_BASE64:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_ID_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          umask 077
+          cert="$RUNNER_TEMP/memory.p12"
+          keychain="$RUNNER_TEMP/memory.keychain-db"
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          trap 'rm -f "$cert"; security delete-keychain "$keychain"' EXIT
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$cert"
+          security import "$cert" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert"
+          unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          export SKINK_SIGNING_IDENTITY="Developer ID Application"
+          if grep -q 'SKINK_NOTARY_PROFILE' scripts/memory-archive.sh; then
+            export SKINK_NOTARY_PROFILE="memory-check-$GITHUB_RUN_NUMBER"
+            xcrun notarytool store-credentials "$SKINK_NOTARY_PROFILE" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID"
+            unset APPLE_ID APPLE_ID_PASSWORD APPLE_TEAM_ID
+          else
+            # Compatibility with the previous archive script until local releases land.
+            export SIGNING_IDENTITY="$SKINK_SIGNING_IDENTITY"
+          fi
+          scripts/memory-archive.sh
+
+      - name: Verify archive
+        shell: bash
+        run: |
+          cp "dist/Skink Gecko.app/Contents/Resources/skink-memory.json" dist/
+          cd dist
+          test "$(plutil -extract build raw skink-memory.json)" = "$SKINK_BUILD_NUMBER"
+          digest=$(plutil -extract sha256 raw skink-memory.json)
+          echo "$digest  Skink-Memory.zip" | shasum -a 256 -c -
+
+      - name: Upload verification files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: memory-verification
+          path: |
+            dist/Skink-Memory.zip
+            dist/skink-memory.json
+          if-no-files-found: error
+          retention-days: 7
