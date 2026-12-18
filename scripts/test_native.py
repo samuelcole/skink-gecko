@@ -641,6 +641,17 @@ class Native(e2e.Skink):
                 return {text:"ok"};
             };
             (async () => {
+                for (const words of ["Go to the top", "go to section 2", "go to the next slide",
+                                     "go to the first result", "open the menu", "go to chapter 3"]) {
+                    const msg = {params:{prompt:[]}};
+                    await owner.prepareRoute({session, words}, msg);
+                    if (msg.params.prompt.length) throw new Error(words);
+                }
+                fake.browser = null;
+                const question = {params:{prompt:[]}};
+                await owner.prepareRoute({session, words:"Can you open PDFs?"}, question);
+                if (question.params.prompt.length) throw new Error("capability question");
+                fake.browser = {};
                 const turn = {session, words:"Could you go to Example Books please?"};
                 await owner.prepareRoute(turn, {params:{prompt:[]}});
                 owner.prompt = turn;

@@ -254,8 +254,12 @@ function requestedHomepage(words, hasPage) {
   const request = words.trim().toLowerCase().replace(/\s+/g, " ")
     .replace(/^(?:(?:can|could|would) you )?(?:please )?/, "").replace(/(?: please)?[?.!]?$/, "");
   const match = /^(go to|navigate to|visit|open) ([\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+){0,3})$/u.exec(request);
-  if (!match || (hasPage && match[1] === "open")) return null;
+  if (!match) return null;
+  // “Open” can describe a page control or ask about file support.
+  if (match[1] === "open" && (hasPage || !/^\s*(?:please )?open /i.test(words))) return null;
   const site = match[2];
+  if (hasPage && /\b(?:top|bottom|start|end|next|previous|first|last|section|slide|result|link|menu|tab)\b/.test(site))
+    return null;
   if (/\b(?:and|then|for|on|with|search|find|chapter|page)\b/.test(site)) return null;
   if (/^(?:it|there|that|this|(?:the|that|this) (?:web)?site)$/.test(site)) return "";
   return site.replaceAll(" ", "");
@@ -1004,8 +1008,9 @@ export class SkinkUIParent extends JSWindowActorParent {
     if (turn.speech?.action) return;
     const route = turn.route = this.currentRoute(turn.session);
     const original = this.defaultRoute();
-    if (route.provider === "Local")
+    if (route.provider === "Local") {
       turn.homepage = requestedHomepage(turn.words, !!this.pages.get(turn.session)?.browser);
+    }
     if (turn.homepage != null) {
       msg.params.prompt.unshift({
         type:"text", annotations:{audience:["assistant"]},
