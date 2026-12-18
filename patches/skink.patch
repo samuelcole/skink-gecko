@@ -37,23 +37,34 @@ index 769a943bea..b04b5979b8 100644
          content/browser/browser-addons.js             (content/browser-addons.js)
          content/browser/browser-captivePortal.js      (content/browser-captivePortal.js)
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
-index 3c71921c79..96c24919a6 100644
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
-@@ -409,6 +409,24 @@ function openBrowserWindow(
+@@ -409,6 +409,36 @@
    });
  }
- 
+
++// Keep pending URLs with the chrome window, across the provider setup reload.
++// Only command lines which selected Skink participate in this handoff.
++const skinkCommands = new WeakMap();
++const skinkWindows = new WeakMap();
++
++export function skinkLinks(win) {
++  if (!skinkWindows.has(win)) {
++    skinkWindows.set(win, { pending: [], ready: null });
++  }
++  return skinkWindows.get(win);
++}
++
 +function openSkinkWindow() {
 +  let win = Services.wm.getMostRecentWindow("skink:app");
 +  if (win) {
 +    win.focus();
-+    return;
++    return win;
 +  }
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
-+  Services.ww.openWindow(
++  return Services.ww.openWindow(
 +    null,
 +    "chrome://browser/content/skink/skink.xhtml",
 +    "_blank",
@@ -65,25 +76,50 @@ index 3c71921c79..96c24919a6 100644
  function openPreferences(cmdLine) {
    openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:preferences");
  }
-@@ -582,6 +600,18 @@ nsBrowserContentHandler.prototype = {
+@@ -580,6 +610,21 @@
+       }
+     } catch (e) {
        console.error(e);
-     }
- 
++    }
++
 +    // Skink: the app's window is Skink's own, not a tabbed browser window.
 +    if (
 +      !cmdLine.preventDefault &&
 +      !cmdLine.handleFlag("browser", false) &&
 +      Services.prefs.getBoolPref("skink.app.enabled", false) &&
++      !lazy.PrivateBrowsingUtils.permanentPrivateBrowsing &&
++      cmdLine.findFlag("private", false) < 0 &&
++      cmdLine.findFlag("private-window", false) < 0 &&
 +      cmdLine.findFlag("chrome", false) < 0
 +    ) {
-+      openSkinkWindow();
++      skinkCommands.set(cmdLine, openSkinkWindow());
 +      cmdLine.preventDefault = true;
 +      return;
+     }
+
+     var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
+@@ -1803,6 +1848,21 @@
+       }
+     }
+
++    const skink = skinkCommands.get(cmdLine);
++    if (skink && !skink.closed) {
++      const links = skinkLinks(skink);
++      urls = urls.filter(({ uri }) => {
++        if (!uri.schemeIs("http") && !uri.schemeIs("https")) {
++          return true;
++        }
++        if (!uri.userPass) {
++          links.pending.push(uri.spec);
++        }
++        return false;
++      });
++      links.ready?.();
 +    }
 +
-     var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-     if (chromeParam) {
-       // Handle old preference dialog URLs.
+     if (urls.length) {
+       let shouldOpenInExistingWindow =
+         cmdLine.state != Ci.nsICommandLine.STATE_INITIAL_LAUNCH &&
 diff --git a/browser/moz.configure b/browser/moz.configure
 index 8979a2e4e8..70289fbc6e 100644
 --- a/browser/moz.configure

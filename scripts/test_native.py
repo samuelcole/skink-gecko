@@ -72,63 +72,89 @@ class Native(e2e.Skink):
                   "voice stopped")
         self.ui("window.wrappedJSObject.testPeer.close()")
 
+    def test_external_ready(self):
+        self.wait_for_chat()
+        self.wait(lambda: self.js("""
+            const b = window.skinkPaneHost.selected();
+            return document.querySelectorAll("#panes browser").length === 1 &&
+                !!b?.skinkChat?.sessionId && b.contentTitle === "cold";
+        """), "configured cold launch", 35)
+        self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
+
+    def incoming(self, *args):
+        # Keep --no-remote and run Firefox's handlers inside the test profile.
+        self.js("""
+            const cmd = Cu.createCommandLine(arguments[0], null,
+                Ci.nsICommandLine.STATE_REMOTE_EXPLICIT);
+            for (const handler of ["clh", "final-clh"])
+                Cc["@mozilla.org/browser/" + handler + ";1"]
+                    .getService(Ci.nsICommandLineHandler).handle(cmd);
+        """, args)
+
+    def test_gateway_external_link(self):
+        self.choose_gateway()
+        self.server.received_post = False
+        (self.pages / "link.html").write_text("<title>linked</title><p>Private fixture</p>")
+        self.ui("""
+            window.wrappedJSObject.electron.webPane.onEvent(event => {
+                if (event.type === "userActed" && event.kind === "address")
+                    document.body.dataset.userNavigation = event.sessionId;
+            });
+        """)
+        self.incoming("-url", self.url + "/link.html")
+        self.wait(lambda: self.js("""
+            return window.skinkPaneHost.selected()?.contentTitle === "linked";
+        """), "user link", 30)
+        session = self.js("return window.skinkPaneHost.selected().skinkChat.sessionId")
+        self.wait(lambda: self.ui("return document.body.dataset.userNavigation") == session,
+                  "address navigation for the linked chat")
+        self.assertFalse(self.server.received_post)
+
     def test_external_links(self):
-        def tabs():
+        def panes():
             return self.js("""
-                return [...Services.wm.getEnumerator("navigator:browser")]
-                    .flatMap(win => [...(win.gBrowser?.browsers || [])]
-                        .map(b => [b.currentURI?.spec, b.contentTitle]));
+                return [...document.querySelectorAll("#panes browser")].map(b =>
+                    [b.contentTitle, b.skinkChat?.sessionId, b.checkVisibility({visibilityProperty:true})]);
             """)
 
-        def incoming(url, handlers=("clh", "final-clh")):
-            # Keep --no-remote. Drive Firefox's own warm handlers inside this profile.
-            return self.js("""
-                const cmd = Cu.createCommandLine(["-url", arguments[0]], null,
-                    Ci.nsICommandLine.STATE_REMOTE_EXPLICIT);
-                for (const handler of arguments[1])
-                    Cc["@mozilla.org/browser/" + handler + ";1"]
-                        .getService(Ci.nsICommandLineHandler).handle(cmd);
-                return cmd.preventDefault;
-            """, url, handlers)
+        def check(*names):
+            self.wait(lambda: [p[0] for p in panes()] == list(names),
+                      "linked chats " + str(names), 35)
+            rows = panes()
+            self.assertEqual(len({p[1] for p in rows if p[1]}), len(names), rows)
+            self.wait(lambda: [p[1] for p in panes() if p[2]] == [rows[-1][1]], "latest pane")
 
-        def close_browser():
-            self.js("""
-                for (const win of Services.wm.getEnumerator("navigator:browser"))
-                    win.close();
-            """)
-            self.wait_js("browser closed", """
-                return !Services.wm.getMostRecentWindow("navigator:browser");
-            """)
-
-        def check(name):
-            self.wait(lambda: [self.url + "/" + name + ".html", name] in tabs(),
-                      name + " link in Firefox tab", 30)
-            self.assertEqual(self.js("return window.skinkPaneHost.list()"), [])
-
-        check("cold")
-        incoming(self.url + "/warm.html")
-        check("warm")
-        check("cold")
-        for handle in self.m.chrome_window_handles:
-            self.m.switch_to_window(handle)
-            if self.js('return document.documentElement.getAttribute("windowtype") === "navigator:browser"'):
-                (e2e.args.output / "external-tabs.png").write_bytes(
-                    self.m.screenshot(format="binary", full=False)
-                )
-                break
-        else:
-            self.fail("No Firefox window for incoming links")
-        self.assertTrue(self.window())
-        close_browser()
-        incoming(self.url + "/warm.html")
-        check("warm")
-        close_browser()
-        # The startup handler always sets preventDefault when it opens Skink.
-        # Test the URL handler alone so that flag actually proves rejection.
-        self.assertTrue(incoming("chrome://browser/content/browser.xhtml", ["final-clh"]))
-        self.assertEqual(tabs(), [])
-        self.assertEqual(self.js("return window.skinkPaneHost.list()"), [])
+        cold, warm = (self.url + "/" + name + ".html" for name in ("cold", "warm"))
         self.welcome()
+        self.incoming("-url", warm)
+        self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
+        self.assertEqual(panes(), [])
+        self.click_ui("Use Nemotron")
+        self.wait_for_chat()
+        check("cold", "warm")
+        self.incoming("-url", cold, "-url", warm)
+        check("cold", "warm", "cold", "warm")
+        self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
+        (e2e.args.output / "external-chats.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.incoming("-new-window", self.url + "/browser.html")
+        self.wait(lambda: self.js("""
+            return Services.wm.getMostRecentWindow("navigator:browser")?.gBrowser?.selectedBrowser?.contentTitle === "browser";
+        """), "explicit Firefox window", 30)
+        self.incoming("-url", "chrome://browser/content/browser.xhtml", "-url",
+                 cold.replace("://", "://user:pass@"), "-url", cold)
+        check("cold", "warm", "cold", "warm", "cold")
+        self.assertEqual(self.js("""
+            const win = Services.wm.getMostRecentWindow("navigator:browser");
+            return [...win.gBrowser.browsers].map(b => b.contentTitle);
+        """), ["browser"])
+        self.assertFalse((self.root / "goose/service/native/chats.json").exists())
+
+        self.incoming("-private-window", warm)
+        self.wait(lambda: self.js("""
+            return [...Services.wm.getEnumerator("navigator:browser")].some(win =>
+                win.docShell.usePrivateBrowsing && win.gBrowser?.selectedBrowser.contentTitle === "warm");
+        """), "explicit private window", 20)
+        check("cold", "warm", "cold", "warm", "cold")
 
     def test_page_apis(self):
         self.choose_gateway()
@@ -1423,7 +1449,7 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
-        if self._testMethodName in ("test_installed_model", "test_choose_local"):
+        if self._testMethodName in ("test_installed_model", "test_choose_local", "test_external_links"):
             source = Path(e2e.args.gguf).expanduser().resolve()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
             size = source.stat().st_size
@@ -1633,6 +1659,10 @@ if __name__ == "__main__":
                     "Native.test_gateway_handback",
                     "Native.test_gateway_srcdoc",
                     "Native.test_gateway_frame",
+                    "Native.test_gateway_external_link",
+                    "Native.test_external_ready",
+                    "Native.test_external_links",
+                    "Native.test_page_apis",
                     "Native.test_installed_model",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",
