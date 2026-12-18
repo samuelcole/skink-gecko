@@ -557,6 +557,57 @@ class Native(e2e.Skink):
             self.wait_js("both delivered", "return document.defaultView.received.length === 2")
             self.js("document.getElementById('listen').click()")
 
+    def named_site(self, site, hosts, continued):
+        self.wait_for_chat()
+        (self.pages / "destination.html").write_text("<title>Destination</title><h1>Requested site</h1>")
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const handle = actor.handleRequest.bind(actor);
+            const fixture = arguments[0];
+            window.destinations = [];
+            actor.handleRequest = request => {
+                const data = request.data;
+                if (data?.action === "pane.open" || data?.action === "pane.go") {
+                    window.destinations.push(data.args[2]);
+                    data.args[2] = fixture;
+                }
+                if (data?.action === "search.web") throw new Error("No external search");
+                return handle(request);
+            };
+        """, self.url + "/destination.html")
+        if continued:
+            self.open_history(1)
+            self.wait(lambda: "amber-731" in self.text(), "prior writing task")
+        self.send_question("can you go to " + site)
+        self.wait(lambda: self.js("return window.destinations.length") or self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+                .length > arguments[0] && document.querySelector('[aria-label^="Current model,"]')?.disabled === false;
+        """, 4 if continued else 0), "local navigation decision", 60)
+        urls = self.js("return window.destinations")
+        if not hosts:
+            self.assertFalse(urls)
+            return
+        self.assertTrue(urls, self.text()[-350:])
+        self.assertIn(urls[0], ["https://" + h + suffix for h in hosts for suffix in ("", "/")])
+        self.title("Destination")
+        self.wait_js("visible pane", """
+            const b = window.skinkPaneHost.selected();
+            return b?.currentURI.spec === arguments[0] && b.getBoundingClientRect().width > 100 &&
+                b.getBoundingClientRect().height > 100 && b.checkVisibility();
+        """, self.url + "/destination.html")
+
+    def test_named_fresh(self):
+        self.named_site("wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), False)
+
+    def test_named_after_writing(self):
+        self.named_site("wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), True)
+
+    def test_named_second_site(self):
+        self.named_site("github", ("github.com", "www.github.com"), True)
+
+    def test_named_ambiguous(self):
+        self.named_site("the site", (), False)
+
     def test_named_engine(self):
         self.wait_for_chat()
         # Capture the native model's destination before any request reaches the web.
@@ -2855,6 +2906,21 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName in ("test_named_after_writing", "test_named_second_site"):
+            folder = self.root / "goose/service/native"
+            folder.mkdir(parents=True, exist_ok=True)
+            turns = [
+                ("hello", "Hello! How can I help?"),
+                ("Write a story about a lighthouse.", "The lighthouse keeper saw a strange light off the coast."),
+                ("Add a secret.", "Behind the lamp was a hidden drawer marked amber-731."),
+                ("Can you check the historical details?",
+                 "I can search the web for lighthouse history. I can’t browse directly. What topic should I search for?"),
+            ]
+            stamp = "2026-01-01T00:00:00Z"
+            chat = dict(title="Native chat 1", cwd=str(folder.parent / "workspace"),
+                        createdAt=stamp, updatedAt=stamp,
+                        turns=[dict(user=q, assistant=a) for q, a in turns])
+            (folder / "chats.json").write_text(json.dumps({"native-1": chat}))
         if self._testMethodName == "test_memory_install":
             self.archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
             digest = hashlib.sha256()
@@ -3082,6 +3148,9 @@ if __name__ == "__main__":
                 or [
                     *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
+                    "Native.test_named_after_writing",
+                    "Native.test_named_fresh",
+                    "Native.test_named_second_site",
                     "Native.test_native",
                     "Native.test_history",
                     "Native.test_stop",
