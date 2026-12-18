@@ -1,0 +1,63 @@
+name: Build Skink Gecko for Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["sam/skk-357-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package (Linux x86-64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Make room for a Firefox build
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
+          df -h /
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build rsync
+
+      - name: Fetch Firefox
+        run: scripts/fetch.sh
+
+      - name: Apply Skink
+        run: scripts/apply.sh
+
+      - name: Fetch goose
+        run: scripts/fetch-goose.sh
+
+      - name: Fetch standalone agent sources
+        run: |
+          git clone --no-checkout https://github.com/samuelcole/skink-agent.git "$RUNNER_TEMP/skink-agent"
+          echo "SKINK_AGENT_SOURCE=$RUNNER_TEMP/skink-agent" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        run: |
+          start=$(date +%s)
+          scripts/build.sh
+          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" >> "$GITHUB_STEP_SUMMARY"
+          df -h / >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the app
+        run: scripts/check.sh dist/skink
+
+      - name: Make the Debian package
+        run: scripts/package-linux.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skink-gecko-linux
+          path: dist/*.deb
+          if-no-files-found: error

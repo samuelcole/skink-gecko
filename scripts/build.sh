@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build, then package. The packaged app lands in dist/Skink Gecko.app (unsigned).
+# Build, then package. The packaged app lands in dist/Skink Gecko.app (unsigned),
+# or dist/skink on Linux.
 #
 # The Firefox tree is SKINK_FIREFOX_DIR if set, else ./firefox if it exists
 # (CI, after scripts/fetch.sh and scripts/apply.sh), else a shared build slot
@@ -36,8 +37,14 @@ else
   mach build
 fi
 mach package
-dmg=$(ls "$ff"/obj-skink/dist/skink-*.dmg)
 rm -rf dist && mkdir dist
+if [[ $(uname) == Linux ]]; then
+  tar -xf "$(ls "$ff"/obj-skink/dist/skink-*.tar.*)" -C dist
+  scripts/build-agent.sh dist/skink/bin
+  echo dist/skink
+  exit
+fi
+dmg=$(ls "$ff"/obj-skink/dist/skink-*.dmg)
 mnt=$(mktemp -d)
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$dmg"
 ditto "$mnt/Skink Gecko.app" "dist/Skink Gecko.app"

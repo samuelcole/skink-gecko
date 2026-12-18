@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # Check a built app: its identity, that its data stays apart from Firefox's, and (with --signed) that macOS accepts it.
 #   scripts/check.sh "<path>/Skink Gecko.app" [--signed]
+#   scripts/check.sh "<path>/skink"                     (Linux)
 set -uo pipefail
 app="$1"; signed="${2:-}"
 fail=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
+if [ -d "$app/Contents" ]; then res="$app/Contents/Resources"; exe="$app/Contents/MacOS/skink"; else res="$app"; exe="$app/skink"; fi
 plist() { /usr/libexec/PlistBuddy -c "Print $1" "$app/Contents/Info.plist" 2>/dev/null; }
-ini() { sed -n "s/^$1=//p" "$app/Contents/Resources/application.ini" 2>/dev/null | head -1; }
-expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
-expect "executable" "$(plist CFBundleExecutable)" "skink"
-expect "name" "$(plist CFBundleName)" "Skink Gecko"
+ini() { sed -n "s/^$1=//p" "$res/application.ini" 2>/dev/null | head -1; }
+if [ -d "$app/Contents" ]; then
+  expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
+  expect "executable" "$(plist CFBundleExecutable)" "skink"
+  expect "name" "$(plist CFBundleName)" "Skink Gecko"
+else
+  expect "name" "$(ini Name)" "Skink Gecko"
+fi
 expect "data folder" "$(ini Profile)" "Skink Gecko"
 expect "single-instance name" "$(ini RemotingName)" "skink-default"
 # The data folder and single-instance name are compiled into the binary too; it must not carry Firefox's.
-if strings "$app/Contents/MacOS/skink" 2>/dev/null | grep -qx "Skink Gecko"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
+if strings "$exe" 2>/dev/null | grep -qx "Skink Gecko"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
-res="$app/Contents/Resources"
 links=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
 [ -n "$links" ] || { echo "FAIL found no localization links in skink.xhtml"; fail=1; }
 # An exact name match, and awk reads all of unzip's output: exiting early would kill unzip, and pipefail would count that as missing.
@@ -34,6 +39,11 @@ if v=$("$agent" --version 2>/dev/null); then
   expect "agent version" "$v" "skink-agent 0.2.0"
 else
   echo "FAIL missing or broken skink-agent"; fail=1
+fi
+# On Linux, every library the agent links must come with the system or the app.
+if [ "$(uname)" = Linux ]; then
+  missing=$(ldd "$agent" 2>&1 | grep "not found")
+  if [ -z "$missing" ]; then echo "ok   agent libraries"; else echo "FAIL agent libraries: $missing"; fail=1; fi
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
