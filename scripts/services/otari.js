@@ -64,7 +64,16 @@ export function otariServices(open) {
     fetch(url, {...init, credentials: "omit", redirect: "error"}));
   const routes = new Map(Object.entries(OTARI_IPC).map(([name, id]) => ["otari." + name, id]));
   routes.set("search.web", WEB_SEARCH_IPC);
+  async function connectSearch(address) {
+    const result = await handlers.get(OTARI_IPC.connect)(null, address, "skink");
+    if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
+    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, "search");
+    const info = await handlers.get(OTARI_IPC.keyInfo)(null, result.api);
+    return info.revocable ? "connected" : "locked";
+  }
   return (action, args) => {
+    if (action === "otari.searchServers") return keys.saved();
+    if (action === "otari.connectSearch") return connectSearch(args[0]);
     const handler = handlers.get(routes.get(action));
     if (!handler) throw new Error("Unknown Otari request");
     return handler(null, ...args);

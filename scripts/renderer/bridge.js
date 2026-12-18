@@ -101,7 +101,7 @@ window.electron = {
   emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
   logInfo() {}, onOpenWebLink: inactive, onStartRecipe: inactive,
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
-  otari: Object.fromEntries(["check", "connect", "cancelConnect", "listModels", "probeTools",
+  otari: Object.fromEntries(["searchServers", "connectSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
     "saved", "keyInfo", "openManage", "disconnect"].map(name =>
       [name, (...args) => request("otari." + name, ...args)])),
   search: { web: query => request("search.web", query) },

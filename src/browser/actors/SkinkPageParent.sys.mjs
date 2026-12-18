@@ -13,7 +13,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 export class SkinkPageParent extends JSWindowActorParent {
   observe() {
-    const enabled = JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend === "milamem";
+    const enabled = !!this.browsingContext.top.embedderElement?.skinkChat?.owner?.localMemory &&
+      JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend === "milamem";
     return this.sendQuery("Skink:Observe", {enabled});
   }
 
@@ -24,7 +25,7 @@ export class SkinkPageParent extends JSWindowActorParent {
     }
     if (name === "Skink:Observed") {
       const chat = browser.skinkChat;
-      if (!chat || this.manager !== browser.browsingContext.currentWindowGlobal ||
+      if (!chat?.owner?.localMemory || this.manager !== browser.browsingContext.currentWindowGlobal ||
           chat.documentId !== String(this.manager.innerWindowId) ||
           JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend !== "milamem") return;
       const url = new URL(browser.currentURI.spec);

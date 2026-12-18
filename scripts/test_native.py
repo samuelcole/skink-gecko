@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import threading
 import unittest
@@ -355,19 +356,85 @@ class Native(e2e.Skink):
         )
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
-    def test_codex(self):
-        # Opt-in only. Send synthetic page content through the installed CLI.
+    def choose_codex(self):
         self.welcome()
         self.click_ui("Use Codex")
         self.accept_dialog()
         self.wait(
             lambda: self.js(
-                "return document.getElementById('model-file')?.textContent.includes('Codex')"
+                """
+                const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+                return document.getElementById('model-file')?.textContent.includes('Codex') &&
+                    chat?.documentURI.spec.startsWith("resource://skink-ui/") && !!chat.getActor("SkinkUI").proc;
+                """
             ),
             "provider reload",
             20,
         )
         self.wait_for_chat()
+
+    def test_codex_memory(self):
+        self.choose_codex()
+        self.js("""
+            Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
+        """)
+        self.ui("""
+            const m = window.wrappedJSObject.electron.memory;
+            Promise.all([m.getSettings(), m.listMaps(), m.recallForTurn("codex-1","wood")])
+                .then(([settings,maps,hits]) => document.body.dataset.memory =
+                    JSON.stringify([settings.backend,maps,hits]));
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.memory"), "hosted memory status")
+        self.assertEqual(self.ui("return document.body.dataset.memory"), '["off",null,[]]')
+        self.assertTrue(self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            return !ui.memory && !ui.localMemory;
+        """))
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0];
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const original = ui.sendAsyncMessage;
+            ui.sendAsyncMessage = function(name, event) {
+                if (event.type === "message") {
+                    const reply = JSON.parse(event.text);
+                    if (reply.id === "memory-probe" && !reply.method) {
+                        delete ui.sendAsyncMessage;
+                        return done(!!reply.error);
+                    }
+                }
+                return original.call(this, name, event);
+            };
+            ui.handleRequest({name:"Request", data:{action:"send", args:[ui.channel, JSON.stringify({
+                jsonrpc:"2.0", id:"memory-probe", method:"_goose/unstable/providers/complete",
+                params:{messages:[{role:"user", text:"private sampling probe"}]}
+            })]}});
+        """))
+        self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const allows = ui.allows;
+            ui.allows = function(method, params) {
+                if (method === "session/prompt") {
+                    params.prompt.unshift({type:"resource", annotations:{audience:["assistant"]},
+                        resource:{uri:"skink-memory://recall/0", mimeType:"text/plain", text:"cedar"}});
+                    document.documentElement.dataset.recalled = "yes";
+                }
+                return allows.call(this, method, params);
+            };
+        """)
+        self.send_question("What wood do I prefer for bookshelves?")
+        self.wait(lambda: "orchid" in self.text(), "offline Codex answer", 30)
+        root = self.root / "goose/service/native"
+        log = (root / "codex/workspace/inputs").read_text()
+        self.assertEqual(self.js("return document.documentElement.dataset.recalled"), "yes")
+        self.assertNotIn("private sampling probe", log)
+        self.assertIn("What wood do I prefer", log)
+        self.assertNotIn("cedar", log.lower())
+        self.assertIn("pages__web_search", log)
+        self.assertFalse((root / "chats.json").exists())
+
+    def test_codex(self):
+        # Opt-in only. Send synthetic page content through the installed CLI.
+        self.choose_codex()
         self.assertFalse(
             self.js("return document.getElementById('include-text').checked")
         )
@@ -410,9 +477,21 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName == "test_codex_memory":
+            # Keep the real CLI and home directory out of the child process.
+            app = self.root / "Skink Gecko.app"
+            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
+            agent = app / "Contents/Resources/bin/skink-agent"
+            real = agent.rename(agent.with_suffix(".real"))
+            cli = self.root / "codex"
+            cli.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_fixture.py").read_text())
+            cli.chmod(0o700)
+            agent.write_text(
+                f"#!{sys.executable}\nimport os, sys\n"
+                f"os.execve({str(real)!r}, sys.argv, {{'HOME': {str(self.root)!r}, 'PATH': {str(self.root)!r}}})\n"
+            )
+            agent.chmod(0o700)
         if self._testMethodName == "test_missing":
-            import subprocess
-
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
@@ -602,6 +681,7 @@ if __name__ == "__main__":
                     "Native.test_bridge",
                     "Native.test_dialogs",
                     "Native.test_native_recall",
+                    "Native.test_codex_memory",
                     "Native.test_memory_sidecar",
                     "Native.test_memory_bad_archive",
                     "Native.test_memory_cancel",

@@ -515,6 +515,12 @@ class ChatPages {
 }
 
 export class SkinkUIParent extends JSWindowActorParent {
+  // Bind the capability to this document. Switching providers reloads the UI.
+  source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup";
+  get localMemory() {
+    return !this.setup && PathUtils.isAbsolute(this.source);
+  }
+
   pages = new Map();
   sessionQueries = new Map();
   directories = new Map();
@@ -646,6 +652,25 @@ export class SkinkUIParent extends JSWindowActorParent {
     check(name === "Request" && Array.isArray(data.args));
     const { action, args: [key, value] } = data;
     if (action.startsWith("memory.") || (action === "set" && key === "skinkMemory")) {
+      if (!this.localMemory) {
+        switch (action) {
+          case "memory.getSettings": return {backend:"off", mode:"turn"};
+          case "memory.getState": return {enabled:false, server:"off", install:null};
+          case "memory.recallForTurn": return [];
+          case "memory.listMaps":
+          case "memory.getSiteTool": return null;
+          case "memory.containsRecalled":
+          case "memory.putMap":
+          case "memory.deleteMap":
+          case "memory.putSiteTool":
+          case "memory.deleteSiteTool": return false;
+          case "memory.noteTyped":
+          case "memory.retainObserved":
+          case "memory.retainInferred":
+          case "memory.retainUserTurn": return;
+          default: throw new Error("Memory requires local chat");
+        }
+      }
       const { memoryServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
       this.memory ??= memoryServices(this);
       const service = await this.memory;
@@ -683,7 +708,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     switch (action) {
       case "config":
         return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd,
-          liveTools: PageActions.liveEnabled() ? liveTools : [] };
+          localMemory: this.localMemory, liveTools: PageActions.liveEnabled() ? liveTools : [] };
       case "ollama": {
         const get = async path => {
           const res = await win.fetch("http://127.0.0.1:11434/api/" + path, {
@@ -767,7 +792,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         this.channel = key;
         await this.stopping;
         check(!this.reloading && this.channel === key);
-        const source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup";
+        const source = this.source;
         this.setup = source === "--setup";
         this.setupError = "";
         const pending = startAgent(source).catch(error => {

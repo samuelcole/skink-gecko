@@ -10,7 +10,7 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 On first launch, choose **On this Mac** or **Codex**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Change provider…** restarts the chat window and returns to setup.
 
-Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. Memory recall and memory service model requests are restricted to local inference. The CLI selects its default model. A failed startup returns to setup.
+Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. Memory and learned site notes are available only in local chat. Switching to Codex pauses memory without changing your local preference. The CLI selects its default model. A failed startup returns to setup.
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
@@ -66,7 +66,7 @@ To opt in to a live Codex test with synthetic text and a loopback page, run
 
 The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The native suite also runs compatible service and page tests from e2e.py.
 
-Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model.
+Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
 ## How it works
 
@@ -76,7 +76,7 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 - React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
-- A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
+- Use **Settings → App → Web search** to sign in to Otari or disconnect. This does not switch chat providers. A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
 - The build applies `scripts/agent-tools.patch` to the pinned standalone agent. It adds web search, pane close, approved linked server tools and saved site tools. Recalled text is supplied for one turn. Memory service requests use the local model without chat history or tools.
 

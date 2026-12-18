@@ -42,6 +42,8 @@ class Site(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         if self.path == "/v1/models":
+            if getattr(self.server, "issued", False):
+                return self.send_error(503)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -105,6 +107,7 @@ class Site(SimpleHTTPRequestHandler):
                 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier).digest()).decode().rstrip("=")
                 if challenge != self.server.challenge:
                     return self.send_error(400)
+                self.server.issued = True
                 result = {"access_token": "fixture"}
             elif self.path.endswith("/search"):
                 if self.headers.get("Authorization") != "Bearer fixture" or json.loads(body)["query"] != "cedar":
@@ -113,6 +116,7 @@ class Site(SimpleHTTPRequestHandler):
             else:
                 if parse_qs(body).get(b"token") != [b"fixture"]:
                     return self.send_error(400)
+                self.server.revoked = True
                 result = {}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -265,7 +269,7 @@ class Skink(unittest.TestCase):
         }
         if self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -1090,30 +1094,34 @@ class Skink(unittest.TestCase):
 
     def test_otari_oauth(self):
         self.wait_for_services()
+        self.click_ui("Settings")
+        self.wait(lambda: self.ui("""
+            const tab = document.querySelector('[data-testid=settings-app-tab]');
+            if (!tab) return false;
+            tab.dispatchEvent(new MouseEvent("mousedown", {bubbles:true}));
+            tab.click();
+            return true;
+        """), "app settings")
+        self.wait(lambda: self.ui("""
+            const field = document.querySelector('#otari-search-address');
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """, self.url), "search address")
+        self.ui("document.querySelector('#otari-search-address').scrollIntoView({block:'center'})")
+        (args.output / "otari-search.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Disconnect Otari" in self.text(), "OAuth callback", 25)
         self.ui("""
             const api = window.wrappedJSObject.electron;
-            const address = arguments[0] + "/v1";
-            const out = document.body.dataset;
-            (async () => {
-              out.stage = "detect";
-              const server = await api.otari.check(address, "skink");
-              if (!server.signIn) throw new Error();
-              out.stage = "connect";
-              const result = await api.otari.connect(address, "skink");
-              if (!result.ok) throw new Error();
-              out.stage = "save";
-              await api.otari.saved(address, result.key, "fixture");
-              out.stage = "search";
-              const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
-              const found = await api.search.web(request);
-              out.result = found.response.results[0].title;
-              out.stage = await api.otari.disconnect(address);
-              out.done = "yes";
-            })().catch(() => out.done = "failed");
-        """, self.url)
-        self.wait(lambda: self.ui("return !!document.body.dataset.done"), "OAuth callback", 25)
-        self.assertEqual(self.ui("return document.body.dataset.stage"), "revoked")
-        self.assertEqual(self.ui("return document.body.dataset.result"), "Books")
+            const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+            api.search.web(request).then(found => document.body.dataset.result = found.response.results[0].title);
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.result === 'Books'"), "Otari result")
+        self.click_ui("Disconnect Otari")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "disconnect")
+        self.assertTrue(self.server.revoked)
 
     def test_otari_locked(self):
         self.assertTrue(self.js("""
@@ -1339,6 +1347,7 @@ class Skink(unittest.TestCase):
             const browser = agent.host.selected();
             window.observed = [];
             browser.skinkChat = {
+              owner: document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI"),
               documentId:String(browser.browsingContext.currentWindowGlobal.innerWindowId),
               event(type, data) { if (type === "observed") window.observed.push(data.action); },
               report() {},
