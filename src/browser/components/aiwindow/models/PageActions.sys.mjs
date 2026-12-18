@@ -247,6 +247,10 @@ async function describeTools(browser, siteOnly = false) {
   ];
 }
 
+// A busy document can receive its request long after cancellation. Only
+// release the approved code when that same actor is ready to run it.
+const waiting = new Map();
+
 async function runLive(browser, name, input, signal) {
   const wg = currentWindow(browser);
   const origin = liveOrigin(browser);
@@ -261,6 +265,14 @@ async function runLive(browser, name, input, signal) {
   // A page can navigate or stop responding in native code. Ending our wait
   // cannot undo a site action, so never suggest an automatic retry.
   const unknown = "Stopped waiting for the site. The action may already have occurred.";
+  const actor = wg.getActor("PageActions");
+  const id = Services.uuid.generateUUID().toString();
+  const expires = Date.now() + 2000;
+  waiting.set(id, { actor, take() {
+    if (signal?.aborted || Date.now() >= expires || !sameDocument(browser, wg, origin) ||
+        !activeRecords.includes(saved) || held(browser)) return null;
+    return { origin, code: saved.code, input: json, expires };
+  } });
   let timer, cancel;
   const stopped = new Promise(resolve => {
     cancel = () => resolve(null);
@@ -268,15 +280,14 @@ async function runLive(browser, name, input, signal) {
     signal?.addEventListener("abort", cancel, { once: true });
   });
   try {
-    const out = await Promise.race([stopped, wg.getActor("PageActions").sendQuery(
-      "PageActions:RunLive", { origin, code: saved.code, input: json }
-    )]);
+    const out = await Promise.race([stopped, actor.sendQuery("PageActions:RunLive", {id})]);
     if (!out || signal?.aborted || !sameDocument(browser, wg, origin) ||
         !activeRecords.includes(saved)) return unknown;
     return clip(out.ok ? out.result : `Error: ${out.error}`);
   } catch {
     return unknown;
   } finally {
+    waiting.delete(id);
     lazy.clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
   }
@@ -350,6 +361,14 @@ export const PageActions = {
       text
     );
     return bag.getProperty("ok");
+  },
+
+  async takeLiveTool(actor, id) {
+    await pending;
+    const entry = waiting.get(id);
+    if (!entry || entry.actor !== actor) return null;
+    waiting.delete(id);
+    return entry.take();
   },
 
   enableToolReview(browser) {

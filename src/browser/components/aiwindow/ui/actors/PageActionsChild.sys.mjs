@@ -157,8 +157,13 @@ export class PageActionsChild extends JSWindowActorChild {
         return this.#findCandidates(data.target);
       case "PageActions:Click":
         return this.#click(data.index);
-      case "PageActions:RunLive":
-        return this.#runLive(data);
+      case "PageActions:RunLive": {
+        const grant = await this.sendQuery("PageActions:TakeLive", { id: data.id });
+        if (!grant || Date.now() >= grant.expires) {
+          return { ok: false, error: "Tool request expired." };
+        }
+        return this.#runLive(grant);
+      }
     }
     return null;
   }
