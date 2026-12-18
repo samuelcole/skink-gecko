@@ -62,12 +62,12 @@ python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resourc
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default gateway test uses an encrypted fixture and a loopback server. It opens and reads a local library form in the packaged chat. Inspect `page-form.png` and `page-tools.json` in the output directory for the visible pane and the tool names received by the simulated provider before navigation and after reading. Only open and read are exercised. The catalog also checks for point. An absent optional tool is reported without failing the test.
+The default gateway test uses an encrypted fixture and a loopback server. It opens and reads a local library form in the packaged chat. Inspect `page-form.png` and `page-tools.json` in the output directory for the visible pane and the tool names received by the simulated provider before navigation and after reading. The catalog requires open, read, point, snapshot, act and set_site_level. Separate form tests cover approval, refusal, Stop, takeover, stale references and site limits. An absent optional tool is reported without failing the test.
 
-To require additional tools, pass their exact names separated by commas. This example intentionally fails on builds without snapshot and act. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
+To require additional tools, pass their exact names separated by commas. This example also requires the saved tool list. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
 
 ```sh
-(cd firefox && SKINK_REQUIRE_TOOLS=pages__webpane_snapshot,pages__webpane_act ./mach python ../scripts/test_native.py "$app" unused ../dist/native-results Native.test_gateway)
+(cd firefox && SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python ../scripts/test_native.py "$app" unused ../dist/native-results Native.test_gateway)
 ```
 
 Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
@@ -82,12 +82,18 @@ The default tests use temporary profiles, synthetic loopback pages and the refer
 
 Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
+## Acting on a page
+
+Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
+
+The default asks for approval of the whole batch. Guide mode blocks actions. If you allow autonomous actions, declared effects, uncertain effects, line breaks and structurally sensitive clicks or key presses still require approval. For example, pressing Enter to submit a POST form asks even when the agent reports no effect. Stop or take over in the pane to interrupt remaining actions. This cannot reverse a step that already ran.
+
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`.
 - Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent launches skink-agent, checks its readiness line, then exchanges ACP over private standard streams. Disconnect closes stdin and ends the model worker.
-- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
+- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text or controls, act on a snapshot under the site’s approval rules and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - Use **Settings → App → Web search** to sign in to Otari or disconnect. This does not switch chat providers. A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.

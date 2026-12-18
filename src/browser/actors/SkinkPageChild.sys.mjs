@@ -57,12 +57,18 @@ export class SkinkPageChild extends JSWindowActorChild {
       // longer has anything to do at window creation.
       return;
     }
+    if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
     if (event.isTrusted && !this.#acting) {
-      this.sendAsyncMessage("Skink:Input", { kind: event.type });
+      this.#inputEpoch++;
+      this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
 
   async receiveMessage({ name, data }) {
+    // Embedded documents report takeover only. Inspection and input stay
+    // on the top-level HTTP(S) page.
+    if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
+    if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
     const doc = this.document;
     switch (name) {
       case "Skink:Observe": {
@@ -81,6 +87,14 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:RequestSucceeded":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
+      case "Skink:Snapshot":
+        return this.#snapshot(data.first);
+      case "Skink:Targets":
+        return data.map(ref => this.#target(ref));
+      case "Skink:Highlight":
+        return this.#highlight(data);
+      case "Skink:Act":
+        return this.#act(data);
       case "Skink:Read": {
         // One extra character lets React distinguish an exact fit from a truncated read.
         const limit = 1_000_001;
@@ -122,6 +136,126 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
     }
     return null;
+  }
+
+  #refs = new Map();
+  #inputEpoch = 0;
+
+  #describe(el) {
+    const tag = el.localName;
+    const role = (el.getAttribute("role") || (tag === "input" ?
+      (["submit", "reset", "button"].includes(el.type) ? "button" : el.type === "search" ? "searchbox" :
+        ["radio", "checkbox"].includes(el.type) ? el.type : "textbox") :
+      ({a:"link", textarea:"textbox", select:"combobox"}[tag] || tag)));
+    const label = el.getAttribute("aria-labelledby")?.split(/\s+/)
+      .map(id => this.document.getElementById(id)?.innerText).join(" ").trim();
+    const name = (label || el.getAttribute("aria-label") || el.labels?.[0]?.innerText ||
+      (tag === "button" || tag === "a" ? el.innerText : "") ||
+      (tag === "input" && ["button","submit","reset"].includes(el.type) ? el.value : "") ||
+      el.placeholder || el.title || el.name || "").replace(/\s+/g, " ").trim();
+    return { role, name, type:el.type };
+  }
+
+  #snapshot(first) {
+    this.#refs.clear();
+    const lines = [];
+    let under;
+    const nodes = this.document.querySelectorAll(
+      "h1,h2,h3,h4,h5,h6,a[href],button,input:not([type=hidden]),select,textarea"
+    );
+    for (const el of nodes) {
+      if (this.#refs.size >= 1000 || lines.length >= 1500) break;
+      if (!el.checkVisibility({visibilityProperty:true, opacityProperty:true}) || !el.getClientRects().length) continue;
+      if (/^h[1-6]$/.test(el.localName)) {
+        under = el.innerText.trim().slice(0, 160);
+        lines.push("heading " + JSON.stringify(under));
+        continue;
+      }
+      const ref = "e" + (first + this.#refs.size);
+      const {role, name} = this.#describe(el);
+      this.#refs.set(ref, {el, role, name, type:el.type, under, url:this.document.documentURI});
+      lines.push(role.slice(0, 64) + " " + JSON.stringify(name.slice(0, 256)) + " [ref=" + ref + "]");
+    }
+    return {outline:lines.join("\n"), truncated:lines.length < nodes.length && (lines.length >= 1500 || this.#refs.size >= 1000)};
+  }
+
+  #target(ref) {
+    const saved = this.#refs.get(ref);
+    if (!saved?.el.isConnected || saved.url !== this.document.documentURI ||
+        saved.el.ownerDocument !== this.document) return null;
+    const {el, role, name, under} = saved;
+    const current = this.#describe(el);
+    if (current.role !== role || current.name !== name || current.type !== saved.type) return null;
+    const {clickAlwaysAsks} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    return {role:role.slice(0, 64), name:name.slice(0, 256), under, clickAlwaysAsks:clickAlwaysAsks.call(el),
+      enterAlwaysAsks:clickAlwaysAsks.call(el, "Enter")};
+  }
+
+  async #highlight(ref) {
+    if (!this.#target(ref)) return false;
+    const entry = this.#refs.get(ref);
+    const epoch = this.#inputEpoch;
+    entry.el.scrollIntoView({block:"center", behavior:"instant"});
+    entry.el.animate([{outline:"3px solid #f5a623"}, {outline:"3px solid #f5a623"}], 400);
+    await new Promise(resolve => this.contentWindow.setTimeout(resolve, 400));
+    if (epoch !== this.#inputEpoch || entry !== this.#refs.get(ref)) return false;
+    entry.epoch = epoch;
+    return true;
+  }
+
+  #act(step) {
+    const skip = reason => ({ok:false, reason});
+    const entry = this.#refs.get(step.ref);
+    if (!entry || entry.epoch !== this.#inputEpoch) return skip("stale");
+    const {el} = entry;
+    const win = this.contentWindow;
+    const doc = this.document;
+    const target = this.#target(step.ref);
+    if (!target || target.role !== step.expect.role || target.name !== step.expect.name) return skip("changed");
+    if (el.matches(":disabled") || el.closest("[inert],[aria-disabled=true i]")) return skip("disabled");
+    if (!el.checkVisibility({visibilityProperty:true, opacityProperty:true})) return skip("covered");
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const hit = doc.elementFromPoint(x, y);
+    if (hit?.closest("a[href],button,input,textarea,select,label,iframe,object,embed,[role],[tabindex]") !== el) {
+      return skip("covered");
+    }
+    if (!step.approved && ((step.do === "type" && /[\r\n]/.test(step.text)) ||
+        ((step.do === "click" || step.key === "Space") && target.clickAlwaysAsks) ||
+        (step.key === "Enter" && target.enterAlwaysAsks))) return skip("now_asks");
+    this.#acting = true;
+    try {
+      if (step.do === "click") {
+        for (const type of ["mousedown", "mouseup"]) {
+          win.synthesizeMouseEvent(type, x, y, {button:0, clickCount:1});
+        }
+      } else {
+        el.focus({preventScroll:true});
+        if (doc.activeElement !== el || !this.#target(step.ref)) return skip("unfocused");
+        if (step.do === "type") {
+          if (el.readOnly || !(el.localName === "textarea" ||
+              (el.localName === "input" && ["text","search","tel","url","email","password"].includes(el.type)))) {
+            return skip("not_text");
+          }
+          el.select();
+          if (doc.activeElement !== el) return skip("unfocused");
+          if (!doc.execCommand("insertText", false, step.text) || el.value !== step.text) return skip("failed");
+        } else {
+          const now = this.#target(step.ref);
+          if (!step.approved && ((step.key === "Enter" && now.enterAlwaysAsks) ||
+              (step.key === "Space" && now.clickAlwaysAsks))) return skip("now_asks");
+          const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+          if (!doc.hasFocus() || !tip.beginInputTransactionForTests(win)) return skip("unfocused");
+          const key = new win.KeyboardEvent("", {key:step.key === "Space" ? " " : step.key, code:step.key,
+            keyCode:step.key === "Space" ? 32 : 0});
+          tip.keydown(key);
+          tip.keyup(key);
+        }
+      }
+      return {ok:true};
+    } finally {
+      this.#acting = false;
+    }
   }
 
   #point(quote) {

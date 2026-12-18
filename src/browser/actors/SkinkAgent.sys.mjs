@@ -111,7 +111,12 @@ export const SkinkAgent = {
     }
   },
   userInput(browser, kind) {
-    browser.skinkChat?.event("userActed", { kind, at: Date.now(), url: browser.currentURI.spec });
+    const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
+      touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
+    if (input && browser.skinkChat) {
+      const url = new URL(browser.currentURI.spec);
+      browser.skinkChat.userActed(input, url);
+    }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
     }
