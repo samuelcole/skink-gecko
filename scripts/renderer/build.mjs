@@ -127,7 +127,7 @@ await build({
       }
       if (id.endsWith("/src/acp/webPane.ts")) {
         const run = "    return await runSiteToolTool(sessionId, args, callId, siteToolsHost);";
-        return replace(code, run,
+        return replace(readFileSync(overrides.get(id), "utf8"), run,
           '    if (!(await learnedMapsOn(sessionId))) return {text:"Saved tools unavailable.", isError:true};\n' + run);
       }
       if (id.endsWith("/src/skink/memory/turnMemory.ts")) {
