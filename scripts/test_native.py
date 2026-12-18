@@ -2265,6 +2265,28 @@ class Native(e2e.Skink):
 
     def test_first_run(self):
         self.welcome()
+        self.assertIn("Continue with ChatGPT", self.text())
+        self.assertNotIn("Codex", self.text())
+        self.click_ui("Continue with ChatGPT")
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
+        (e2e.args.output / "setup.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+    def test_chatgpt(self):
+        self.welcome()
+        self.assertIn("Continue with ChatGPT", self.text())
+        self.install_chatgpt()
+        self.click_ui("Continue with ChatGPT")
+        self.accept_dialog()
+        self.wait_for_chat_document("ChatGPT")
+        self.wait_for_chat()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "orchid" in self.text(), "ChatGPT reply", 20)
+        self.assertFalse((self.root / "goose/service/native/codex").exists())
+
+    def old_first_run(self):
+        self.welcome()
         self.click_ui("Use ChatGPT")
         self.accept_dialog(cancel=True)
         self.wait(

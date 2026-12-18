@@ -313,7 +313,7 @@ class Skink(unittest.TestCase):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
         elif getattr(args, "gguf", None) and self._testMethodName not in (
             "test_external_links", "test_page_apis", "test_installed_model",
-            "test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache",
+            "test_first_run", "test_chatgpt", "test_codex", "test_codex_memory", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
