@@ -137,6 +137,8 @@ class Site(SimpleHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):
             return self.send_error(400)
+        if hasattr(self.server, "hold_reply") and not self.server.hold_reply(body):
+            return self.send_error(400)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -445,14 +447,17 @@ class Skink(unittest.TestCase):
     def wait_for_chat(self):
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "agent connected", 60)
 
-    def send_question(self, question=None):
+    def type_question(self, question):
         self.wait(lambda: self.ui("return !![...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled)"), "chat input", 60)
         self.ui("""
             const field = [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled);
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,arguments[0]);
             field.dispatchEvent(new Event("input",{bubbles:true}));
-        """, question or QUESTION)
+        """, question)
+
+    def send_question(self, question=None):
+        self.type_question(question or QUESTION)
         self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 

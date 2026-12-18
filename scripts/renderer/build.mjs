@@ -82,6 +82,10 @@ await build({
         return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
 ` + place);
       }
+      if (id.endsWith("/src/components/ChatInput.tsx"))
+        return omit(omit(readFileSync(overrides.get(id), "utf8"), "{/* Left: working directory", "{/* Spacer */}"),
+          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
+          .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
         return readFileSync(new URL("ProviderSelector.tsx", import.meta.url), "utf8");
@@ -115,10 +119,6 @@ await build({
       }
       if (id.endsWith("/src/components/SessionActionsHeader.tsx"))
         return omit(code, '<DropdownMenuItem disabled={isDuplicating}', '</DropdownMenuContent>');
-      if (id.endsWith("/src/components/ChatInput.tsx"))
-        return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),
-          "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
-          .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (id.endsWith("/src/skink/firstRun/TryThese.tsx")) return "export default function TryThese(){return null}";
       if (id.endsWith("/src/components/settings/app/ListeningCard.tsx"))
         return readFileSync(new URL("OtariSearch.tsx", import.meta.url), "utf8");
