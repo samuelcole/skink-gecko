@@ -7,7 +7,6 @@ revision=$(cat agent.txt)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git -C "$source_dir" archive "$revision" | tar -xf - -C "$tmp"
-git -C "$tmp" apply "$PWD/scripts/agent-tools.patch"
 cmake -S "$tmp" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF
 cmake --build "$tmp/build" --target skink-agent -j 6
 test "$("$tmp/build/skink-agent" --version)" = "skink-agent 0.2.0"
