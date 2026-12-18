@@ -4,6 +4,7 @@
 
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
+import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 
 const DOCUMENT = "resource://skink-ui/index.html";
 const SETTINGS = {
@@ -215,10 +216,6 @@ async function readAgent(proc, forward) {
   forward("close");
 }
 
-const { AcpTabTools } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
-);
-
 const { PageActions } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs"
 );
@@ -251,7 +248,7 @@ class ChatPages {
   constructor(owner, sessionId) {
     this.owner = owner;
     this.sessionId = sessionId;
-    this.server = AcpTabTools.bindRegistry((...args) => this.call(...args));
+    this.server = SkinkPagesServer.bindRegistry((...args) => this.call(...args));
   }
 
   get includeText() {
@@ -457,7 +454,7 @@ class ChatPages {
 
   destroy(keep = false) {
     this.stop();
-    AcpTabTools.revoke(this.server.token);
+    SkinkPagesServer.revoke(this.server.token);
     for (const id of this.calls.keys()) this.finish(id, { text: "Chat closed", isError: true });
     const open = !!this.browser;
     this.close(keep);

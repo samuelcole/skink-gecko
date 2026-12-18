@@ -88,8 +88,8 @@ This workflow sits under `AGENTS.md` and the area docs. Read by area:
 | --- | --- |
 | Any change | `AGENTS.md`, this document, `README.md` |
 | Skink's window and its UI actors | `src/browser/base/content/skink/`, `src/browser/actors/SkinkUI*.sys.mjs`, `src/browser/components/aiwindow/ui/actors/` |
-| What pages can reach, page tools | `src/browser/actors/SkinkPage*.sys.mjs`, README's "Acting on a page" and "Live site tools" |
-| The agent's link to the browser | `src/browser/actors/SkinkAgent.sys.mjs`, `src/browser/components/aiwindow/models/acp/` and its tests |
+| What pages can reach, page tools | `src/browser/actors/SkinkPage*.sys.mjs`, `src/browser/actors/SkinkPagesServer.sys.mjs`, README's "Acting on a page" and "Live site tools" |
+| The agent's link to the browser | `src/browser/actors/SkinkAgent.sys.mjs` |
 | Services the app starts (memory, Otari, relay, voice) | `scripts/services/` |
 | The React renderer | `scripts/renderer/`, `goose.txt` |
 | The bundled agent | `agent.txt`, `scripts/build-agent.sh`, `scripts/test-build-agent.sh` |
@@ -115,7 +115,7 @@ Every worker brief carries these invariants:
 
 ## Evidence
 
-**Red first, and keep it.** New behavior starts with a failing test at the real boundary: an xpcshell or browser-chrome mochitest (`src/browser/components/aiwindow/models/acp/tests/`), run headless in a test objdir as `AGENTS.md` describes, or a rendered check on the packaged app driven by Marionette. Commit the failing test, or paste its output into the ledger, before implementing. Finalize cites that red instead of reverting to reproduce it. Where no harness reaches the behavior yet (for example, model behavior through a provider), record a scripted reproduction and its output. Docs-only work uses link and content checks. Work that only adds tests for existing behavior has no failing state to commit, so its red is a mutation run: weaken each guard in turn with a scripted edit, show its test fails, and restore the file with `git checkout -- <file>`. A survivor means a missing test, unless you can show the mutant is equivalent.
+**Red first, and keep it.** New behavior starts with a failing test at the real boundary: an xpcshell or browser-chrome mochitest, run headless in a test objdir as `AGENTS.md` describes, or a rendered check on the packaged app driven by Marionette. Commit the failing test, or paste its output into the ledger, before implementing. Finalize cites that red instead of reverting to reproduce it. Where no harness reaches the behavior yet (for example, model behavior through a provider), record a scripted reproduction and its output. Docs-only work uses link and content checks. Work that only adds tests for existing behavior has no failing state to commit, so its red is a mutation run: weaken each guard in turn with a scripted edit, show its test fails, and restore the file with `git checkout -- <file>`. A survivor means a missing test, unless you can show the mutant is equivalent.
 
 **Review at the depth the change earns.** How far the change reaches sets the tier:
 

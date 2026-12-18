@@ -54,4 +54,3 @@ Record each command's own exit code, never through a pipe.
 - Debug output from `console.createInstance()` doesn't reach `console-api-log-event` observers. Listen with `nsIConsoleAPIStorage.addLogEventListener`.
 - A Lit component under test needs an external `chrome://` module script. browser.xhtml's CSP blocks `win.eval` and inline module scripts, and `ChromeUtils.importESModule` has no `document`.
 - Create a `BrowserTestUtils.waitForNewTab` (or any event promise) before the action that triggers it, not after. A `SpecialPowers.spawn` round trip through a remote content frame, an actor chain and `openPreferences()` can finish before the `await` on it returns, so a listener attached afterward can miss the event already fired and hang for the test's full timeout.
-- A Marionette-launched test window needs `remote.prefs.recommended=false`, or `browser.ml.*` stays disabled and Smart Window turns fail before ever reaching the agent.
