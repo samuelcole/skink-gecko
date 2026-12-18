@@ -27,7 +27,7 @@ tar -xzf "$stage/uv.tar.gz" -C "$stage" "$archive/uv"
 export UV_PROJECT_ENVIRONMENT="$stage/venv" UV_PYTHON_INSTALL_DIR="$stage/python"
 export UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1
 "$stage/$archive/uv" sync --frozen --no-dev --no-editable --python 3.12.13 --project "$project"
-root="${RUNNER_TEMP:?}/skink-memory/runtime"
+root="${SKINK_WORK_DIR:?}/skink-memory/runtime"
 mkdir -p "$(dirname "$root")"
 mkdir "$root"
 base=$("$stage/venv/bin/python" -I -c 'import sys; print(sys.base_prefix)')
