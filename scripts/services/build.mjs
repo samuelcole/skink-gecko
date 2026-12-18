@@ -22,7 +22,8 @@ await build({
     setup(build) {
       build.onLoad({filter: /memoryHost\.ts$/}, ({path}) => {
         const source = readFileSync(path, "utf8");
-        const contents = source.replace("import fs from 'node:fs';", "")
+        const contents = source.replace("new StdioClientTransport({", "new StdioClientTransport({ agent: options.agent,")
+          .replace("import fs from 'node:fs';", "")
           .replace("import path from 'node:path';", "const path = PathUtils;")
           .replace(/const cwd = options.cwd [\s\S]+?return null;\n}/, "return null;\n}");
         return {loader: "ts", contents};

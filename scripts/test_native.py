@@ -291,6 +291,61 @@ class Native(e2e.Skink):
                 JSON.parse(browser.contentTitle).page.agent === "undefined";
         """)
 
+    def test_memory_adoption(self):
+        self.wait_for_chat()
+        legacy = self.root / "profile/skink-memory"
+        legacy.mkdir()
+        old = legacy / "fixture-facts.json"
+        target = self.root / "goose/service/native/memory"
+        fact = dict(content="I prefer cedar bookshelves.",
+                    provenance=dict(source="user_turn", chat_id="first",
+                                    at="2026-01-01T00:00:00Z", site=None, fragment=None))
+        original = json.dumps([fact])
+        old.write_text(original)
+        (legacy / "runtimes").mkdir()
+        (legacy / "runtimes/ignored").write_text("not data")
+        (legacy / "linked").symlink_to(old)
+        self.ui("""
+            const m = window.wrappedJSObject.electron.memory;
+            m.adopt().then(() => document.body.dataset.copy = "unexpected",
+                           () => document.body.dataset.copy = "refused");
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.copy"), "invalid copy response")
+        self.assertEqual(self.ui("return document.body.dataset.copy"), "refused")
+        self.assertEqual(old.read_text(), original)
+        self.assertFalse(target.exists())
+        (legacy / "linked").unlink()
+        self.click_ui("Settings")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=settings-app-tab]')"),
+                  "settings tab")
+        self.ui("""
+            const tab=document.querySelector('[data-testid=settings-app-tab]');
+            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click();
+        """)
+        label = "Copy memory from this browser profile"
+        self.wait(lambda: label in self.text(), "adoption offer")
+        self.ui("document.querySelector('[data-testid=memory-card]').scrollIntoView()")
+        self.click_ui(label)
+        self.wait(lambda: "The original is unchanged." in self.text() and target.exists(),
+                  "adoption receipt")
+        self.assertEqual(old.read_text(), original)
+        self.assertEqual((target / old.name).read_text(), original)
+        self.assertFalse((target / "runtimes").exists())
+        self.assertFalse((target.parent / "memory-enabled").exists())
+        self.exercise_memory(None)
+        self.ui("""
+            const m = window.wrappedJSObject.electron.memory;
+            (async () => {
+              const before = await m.recallForTurn("second", "cedar");
+              await m.forget("cedar");
+              const after = await m.recallForTurn("third", "cedar");
+              document.body.dataset.forgot = JSON.stringify([before.length, after.length]);
+            })();
+        """)
+        self.wait(lambda: self.ui("return !!document.body.dataset.forgot"), "forget adopted record")
+        self.assertEqual(self.ui("return document.body.dataset.forgot"), "[1,0]")
+        self.assertEqual(old.read_text(), original)
+
     def test_memory_restart(self):
         import fcntl
 
@@ -328,12 +383,15 @@ class Native(e2e.Skink):
         self.assertEqual(taught["provenance"]["chat_id"], "native-1")
         self.assertEqual(taught["provenance"]["source"], "user_turn")
 
+        runtime, = (self.root / "goose/service/runtimes").glob("*/runtime")
+
         def ask(root):
             binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink-agent"
             question = "What is my preferred bookshelf wood? Reply with the exact name including the number."
             with subprocess.Popen([binary, "acp", e2e.args.gguf, root],
                                   stdin=-1, stdout=-1, text=True,
-                                  env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"}) as proc:
+                                  env={"HOME": str(self.root), "PATH": "/usr/bin:/bin",
+                                       "SKINK_MEMORY_RUNTIME": str(runtime)}) as proc:
                 timer = threading.Timer(120, proc.kill)
                 timer.start()
                 try:
@@ -2287,6 +2345,8 @@ if __name__ == "__main__":
                     "Native.test_bridge",
                     "Native.test_dialogs",
                     "Native.test_native_recall",
+                    "Native.test_memory_restart",
+                    "Native.test_memory_adoption",
                     "Native.test_codex_memory",
                     "Native.test_memory_sidecar",
                     "Native.test_memory_bad_archive",

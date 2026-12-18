@@ -241,7 +241,7 @@ class Skink(unittest.TestCase):
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
@@ -257,7 +257,7 @@ class Skink(unittest.TestCase):
             manifest.write_text(json.dumps({"build":"1","sha256":digest}))
             if self._testMethodName == "test_memory_sidecar":
                 # A previous installation lost its interpreter.
-                incomplete = profile / "skink-memory/runtimes" / digest
+                incomplete = data / "service/runtimes" / digest
                 incomplete.mkdir(parents=True)
                 (incomplete / "installed").write_text(digest)
 
@@ -1241,7 +1241,7 @@ class Skink(unittest.TestCase):
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
@@ -1315,7 +1315,7 @@ class Skink(unittest.TestCase):
               .then(() => api.memory.getState()).then(s => document.body.dataset.state = s.install.state);
         """)
         self.wait(lambda: self.ui('return document.body.dataset.state === "not-installed"'), "memory cancelled")
-        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
+        self.assertEqual(list((self.root / "goose/service/runtimes").iterdir()), [])
 
     def test_memory_bad_archive(self):
         self.wait_for_services()
@@ -1339,7 +1339,7 @@ class Skink(unittest.TestCase):
             window.wrappedJSObject.electron.memory.getState().then(s => document.body.dataset.state = s.install.state);
             return document.body.dataset.state === "failed";
         """), "refuse invalid memory archive")
-        self.assertEqual(list((self.root / "profile/skink-memory/runtimes").iterdir()), [])
+        self.assertEqual(list((self.root / "goose/service/runtimes").iterdir()), [])
 
     def test_memory_consent(self):
         self.wait_for_services()

@@ -2,50 +2,27 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
-
+// The pinned host still validates map, episode and site-tool requests.
+// Its transport ends at the privileged actor. Only the agent starts MCP.
 export class StdioClientTransport {
-  constructor({command, args, env}) {
-    const root = PathUtils.parent(PathUtils.parent(PathUtils.parent(command)));
-    this.options = {
-      command,
-      arguments: ["-I", "-B", "-c", "from skink_memory.cli import main; main()", ...args],
-      environment: {...env, HF_HOME: PathUtils.join(root, "hf-cache"), HF_HUB_OFFLINE: "1"},
-      stderr: "pipe",
-    };
-  }
-
-  async start() {
-    this.process = await Subprocess.call(this.options);
-    this.drain(this.process.stderr).catch(() => {});
-    this.read().catch(error => this.onerror?.(error)).finally(() => this.onclose?.());
-  }
-
-  async drain(pipe) {
-    // Server diagnostics may include user data.
-    while ((await pipe.read()).byteLength) {}
-  }
-
-  async read() {
-    let pending = "";
-    for (;;) {
-      const chunk = await this.process.stdout.readString();
-      if (!chunk) return;
-      const lines = (pending + chunk).split("\n");
-      pending = lines.pop();
-      for (const line of lines) {
-        if (line.trim()) this.onmessage?.(JSON.parse(line));
-      }
+  constructor({agent}) { this.agent = agent; }
+  async start() { this.tools = await this.agent({action:"connect"}); }
+  async close() { this.onclose?.(); }
+  async send({method, id, params}) {
+    if (id === undefined) return;
+    let result;
+    if (method === "initialize") {
+      result = {protocolVersion:params.protocolVersion, capabilities:{tools:{}},
+        serverInfo:{name:"skink-agent", version:"0.2.0"}};
+    } else if (method === "tools/list") {
+      result = this.tools;
+    } else if (method === "tools/call") {
+      const {name, arguments:args, _meta} = params;
+      const structuredContent = await this.agent({action:"call", name, arguments:args, _meta});
+      result = {content:[], structuredContent};
+    } else {
+      throw new Error("Unknown memory request");
     }
-  }
-
-  async send(message) {
-    await this.process.stdin.write(JSON.stringify(message) + "\n");
-  }
-
-  async close() {
-    if (!this.process) return;
-    await this.process.stdin.close().catch(() => {});
-    await this.process.kill();
+    this.onmessage?.({jsonrpc:"2.0", id, result});
   }
 }

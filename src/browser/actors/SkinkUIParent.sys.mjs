@@ -172,13 +172,22 @@ async function startAgent(model, gateway) {
   check(model === "--setup" || model === "--codex" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
+  const environment = { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  if (PathUtils.isAbsolute(model)) {
+    const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
+    if (await IOUtils.exists(manifest)) {
+      const {sha256} = await IOUtils.readJSON(manifest);
+      if (/^[a-f0-9]{64}$/.test(sha256))
+        environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", sha256, "runtime");
+    }
+  }
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: model === "--codex" ? {
       HOME: home,
       PATH: PathUtils.join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-    } : { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
+    } : environment,
   });
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
@@ -860,8 +869,41 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.disconnectAgent();
   }
 
+  memoryRequests = new Map();
+  memoryQueue = Promise.resolve();
+  memoryRequest(params) {
+    if (params.action === "disable") return this.sendMemory(params);
+    const proc = this.proc;
+    const run = this.memoryQueue.then(async () => {
+      // Inference and memory sampling share the agent's single worker.
+      // A page episode may finish while the agent is still answering.
+      if (params.action === "call" && params.name === "retain" && this.prompt)
+        await this.prompt.finished;
+      check(proc && proc === this.proc);
+      return this.sendMemory(params);
+    });
+    this.memoryQueue = run.catch(() => {});
+    return run;
+  }
+
+  async sendMemory(params) {
+    this.window();
+    check(this.localMemory && this.proc);
+    const id = Services.uuid.generateUUID().toString();
+    const proc = this.proc;
+    return new Promise((resolve, reject) => {
+      this.memoryRequests.set(id, {resolve, reject});
+      proc.stdin.write(JSON.stringify({jsonrpc:"2.0", id, method:"_skink/memory", params}) + "\n")
+        .catch(error => { this.memoryRequests.delete(id); reject(error); });
+    });
+  }
+
   disconnectAgent(keep = false) {
+    for (const call of this.memoryRequests.values()) call.reject(new Error("Agent disconnected"));
+    this.memoryRequests.clear();
+    this.typedTurn = null;
     this.nativeVoice = false;
+    this.prompt?.finish();
     this.prompt?.speech?.cancel();
     this.prompt = null;
     this.historyLoads.clear();
@@ -983,9 +1025,15 @@ export class SkinkUIParent extends JSWindowActorParent {
         }
       }
       const { memoryServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-      this.memory ??= memoryServices(this);
+      if (!this.proc && this.starting) await this.starting;
+      check(this.proc && this.localMemory);
+      this.memory ??= memoryServices(this, paths().dir).catch(error => {
+        this.memory = null;
+        throw error;
+      });
       const service = await this.memory;
       this.window();
+      if (action === "memory.noteTyped") this.typedTurn = {session:key, text:value, messageId:data.args[2]};
       const result = await service.request(this, action, data.args);
       if (action === "set") {
         for (const owner of service.owners) {
@@ -1148,9 +1196,31 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (proc !== this.proc) return;
           this.window();
           if (type === "close" || type === "error") this.disconnectAgent(!!this.nativeVoice && !!this.window().skinkPaneHost.dictate);
+          if (type === "message" && this.localMemory) {
+            const reply = JSON.parse(text);
+            const request = this.memoryRequests.get(reply.id);
+            if (request && !reply.method) {
+              this.memoryRequests.delete(reply.id);
+              if (reply.error) request.reject(new Error("Memory unavailable"));
+              else request.resolve(reply.result);
+              return;
+            }
+            if (reply.method === "_skink/recalled") {
+              const {noteRecalled} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+              noteRecalled(reply.params.sessionId, reply.params.contents);
+              if (reply.params.receipts?.length && this.prompt?.messageId &&
+                  this.prompt.session === reply.params.sessionId)
+                this.sendAsyncMessage("Event", {pane:"memory.receipt",
+                  args:[this.prompt.messageId, reply.params.receipts]});
+              proc.stdin.write(JSON.stringify({jsonrpc:"2.0", id:reply.id,
+                result:{outcome:{outcome:"selected", optionId:"allow"}}}) + "\n").catch(() => {});
+              return;
+            }
+          }
           if (type === "message" && (this.prompt || this.historyLoads.size)) {
             const reply = JSON.parse(text);
             if (!reply.method && this.prompt && reply.id === this.prompt.id) {
+              this.prompt.finish();
               this.prompt.speech?.finish(reply.result?.stopReason === "end_turn");
               this.prompt = null;
             }
@@ -1220,7 +1290,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       case "send": {
         check(this.proc && key === this.channel && typeof value === "string");
         const msg = JSON.parse(value);
-        check(msg.jsonrpc === "2.0");
+        check(msg.jsonrpc === "2.0" && !String(msg.id).startsWith("guard-"));
         if (msg.method !== undefined) {
           const params = msg.params ?? {};
           const pages = this.pages.get(params.sessionId);
@@ -1265,6 +1335,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           const speechId = params._meta?.skinkSpeech;
           if (speechId) check(this.nativeVoice && msg.method === "session/prompt");
           if (params._meta) {
+            delete params._meta.skinkTyped;
             delete params._meta.skinkSpeech;
             delete params._meta.skinkControl;
             delete params._meta.skinkControlId;
@@ -1289,6 +1360,12 @@ export class SkinkUIParent extends JSWindowActorParent {
             }
             if (msg.method === "session/prompt") {
               const words = params.prompt.filter(p => p.type === "text").map(p => p.text).join("");
+              const typed = this.typedTurn;
+              this.typedTurn = null;
+              (params._meta ??= {}).skinkTyped = !!typed && !speechId &&
+                typed.session === params.sessionId &&
+                typed.text === params.prompt.filter(p => p.type === "text" &&
+                  (!p.annotations?.audience || p.annotations.audience.includes("user"))).map(p => p.text).join("");
               const speech = speechId && host.voicePrompt(params.sessionId, words, speechId);
               if (speechId && !speech) {
                 this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify({
@@ -1300,7 +1377,8 @@ export class SkinkUIParent extends JSWindowActorParent {
                 params._meta.skinkControl = speech.action;
                 params._meta.skinkControlId = speech.id;
               }
-              this.prompt = { id: msg.id, session: params.sessionId, words, speech, binding:pages?.bindingId };
+              const {promise:finished, resolve:finish} = Promise.withResolvers();
+              this.prompt = { finished, finish, messageId:params._meta.skinkTyped && typed.messageId, id: msg.id, session: params.sessionId, words, speech, binding:pages?.bindingId };
             }
           }
           if (msg.method === "session/cancel") {

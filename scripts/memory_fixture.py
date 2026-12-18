@@ -32,7 +32,12 @@ for line in sys.stdin:
             tmp = store.with_suffix(".tmp")
             tmp.write_text(json.dumps(memories))
             tmp.replace(store)
-        result = {"content": [], "structuredContent": {"memories": memories}}
+        if params["name"] == "delete":
+            memories = [m for m in memories if params["arguments"]["query"] not in m["content"]]
+            store.write_text(json.dumps(memories))
+            result = {"content": [], "structuredContent": {"result": "Forgotten"}}
+        else:
+            result = {"content": [], "structuredContent": {"memories": memories}}
     else:
         raise ValueError(method)
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
