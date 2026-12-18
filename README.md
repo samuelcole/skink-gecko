@@ -168,7 +168,7 @@ After a page lookup, Skink may ask the model to highlight the supporting passage
 To check page restoration with a loopback provider, run
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/restore Native.test_gateway_restore)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/restore Native.test_gateway_restore
 ```
 
 The fixture checks five visible page reads, restarts the app and records each page request. It verifies the selected chat, explicit close, missing and temporary responses, and a delayed 404 that arrives after the user opens another page. Inspect `restored.png` for the reopened chat and page.
