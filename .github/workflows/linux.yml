@@ -26,6 +26,12 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
           df -h /
 
+      - name: Add swap
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          free -h
+
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build rsync
 
@@ -46,6 +52,8 @@ jobs:
       - name: Build and package
         run: |
           start=$(date +%s)
+          # A runner that runs out of memory or disk loses its log; print both as the build goes.
+          (while sleep 120; do echo "resources: $(free -m | awk '/Mem/{print "mem avail " $7 "M"}'), $(df -h / | awk 'NR==2{print "disk avail " $4}')"; done) &
           scripts/build.sh
           echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" >> "$GITHUB_STEP_SUMMARY"
           df -h / >> "$GITHUB_STEP_SUMMARY"
