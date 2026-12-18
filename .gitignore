@@ -1,3 +1,4 @@
 firefox/
 dist/
 goose/
+.agent-build/

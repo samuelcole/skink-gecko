@@ -43,7 +43,9 @@ scripts/build.sh        # build the renderer and Firefox, package both with skin
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-Install CMake 3.24+ and Ninja. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision and packages the resulting binary in `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
+Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
+
+Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.
 
 A full build needs about 30 GB of free disk. Firefox's build downloads its own compilers and macOS SDK on the first run.
 
@@ -55,7 +57,7 @@ Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3
 
 ```sh
 app="$PWD/dist/Skink Gecko.app"
-python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
+python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results)
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
