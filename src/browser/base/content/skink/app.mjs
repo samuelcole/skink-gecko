@@ -407,19 +407,35 @@ function createChat() {
 }
 const modelButton = document.getElementById("model-file");
 const modelPath = Services.prefs.getStringPref("skink.agent.model", "");
-if (modelPath) modelButton.textContent = PathUtils.filename(modelPath);
-modelButton.addEventListener("click", () => {
+async function switchProvider(source) {
+  modelButton.disabled = true;
+  const chat = document.getElementById("chat");
+  await chat.browsingContext.currentWindowGlobal.getActor("SkinkUI").prepareReload();
+  Services.prefs.setStringPref("skink.agent.model", source);
+  window.location.reload();
+  return true;
+}
+
+if (modelPath) {
+  const name = modelPath === "--codex" ? "Codex" : PathUtils.filename(modelPath);
+  modelButton.textContent = name + " · Change provider…";
+  modelButton.addEventListener("click", () => switchProvider(""));
+} else {
+  document.getElementById("local-options").style.display = "none";
+}
+
+window.skinkChooseProvider = async provider => {
+  if (provider === "codex") {
+    if (!Services.prompt.confirm(window, "Use Codex?",
+      "Skink will send messages, tool definitions and page content the agent reads to OpenAI using your Codex CLI sign-in. This choice is saved until you change providers.")) return false;
+    return switchProvider("--codex");
+  }
   const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
   picker.init(window.browsingContext, "Choose a local model", Ci.nsIFilePicker.modeOpen);
   picker.appendFilter("GGUF model", "*.gguf");
-  picker.open(async result => {
-    if (result !== Ci.nsIFilePicker.returnOK) return;
-    modelButton.disabled = true;
-    const chat = document.getElementById("chat");
-    await chat.browsingContext.currentWindowGlobal.getActor("SkinkUI").prepareReload();
-    Services.prefs.setStringPref("skink.agent.model", picker.file.path);
-    window.location.reload();
-  });
-});
+  const result = await new Promise(resolve => picker.open(resolve));
+  if (result !== Ci.nsIFilePicker.returnOK) return false;
+  return switchProvider(picker.file.path);
+};
 createChat();
 setInterval(render, 1000);

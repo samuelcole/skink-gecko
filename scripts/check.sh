@@ -31,7 +31,7 @@ done
 agent="$res/bin/skink-agent"
 if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
 if v=$("$agent" --version 2>/dev/null); then
-  expect "agent version" "$v" "skink-agent 0.1.0"
+  expect "agent version" "$v" "skink-agent 0.2.0"
 else
   echo "FAIL missing or broken skink-agent"; fail=1
 fi

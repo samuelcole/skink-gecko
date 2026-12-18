@@ -46,19 +46,21 @@ function paths() {
   return { testRoot, dir, home, cwd: PathUtils.join(dir, "workspace") };
 }
 
-async function startAgent() {
+async function startAgent(model) {
   const { home, dir, testRoot, cwd } = paths();
-  const model = Services.prefs.getStringPref("skink.agent.model", "");
-  if (!model) throw new Error("Select a local model");
+  check(model === "--setup" || model === "--codex" || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment: { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
+    environment: model === "--codex" ? {
+      HOME: home,
+      PATH: PathUtils.join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    } : { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
   });
   try {
-    const ready = "skink-agent 0.1.0\n";
+    const ready = "skink-agent 0.2.0\n";
     check((await proc.stdout.readString(ready.length)) === ready);
     return proc;
   } catch (error) {
@@ -400,9 +402,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       return { result: await this.handleRequest(message) };
     } catch {
       if (message.data?.action === "open") {
-        SkinkAgent.emit({ text: Services.prefs.getStringPref("skink.agent.model", "")
-          ? "Could not start skink-agent. Check the installed agent and local model."
-          : "Choose a local GGUF model to start chatting." });
+        SkinkAgent.emit({ text: "Could not start skink-agent. Check the installed agent." });
       }
       return { error: "Skink could not complete this request" };
     }
@@ -465,13 +465,36 @@ export class SkinkUIParent extends JSWindowActorParent {
         const stored = Services.prefs.getStringPref(pref, "");
         return stored ? JSON.parse(stored) : undefined;
       }
+      case "setupError":
+        return this.setupError || "";
+      case "chooseProvider": {
+        check(this.proc && this.setup && !this.choosing && !this.reloading);
+        check(key === "local" || key === "codex");
+        this.choosing = true;
+        try {
+          return await win.skinkChooseProvider(key);
+        } finally {
+          this.choosing = false;
+        }
+      }
       case "open": {
         check(Number.isSafeInteger(key));
         this.disconnect();
         this.channel = key;
         await this.stopping;
         check(!this.reloading && this.channel === key);
-        const pending = startAgent();
+        const source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup";
+        this.setup = source === "--setup";
+        this.setupError = "";
+        const pending = startAgent(source).catch(error => {
+          if (source === "--setup" || this.starting !== pending) throw error;
+          this.setup = true;
+          this.window().document.getElementById("local-options").style.display = "none";
+          this.setupError = source === "--codex"
+            ? "Could not connect to Codex. Check that the Codex CLI is installed and run codex login with ChatGPT, then try again."
+            : "Could not open the saved model. Choose a working GGUF file to try again.";
+          return startAgent("--setup");
+        });
         this.starting = pending;
         const proc = await pending;
         check(this.starting === pending);
