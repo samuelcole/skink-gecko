@@ -105,7 +105,8 @@ export const ChatGPT = {
     const catalog = await step("Could not load ChatGPT models.", () =>
       request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal));
     requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
-    const model = catalog.models.find(m => m.visibility === "list" && /^[!-~]{1,256}$/.test(m.slug))?.slug;
+    const model = catalog.models.find(m => m.visibility === "list" &&
+      typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
     requireValue(model, "ChatGPT listed no available models.");
     await update(data => {
       signal.throwIfAborted();
@@ -118,7 +119,8 @@ export const ChatGPT = {
         data.accounts.push(account);
       }
       account.tokens = tokens;
-      account.model = model;
+      account.model = model.slug;
+      account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
       data.active = account.id;
     }, signal);
   },

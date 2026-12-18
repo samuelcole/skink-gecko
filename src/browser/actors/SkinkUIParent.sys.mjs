@@ -1378,7 +1378,9 @@ export class SkinkUIParent extends JSWindowActorParent {
           this.sendAsyncMessage("Event", { channel: key, type, text });
         };
         readAgent(proc, forward).catch(() => forward("error"));
-        forward("open");
+        forward("open", this.chatGPT && {
+          slug: this.chatGPT.gateway.model, name: this.chatGPT.modelName,
+        });
         this.deliverLink();
         return;
       }

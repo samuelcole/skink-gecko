@@ -810,7 +810,9 @@
              isOpen={diagnosticsOpen}
 --- a/src/components/settings/models/bottom_bar/ModelsBottomBar.tsx
 +++ b/src/components/settings/models/bottom_bar/ModelsBottomBar.tsx
-@@ -126,7 +126,10 @@
+@@ -125,8 +125,12 @@
+   const plainLabel = (provider: string | null, model: string | null) => {
++    if (provider?.startsWith('gateway-') && model) return window.electron.gatewayModelName(model);
      const modelName = provider ? suggestedModelName(provider, model) : null;
      return modelName ? intl.formatMessage(i18n.onThisComputer, { modelName }) : null;
    };
@@ -822,7 +824,7 @@
    const displayModel =
      currentPlainLabel || currentModel || providerDefaultModel || displayModelName;
    const resolvedModel = latestInference?.resolvedModel ?? null;
-@@ -248,6 +251,9 @@
+@@ -248,6 +252,9 @@
      <div className="relative flex items-center" ref={dropdownRef}>
        <DropdownMenu open={isModelMenuOpen} onOpenChange={setIsModelMenuOpen}>
          <DropdownMenuTrigger
@@ -832,12 +834,12 @@
            disabled={disabled}
            className="flex items-center hover:cursor-pointer max-w-[180px] md:max-w-[200px] lg:max-w-[380px] min-w-0 text-text-primary/70 hover:text-text-primary transition-colors disabled:cursor-not-allowed disabled:opacity-50"
          >
-@@ -264,7 +270,7 @@
+@@ -264,7 +271,7 @@
              ) : (
                <span
                  className="grid min-w-0 grid-cols-[minmax(0,max-content)_auto_minmax(0,max-content)] text-xs"
 -                title={triggerTitle}
-+                title={currentProvider === 'native' ? undefined : triggerTitle}
++                title={currentProvider === 'native' ? undefined : currentPlainLabel || triggerTitle}
                >
                  {triggerProvider && (
                    <>

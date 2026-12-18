@@ -63,7 +63,7 @@ ChatGPT.fetch = async (url, options) => {
   }
   if (url === api + "/models" && options.headers.Authorization === "Bearer access1") {
     fixture.models++;
-    return response({models:[{slug:"fixture", visibility:"list"}]});
+    return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"}]});
   }
   if (url !== api + "/responses" || options.headers.Authorization !== "Bearer access2")
     throw new Error("Unexpected destination or credential");

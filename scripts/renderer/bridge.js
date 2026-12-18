@@ -34,6 +34,7 @@ window.addEventListener("SkinkResponse", event => {
   else call?.resolve(result);
 });
 
+let chatModel;
 class AgentSocket extends EventTarget {
   readyState = 0;
   channel = ++next;
@@ -46,7 +47,10 @@ class AgentSocket extends EventTarget {
     request("send", this.channel, text).catch(() => this.receive("error"));
   }
   receive(type, text) {
-    if (type === "open") this.readyState = 1;
+    if (type === "open") {
+      chatModel = text;
+      this.readyState = 1;
+    }
     if (type === "message") {
       this.dispatchEvent(new MessageEvent(type, { data: text }));
       return;
@@ -79,6 +83,11 @@ const empty = async () => [];
 const notice = text => request("notice", String(text).slice(0, 500));
 window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
 window.electron = {
+  gatewayModelName(model) {
+    if (chatModel?.slug === model && chatModel?.name) return chatModel.name;
+    if (!/^gpt-\d/.test(model)) return model;
+    return model.replace(/^gpt-/, "GPT ").replace(/-([a-z])/g, (_, ch) => " " + ch.toUpperCase());
+  },
   hasOtari: () => request("hasOtari"),
   chooseProvider: (provider, account) => request("chooseProvider", provider, account),
   chatGPTAccounts: () => request("chatGPTAccounts"),

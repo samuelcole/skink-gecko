@@ -2286,6 +2286,25 @@ class Native(e2e.Skink):
 
     def test_chatgpt(self):
         self.connect_chatgpt("array")
+        self.wait(lambda: "GPT Test" in self.text(), "ChatGPT display name")
+        self.assertNotIn("gateway-", self.text())
+        self.assertTrue(self.ui("""
+            const button = document.querySelector('button[aria-label="Current model, GPT Test"]');
+            return button && button.querySelector("[title]")?.title === "GPT Test";
+        """))
+        self.assertEqual(self.ui('return window.wrappedJSObject.electron.gatewayModelName("gpt-6.3-astra")'),
+                         "GPT 6.3 Astra")
+        self.js('document.getElementById("chat").focus()')
+        self.ui("""document.querySelector('button[aria-label="Current model, GPT Test"]').focus()""")
+        key = e2e.Keys.RETURN
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+        self.wait(lambda: self.ui("""return document.querySelector('[role=menu]')?.innerText.includes('GPT Test')"""),
+                  "current model menu")
+        self.assertNotIn("gateway-", self.text())
+        (e2e.args.output / "chatgpt-model.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        key = e2e.Keys.ESCAPE
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+        self.wait(lambda: self.ui("return !document.querySelector('[role=menu]')"), "model menu dismissed")
         self.js("""
             const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const win = document.defaultView;
