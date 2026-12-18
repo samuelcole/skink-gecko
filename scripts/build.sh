@@ -26,19 +26,9 @@ export SKINK_FIREFOX_DIR="$ff"
 scripts/build-renderer.sh
 export MOZCONFIG="$PWD/mozconfig"
 
-# In a shared slot, run mach as AGENTS.md asks: low priority, capped jobs, and
-# a stripped environment, because mach's logs record the whole environment.
-mach() {
-  if [ -n "${SKINK_SLOT:-}" ]; then
-    local keep=(HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}"
-      MOZCONFIG="$MOZCONFIG" MOZ_PARALLEL_BUILD="${MOZ_PARALLEL_BUILD:-6}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}")
-    [ -n "${MOZBUILD_STATE_PATH:-}" ] && keep+=(MOZBUILD_STATE_PATH="$MOZBUILD_STATE_PATH")
-    [ -n "${SKINK_MACOS_SDK:-}" ] && keep+=(SKINK_MACOS_SDK="$SKINK_MACOS_SDK")
-    (cd "$ff" && nice -n 15 env -i "${keep[@]}" ./mach "$@")
-  else
-    (cd "$ff" && ./mach "$@")
-  fi
-}
+# In a slot, scripts/slot.sh already runs this script at low priority, with
+# capped jobs and a stripped environment.
+mach() { (cd "$ff" && ./mach "$@"); }
 
 if [ -n "$faster" ] && [ -f "$ff/obj-skink/config.status" ]; then
   mach build faster

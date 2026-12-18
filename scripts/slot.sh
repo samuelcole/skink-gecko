@@ -83,8 +83,21 @@ locked() {
     echo "$tree"
     return 0
   fi
+  # Every command runs as AGENTS.md asks of builds: low priority, capped jobs,
+  # and a stripped environment, because mach's logs record the whole
+  # environment. Skink's own settings (SKINK_*, SHERPA_ONNX_*) pass through;
+  # pass anything else inside the command with `env NAME=value`.
+  local keep=(HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}"
+    MOZ_PARALLEL_BUILD="${MOZ_PARALLEL_BUILD:-6}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+    MOZCONFIG="${MOZCONFIG:-$repo/mozconfig}" SKINK_SLOT="$slot" SKINK_FIREFOX_DIR="$tree")
+  [ -n "${MOZBUILD_STATE_PATH:-}" ] && keep+=(MOZBUILD_STATE_PATH="$MOZBUILD_STATE_PATH")
+  local name
+  while IFS= read -r name; do
+    case "$name" in SKINK_SLOT | SKINK_FIREFOX_DIR) continue ;; esac
+    keep+=("$name=${!name}")
+  done < <(compgen -e | grep -E '^(SKINK_|SHERPA_ONNX_)' || true)
   local rc=0
-  (cd "$tree" && SKINK_SLOT="$slot" SKINK_FIREFOX_DIR="$tree" "$@") || rc=$?
+  (cd "$tree" && nice -n 15 env -i "${keep[@]}" "$@") || rc=$?
   # Keep the command's own failure apart from "slot busy".
   [ "$rc" -eq "$busy" ] && rc=1
   return "$rc"
