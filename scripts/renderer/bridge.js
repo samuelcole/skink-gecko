@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { defaultSettings } from "/src/utils/settings.ts";
+
 let next = 0;
 const pending = new Map();
 const sockets = new Map();
@@ -86,7 +88,11 @@ window.electron = {
   platform: "darwin", arch: "arm64",
   getConfig: () => config, getVersion: () => config.GOOSE_VERSION,
   getAcpConnectionInfo: async () => ({ isManagedBackend: true }),
-  getSetting: key => request("get", key),
+  async getSetting(key) {
+    const value = await request("get", key);
+    if (key === "useSystemTheme" || key === "responseStyle") return value ?? defaultSettings[key];
+    return value;
+  },
   setSetting: (key, value) => request("set", key, value),
   getIsFullScreen: () => request("fullscreen"),
   isAnyWindowFocused: () => request("focused"),

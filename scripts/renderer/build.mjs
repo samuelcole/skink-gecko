@@ -82,8 +82,8 @@ await build({
         return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
 ` + place);
       }
-      if (id.endsWith("/src/contexts/ThemeContext.tsx"))
-        return replace(code, "useSystemTheme ? 'system' : theme", "(useSystemTheme ?? defaultSettings.useSystemTheme) ? 'system' : theme");
+      if (id.endsWith("/src/components/ToolCallWithResponse.tsx"))
+        return replace(code, "onClick={toggleExpand}", 'data-testid="tool-disclosure" aria-expanded={isExpanded} onClick={toggleExpand}');
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(readFileSync(overrides.get(id), "utf8"), "{/* Left: working directory", "{/* Spacer */}"),
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")

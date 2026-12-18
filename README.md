@@ -110,7 +110,7 @@ Only the selected chat pane can ask. Frames receive no API of their own. As with
 
 ### Keyboard and appearance
 
-New profiles follow the system appearance. Choosing a theme in Settings overrides it. In forced-colors mode, keyboard focus uses a solid system highlight outline.
+New profiles follow the system appearance. Choosing a theme in Settings overrides it. Tool calls start as compact rows. Press Return on a row to inspect the call, or choose the detailed response style in Settings. In forced-colors mode, keyboard focus uses a solid system highlight outline.
 
 ```sh
 (cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/keyboard Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer)

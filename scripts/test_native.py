@@ -1087,6 +1087,7 @@ class Native(e2e.Skink):
         self.check_gateway_answer(None)
 
     def test_gateway_highlight(self):
+        self.js("""Services.prefs.setStringPref("skink.ui.responseStyle", '"detailed"')""")
         self.check_gateway_answer("Open today")
 
     def test_gateway_missing_passage(self):
@@ -1145,6 +1146,22 @@ class Native(e2e.Skink):
         (e2e.args.output / f"{self._testMethodName}-live.png").write_bytes(
             self.m.screenshot(format="binary", full=False)
         )
+        if passage == "Open today":
+            self.assertIn("Untrusted content from", live, "saved detailed response style")
+        if passage is None:
+            self.assertNotIn("Untrusted content from", live)
+            self.js('document.getElementById("chat").focus()')
+            self.assertTrue(self.ui("""
+                const rows = document.querySelectorAll('[data-testid=tool-disclosure]');
+                if (rows.length !== 2 || ![...rows].every(b => b.ariaExpanded === "false")) return false;
+                rows[1].focus();
+                return document.activeElement === rows[1];
+            """))
+            self.m.actions.sequence("key", "keyboard").key_down(e2e.Keys.RETURN).key_up(e2e.Keys.RETURN).perform()
+            self.wait(lambda: self.ui("""
+                return document.querySelectorAll('[data-testid=tool-disclosure]')[1].ariaExpanded === "true" &&
+                    [...document.querySelectorAll("button")].some(b => b.innerText.trim() === "Output");
+            """), "expanded tool row")
         self.restart()
         self.click_ui("Use saved Otari")
         self.accept_dialog()
