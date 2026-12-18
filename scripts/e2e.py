@@ -316,7 +316,14 @@ class Skink(unittest.TestCase):
 
     def live_page(self):
         self.js('Services.prefs.setBoolPref("browser.smartwindow.pageActions.enabled", true)')
-        self.open_page("<button>Library</button>", """
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.liveSiteTools.enabled", true)')
+        self.open_page("<button>Library</button><iframe></iframe>", """
+            window.longTask = () => {
+                let n = 0;
+                for (let i = 0; i < 5000000; ++i) n += i;
+                document.title = "completed " + n;
+            };
+            frames[0].longTask = frames[0].Function("let n=0; for(let i=0;i<5000000;i++)n+=i; parent.document.title='finished '+n");
             window.library = {count: 10, add(n) {
                 document.title = "Books " + (this.count += n);
                 return {total:this.count};
@@ -344,11 +351,16 @@ class Skink(unittest.TestCase):
         self.title("Books 14")
         self.live_action("callPageTool", args, "cancel")
         self.title("Books 14")
-        self.js('Services.prefs.setBoolPref("browser.smartwindow.pageActions.enabled", false)')
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.liveSiteTools.enabled", false)')
         self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
         self.live_action("callPageTool", args)
         self.title("Books 14")
         self.assertFalse(self.live_action("saveSiteTool", self.books)["prompt"])
+        self.assertFalse(self.js("""
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            return pa.toolsConfig.some(t => t.function.name === "save_site_tool");
+        """))
 
     def test_live_tool_review(self):
         self.live_page()
@@ -357,8 +369,9 @@ class Skink(unittest.TestCase):
                 "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
             const boundBrowser = agent.host.selected();
             const c = {securityProperties:{setUntrustedInput(){}}};
-            pa.saveSiteTool(arguments[0], c, null, null, null, {boundBrowser})
-              .then(value => window.savedResult = value);
+            const definition = arguments[0];
+            window.setTimeout(() => pa.saveSiteTool(definition, c, null, null, null, {boundBrowser})
+              .then(value => window.savedResult = value), 0);
         """, self.books)
         self.wait_js("origin and permission details", """
             const dialog = [...Services.wm.getEnumerator(null)]
@@ -366,6 +379,8 @@ class Skink(unittest.TestCase):
             const text = dialog?.ownerDocument.documentElement.textContent || "";
             return text.includes("signed-in") && text.includes(arguments[0]) && text.includes(arguments[1]);
         """, self.url, self.books["code"])
+        self.screenshot(self.m)
+        (args.output / "test_live_tool_review.png").replace(args.output / "live-grant.png")
         self.accept_dialog()
         self.wait_js("saved grant", "return window.savedResult?.includes('saved:books')")
         self.click(right=True)
@@ -373,8 +388,8 @@ class Skink(unittest.TestCase):
             const menu = document.getElementById("contentAreaContextMenu");
             const item = menu.querySelector('[label="Review tool: books"]');
             if (menu.state !== "open" || !item) return false;
-            item.doCommand();
             menu.hidePopup();
+            window.setTimeout(() => item.doCommand(), 0);
             return true;
         """)
         self.accept_dialog()
@@ -398,6 +413,44 @@ class Skink(unittest.TestCase):
         self.assertIn("unavailable", self.live_action("callPageTool", {"name":"saved:books"})["value"])
         self.title("page1.html")
 
+    def test_live_tool_deadline(self):
+        self.live_page()
+        self.live_action("saveSiteTool", self.books)
+        results = self.m.execute_async_script(AGENT + """
+            const done = arguments[0];
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const actor = boundBrowser.browsingContext.currentWindowGlobal.getActor("PageActions");
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            const call = (ac, siteOnly = false) => pa.callPageTool({name:"saved:books"}, c,
+              ac.signal, null, null, {boundBrowser, siteOnly});
+            (async () => {
+              const controller = new AbortController();
+              let calls = 0;
+              actor.sendQuery = () => {
+                ++calls;
+                if (calls === 1) window.setTimeout(() => controller.abort(), 0);
+                return new Promise(() => {});
+              };
+              try {
+                const other = await call(controller, true);
+                const cancelled = await call(controller);
+                const before = ChromeUtils.now();
+                const expired = await call(new AbortController());
+                return [other, cancelled, expired, calls, ChromeUtils.now() - before];
+              } finally {
+                delete actor.sendQuery;
+              }
+            })().then(done, e => done([String(e)]));
+        """)
+        self.assertIn("only site-provided", results[0])
+        self.assertIn("already have occurred", results[1])
+        self.assertIn("already have occurred", results[2])
+        self.assertEqual(results[3], 2)
+        self.assertGreaterEqual(results[4], 1800)
+        self.assertLess(results[4], 5000)
+
     def test_live_tool_limits(self):
         self.live_page()
         self.assertFalse(self.live_action("saveSiteTool", dict(self.books, code=" " * 8001))["prompt"])
@@ -405,13 +458,15 @@ class Skink(unittest.TestCase):
         self.title("page0.html")
         self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
         for code, error in [
-            ("() => {let n=0; for(let i=0;i<5000000;i++) n+=i; return n}", "budget"),
+            ("(page) => page.longTask()", "budget"),
+            ("(page) => page.frames[0].longTask()", "budget"),
             ("() => 'x'.repeat(9000)", "large"),
             ("() => Promise.resolve(1)", "synchronous"),
         ]:
             self.live_action("saveSiteTool", dict(self.books, code=code))
             result = self.live_action("callPageTool", {"name":"saved:books"})
             self.assertIn(error, result["value"])
+            self.title("page0.html")
         self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
 
     def test_agent_pages(self):

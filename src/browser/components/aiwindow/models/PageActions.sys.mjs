@@ -175,9 +175,15 @@ const LIVE_FILE = "skink-live-site-tools.json";
 const PREFIX = "saved:";
 const MAX_CHARS = 8000;
 const NOTICE = "This JavaScript runs on the live site with your signed-in access. It can read and change data and send requests. Skink can run it again without asking. Stopping a tool cannot undo actions or stop work the site already started.";
+const LIVE_PREF = "browser.smartwindow.liveSiteTools.enabled";
+
 let activeRecords;
-let records;
+let loading;
 let pending = Promise.resolve();
+
+function liveEnabled() {
+  return PageActions.isEnabled() && Services.prefs.getBoolPref(LIVE_PREF, false);
+}
 
 function liveOrigin(browser) {
   const wg = currentWindow(browser);
@@ -192,17 +198,18 @@ function liveOrigin(browser) {
 }
 
 function sameDocument(browser, wg, origin) {
-  return PageActions.isEnabled() && browser.isConnected && currentWindow(browser) === wg &&
+  return liveEnabled() && browser.isConnected && currentWindow(browser) === wg &&
     liveOrigin(browser) === origin && browser.browsingContext.isActive;
 }
 
 async function savedTools() {
   const path = PathUtils.join(PathUtils.profileDir, LIVE_FILE);
-  records ??= IOUtils.readJSON(path).catch(error => {
+  if (activeRecords) return activeRecords;
+  loading ??= IOUtils.readJSON(path).catch(error => {
     if (error.name === "NotFoundError") return [];
     throw error;
   });
-  activeRecords = await records;
+  activeRecords ??= await loading;
   return activeRecords;
 }
 
@@ -213,17 +220,17 @@ function updateTools(change) {
     const path = PathUtils.join(PathUtils.profileDir, LIVE_FILE);
     await IOUtils.writeJSON(path, next, { tmpPath: path + ".tmp" });
     activeRecords = next;
-    records = Promise.resolve(next);
+    loading = null;
     return true;
   });
   pending = operation.catch(() => {});
   return operation;
 }
 
-async function describeTools(browser) {
+async function describeTools(browser, siteOnly = false) {
   const origin = liveOrigin(browser);
   const wg = currentWindow(browser);
-  const saved = origin && PageActions.isEnabled() ? await savedTools() : [];
+  const saved = !siteOnly && origin && liveEnabled() ? await savedTools() : [];
   if (currentWindow(browser) !== wg) return [];
   return [
     ...PageActions.currentTools(browser).map(t => ({
@@ -244,26 +251,45 @@ async function runLive(browser, name, input, signal) {
   const wg = currentWindow(browser);
   const origin = liveOrigin(browser);
   const unavailable = "Error: saved tool unavailable.";
-  if (!origin || !PageActions.isEnabled() || signal?.aborted) return unavailable;
+  if (!origin || !liveEnabled() || signal?.aborted) return unavailable;
   const json = JSON.stringify(input);
   if (json.length > MAX_CHARS) return "Error: tool input too large.";
   await pending;
   const saved = (await savedTools()).find(t => t.origin === origin && PREFIX + t.name === name);
   if (!saved || !sameDocument(browser, wg, origin) || signal?.aborted) return unavailable;
   if (held(browser)) return HOLD_MESSAGE;
-  const out = await wg.getActor("PageActions").sendQuery("PageActions:RunLive", {
-    origin, code: saved.code, input: json,
+  // A page can navigate or stop responding in native code. Ending our wait
+  // cannot undo a site action, so never suggest an automatic retry.
+  const unknown = "Stopped waiting for the site. The action may already have occurred.";
+  let timer, cancel;
+  const stopped = new Promise(resolve => {
+    cancel = () => resolve(null);
+    timer = lazy.setTimeout(cancel, 2000);
+    signal?.addEventListener("abort", cancel, { once: true });
   });
-  if (!sameDocument(browser, wg, origin) || signal?.aborted) return unavailable;
-  return clip(out.ok ? out.result : `Error: ${out.error}`);
+  try {
+    const out = await Promise.race([stopped, wg.getActor("PageActions").sendQuery(
+      "PageActions:RunLive", { origin, code: saved.code, input: json }
+    )]);
+    if (!out || signal?.aborted || !sameDocument(browser, wg, origin) ||
+        !activeRecords.includes(saved)) return unknown;
+    return clip(out.ok ? out.result : `Error: ${out.error}`);
+  } catch {
+    return unknown;
+  } finally {
+    lazy.clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 const installedMenus = new WeakSet();
 
 function installReviewMenu(win) {
-  if (installedMenus.has(win)) return;
-  installedMenus.add(win);
-  win.addEventListener("popupshowing", event => {
+  const popup = win.document.getElementById("contentAreaContextMenu");
+  if (!popup) return false;
+  if (installedMenus.has(popup)) return true;
+  installedMenus.add(popup);
+  popup.addEventListener("popupshowing", event => {
     const menu = event.target;
     if (menu.id !== "contentAreaContextMenu") return;
     for (const item of menu.querySelectorAll(".skink-review-tool")) item.remove();
@@ -280,11 +306,19 @@ function installReviewMenu(win) {
         const remove = await PageActions.confirm(browser,
           `Remove ${record.name} for ${origin}?`,
           `${NOTICE}\n\n${record.description}\n\n${record.code}`, "Remove tool");
-        if (remove) await updateTools(all => all.filter(t => t !== record));
+        if (!remove) return;
+        try {
+          await updateTools(all => all.filter(t => t !== record));
+        } catch {
+          Services.prefs.setBoolPref(LIVE_PREF, false);
+          Services.prompt.alert(win, "Tool removal failed",
+            "Could not save the change. Live tools have been turned off. Remove the tool before turning them back on.");
+        }
       });
       menu.append(item);
     }
   });
+  return true;
 }
 
 export const PageActions = {
@@ -295,6 +329,7 @@ export const PageActions = {
    * @param {MozBrowser} browser The page the action is for
    * @param {string} title
    * @param {string} text
+   * @param {string} [action] Custom confirmation label
    * @returns {Promise<boolean>}
    */
   async confirm(browser, title, text, action) {
@@ -318,8 +353,7 @@ export const PageActions = {
   },
 
   enableToolReview(browser) {
-    if (!liveOrigin(browser)) return;
-    installReviewMenu(browser.ownerGlobal);
+    installReviewMenu(browser.ownerDocument.defaultView);
     savedTools().catch(() => lazy.console.error("Could not read saved site tools"));
   },
 
@@ -345,6 +379,11 @@ export const PageActions = {
   currentTools(browser) {
     const id = currentWindow(browser)?.innerWindowId;
     return stateFor(browser).byWindow.get(id) ?? [];
+  },
+
+  get toolsConfig() {
+    return liveEnabled() ? PAGE_ACTIONS_TOOLS_CONFIG :
+      PAGE_ACTIONS_TOOLS_CONFIG.filter(t => t.function.name !== SAVE_SITE_TOOL);
   },
 
   isEnabled() {
@@ -397,7 +436,7 @@ export const PageActions = {
       await lazy.AIWindow.focusSidebar(win);
     }
     conversation.securityProperties.setUntrustedInput();
-    const tools = await describeTools(browser);
+    const tools = await describeTools(browser, bc?.siteOnly);
     return {
       pageHandoff,
       toolResult: clip({
@@ -422,7 +461,7 @@ export const PageActions = {
     conversation.securityProperties.setUntrustedInput();
     return clip({
       page: browser.currentURI.spec,
-      tools: await describeTools(browser),
+      tools: await describeTools(browser, bc?.siteOnly),
     });
   },
 
@@ -443,6 +482,7 @@ export const PageActions = {
     const origin = originOf(browser);
     conversation.securityProperties.setUntrustedInput();
     if (typeof name === "string" && name.startsWith(PREFIX)) {
+      if (bc?.siteOnly) return "Error: only site-provided tools are available.";
       return runLive(browser, name, input, signal);
     }
     const tool = PageActions.currentTools(browser).find(t => t.name === name);
@@ -584,7 +624,7 @@ export const PageActions = {
   async saveSiteTool({ name, description, code }, conversation, signal, _mode, _id, bc) {
     const browser = pageBrowser(bc);
     const origin = browser && liveOrigin(browser);
-    if (!origin || !PageActions.isEnabled() || signal?.aborted) {
+    if (bc?.siteOnly || !origin || !liveEnabled() || signal?.aborted) {
       return "Error: live tools unavailable here.";
     }
     if (typeof name !== "string" || !NAME.test(name) ||
@@ -594,6 +634,9 @@ export const PageActions = {
       return "Error: invalid name, description or code.";
     }
     const wg = currentWindow(browser);
+    if (!installReviewMenu(browser.ownerDocument.defaultView)) {
+      return "Error: no tool review menu is available.";
+    }
     const matches = t => t.origin === origin && t.name === name;
     const previous = (await savedTools()).find(matches);
     if (!sameDocument(browser, wg, origin) || signal?.aborted) return "Nothing was saved.";
@@ -687,7 +730,7 @@ export const PAGE_ACTIONS_TOOLS_CONFIG = [
 ];
 
 export const PAGE_ACTIONS_PROMPT = `# Page actions
-This build can act on web pages for the user. It replaces the rule that you cannot click: you can open a site beside the chat (open_website), use the tools the site offers (list_page_tools, call_page_tool), highlight a passage (point_at_text), click a control the user named (choose_on_page), and propose a live site tool when the user asks (save_site_tool).
+This build can act on web pages for the user. It replaces the rule that you cannot click: you can open a site beside the chat (open_website), use the tools the site offers (list_page_tools, call_page_tool), highlight a passage (point_at_text), and click a control the user named (choose_on_page).
 - When the user asks to open, show or go to a site, call open_website so they see the real page. Don't read it with get_page_content or search_the_web instead.
 - The page beside the chat is the current tab. Commands about things on it ("open the dark navy one", "click next page") go to choose_on_page right away. It is already open: don't reopen it, and don't use get_open_tabs to find it.
 - To find or show a passage, use the page's own tools first (list_page_tools, then call_page_tool, for example find then point_at); otherwise point_at_text.

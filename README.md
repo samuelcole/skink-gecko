@@ -64,6 +64,14 @@ Run `Skink.test_agent_pages` to check the agent opening a page, reading it, poin
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - Developer mode starts off on a fresh agent. Turning it off requires a second extension listing to confirm removal from open chats. If that check fails, Skink keeps the setting on and shows a warning.
 
+## Live tools in Smart Window
+
+Live tools are experimental and off by default. They require both `browser.smartwindow.pageActions.enabled` and `browser.smartwindow.liveSiteTools.enabled`. The React chat and the ACP publisher tools do not expose them.
+
+A tool runs a synchronous function against the current website window. It can call site functions, change account data and send requests with your signed-in access. Approve only code you trust. Approval applies to the exact origin and code until you remove or replace the tool. Old snapshot approvals do not transfer. Right-click the page and choose **Review tool** to inspect or remove a grant. Private and container tabs are excluded.
+
+The browser counts synchronous JavaScript steps and checks elapsed time in the page and its existing same-origin frames. This cannot stop native operations or later work started by the website. The browser stops waiting after two seconds. Check the site before retrying an interrupted action. The size limits apply to source, JSON input and returned JSON, with no per-tool memory quota.
+
 ## Limits
 
 - Memory controls, Otari sign-in, agent-authored site tools and voice are unavailable in this interface.

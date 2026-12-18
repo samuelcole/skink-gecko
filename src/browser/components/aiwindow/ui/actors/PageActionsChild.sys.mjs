@@ -195,6 +195,7 @@ export class PageActionsChild extends JSWindowActorChild {
     if (this.browsingContext.parent || !this.manager.isCurrentGlobal ||
         !principal.isContentPrincipal || principal.originNoSuffix !== origin ||
         !/^https?:\/\//.test(origin) || !Services.prefs.getBoolPref("browser.smartwindow.pageActions.enabled", false) ||
+        !Services.prefs.getBoolPref("browser.smartwindow.liveSiteTools.enabled", false) ||
         typeof code !== "string" || code.length > 8000 ||
         typeof input !== "string" || input.length > 8000) {
       return { ok: false, error: "Tool unavailable in this document." };
@@ -212,6 +213,19 @@ export class PageActionsChild extends JSWindowActorChild {
     let exhausted = false;
     try {
       const page = dbg.addDebuggee(win);
+      // A site can keep its implementation in a same-origin frame. Avoid
+      // collecting any globals belonging to unrelated tabs or principals.
+      const contexts = [this.browsingContext];
+      for (const context of contexts) {
+        if (contexts.length + context.children.length > 64) {
+          return { ok: false, error: "Too many page frames." };
+        }
+        contexts.push(...context.children);
+        const other = context.window;
+        if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
+          dbg.addDebuggee(other);
+        }
+      }
       const deadline = ChromeUtils.now() + 250;
       let steps = 0;
       const check = () => {
@@ -236,7 +250,7 @@ export class PageActionsChild extends JSWindowActorChild {
         return JSON.stringify(result ?? null);
       `);
       const result = compiled?.return?.call(undefined, input);
-      if (exhausted || ChromeUtils.now() >= deadline) {
+      if (exhausted) {
         return { ok: false, error: "Tool exceeded its execution budget." };
       }
       if (result?.return === null) {
