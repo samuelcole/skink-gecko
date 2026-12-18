@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Build, sign, notarize and check a Skink Gecko release on this Mac, from the
+# commit checked out here. With --publish, also publish it as a GitHub
+# pre-release; without it, stop with the signed zips in dist/.
+#
+#   scripts/release.sh [--publish]
+#
+# Needs, on an Apple silicon Mac:
+#   - a "Developer ID Application" certificate for Skink's Apple team in the
+#     keychain (SKINK_SIGNING_IDENTITY picks another);
+#   - notarization credentials saved once with
+#       xcrun notarytool store-credentials skink-notary
+#     (SKINK_NOTARY_PROFILE picks another profile name);
+#   - a skink-agent checkout with the commit in agent.txt (SKINK_AGENT_SOURCE,
+#     default ../skink-agent) and goose (scripts/fetch-goose.sh);
+#   - for --publish, `gh` signed in with permission to create releases.
+# The build runs in a shared build slot (scripts/build.sh): about 25 minutes the
+# first time on a slot, incremental after that.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+publish=
+case "${1:-}" in
+  "") ;;
+  --publish) publish=1 ;;
+  *) echo "usage: scripts/release.sh [--publish]" >&2; exit 2 ;;
+esac
+repo=samuelcole/skink-gecko
+fail() { echo "release.sh: $*" >&2; exit 1; }
+
+export SKINK_SIGNING_IDENTITY=${SKINK_SIGNING_IDENTITY:-Developer ID Application}
+export SKINK_NOTARY_PROFILE=${SKINK_NOTARY_PROFILE:-skink-notary}
+
+# Check everything before the long build, so a missing piece fails in seconds.
+[ "$(uname -m)" = arm64 ] || fail "needs an Apple silicon Mac (the memory runtime is arm64)"
+[ -z "$(git status --porcelain)" ] || fail "the checkout has uncommitted or untracked changes"
+git fetch -q origin main
+head=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$head" origin/main ||
+  fail "$head isn't on origin/main; release only merged, pushed commits"
+[ -d goose ] || fail "goose is missing; run scripts/fetch-goose.sh"
+agent=${SKINK_AGENT_SOURCE:-../skink-agent}
+git -C "$agent" cat-file -e "$(cat agent.txt)^{commit}" 2>/dev/null ||
+  fail "no skink-agent checkout with commit $(cat agent.txt) at $agent; set SKINK_AGENT_SOURCE"
+SKINK_AGENT_SOURCE=$(cd "$agent" && pwd -P)
+export SKINK_AGENT_SOURCE
+security find-identity -v -p codesigning | grep -qF "\"$SKINK_SIGNING_IDENTITY" ||
+  fail "no \"$SKINK_SIGNING_IDENTITY\" certificate in the keychain"
+if [ -n "$publish" ]; then
+  gh auth status >/dev/null 2>&1 || fail "gh isn't signed in; run: gh auth login"
+fi
+xcrun notarytool history --keychain-profile "$SKINK_NOTARY_PROFILE" >/dev/null 2>&1 ||
+  fail "no working notarization profile \"$SKINK_NOTARY_PROFILE\"; save one with: xcrun notarytool store-credentials $SKINK_NOTARY_PROFILE"
+
+# Release numbers follow the published build-<N> tags.
+last=$(git ls-remote --tags origin 'refs/tags/build-*' | sed -n 's|.*refs/tags/build-\([0-9][0-9]*\)$|\1|p' | sort -n | tail -1)
+export SKINK_BUILD_NUMBER=$(( ${last:-0} + 1 ))
+SKINK_WORK_DIR=$(mktemp -d)
+export SKINK_WORK_DIR
+trap 'rm -rf "$SKINK_WORK_DIR"' EXIT
+echo "release.sh: build $SKINK_BUILD_NUMBER from $head"
+
+scripts/build.sh
+scripts/check.sh "dist/Skink Gecko.app"
+# The app records the memory archive's digest, so the archive comes before signing.
+scripts/prepare-memory.sh
+scripts/memory-archive.sh
+scripts/sign.sh
+
+# Check what a downloader gets: a fresh extraction of the zip, with the memory archive beside it.
+fresh="$SKINK_WORK_DIR/fresh"
+mkdir "$fresh"
+ditto -x -k dist/Skink-Gecko.zip "$fresh"
+cp dist/Skink-Memory.zip "$fresh/"
+scripts/check.sh "$fresh/Skink Gecko.app" --signed
+
+if [ -z "$publish" ]; then
+  echo "release.sh: build $SKINK_BUILD_NUMBER is signed and checked in dist/. Not published (no --publish)."
+  exit 0
+fi
+source firefox.txt
+tag="build-$SKINK_BUILD_NUMBER"
+gh release create "$tag" dist/Skink-Gecko.zip dist/Skink-Memory.zip --repo "$repo" --prerelease --target "$head" \
+  --title "Skink Gecko $SKINK_BUILD_NUMBER" \
+  --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes at ${head}. Memory downloads separately when you turn it on."
+echo "release.sh: published $tag"
