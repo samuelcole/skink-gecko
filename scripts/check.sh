@@ -37,6 +37,7 @@ else
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 if [ "$signed" = "--signed" ]; then
+  if codesign --verify --strict "$agent"; then echo "ok   signed agent"; else echo "FAIL unsigned agent"; fail=1; fi
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')
   expect "Gatekeeper" "$src" "Notarized Developer ID"
