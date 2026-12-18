@@ -31,7 +31,9 @@ Match the role to the work:
 | verifier | adversarial acceptance |
 
 - Announce the role and model that actually ran. Without spawning, run the passes one after another and say so.
-- Spawn the `skink-*` presets, never a built-in general-purpose agent. Pass no model override: the preset's model is the budget ([harness bindings](../../../docs/harness-agents.md)). Raising one is the maintainer's call.
+- Spawn only the `skink-*` presets, never general-purpose or Explore; use `skink-scout` for lookups. Pass no model override: the preset's model is the budget ([harness bindings](../../../docs/harness-agents.md)). Raising one is the maintainer's call.
+- Spawn finders only to the review tier's count (standard: one). After a fix, rerun only the angle that found it.
+- Link docs by path and section rather than pasting them, and name only the sections the worker needs.
 
 Every brief carries:
 
@@ -54,7 +56,6 @@ Workers are leaves: no fan-out, product decisions, PRs, merges or tracker edits.
 1. **Red, recorded.** Write the failing test at the real boundary and commit it, or paste its failing output into the ledger. Use an xpcshell or browser-chrome mochitest (headless, in the test objdir) for chrome code and the agent's link to the browser, and a rendered check on the packaged app for what the window shows or does. Where no harness reaches the behavior, record a scripted reproduction. For docs-only work, use content and link checks.
 2. **Implement** only the ledger. Mechanical workers escalate any undecided API, protocol, trust-boundary or UX choice. Edit `src/`, never a slot's tree, and never edit build output by hand.
 3. **Verify** against acceptance, preferably with an independent verifier that reruns the checks and reads the code. Look at the packaged app's screenshots, with a throwaway profile and `skink.goose.dataRoot`. Don't weaken assertions.
-4. **Gate** each unit READY / BOUNCE / RE-APPROACH. Bugs go back to the builder. Flaws workers report outside their unit are folded in under the workflow's [leave-it-better rule](../../../docs/agent-workflow.md#leave-it-better-than-you-found-it), or ticketed when that rule says so. Apply the workflow's size rule when a threshold is crossed.
-5. **Fold** READY units into the feature branch. Review every delegated diff, and reverify shared paths. Remove only clean, integrated worker worktrees.
+4. **Gate and fold.** Mark each unit READY / BOUNCE / RE-APPROACH. Bugs go back to the builder. Flaws workers report outside their unit are folded in under the workflow's [leave-it-better rule](../../../docs/agent-workflow.md#leave-it-better-than-you-found-it), or ticketed when that rule says so. Apply the workflow's size rule when a threshold is crossed. Fold READY units into the feature branch: review every delegated diff, reverify shared paths, and remove only clean, integrated worker worktrees.
 
 Keep the ledger current: unit → SHA → evidence → disposition. Continue into **finalize** over the whole change without re-asking. Never invoke merge.
