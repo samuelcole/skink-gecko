@@ -408,20 +408,29 @@ function createChat() {
 }
 const modelButton = document.getElementById("model-file");
 const modelPath = Services.prefs.getStringPref("skink.agent.model", "");
-if (modelPath) modelButton.textContent = PathUtils.filename(modelPath);
-modelButton.addEventListener("click", () => {
-  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-  picker.init(window.browsingContext, "Choose a local model", Ci.nsIFilePicker.modeOpen);
-  picker.appendFilter("GGUF model", "*.gguf");
-  picker.open(async result => {
-    if (result !== Ci.nsIFilePicker.returnOK) return;
-    modelButton.disabled = true;
-    const chat = document.getElementById("chat");
-    await chat.browsingContext.currentWindowGlobal.getActor("SkinkUI").prepareReload();
-    Services.prefs.setStringPref("skink.agent.model", picker.file.path);
-    window.location.reload();
-  });
-});
+async function switchProvider(source) {
+  modelButton.disabled = true;
+  const chat = document.getElementById("chat");
+  await chat.browsingContext.currentWindowGlobal.getActor("SkinkUI").prepareReload();
+  Services.prefs.setStringPref("skink.agent.model", source);
+  window.location.reload();
+  return true;
+}
+
+if (modelPath) {
+  const name = modelPath === "--codex" ? "Codex" :
+    PathUtils.filename(modelPath).startsWith("NVIDIA-Nemotron-3.5-Bolt-") ? "Nemotron 3.5" : PathUtils.filename(modelPath);
+  modelButton.textContent = name + " · Change provider…";
+  modelButton.addEventListener("click", () => switchProvider(""));
+} else {
+  document.getElementById("local-options").style.display = "none";
+}
+
+window.skinkChooseProvider = source => {
+  if (source === "--codex" && !Services.prompt.confirm(window, "Use Codex?",
+    "Skink will send messages, tool definitions and page content the agent reads to OpenAI using your Codex CLI sign-in. This choice is saved until you change providers.")) return false;
+  return switchProvider(source);
+};
 createChat();
 // Chat and page can both be visible. Follow keyboard focus for permission prompts.
 window.addEventListener("focus", event => {

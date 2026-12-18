@@ -54,6 +54,11 @@ await build({
     load(id) { if (id === "\0skink") return bridge + '\nawait import("/src/renderer.tsx");'; },
     transform(code, id) {
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
+      if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
+        return readFileSync(new URL("ProviderSelector.tsx", import.meta.url), "utf8");
+      }
+      if (id.endsWith("/SuggestedLocalModel.tsx"))
+        return code.replaceAll("onClick={onChooseOtari}", "hidden");
       if (id.endsWith("/src/components/onboarding/OnboardingSuccess.tsx"))
         return replace(code, "<CeilingQuestion />", "");
       if (id.endsWith("/src/components/Layout/NavigationPanel.tsx"))

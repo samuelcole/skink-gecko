@@ -51,19 +51,81 @@ function paths() {
   return { testRoot, dir, home, cwd: PathUtils.join(dir, "workspace") };
 }
 
-async function startAgent() {
+const MODEL = "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
+const URL_BASE = "https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/b738967d6da3441a7d1c71fcec15e49e32e16ecd/";
+const BYTES = 5_060_482_240;
+const SHA256 = "84ff34f5834b929043f5ae74799e8d562d4056998f6a5923ceb44831e8ad84d6";
+
+function modelPath() {
+  return PathUtils.join(paths().dir, "models", MODEL);
+}
+
+async function cachedModel() {
+  const path = modelPath();
+  return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === BYTES;
+}
+
+async function installModel(job, replace) {
+  const path = modelPath();
+  const folder = PathUtils.parent(path);
+  if (!replace && await cachedModel()) {
+    job.progress("Checking Nemotron…");
+    if (await IOUtils.computeHexDigest(path, "sha256") === SHA256) return path;
+    return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
+  }
+  await IOUtils.makeDirectory(folder, { permissions: 0o700 });
+  const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+  directory.initWithPath(folder);
+  if (directory.diskSpaceAvailable < BYTES) {
+    return { error: "Free up 5.1 GB on this Mac and try again." };
+  }
+  const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+  const temp = await IOUtils.createUniqueFile(folder, MODEL + ".part", 0o600);
+  try {
+    const source = {
+      url: URL_BASE + MODEL,
+      isPrivate: true,
+      adjustChannel(channel) {
+        channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS;
+      },
+    };
+    const download = await Downloads.createDownload({ source, target: temp });
+    job.download = download;
+    if (job.cancelled) return false;
+    let last = -1;
+    download.onchange = () => {
+      const percent = Math.floor(100 * download.currentBytes / BYTES);
+      if (percent !== last && !job.cancelled) job.progress("Downloading " + percent + "%");
+      last = percent;
+    };
+    await download.start();
+    if (job.cancelled) return false;
+    if ((await IOUtils.stat(temp)).size !== BYTES || download.saver.getSha256HashHex() !== SHA256) {
+      return { error: "Nemotron failed verification. Please download it again." };
+    }
+    if (job.cancelled) return false;
+    await IOUtils.move(temp, path);
+    return path;
+  } finally {
+    await IOUtils.remove(temp, { ignoreAbsent: true });
+  }
+}
+
+async function startAgent(model) {
   const { home, dir, testRoot, cwd } = paths();
-  const model = Services.prefs.getStringPref("skink.agent.model", "");
-  if (!model) throw new Error("Select a local model");
+  check(model === "--setup" || model === "--codex" || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment: { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
+    environment: model === "--codex" ? {
+      HOME: home,
+      PATH: PathUtils.join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    } : { HOME: testRoot || home, PATH: "/usr/bin:/bin" },
   });
   try {
-    const ready = "skink-agent 0.1.0\n";
+    const ready = "skink-agent 0.2.0\n";
     check((await proc.stdout.readString(ready.length)) === ready);
     return proc;
   } catch (error) {
@@ -474,7 +536,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.disconnect();
   }
 
+  cancelModel() {
+    if (!this.modelJob) return;
+    this.modelJob.cancelled = true;
+    return this.modelJob.download?.cancel();
+  }
+
   disconnect() {
+    this.cancelModel();
     this.memory?.then(service => service.release(this)).catch(() => {});
     this.memory = null;
     this.otari?.("otari.cancelConnect", []);
@@ -565,9 +634,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       return { result: await this.handleRequest(message) };
     } catch {
       if (message.data?.action === "open") {
-        SkinkAgent.emit({ text: Services.prefs.getStringPref("skink.agent.model", "")
-          ? "Could not start skink-agent. Check the installed agent and local model."
-          : "Choose a local GGUF model to start chatting." });
+        SkinkAgent.emit({ text: "Could not start skink-agent. Check the installed agent." });
       }
       return { error: "Skink could not complete this request" };
     }
@@ -659,17 +726,62 @@ export class SkinkUIParent extends JSWindowActorParent {
         const stored = Services.prefs.getStringPref(pref, "");
         return stored ? JSON.parse(stored) : undefined;
       }
+      case "modelCached":
+        return this.setup && !this.damaged && await cachedModel();
+      case "cancelModel":
+        return this.cancelModel();
+      case "setupError":
+        return this.setupError || "";
+      case "chooseProvider": {
+        check(this.proc && this.setup && !this.choosing && !this.reloading);
+        check(key === "local" || key === "codex");
+        this.choosing = true;
+        try {
+          if (key === "codex") return await win.skinkChooseProvider("--codex");
+          const job = this.modelJob = {
+            progress: text => this.sendAsyncMessage("Event", { pane: "modelProgress", args: [text] }),
+          };
+          try {
+            const result = await installModel(job, this.damaged);
+            if (job.cancelled) return false;
+            if (result.error) {
+              if (result.damaged) this.damaged = true;
+              return result;
+            }
+            this.window();
+            check(this.setup && !this.reloading);
+            this.modelJob = null;
+            return await win.skinkChooseProvider(result);
+          } catch {
+            return job.cancelled ? false : { error: "Could not install Nemotron. Check your connection and available storage, then try again." };
+          } finally {
+            this.modelJob = null;
+          }
+        } finally {
+          this.choosing = false;
+        }
+      }
       case "open": {
         check(Number.isSafeInteger(key));
         this.disconnectAgent();
         this.channel = key;
         await this.stopping;
         check(!this.reloading && this.channel === key);
-        const pending = startAgent();
+        const source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup";
+        this.setup = source === "--setup";
+        this.setupError = "";
+        const pending = startAgent(source).catch(error => {
+          if (source === "--setup" || this.starting !== pending) throw error;
+          this.setup = true;
+          this.setupError = source === "--codex"
+            ? "Could not connect to Codex. Check that the Codex CLI is installed and run codex login with ChatGPT, then try again."
+            : "Could not open the saved model. Try Nemotron or use Codex.";
+          return startAgent("--setup");
+        });
         this.starting = pending;
         const proc = await pending;
         check(this.starting === pending);
-        this.window();
+        this.window().document.getElementById("local-options").style.display = this.setup ? "none" : "";
         this.proc = proc;
         const forward = (type, text) => {
           if (proc !== this.proc) return;

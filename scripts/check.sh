@@ -31,7 +31,7 @@ done
 agent="$res/bin/skink-agent"
 if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
 if v=$("$agent" --version 2>/dev/null); then
-  expect "agent version" "$v" "skink-agent 0.1.0"
+  expect "agent version" "$v" "skink-agent 0.2.0"
 else
   echo "FAIL missing or broken skink-agent"; fail=1
 fi
@@ -56,6 +56,7 @@ with open(sys.argv[1]) as manifest, open(sys.argv[2], "rb") as archive:
         raise SystemExit("Memory archive does not match this build")
 PY
   then echo "FAIL memory archive"; fail=1; fi
+  if codesign --verify --strict "$agent"; then echo "ok   signed agent"; else echo "FAIL unsigned agent"; fail=1; fi
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')
   expect "Gatekeeper" "$src" "Notarized Developer ID"

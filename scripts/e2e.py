@@ -240,7 +240,6 @@ class Skink(unittest.TestCase):
             "skink.voice.voice_dictation_provider": json.dumps("openai" if self._testMethodName == "test_dictation" else ""),
             "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
             "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
-            **({"skink.agent.model": args.gguf} if getattr(args, "gguf", None) and self._testMethodName != "test_first_run" else {}),
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -264,6 +263,10 @@ class Skink(unittest.TestCase):
             "print.printer_Mozilla_Save_to_PDF.print_to_filename": str(self.downloads / "printed.pdf"),
             "devtools.console.stdout.chrome": True,
         }
+        if self._testMethodName in ("test_choose_local", "test_recovery"):
+            prefs["skink.agent.model"] = str(self.root / "missing.gguf")
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_download", "test_bad_cache"):
+            prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )

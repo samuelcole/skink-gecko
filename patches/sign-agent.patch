@@ -1,0 +1,12 @@
+diff --git a/taskcluster/config.yml b/taskcluster/config.yml
+index f9952a0956..97916fc4c6 100644
+--- a/taskcluster/config.yml
++++ b/taskcluster/config.yml
+@@ -998,2 +998,3 @@ mac-signing:
+                       - "/Contents/MacOS/*.dylib"
++                      - "/Contents/Resources/bin/skink-agent"
+                       - "/Contents/Resources/gmp-clearkey/*/*.dylib"
+@@ -1060,2 +1061,3 @@ mac-signing:
+                       - "/Contents/MacOS/*.dylib"
++                      - "/Contents/Resources/bin/skink-agent"
+                       - "/Contents/Resources/gmp-clearkey/*/*.dylib"

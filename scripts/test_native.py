@@ -255,24 +255,149 @@ class Native(e2e.Skink):
                 flush=True,
             )
 
+    def welcome(self):
+        self.wait(lambda: "Use Codex" in self.text(), "provider choices", 20)
+        self.assertIn("Welcome to Skink", self.text())
+        self.assertIn("Nemotron", self.text())
+        self.assertNotIn("GGUF file", self.text())
+        self.assertNotIn("couldn't start", self.text())
+        self.assertFalse(
+            self.js("return document.getElementById('local-options').checkVisibility()")
+        )
+
     def test_first_run(self):
+        self.welcome()
+        self.click_ui("Use Codex")
+        self.accept_dialog(cancel=True)
         self.wait(
-            lambda: (
-                "Choose a local GGUF"
-                in self.js("return document.getElementById('notice').innerText")
+            lambda: self.ui("return !!document.querySelector('button:enabled')"),
+            "choices restored",
+        )
+        self.welcome()
+        self.assertFalse((self.root / "goose/service/native/codex").exists())
+
+    def test_recovery(self):
+        self.welcome()
+        (self.root / "missing.gguf").symlink_to(e2e.args.gguf)
+        self.js("document.getElementById('chat').reload()")
+        self.wait(
+            lambda: self.js("""
+            const global = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+            if (!global?.documentURI.spec.startsWith("resource://skink-ui/")) return false;
+            const actor = global.getActor("SkinkUI");
+            return !!actor.proc && !actor.setup;
+        """),
+            "recovered agent",
+            60,
+        )
+        self.wait_for_chat()
+        self.assertTrue(
+            self.js("return document.getElementById('model-file').checkVisibility()")
+        )
+
+    def model_file(self):
+        return (
+            self.root
+            / "goose/service/models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
+        )
+
+    def test_choose_local(self):
+        self.welcome()
+        self.wait(
+            lambda: "Could not open the saved model" in self.text(), "saved model error"
+        )
+        self.click_ui("Use Nemotron")
+        self.local_answer()
+
+    def test_bad_cache(self):
+        self.welcome()
+        self.click_ui("Use Nemotron")
+        self.wait(lambda: "damaged" in self.text(), "corrupt model rejected", 60)
+        self.assertIn("Download Nemotron", self.text())
+        self.assertFalse(
+            self.js("return Services.prefs.getStringPref('skink.agent.model', '')")
+        )
+
+    def test_download(self):
+        # Opt in explicitly. This fetches 5.1 GB from Hugging Face.
+        self.welcome()
+        label = "Download Nemotron · 5.1 GB"
+        self.click_ui(label)
+        self.wait(lambda: "Downloading" in self.text(), "download started", 45)
+        self.click_ui("Cancel")
+        self.wait(lambda: label in self.text(), "cancelled")
+        self.assertFalse(any(self.model_file().parent.iterdir()))
+        self.click_ui(label)
+        self.local_answer(timeout=1800)
+        self.assertEqual(self.model_file().stat().st_size, 5_060_482_240)
+
+    def local_answer(self, timeout=90):
+        def ready():
+            if self.js(
+                "return document.getElementById('model-file')?.textContent.includes('Nemotron')"
+            ):
+                return True
+            if self.js(
+                "return document.getElementById('chat')?.browsingContext?.currentWindowGlobal?.documentURI.spec.startsWith('resource://skink-ui/')"
+            ):
+                error = self.ui(
+                    "return document.querySelector('[role=alert]')?.innerText"
+                )
+                self.assertFalse(error, error)
+            return False
+
+        self.wait(ready, "chosen model", timeout)
+        self.wait_for_chat()
+        e2e.QUESTION = "Repeat just the word marigold."
+        self.send_question()
+        self.wait(
+            lambda: self.text().lower().count("marigold") >= 2, "local answer", 30
+        )
+        self.assertFalse((self.root / "goose/service/native/codex").exists())
+
+    def test_codex(self):
+        # Opt-in only. Send synthetic page content through the installed CLI.
+        self.welcome()
+        self.click_ui("Use Codex")
+        self.accept_dialog()
+        self.wait(
+            lambda: self.js(
+                "return document.getElementById('model-file')?.textContent.includes('Codex')"
             ),
-            "model prompt",
+            "provider reload",
             20,
         )
-        self.assertTrue(
-            self.js("""
-            const bar = document.getElementById("local-options");
-            const button = document.getElementById("model-file");
-            const style = getComputedStyle(bar);
-            return button.checkVisibility() && button.innerText.includes("Choose local model")
-              && style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.color !== style.backgroundColor;
-        """)
+        self.wait_for_chat()
+        self.assertFalse(
+            self.js("return document.getElementById('include-text').checked")
         )
+        (self.pages / "sample.html").write_text(
+            "<title>Sample</title><p>The flower is freesia.</p>"
+        )
+        e2e.QUESTION = (
+            f"Open {self.url}/sample.html with webpane_open. What is the flower?"
+        )
+        self.send_question()
+        store = self.root / "goose/service/native/codex/chats.json"
+        self.wait(
+            lambda: store.exists() and "freesia" in store.read_text().lower(),
+            "Codex page answer",
+            90,
+        )
+        self.assertIn(
+            "freesia",
+            json.loads(store.read_text())["codex-1"]["turns"][0]["assistant"].lower(),
+        )
+        self.assertFalse((store.parent.parent / "chats.json").exists())
+        self.js("document.getElementById('model-file').click()")
+        self.wait(
+            lambda: self.js(
+                "return document.getElementById('local-options')?.style.display === 'none'"
+            ),
+            "switch provider",
+            20,
+        )
+        self.welcome()
 
     def test_missing(self):
         self.wait(
@@ -291,6 +416,13 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
+        if self._testMethodName == "test_choose_local":
+            self.model_file().parent.mkdir(parents=True, exist_ok=True)
+            self.model_file().symlink_to(e2e.args.gguf)
+        if self._testMethodName == "test_bad_cache":
+            self.model_file().parent.mkdir(parents=True, exist_ok=True)
+            with self.model_file().open("xb") as damaged:
+                damaged.truncate(5_060_482_240)
         super().launch()
 
     def start_stream(self):
@@ -463,6 +595,9 @@ if __name__ == "__main__":
                     "Native.test_reload",
                     "Native.test_missing",
                     "Native.test_first_run",
+                    "Native.test_choose_local",
+                    "Native.test_bad_cache",
+                    "Native.test_recovery",
                     "Native.test_page_isolation",
                     "Native.test_bridge",
                     "Native.test_dialogs",

@@ -1,6 +1,6 @@
 --- a/main.cpp
 +++ b/main.cpp
-@@ -240,7 +240,10 @@
+@@ -94,7 +94,10 @@
    for (auto &t : available) {
      auto name = "pages__" + t.at("name").get<string>();
      if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
@@ -12,12 +12,12 @@
        t["name"] = name;
        list.push_back(t);
      }
-@@ -373,13 +376,13 @@
+@@ -227,13 +230,13 @@
    }
  }
 
--void run(json id, string question, string visible) {
-+void run(json id, string question, string visible, string recall) {
+-void run(Provider &provider, json id, string question, string visible) {
++void run(Provider &provider, json id, string question, string visible, string recall) {
    auto &history = live.at(sid).history;
    auto next = history;
    try {
@@ -28,7 +28,7 @@
      next.push_back(user);
      catalog = tools();
      int left = 12;
-@@ -411,6 +414,9 @@
+@@ -269,6 +272,9 @@
      require(!stopped);
      if (!visible.empty())
        commitTurn(visible, next.back().content);
@@ -38,15 +38,15 @@
      history.swap(next);
      busy = false;
      result(id, {{"stopReason", "end_turn"}});
-@@ -445,6 +451,7 @@
+@@ -303,6 +309,7 @@
  }
- void serve() {
+ void serve(Provider *provider, const string &modelName) {
    thread worker;
 +  bool sampling = false;
 
    json config = json::object();
-   json defaults = {{"providerId", "native"}, {"modelId", modelName}};
-@@ -475,6 +482,13 @@
+   json defaults =
+@@ -335,6 +342,13 @@
        }
        if (id.is_null())
          continue;
@@ -59,11 +59,11 @@
 +      }
        if (m == "initialize") {
          result(id, {{"protocolVersion", 1},
-                     {"agentInfo", {{"name", "native"}, {"version", "0.1"}}},
-@@ -545,11 +559,19 @@
+                     {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
+@@ -406,11 +420,20 @@
          require(!busy);
          string key = p.at("sessionId");
-         require(live.contains(key));
+         require(provider && live.contains(key));
 -        string prompt, visible;
 +        string prompt, visible, recall;
          for (auto &part : p.at("prompt")) {
@@ -71,7 +71,8 @@
 -          if (part.at("type") == "resource")
 +          if (part.at("type") == "resource") {
 +            auto resource = part.at("resource");
-+            if (resource.value("uri", "").starts_with("skink-memory://recall/") &&
++            if (provider->id == "native" &&
++                resource.value("uri", "").starts_with("skink-memory://recall/") &&
 +                resource.value("mimeType", "") == "text/plain" &&
 +                part.value("annotations", json::object()).value("audience", json::array()) ==
 +                    json::array({"assistant"})) {
@@ -83,18 +84,18 @@
            require(part.at("type") == "text");
            const auto &text = part.at("text").get_ref<const string &>();
            prompt += text;
-@@ -574,10 +596,44 @@
+@@ -435,10 +458,44 @@
          sid = key;
          stopped = false;
          busy = true;
--        worker = thread(run, id, prompt, visible);
-+        worker = thread(run, id, prompt, visible, recall);
+-        worker = thread(run, ref(*provider), id, prompt, visible);
++        worker = thread(run, ref(*provider), id, prompt, visible, recall);
        } else if (m.starts_with("_goose/unstable/")) {
          m.erase(0, string("_goose/unstable/").size());
 -        if (m == "defaults/read")
 +        if (m == "providers/complete") {
-+          // Memory sampling gets an isolated local completion without tools.
-+          require(!busy);
++          // The memory service never sends data to a hosted provider.
++          require(provider && provider->id == "native" && !busy);
 +          if (worker.joinable())
 +            worker.join();
 +          sampling = false;
@@ -115,9 +116,9 @@
 +          }
 +          stopped = false;
 +          busy = true;
-+          worker = thread([id, messages = std::move(messages)] {
++          worker = thread([provider, id, messages = std::move(messages)] {
 +            try {
-+              auto reply = complete(messages, {}, {});
++              auto reply = provider->generate({"memory", messages, {}, {}});
 +              busy = false;
 +              result(id, {{"text", reply.content}});
 +            } catch (...) {
@@ -130,11 +131,11 @@
            result(id, defaults);
          else if (m == "config/read")
            result(id, {{"value", config[p.at("key").get<string>()]}});
-@@ -590,6 +646,15 @@
+@@ -453,6 +510,15 @@
            result(id,
-                  {{"entries", json::array({{{"providerId", "native"},
-                                             {"providerName", "Native"},
-+                                            {"description", "Local GGUF"},
+                  {{"entries", json::array({{{"providerId", provider->id},
+                                             {"providerName", provider->name},
++                                            {"description", provider->name},
 +                                            {"featured", false},
 +                                            {"visibleInSetup", false},
 +                                            {"deprecated", false},
