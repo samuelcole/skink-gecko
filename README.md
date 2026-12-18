@@ -70,6 +70,23 @@ python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resourc
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
+### Check a candidate package
+
+Run this from the Gecko checkout with a new output directory. Set `PACKAGE_REV` and `AGENT_REV` to the full Git commit IDs from the candidate build. For a clean local build these are `git rev-parse HEAD` and the contents of `agent.txt` at build time.
+
+```sh
+(cd firefox && ./mach python ../scripts/parity.py "$app" "$MODEL" ../dist/parity-run \
+  --package-revision "$PACKAGE_REV" --agent-revision "$AGENT_REV")
+```
+
+The command takes a private snapshot of the app, runs the package checker on that copy, then exercises setup, history and provider isolation, page reading, approval, takeover, site access, memory and search. Each check gets its own temporary profile and data directory. Use the existing reference GGUF. The tests use local providers and synthetic sites and memory records. Live accounts, downloads and signing are outside this run.
+
+Inspect `report.json`. Source revisions are supplied by the caller. SHA-256 hashes identify the actual agent and browser archive. Each case directory contains its test result, browser log and screenshots. Review the images before accepting a build, especially the filtered history, approval prompt and form result. Keep the directory private. Reruns require a new directory so prior evidence survives.
+
+An interrupted report stays incomplete. A package failure stops the run. A failed or skipped journey or missing final screenshot makes the command exit nonzero after the remaining cases run. Optional page tools absent from the catalog are listed separately. Use `SKINK_REQUIRE_TOOLS` below to make extra tools mandatory.
+
+### Individual checks
+
 To check first-run selection with an existing model, run
 
 ```sh
