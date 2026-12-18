@@ -189,6 +189,9 @@ window.addEventListener("DOMWindowClose", e => {
 }, true);
 
 const host = {
+  detached(session) {
+    return [...panes.children].find(b => b.offlineSession === session);
+  },
   detach(browser, session) {
     browser.offlineSession = session;
     render();

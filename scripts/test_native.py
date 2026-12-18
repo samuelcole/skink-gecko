@@ -205,8 +205,15 @@ class Native(e2e.Skink):
             self.wait_js("detached page", "return !!window.skinkPaneHost.selected()?.offlineSession")
             self.assertIn("History will sync", self.say("Zoom in."))
             self.assertAlmostEqual(zoom(),1.5,places=2)
-            self.js("document.defaultView.resumeAgent()")
-            self.wait(lambda:self.js("return !!window.skinkPaneHost.selected()?.skinkChat"), "page reattached", 35)
+            self.js("""
+              const host = window.skinkPaneHost;
+              window.originalPane = host.selected();
+              host.open("about:blank", {window:true});
+              document.defaultView.resumeAgent();
+            """)
+            self.wait(lambda:self.js("return !!window.originalPane.skinkChat"), "page reattached", 35)
+            self.assertTrue(self.js("return window.skinkPaneHost.selected() !== window.originalPane"))
+            self.js("window.skinkPaneHost.focus(window.originalPane.browserId)")
             self.assertEqual(self.say("Zoom out."), "In chat")
             self.assertAlmostEqual(zoom(),1.4,places=2)
             self.restart()

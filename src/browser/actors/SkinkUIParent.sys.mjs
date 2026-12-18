@@ -980,14 +980,14 @@ export class SkinkUIParent extends JSWindowActorParent {
               this.historyLoads.delete(reply.id);
               if (reply.result) {
                 const host = this.window().skinkPaneHost;
-                const browser = host.selected();
+                const browser = host.detached(session);
                 const pages = this.pages.get(session);
-                if (pages && !pages.browser && browser?.offlineSession === session) {
+                if (pages && !pages.browser && browser) {
                   delete browser.offlineSession;
                   pages.host = host;
                   pages.browser = browser;
                   browser.skinkChat = pages;
-                  host.place(browser, pages.placement);
+                  if (host.selected() === browser) host.place(browser, pages.placement);
                   pages.report();
                 }
                 if (rows.length) host.voiceRecorded(rows).catch(Cu.reportError);
