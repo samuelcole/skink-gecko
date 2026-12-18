@@ -26,9 +26,11 @@ const choices = [
 export default function ProviderSelector() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [hasOtari, setHasOtari] = useState(false);
   const [cached, setCached] = useState(false);
   const [progress, setProgress] = useState('');
   useEffect(() => {
+    window.electron.hasOtari().then(setHasOtari).catch(() => {});
     window.electron.modelCached().then(setCached).catch(() => {});
 
     window.electron.setupError().then(setError).catch(() => {});
@@ -68,7 +70,12 @@ export default function ProviderSelector() {
           </section>
         ))}
       </div>
-      <p className="text-sm text-text-muted mt-4">You can switch later. Local and Codex chats have separate histories.</p>
+      {hasOtari && (
+        <Button className="mt-4" disabled={!!busy} onClick={() => choose('otari')}>
+          {busy === 'otari' ? 'Connecting…' : 'Use saved Otari'}
+        </Button>
+      )}
+      <p className="text-sm text-text-muted mt-4">You can switch later. Each provider and server has its own chat history.</p>
     </>
   );
 }

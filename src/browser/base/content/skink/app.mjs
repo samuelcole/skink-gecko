@@ -419,6 +419,7 @@ async function switchProvider(source) {
 
 if (modelPath) {
   const name = modelPath === "--codex" ? "Codex" :
+    modelPath === "--gateway" ? "Otari" :
     PathUtils.filename(modelPath).startsWith("NVIDIA-Nemotron-3.5-Bolt-") ? "Nemotron 3.5" : PathUtils.filename(modelPath);
   modelButton.textContent = name + " · Change provider…";
   modelButton.addEventListener("click", () => switchProvider(""));

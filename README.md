@@ -12,6 +12,8 @@ On first launch, choose **On this Mac** or **Codex**. The local option downloads
 
 Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. Memory and learned site notes are available only in local chat. Switching to Codex pauses memory without changing your local preference. The CLI selects its default model. A failed startup returns to setup.
 
+**Use saved Otari** appears only for profiles with encrypted Otari records in `skink.otari.providers`. This build reads existing records and does not add sign-in. Confirm the server before Skink requests its model list. Skink prefers Mistral Large 4 and otherwise uses the first eligible chat model on that server. Messages, tool definitions and tool results can include page content. Removing the saved credential ends the connection. Each server has separate plaintext history in `native/gateways/<endpoint hash>/chats.json`.
+
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
 Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. Codex chats are stored separately in `native/codex/chats.json` under the same support directory. Only one agent can own each store at a time. There is no import of existing Goose history.
@@ -57,6 +59,8 @@ python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results)
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
+
+The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
 To opt in to a live Codex test with synthetic text and a loopback page, run
 
