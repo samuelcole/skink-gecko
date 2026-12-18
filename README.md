@@ -82,6 +82,8 @@ The default tests use temporary profiles, synthetic loopback pages and the refer
 
 Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
+After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history.
+
 ## Acting on a page
 
 Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
