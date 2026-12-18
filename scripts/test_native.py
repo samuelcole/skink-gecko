@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import subprocess
 import sys
 import threading
@@ -184,6 +185,252 @@ class Native(e2e.Skink):
         turn = json.loads(store.read_text())["native-1"]["turns"][0]
         self.assertNotIn("cedar", turn["user"].lower())
         self.assertIn("cedar", turn["assistant"].lower())
+
+    def say(self, words):
+        self.m.timeout.script = 60
+        return self.m.execute_async_script("""
+            const [words, done] = arguments;
+            window.skinkPaneHost.dictate(words).then(done, e=>done(String(e)));
+        """,script_args=[words])
+
+    def test_overlap(self):
+        self.check_queue(False)
+
+    def test_stop_queue(self):
+        self.check_queue(True)
+
+    def test_quiet_start(self):
+        self.check_queue(False, quiet=True)
+
+    def check_queue(self, cancel, quiet=False):
+        self.wait_for_chat()
+        self.js("""
+            const w = document.defaultView;
+            w.received = [];
+            w.skinkPaneHost.dictate = async words => {
+              w.received.push(words);
+              if (w.received.length === 1) await new Promise(r => w.release = r);
+              return "In chat";
+            };
+        """)
+        self.js("""
+            const w = document.defaultView;
+            const audio = new w.AudioContext();
+            const sink = audio.createMediaStreamDestination();
+            const source = audio.createBufferSource();
+            w.testAudio = { audio, source, sink };
+            Object.defineProperty(w.navigator.mediaDevices, "getUserMedia", {
+                value: async () => sink.stream, configurable: true
+            });
+            document.getElementById("listen").click();
+        """)
+        self.wait(lambda: self.js(
+                     "return document.getElementById('heard').textContent.startsWith('Waiting for microphone signal')"),
+                  "silent input warning", 60)
+        self.js("""
+            const { audio, sink } = document.defaultView.testAudio;
+            const typing = audio.createBufferSource();
+            typing.buffer = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+            const samples = typing.buffer.getChannelData(0);
+            let seed = 123;
+            for (let i = 0; i < samples.length; i++) {
+              seed = (1664525 * seed + 1013904223) >>> 0;
+              const t = i / audio.sampleRate;
+              samples[i] = 0.04 * Math.sin(2 * Math.PI * 120 * t) +
+                (seed / 2 ** 32 - 0.5) * 0.6 * Math.exp(-(t % 0.15) * 160);
+            }
+            typing.connect(sink);
+            audio.resume();
+            typing.start();
+        """)
+        time.sleep(2)
+        self.assertEqual(self.js("return document.defaultView.received.length"), 0)
+        self.assertEqual(self.js("return document.getElementById('listen').getAttribute('aria-pressed')"), "true")
+        error = self.m.execute_async_script("""
+            const [file, quiet, done] = arguments;
+            const { audio, source, sink } = document.defaultView.testAudio;
+            (async () => {
+              source.buffer = await audio.decodeAudioData((await IOUtils.read(file)).buffer);
+              if (quiet) {
+                const samples = source.buffer.getChannelData(0);
+                const gain = 0.026 / samples.reduce((peak, x) => Math.max(peak, Math.abs(x)), 0);
+                for (let i=0; i<samples.length; ++i) samples[i] *= gain;
+              }
+              source.connect(sink);
+              await audio.resume();
+              source.start(audio.currentTime + 0.35);
+              const next = audio.createBufferSource();
+              next.buffer = source.buffer;
+              next.connect(sink);
+              next.start(audio.currentTime + 1.55 + source.buffer.duration);
+              done();
+            })().catch(e => done(String(e)));
+        """, script_args=[str(Path(os.environ["SKINK_VOICE_WAV"]).resolve()), quiet])
+        self.assertFalse(error)
+        self.wait(lambda: "1 queued" in self.js("return document.getElementById('heard').textContent")
+                  and self.js("return !!document.defaultView.release"), "second transcript", 15)
+        self.assertEqual(self.js("return document.defaultView.received.length"), 1)
+        if cancel:
+            self.js("document.getElementById('listen').click()")
+        self.js("document.defaultView.release()")
+        if cancel:
+            time.sleep(1)
+            self.assertEqual(self.js("return document.defaultView.received.length"), 1)
+        else:
+            self.wait_js("both delivered", "return document.defaultView.received.length === 2")
+            self.js("document.getElementById('listen').click()")
+
+    def test_named_engine(self):
+        self.wait_for_chat()
+        # Capture the native model's destination before any request reaches the web.
+        self.js("""
+          const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+          const w = document.defaultView;
+          w.destinations = [];
+          const register = actor.pages.set.bind(actor.pages);
+          actor.pages.set = (id, pages) => {
+            pages.call = async (name, args) => {
+              if (name === "webpane_open") w.destinations.push(args.url);
+              return {text:"Search results", isError:false};
+            };
+            return register(id, pages);
+          };
+        """)
+        self.assertEqual(self.say("Search Google for the Guardian Environment."), "In chat")
+        self.assertTrue(self.js("""
+          const urls = document.defaultView.destinations;
+          if (urls.length !== 1) return false;
+          const url = new URL(urls[0]);
+          return ["https://www.google.com", "https://google.com"].includes(url.origin) &&
+            url.pathname === "/search" && /guardian environment/i.test(url.searchParams.get("q"));
+        """), self.js("return document.defaultView.destinations"))
+
+    def test_zoom_after_empty_pane(self):
+        self.wait_for_chat()
+        self.assertEqual(self.say("Zoom in."), "In chat")
+        self.assertEqual(self.say("Zoom and"), "In chat")
+        (self.pages / "zoom.html").write_text("<title>Zoom test</title><p>Test page</p>")
+        self.assertEqual(self.say(f"Open {self.url}/zoom.html using webpane_open."), "In chat")
+        self.title("Zoom test")
+        self.assertEqual(self.say("Zoom in."), "In chat")
+        self.assertAlmostEqual(self.js("return window.skinkPaneHost.selected().fullZoom"), 1.1, places=2)
+
+    def test_voice_controls(self):
+        self.wait_for_chat()
+        (self.pages / "books.html").write_text("""
+          <title>Books</title><a href="#book" onclick="document.title='opened'">The Time Machine</a>
+          <button aria-label="Listen to The Time Machine" onclick="document.title='wrong'">▶</button>
+          <div style="height:5000px">Books</div>""")
+        try:
+            self.assertTrue(self.js("""
+              const button = document.getElementById("listen");
+              const box = button.getBoundingClientRect();
+              return box.width > 0 && document.elementFromPoint(box.x+4, box.y+4) === button;
+            """))
+            self.assertEqual(self.say(f"Open {self.url}/books.html using webpane_open."),"In chat")
+            self.title("Books")
+            self.js("""
+              const w = document.defaultView;
+              w.confirm = () => {
+                w.setTimeout(() => {
+                  w.skinkPaneHost.selected().skinkChat.userActed("mousedown", new w.URL("https://example.org"));
+                  w.tookOver = true;
+                }, 100);
+                return true;
+              };
+            """)
+            self.assertEqual(self.say("Open the time machine."), "In chat")
+            self.assertTrue(self.js("return !!document.defaultView.tookOver"))
+            self.title("Books")
+            self.js("document.defaultView.confirm = msg => msg.includes('The Time Machine')")
+            self.assertEqual(self.say("Open the time machine."),"In chat")
+            self.title("opened")
+            zoom = lambda: self.js("return window.skinkPaneHost.selected().fullZoom")
+            for i in range(4):
+                if i == 3:
+                    self.wait(lambda: self.js("return document.getElementById('shortcuts').textContent.includes('zoom in')"),
+                              "background training", 120)
+                self.assertEqual(self.say("Zoom in."),"In chat")
+                self.assertAlmostEqual(zoom(),1.1+i/10,places=2)
+            self.wait(lambda: "Shortcut · zoom in" in self.text(), "rendered shortcut receipt")
+            # After handback the model cannot drive the page outside a user turn.
+            self.assertIn("does not have control", self.m.execute_async_script("""
+              const host = window.skinkPaneHost;
+              const done = arguments[0];
+              host.browserAction(host.selected(), {action:"zoom_in"}, "Zoom in.", () => true, null).then(done);
+            """))
+            self.assertAlmostEqual(zoom(), 1.4, places=2)
+            self.ui("""document.querySelector('[data-testid="acting-level"]').click()""")
+            def level(value):
+                self.ui("""
+                  const select = document.querySelector('[data-testid="acting-level-strip"] select');
+                  select.value = arguments[0];
+                  select.dispatchEvent(new Event("change", {bubbles:true}));
+                """, value)
+            level("1")
+            self.assertIn("guiding only", self.say("Zoom in."))
+            self.assertAlmostEqual(zoom(), 1.4, places=2)
+            level("3")
+            self.ui("localStorage.setItem('skink.acting', JSON.stringify({ceiling:1}))")
+            self.assertIn("guiding only",self.say("Zoom in."))
+            self.assertAlmostEqual(zoom(),1.4,places=2)
+            self.ui("localStorage.removeItem('skink.acting')")
+            self.js("""
+              const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+              // Hold automatic reconnection until the offline assertion finishes.
+              const w = document.defaultView;
+              const barrier = new w.Promise(resolve => w.resumeAgent = resolve);
+              const disconnect = actor.disconnectAgent.bind(actor);
+              actor.disconnectAgent = keep => {
+                disconnect(keep);
+                actor.stopping = Promise.all([actor.stopping, barrier]);
+              };
+              actor.proc.stdin.close();
+            """)
+            self.wait_js("detached page", "return !!window.skinkPaneHost.selected()?.offlineSession")
+            self.assertIn("History will sync", self.say("Zoom in."))
+            self.assertAlmostEqual(zoom(),1.5,places=2)
+            self.js("""
+              const host = window.skinkPaneHost;
+              window.originalPane = host.selected();
+              host.open("about:blank", {window:true});
+              document.defaultView.resumeAgent();
+            """)
+            self.wait(lambda:self.js("return !!window.originalPane.skinkChat"), "page reattached", 35)
+            self.assertTrue(self.js("return window.skinkPaneHost.selected() !== window.originalPane"))
+            self.js("window.skinkPaneHost.focus(window.originalPane.browserId)")
+            self.assertEqual(self.say("Zoom out."), "In chat")
+            self.assertAlmostEqual(zoom(),1.4,places=2)
+            # Another chat holds the worker. Deletion during the wait must
+            # suppress any late receipt, even though the shortcut already ran.
+            self.assertEqual(self.m.execute_async_script("""
+              const done = arguments[0], w = document.defaultView, host = w.skinkPaneHost;
+              const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+              const browser = host.selected(), before = browser.fullZoom, session = browser.skinkChat.sessionId;
+              actor.prompt = {session:"other"};
+              const result = host.dictate("Zoom in.");
+              let attempts = 0;
+              const check = async () => {
+                if (browser.fullZoom === before && ++attempts < 100) return w.setTimeout(check, 10);
+                await host.voiceDeleted(session);
+                actor.prompt = null;
+                done([browser.fullZoom > before, await result, (await host.voiceHistory(session)).length]);
+              };
+              check();
+            """), [True, "Page changed. Please try again.", 0])
+            self.restart()
+            self.wait_for_chat()
+            self.open_history(1)
+            self.wait(lambda:self.text().count("Shortcut · zoom in") == 2, "offline receipt", 30)
+            pending = self.root / "profile/voice-history.json"
+            pending.write_text("{")
+            self.restart()
+            self.wait_for_chat()
+            self.open_history(1)
+            self.wait(lambda:self.text().count("Shortcut · zoom in") == 2, "chat with corrupt offline queue", 30)
+            self.assertEqual(pending.read_text(), "{")
+        finally:
+            print(self.text()[-650:],flush=True)
 
     def test_native(self):
         self.assertFalse(
@@ -892,6 +1139,16 @@ class Native(e2e.Skink):
                     ),
                     "enabled input",
                 )
+                # Recall must stay local even when the restored chat has page tools.
+                self.js("""
+                  const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+                  for (const pages of actor.pages.values()) {
+                    pages.call = async () => {
+                      document.defaultView.recallTool = true;
+                      return {text:"Unexpected tool during recall", isError:true};
+                    };
+                  }
+                """)
                 e2e.QUESTION = "What was my code word? Just the word."
                 self.send_question()
                 self.wait(lambda: e2e.QUESTION in self.text(), "submitted recall")
@@ -909,6 +1166,7 @@ class Native(e2e.Skink):
                 )
                 turns = restored_turns()
                 self.assertEqual(len(turns), 2)
+                self.assertFalse(self.js("return !!document.defaultView.recallTool"))
                 self.assertEqual(turns[-1]["assistant"].strip(" .\n").lower(), word)
         finally:
             print(
@@ -1345,6 +1603,8 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
+                    *(["Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_native",
                     "Native.test_history",
                     "Native.test_stop",

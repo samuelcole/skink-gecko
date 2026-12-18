@@ -64,6 +64,114 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
+  #voiceTargets = new Map();
+  #voiceIndex = 0;
+
+  #voiceDescription(el, { overlay = false } = {}) {
+    if (!el.isConnected || el.matches(":disabled,[aria-disabled=true]") ||
+        !el.checkVisibility({ opacityProperty: !overlay, visibilityProperty: true }) ||
+        !el.getClientRects().length) return null;
+    const link = el.localName === "a";
+    if (link && !/^https?:$/.test(el.protocol)) return null;
+    const role = link ? "link" : el.type === "radio" ? "radio" :
+      el.type === "search" || el.getAttribute("role") === "searchbox" ? "searchbox" :
+      el.type === "text" || el.localName === "textarea" ? "textbox" : "button";
+    const name = (el.getAttribute("aria-label") || el.innerText || el.labels?.[0]?.innerText ||
+      el.placeholder || el.title || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    return { role, name, url: link ? el.href : "", form: el.form?.action, type: el.type };
+  }
+
+  #voiceSnapshot(resultsOnly) {
+    this.#voiceTargets.clear();
+    const lines = [];
+    for (const el of this.document.querySelectorAll(
+      'a[href],button,input:is([type=radio],[type=search],[type=text],:not([type])),textarea,[role=button]')) {
+      if (resultsOnly) {
+        if (el.localName !== "a" || el.closest("header,nav,footer,aside,[role=navigation],[role=complementary]")) continue;
+        const host = this.document.location.hostname;
+        const result = host === "www.youtube.com"
+          ? el.matches("ytd-video-renderer a#video-title") && el.hostname === host && el.pathname === "/watch"
+          : host === "www.google.com"
+            ? el.closest("#search") && el.querySelector("h3")
+            : el.matches('a[data-testid="result-title-a"],main [aria-label="Search results"] article a');
+        if (!result) continue;
+      }
+      const info = this.#voiceDescription(el);
+      if (!info || info.url.length > 4096) continue;
+      const ref = "e" + ++this.#voiceIndex;
+      this.#voiceTargets.set(ref, { el, info, epoch: this.#inputEpoch });
+      const bounds = info.role === "link" && this.document.location.hostname === "www.google.com" &&
+        el.closest("#search") ? el.querySelector("h3")?.getBoundingClientRect() : null;
+      const visibleResult = bounds?.width && bounds.height && bounds.bottom > 0 &&
+        bounds.top < this.contentWindow.innerHeight && bounds.right > 0 && bounds.left < this.contentWindow.innerWidth;
+      lines.push(`- ${info.role} ${JSON.stringify(info.name)}${visibleResult ? " [visible-result]" : ""}${info.url ? " -> " + info.url : ""} [ref=${ref}]`);
+      if (lines.length === 500) break;
+    }
+    return lines.join("\n");
+  }
+
+  #voice({ kind, ref, query, direction, amount, action, spokenPlay }) {
+    const win = this.contentWindow;
+    const doc = this.document;
+    if (!this.browsingContext.isActive || doc.hidden) return "Page changed.";
+    if (kind === "scroll") {
+      const step = amount === "end" ? doc.scrollingElement.scrollHeight :
+        win.innerHeight * (amount === "bit" ? 0.3 : 0.85);
+      const previous = win.scrollY;
+      win.scrollBy({ top: direction === "up" ? -step : step, behavior: "instant" });
+      return previous === win.scrollY ? "Already at the edge." : "";
+    }
+    if (kind === "media") {
+      const media = [...doc.querySelectorAll("audio,video")].filter(m => !m.ended && m.currentSrc);
+      const active = media.filter(m => !m.paused);
+      const candidates = active.length ? active : media;
+      if (candidates.length !== 1) return "Choose one media player first.";
+      const player = candidates[0];
+      if ((action === "play" && !player.paused) || (action === "pause" && player.paused) ||
+          (action === "mute" && player.muted) || (action === "unmute" && !player.muted)) return "Media unchanged.";
+      if (spokenPlay && action === "play") doc.notifyUserGestureActivation();
+      if (action === "play") return player.play().then(() => "", () => "Playback blocked.");
+      if (action === "pause") player.pause();
+      else player.muted = action === "mute";
+      return "";
+    }
+    const item = this.#voiceTargets.get(ref);
+    if (!item || item.epoch !== this.#inputEpoch || JSON.stringify(this.#voiceDescription(item.el)) !== JSON.stringify(item.info)) return "Page changed.";
+    const { el, info } = item;
+    if (kind === "highlight") el.scrollIntoView({ block: "center", behavior: "instant" });
+    const r = el.getBoundingClientRect();
+    const hit = doc.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    // A transparent card link can cover a visible headline. Only activate the
+    // original headline, and only if both links agree throughout the highlight.
+    const cover = hit?.closest("a[href]");
+    if (!hit || !el.contains(hit)) {
+      if (info.role !== "link" || !cover || cover === el ||
+          JSON.stringify(this.#voiceDescription(cover, { overlay: true })) !== JSON.stringify(info) ||
+          (kind !== "highlight" && item.cover !== cover)) return "The target is covered.";
+    }
+    if (kind === "highlight") {
+      item.cover = cover;
+      el.animate([{ outline: "4px solid #ffab00" }, { outline: "4px solid #ffab00" }], 400);
+      return "";
+    }
+    this.#voiceTargets.clear();
+    if (kind === "search") {
+      const form = el.form;
+      if (!form || form.method !== "get" || new win.URL(form.action).origin !== doc.location.origin ||
+          !["search", "text", "textarea"].includes(el.type) || !el.name ||
+          form.target || el.autocomplete?.includes("cc-") ||
+          [...form.elements].some(control => control !== el && control.name && !control.disabled &&
+            !["button", "submit", "reset"].includes(control.type))) return "Confirm this search on the page.";
+      el.value = query;
+      form.requestSubmit();
+    } else if (kind === "click") {
+      if (el.form || el.closest("form,[contenteditable]") || el.type === "submit" && el.hasAttribute("formaction"))
+        return "Confirm this action on the page.";
+      el.click();
+    }
+    return "";
+  }
+
   async receiveMessage({ name, data }) {
     // Embedded documents report takeover only. Inspection and input stay
     // on the top-level HTTP(S) page.
@@ -85,6 +193,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;
         return link && {url: link.href, title: link.title.slice(0, 200)};
       }
+
+      case "Skink:VoiceSnapshot":
+        return this.#voiceSnapshot(data.resultsOnly);
+      case "Skink:Voice":
+        return this.#voice(data);
       case "Skink:RequestSucceeded":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":

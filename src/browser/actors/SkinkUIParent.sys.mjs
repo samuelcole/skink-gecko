@@ -261,13 +261,25 @@ class ChatPages {
         }
       }
     }
-    this.server.update(tools);
+    this.publish(tools);
   }
 
   async call(name, args, binding, signal) {
+    const turn = this.owner.prompt;
+    if (turn) {
+      if (turn.called) turn.multiple = true;
+      turn.called = true;
+    }
     if (name.startsWith("linked__")) {
       try {
-        if (this.relay) return await this.relay.call(name.slice(8), args, binding, signal);
+        if (this.relay) {
+          const reply = await this.relay.call(name.slice(8), args, binding, signal);
+          if (name === "linked__open_reader" && this.owner.nativeVoice && !reply.isError) {
+            return { ...reply, text: "Remote reader result only. The visible page did not move. " +
+              "Use the page's go_to tool to navigate.\n" + reply.text };
+          }
+          return reply;
+        }
       } catch {
         // The document may have changed while waiting for permission.
       }
@@ -276,8 +288,38 @@ class ChatPages {
     const { disclosureRefusal } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     const refused = disclosureRefusal(this.sessionId, args, name);
     if (refused) return refused;
+
+    const speech = turn?.session === this.sessionId && turn.speech;
+    if (speech) {
+      if (speech.cancelled) return {text:"Stopped",isError:true};
+      speech.multiple = !!turn.multiple;
+    }
+    if (name === "browser_control" || name === "browser_choose") {
+      const b = this.browser;
+      const global = b?.browsingContext.currentWindowGlobal;
+      const input = this.inputEpoch;
+      const location = this.locationEpoch;
+      const valid = () => input === this.inputEpoch && location === this.locationEpoch &&
+        !!b && this.owner.nativeVoice && !signal.aborted &&
+        turn && turn === this.owner.prompt && turn.session === this.sessionId &&
+        !speech?.cancelled && this.browser === b && this.host.selected() === b &&
+        binding === String(global?.innerWindowId) && global === b.browsingContext.currentWindowGlobal;
+      if (!valid()) return {text:"Page changed",isError:true};
+      if (name === "browser_control" && (turn.multiple || (speech && !speech.valid())))
+        return {text:"Request a control directly on the current page.",isError:true};
+      const params = name === "browser_control" ? {action:args.action} : {target:args.target,pick:args.pick};
+      const error = await this.host.browserAction(b,params,turn.words,valid,speech);
+      return {text:error || "Completed " + (params.action || "click"),isError:!!error};
+    }
     const read = name === "webpane_open" && this.includeText;
-    const opened = await this.invoke(name, args, binding, signal);
+    const play = speech && !speech.multiple && name.endsWith("_page__play") &&
+      turn.binding === this.bindingId && speech.valid();
+    let opened;
+    try {
+      opened = await this.invoke(name, args, binding, signal, play ? speech : null);
+    } finally {
+      if (play) speech.playCall = null;
+    }
     if (!read || opened.isError || signal.aborted || !this.includeText ||
         !this.readBinding || this.readBinding !== binding) return opened;
     const browser = this.browser;
@@ -305,8 +347,9 @@ class ChatPages {
     }
   }
 
-  invoke(name, args, binding, signal) {
+  invoke(name, args, binding, signal, play = null) {
     const id = Services.uuid.generateUUID().toString();
+    if (play) play.playCall = id;
     return new Promise(resolve => {
       const cancel = () => {
         this.abort(id);
@@ -393,13 +436,13 @@ class ChatPages {
     for (const id of this.running.keys()) this.abort(id);
   }
 
-  destroy() {
+  destroy(keep = false) {
     this.stop();
     AcpTabTools.revoke(this.server.token);
     for (const id of this.calls.keys()) this.finish(id, { text: "Chat closed", isError: true });
     const open = !!this.browser;
-    this.close();
-    if (open && this.owner.manager === this.owner.browsingContext?.currentWindowGlobal) {
+    this.close(keep);
+    if (open && !keep && this.owner.manager === this.owner.browsingContext?.currentWindowGlobal) {
       this.event("closed");
     }
   }
@@ -412,7 +455,7 @@ class ChatPages {
     if (relay) this.publishTools();
   }
 
-  close() {
+  close(keep = false) {
     this.closeRelay();
     if (!this.browser) return;
     const browser = this.browser;
@@ -420,7 +463,8 @@ class ChatPages {
     this.record = null;
     this.documentId = null;
     browser.skinkChat = null;
-    if (browser.isConnected) this.host.close(browser.browserId);
+    if (keep) this.host.detach(browser, this.sessionId);
+    else if (browser.isConnected) this.host.close(browser.browserId);
   }
 
   userActed(kind, url) {
@@ -461,6 +505,8 @@ class ChatPages {
       this.closeRelay();
       this.documentId = documentId;
       global.getActor("SkinkPage").observe().catch(() => {});
+
+      if (this.paneTools) this.publishTools();
       this.event("document", { documentId, origin: uri.prePath, host: uri.displayHostPort });
     }
     if (record && record !== this.record) {
@@ -488,6 +534,21 @@ class ChatPages {
   // the document or interrupt a call that has already reached its handler.
   get bindingId() {
     return this.documentId + ":" + this.record?.revision;
+  }
+
+  publish(value) {
+    const tools = value.filter(t => !["browser_control","browser_choose"].includes(t.name));
+    if (this.owner.nativeVoice && this.host?.controlActions && this.documentId) {
+      const binding = this.documentId;
+      tools.push({
+        name:"browser_control", binding, description:"Use only for explicit requests to scroll, zoom, navigate history or control media. Prefer site playback tools.",
+        inputSchema:{type:"object",properties:{action:{type:"string",enum:this.host.controlActions}},required:["action"]},
+      },{
+        name:"browser_choose", binding, description:"Click a named link or button on this page. Find it by the requested name as target even without reading the page. For a numbered answer use pick.",
+        inputSchema:{type:"object",properties:{target:{type:"string"},pick:{type:"integer",minimum:1,maximum:9}}},
+      });
+    }
+    this.server.update(tools);
   }
 
   async request(action, value, extra, name, input) {
@@ -671,7 +732,20 @@ class ChatPages {
         check(typeof id === "string" && !this.running.has(id));
         this.running.set(id, page.actor);
         try {
-          const reply = await page.actor.sendQuery("PageActions:Call", { id, tool: name, input, revision: page.revision });
+          const turn = this.owner.prompt;
+          const spokenPlay = name === "play" && turn?.session === this.sessionId &&
+            turn.speech?.playCall === id && turn.binding === this.bindingId && !turn.speech.cancelled && !turn.speech.multiple &&
+            turn.speech.valid() && this.host.selected() === b && !Object.keys(input ?? {}).length;
+          // Only the reader contract ties anchors to DOM IDs and narration to audio.
+          const verify = this.owner.nativeVoice && (name === "play" || name === "go_to") &&
+            ["outline_tale", "reading_position", "go_to"].every(key => page.tools.some(t => t.name === key));
+          const reply = await page.actor.sendQuery("PageActions:Call", {
+            id, tool: name, input, revision: page.revision, spokenPlay, verify,
+          });
+          if (verify &&
+              (this.host.selected() !== b || page !== this.record)) {
+            return { text: "Page changed before verification.", isError: true };
+          }
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
@@ -738,6 +812,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     win.document.getElementById("model-file").textContent = "Otari · " + api + " · Change provider…";
     return startAgent("--gateway", { api, model, key });
   }
+  historyLoads = new Map();
 
   disconnect() {
     this.stopWatchingGateway();
@@ -749,8 +824,12 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.disconnectAgent();
   }
 
-  disconnectAgent() {
-    for (const pages of this.pages.values()) pages.destroy();
+  disconnectAgent(keep = false) {
+    this.nativeVoice = false;
+    this.prompt?.speech?.cancel();
+    this.prompt = null;
+    this.historyLoads.clear();
+    for (const pages of this.pages.values()) pages.destroy(keep && pages.browser === pages.host?.selected());
     this.pages.clear();
     this.sessionQueries.clear();
     this.pendingDeletes.clear();
@@ -995,7 +1074,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       }
       case "open": {
         check(Number.isSafeInteger(key));
-        this.disconnectAgent();
+        this.disconnectAgent(!!this.nativeVoice && !!win.skinkPaneHost.dictate);
         this.channel = key;
         await this.stopping;
         check(!this.reloading && this.channel === key);
@@ -1018,10 +1097,36 @@ export class SkinkUIParent extends JSWindowActorParent {
         check(this.starting === pending);
         this.window().document.getElementById("local-options").style.display = this.setup ? "none" : "";
         this.proc = proc;
+        this.nativeVoice = !this.setup && PathUtils.isAbsolute(source);
         const forward = (type, text) => {
           if (proc !== this.proc) return;
           this.window();
-          if (type === "close" || type === "error") this.disconnectAgent();
+          if (type === "close" || type === "error") this.disconnectAgent(!!this.nativeVoice && !!this.window().skinkPaneHost.dictate);
+          if (type === "message" && (this.prompt || this.historyLoads.size)) {
+            const reply = JSON.parse(text);
+            if (!reply.method && this.prompt && reply.id === this.prompt.id) {
+              this.prompt.speech?.finish(reply.result?.stopReason === "end_turn");
+              this.prompt = null;
+            }
+            if (!reply.method && this.historyLoads.has(reply.id)) {
+              const {rows, session} = this.historyLoads.get(reply.id);
+              this.historyLoads.delete(reply.id);
+              if (reply.result) {
+                const host = this.window().skinkPaneHost;
+                const browser = host.detached(session);
+                const pages = this.pages.get(session);
+                if (pages && !pages.browser && browser) {
+                  delete browser.offlineSession;
+                  pages.host = host;
+                  pages.browser = browser;
+                  browser.skinkChat = pages;
+                  if (host.selected() === browser) host.place(browser, pages.placement);
+                  pages.report();
+                }
+                if (rows.length) host.voiceRecorded(rows).catch(Cu.reportError);
+              }
+            }
+          }
           // Other clients can create chats outside our workspace. Only the agent
           // can authorize the original directory for a particular session.
           if (type === "message" && (this.sessionQueries.size || this.pendingDeletes.size)) {
@@ -1031,6 +1136,7 @@ export class SkinkUIParent extends JSWindowActorParent {
               this.pendingDeletes.delete(reply.id);
               // A failed write leaves the original chat and its page usable.
               if ("result" in reply && !reply.error) {
+                if (this.nativeVoice) this.window().skinkPaneHost.voiceDeleted?.(id).catch(Cu.reportError);
                 this.pages.get(id)?.destroy();
                 this.pages.delete(id);
                 this.directories.delete(id);
@@ -1062,7 +1168,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         return;
       }
       case "close":
-        if (key === this.channel) this.disconnectAgent();
+        if (key === this.channel) this.disconnectAgent(!!this.nativeVoice && !!win.skinkPaneHost.dictate);
         return;
       case "send": {
         check(this.proc && key === this.channel && typeof value === "string");
@@ -1108,7 +1214,52 @@ export class SkinkUIParent extends JSWindowActorParent {
             }
           }
           if (load) params.mcpServers = [server()];
-          if (msg.method === "session/cancel") pages?.stop();
+          const host = win.skinkPaneHost;
+          const speechId = params._meta?.skinkSpeech;
+          if (speechId) check(this.nativeVoice && msg.method === "session/prompt");
+          if (params._meta) {
+            delete params._meta.skinkSpeech;
+            delete params._meta.skinkControl;
+            delete params._meta.skinkControlId;
+            delete params._meta.skinkOffline;
+          }
+          if (this.nativeVoice && host.voicePrompt && msg.id != null) {
+            if (msg.method === "session/load") {
+              const rows = await host.voiceHistory(params.sessionId);
+              check(this.proc && key === this.channel && this.nativeVoice);
+              if (rows.length) {
+                (params._meta ??= {}).skinkOffline = rows;
+              }
+              this.historyLoads.set(msg.id, {rows, session:params.sessionId});
+            }
+            // Native ACP has one worker shared by every chat. Refuse just
+            // this request if another chat won the race to the worker.
+            if (msg.method === "session/prompt" && this.prompt) {
+              this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify({
+                jsonrpc:"2.0", id:msg.id, error:{code:-32603, message:"Another chat is busy"}
+              })});
+              return;
+            }
+            if (msg.method === "session/prompt") {
+              const words = params.prompt.filter(p => p.type === "text").map(p => p.text).join("");
+              const speech = speechId && host.voicePrompt(params.sessionId, words, speechId);
+              if (speechId && !speech) {
+                this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify({
+                  jsonrpc:"2.0", id:msg.id, error:{code:-32603, message:"Voice request expired"}
+                })});
+                return;
+              }
+              if (speech?.action) {
+                params._meta.skinkControl = speech.action;
+                params._meta.skinkControlId = speech.id;
+              }
+              this.prompt = { id: msg.id, session: params.sessionId, words, speech, binding:pages?.bindingId };
+            }
+          }
+          if (msg.method === "session/cancel") {
+            if (this.prompt?.session === params.sessionId) this.prompt.speech?.cancel();
+            pages?.stop();
+          }
           if (msg.method === "session/delete") {
             check(msg.id != null && typeof params.sessionId === "string");
             this.pendingDeletes.set(msg.id, params.sessionId);

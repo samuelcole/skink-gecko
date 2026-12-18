@@ -6,6 +6,7 @@ test "$(git -C goose rev-parse HEAD)" = "$GOOSE_COMMIT"
 out="$PWD/firefox/browser/base/content/skink/ui"
 cd goose
 source bin/activate-hermit >/dev/null
+node ../scripts/voice/compile.mjs ../firefox/browser/base/content/skink/directCommand.mjs
 cd ui
 pnpm install --frozen-lockfile
 pnpm --filter @aaif/goose-acp-client run build

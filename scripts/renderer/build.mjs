@@ -51,8 +51,37 @@ await build({
       },
     },
     resolveId(id) { if (id === "virtual:skink") return "\0skink"; },
-    load(id) { if (id === "\0skink") return bridge + '\nawait import("/src/renderer.tsx");'; },
+    load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
+      if (id.endsWith("/src/components/Hub.tsx") || id.endsWith("/src/components/BaseChat.tsx")) {
+        const hub = id.endsWith("/Hub.tsx");
+        const place = hub ? "  const handleStartLiveVoice =" : "  const sessionLoaded =";
+        const component = overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code;
+        const source = hub ? component.replaceAll("initialMessage: { msg: userMessage, images }", "initialMessage: input") : component;
+        return replace(source, place, `
+  useEffect(() => {
+    const receive = (e) => {
+      if (${hub ? 'isCreatingSession || window.electron.currentChat' : '!isActiveSession || !session || chatState !== ChatState.Idle || acpRecovering || window.electron.currentChat !== sessionId'}) return;
+      if (!document.querySelector('[data-testid=chat-input]') || e.defaultPrevented) return;
+      e.preventDefault();
+      const { words, id } = JSON.parse(e.detail);
+      void handleSubmit({msg: words, images: [], skinkSpeech: id});
+    };
+    window.addEventListener("SkinkSpeech", receive);
+    return () => window.removeEventListener("SkinkSpeech", receive);
+  });
+` + place);
+      }
+      if (id.endsWith("/src/hooks/useChatSession.ts")) {
+        const place = "      const messagesForStore = clearsConversation";
+        return replace(code, place, `      if (input.skinkSpeech) newMessage.skinkSpeech = input.skinkSpeech;
+` + place);
+      }
+      if (id.endsWith("/src/acp/prompt.ts")) {
+        const place = "      prompt: [...recallBlocks,";
+        return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
+` + place);
+      }
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
         return readFileSync(new URL("ProviderSelector.tsx", import.meta.url), "utf8");
