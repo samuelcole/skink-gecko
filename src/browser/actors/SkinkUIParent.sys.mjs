@@ -871,14 +871,14 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   memoryRequests = new Map();
   memoryQueue = Promise.resolve();
-  memoryRequest(params) {
+  async memoryRequest(params) {
     if (params.action === "disable") return this.sendMemory(params);
     const proc = this.proc;
+    // Defer sampling outside the queue. The running prompt can itself
+    // be waiting for a map or site tool from that queue.
+    if (params.action === "call" && params.name === "retain" && this.prompt)
+      await this.prompt.finished;
     const run = this.memoryQueue.then(async () => {
-      // Inference and memory sampling share the agent's single worker.
-      // A page episode may finish while the agent is still answering.
-      if (params.action === "call" && params.name === "retain" && this.prompt)
-        await this.prompt.finished;
       check(proc && proc === this.proc);
       return this.sendMemory(params);
     });

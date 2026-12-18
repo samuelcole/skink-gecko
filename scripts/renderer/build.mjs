@@ -88,6 +88,7 @@ await build({
     try {
       if (copy) {
         await window.electron.memory.adopt();
+        setState(prev => prev ? {...prev, canAdopt:false} : prev);
         setNotice("Copied. Turn on memory to use the copy. The original is unchanged.");
       } else {
         const result = await window.electron.memory.forget(query);
@@ -98,7 +99,15 @@ await build({
       setNotice(copy ? "Could not copy memory. The original is unchanged." : "Could not forget that memory.");
     } finally { setWorking(false); }
   }`);
-        return replace(source, "        {renderStatus()}", `
+        const toggle = replace(source, "    await setMemoryBackend(checked);", `
+    setNotice("");
+    try {
+      await setMemoryBackend(checked);
+    } catch {
+      setState(prev => prev ? {...prev, enabled:!checked} : prev);
+      setNotice("Memory settings could not be changed. Please try again.");
+    }`);
+        return replace(toggle, "        {renderStatus()}", `
         <p className="text-sm text-text-muted">Other local clients using this Skink can recall and save memories while memory is on.</p>
         {state?.canAdopt && <Button disabled={working} onClick={() => changeMemory(true)}>Copy memory from this browser profile</Button>}
         {renderStatus()}

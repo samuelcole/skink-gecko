@@ -332,18 +332,30 @@ class Native(e2e.Skink):
         self.assertEqual((target / old.name).read_text(), original)
         self.assertFalse((target / "runtimes").exists())
         self.assertFalse((target.parent / "memory-enabled").exists())
+        self.wait(lambda: label not in self.text(), "copy offer removed")
+        (e2e.args.output / "adoption-copy.png").write_bytes(self.m.screenshot(format="binary", full=False))
         self.exercise_memory(None)
+        self.wait(lambda: self.ui("return !!document.querySelector('[aria-label=\"Memory to forget\"]')"),
+                  "forget control")
         self.ui("""
-            const m = window.wrappedJSObject.electron.memory;
-            (async () => {
-              const before = await m.recallForTurn("second", "cedar");
-              await m.forget("cedar");
-              const after = await m.recallForTurn("third", "cedar");
-              document.body.dataset.forgot = JSON.stringify([before.length, after.length]);
-            })();
+            const field = document.querySelector('[aria-label="Memory to forget"]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "cedar");
+            field.dispatchEvent(new Event("input", {bubbles:true}));
         """)
-        self.wait(lambda: self.ui("return !!document.body.dataset.forgot"), "forget adopted record")
-        self.assertEqual(self.ui("return document.body.dataset.forgot"), "[1,0]")
+        def recall(session):
+            self.ui("""
+                delete document.body.dataset.hits;
+                window.wrappedJSObject.electron.memory.recallForTurn(arguments[0], "cedar")
+                  .then(hits => document.body.dataset.hits = String(hits.length));
+            """, session)
+            self.wait(lambda: self.ui("return !!document.body.dataset.hits"), "adopted recall")
+            return self.ui("return document.body.dataset.hits")
+
+        self.assertEqual(recall("second"), "1")
+        self.click_ui("Forget")
+        self.wait(lambda: "Forgotten" in self.text(), "forget receipt")
+        self.assertEqual(recall("third"), "0")
+        self.assertEqual(json.loads((target / old.name).read_text()), [])
         self.assertEqual(old.read_text(), original)
 
     def test_memory_restart(self):
