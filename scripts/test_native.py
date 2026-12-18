@@ -1195,9 +1195,6 @@ class Native(e2e.Skink):
         self.welcome()
         self.assertIn("Sign in to Otari", self.text())
         self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")
-        for label in ("Download Nemotron", "Use Codex"):
-            self.press_tab()
-            self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith(arguments[0])", label), label)
         self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari server field")
         self.assertTrue(self.focus_ring())
@@ -1284,13 +1281,21 @@ class Native(e2e.Skink):
         self.click_ui("Disconnect " + self.url + "/v1")
         self.wait(lambda: "Sign in to Otari" in self.text(), "chat sign-in removed")
         self.assertTrue(self.server.revoked)
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog(cancel=True)
         self.welcome()
 
+    def tab_through_otari(self):
+        self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari first")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Sign in to Otari'"), "Otari sign-in")
+
     def test_gateway_focus(self):
         self.welcome()
-        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use Codex")]:
+        self.tab_through_otari()
+        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use ChatGPT")]:
             self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', scheme)
             self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", scheme), scheme)
             self.press_tab()
@@ -1431,15 +1436,16 @@ class Native(e2e.Skink):
             Services.prefs.setIntPref("browser.display.document_color_use", 2);
         """)
         self.wait(lambda: self.ui("return matchMedia('(forced-colors: active)').matches"), "forced colors")
+        self.tab_through_otari()
         self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith('Download Nemotron')"),
-                  "Tab to first provider in forced colors")
+                  "Tab to Local in forced colors")
 
         def key(value):
             self.m.actions.sequence("key", "keyboard").key_down(value).key_up(value).perform()
 
         key(e2e.Keys.TAB)
-        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use Codex'"), "Tab to Codex")
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use ChatGPT'"), "Tab to ChatGPT")
         self.assertTrue(self.ui("""
             const el = document.activeElement;
             const style = getComputedStyle(el);
@@ -2246,7 +2252,9 @@ class Native(e2e.Skink):
             )
 
     def welcome(self):
-        self.wait(lambda: "Use Codex" in self.text(), "provider choices", 20)
+        self.wait(lambda: "Welcome to Skink" in self.text() and "Nemotron" in self.text(), "provider choices", 20)
+        self.assertEqual(self.ui("return Array.from(document.querySelectorAll('section h2'), h => h.innerText)"),
+                         ["Otari", "Local", "ChatGPT"])
         self.assertIn("Welcome to Skink", self.text())
         self.assertIn("Nemotron", self.text())
         self.assertNotIn("GGUF file", self.text())
@@ -2257,7 +2265,7 @@ class Native(e2e.Skink):
 
     def test_first_run(self):
         self.welcome()
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog(cancel=True)
         self.wait(
             lambda: self.ui("return !!document.querySelector('button:enabled')"),
@@ -2267,7 +2275,7 @@ class Native(e2e.Skink):
         self.assertFalse((self.root / "goose/service/native/codex").exists())
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
         self.assertNotIn("Use saved Otari", self.text())
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog()
         self.wait_for_chat_document("Codex")
         self.wait(lambda: "Could not connect to Codex" in self.text(), "missing CLI recovery", 30)
@@ -2366,7 +2374,7 @@ class Native(e2e.Skink):
 
     def choose_codex(self):
         self.welcome()
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog()
         self.wait(
             lambda: self.js(

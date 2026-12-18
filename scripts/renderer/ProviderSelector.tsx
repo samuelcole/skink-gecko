@@ -11,16 +11,16 @@ const choices = [
   {
     id: 'local',
     icon: Laptop,
-    title: 'On this Mac',
+    title: 'Local',
     description: 'Run Nemotron 3.5 on your Mac. Messages and page content stay here for inference. Recommended for Macs with 16 GB of memory or more.',
     action: 'Download Nemotron · 5.1 GB',
   },
   {
     id: 'codex',
     icon: Cloud,
-    title: 'Codex',
-    description: 'Use the Codex CLI with your ChatGPT sign-in. Messages, tool definitions and any page content the agent reads go to OpenAI. Saved memories are not supplied to Codex.',
-    action: 'Use Codex',
+    title: 'ChatGPT',
+    description: 'Requires the Codex CLI and a ChatGPT sign-in. Messages, tool definitions and any page content the agent reads go to OpenAI. Saved memories are not supplied to Codex.',
+    action: 'Use ChatGPT',
   },
 ];
 
@@ -88,19 +88,6 @@ export default function ProviderSelector() {
     <>
       {error && <p role="alert" className="mb-4 text-sm">{error}</p>}
       <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 270px), 1fr))', gap: 16}}>
-        {choices.map(({id, title, icon: Icon, description, action}) => (
-          <section key={id} className="flex flex-col gap-3 border border-border-default rounded-xl p-6">
-            <Icon size={24} aria-hidden />
-            <h2 className="text-lg font-medium">{title}</h2>
-            <p className="text-sm text-text-muted flex-1 mb-3">{description}</p>
-            <Button disabled={!!busy} onClick={() => choose(id)}>
-              {busy === id ? progress || 'Opening…' : id === 'local' && cached ? 'Use Nemotron' : action}
-            </Button>
-            {busy === 'local' && id === 'local' && (
-              <Button variant="ghost" onClick={() => window.electron.cancelModel()}>Cancel</Button>
-            )}
-          </section>
-        ))}
         <section className="flex min-w-0 flex-col gap-3 border border-border-default rounded-xl p-6">
           <Globe size={24} aria-hidden />
           <h2 className="text-lg font-medium">Otari</h2>
@@ -132,6 +119,19 @@ export default function ProviderSelector() {
             ))}
           </div>
         </section>
+        {choices.map(({id, title, icon: Icon, description, action}) => (
+          <section key={id} className="flex flex-col gap-3 border border-border-default rounded-xl p-6">
+            <Icon size={24} aria-hidden />
+            <h2 className="text-lg font-medium">{title}</h2>
+            <p className="text-sm text-text-muted flex-1 mb-3">{description}</p>
+            <Button disabled={!!busy} onClick={() => choose(id)}>
+              {busy === id ? progress || 'Opening…' : id === 'local' && cached ? 'Use Nemotron' : action}
+            </Button>
+            {busy === 'local' && id === 'local' && (
+              <Button variant="ghost" onClick={() => window.electron.cancelModel()}>Cancel</Button>
+            )}
+          </section>
+        ))}
       </div>
       <p className="text-sm text-text-muted mt-4">You can switch later. Each provider and server has its own chat history.</p>
     </>
