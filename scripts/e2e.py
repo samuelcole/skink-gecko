@@ -889,26 +889,30 @@ class Skink(unittest.TestCase):
         """), "private")
         self.click_ui("Close web pane")
         self.wait_js("browser removed", "return !document.querySelector('#panes browser')")
-        self.assertTrue(self.js("""
+        self.assertTrue(self.m.execute_async_script("""
+            const done = arguments[0];
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            const { AcpTabTools } = ChromeUtils.importESModule(
-              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
-            );
-            const [binding] = actor.pages.values();
-            const token = binding.server.token;
-            if (binding.browser || binding.running.size || !AcpTabTools.isBound(token)) return false;
+            const [page] = actor.pages.values();
+            const { url, token } = page.server;
+            if (page.browser || page.running.size) return done(false);
             actor.disconnect();
-            return !actor.pages.size && !AcpTabTools.isBound(token);
+            if (actor.pages.size) return done(false);
+            // A disconnected chat's token answers 401, like an unknown one.
+            window.fetch(url, {
+              method: "POST",
+              headers: { Authorization: "Bearer " + token },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+            }).then(r => done(r.status === 401), () => done(false));
         """))
 
     def test_page_notifications(self):
         self.wait_for_chat()
         self.assertTrue(self.m.execute_async_script("""
             const done = arguments[0];
-            const { AcpTabTools } = ChromeUtils.importESModule(
-              "moz-src:///browser/components/aiwindow/models/acp/AcpTabTools.sys.mjs"
+            const { SkinkPagesServer } = ChromeUtils.importESModule(
+              "resource:///actors/SkinkPagesServer.sys.mjs"
             );
-            const server = AcpTabTools.bindRegistry(() => {});
+            const server = SkinkPagesServer.bindRegistry(() => {});
             const headers = {Authorization: "Bearer " + server.token};
             const controller = new AbortController();
             const timer = window.setTimeout(() => controller.abort(), 3000);
@@ -931,9 +935,75 @@ class Skink(unittest.TestCase):
             })().finally(() => {
               window.clearTimeout(timer);
               controller.abort();
-              AcpTabTools.revoke(server.token);
+              SkinkPagesServer.revoke(server.token);
             }).then(done, () => done(false));
         """))
+
+    def test_pages_server_auth(self):
+        # The pages MCP server's token scope: a bearer token binds one chat,
+        # and the HTTP layer enforces that before any tool ever runs. Origin
+        # is a forbidden header name - fetch() silently drops it even from
+        # this privileged chrome context, so the Origin case is built on the
+        # raw nsIHttpChannel a page's own fetch() is implemented on, where
+        # setRequestHeader has no such restriction, to send the header a
+        # real page's request really would carry.
+        self.wait_for_chat()
+        result = self.m.execute_async_script("""
+            const done = arguments[0];
+            const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const request = (action, ...args) => ui.handleRequest({name:"Request", data:{action, args}});
+            const id = "auth-test";
+
+            function post(url, {token, origin} = {}) {
+              return new Promise((resolve, reject) => {
+                const chan = NetUtil.newChannel({uri: url, loadUsingSystemPrincipal: true})
+                  .QueryInterface(Ci.nsIHttpChannel);
+                chan.requestMethod = "POST";
+                chan.setRequestHeader("Content-Type", "application/json", false);
+                if (token !== undefined) chan.setRequestHeader("Authorization", "Bearer " + token, false);
+                if (origin) chan.setRequestHeader("Origin", origin, false);
+                const stream = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+                stream.setUTF8Data(JSON.stringify({jsonrpc: "2.0", id: 1, method: "ping"}));
+                chan.QueryInterface(Ci.nsIUploadChannel2)
+                  .explicitSetUploadStream(stream, "application/json", -1, "POST", false);
+                chan.asyncOpen({
+                  onStartRequest() {},
+                  onDataAvailable(req, inputStream, offset, count) {
+                    NetUtil.readInputStreamToString(inputStream, count);
+                  },
+                  onStopRequest(req, statusCode) {
+                    if (!Components.isSuccessCode(statusCode)) {
+                      reject(new Error("request failed: " + statusCode));
+                      return;
+                    }
+                    resolve(req.QueryInterface(Ci.nsIHttpChannel).responseStatus);
+                  },
+                });
+              });
+            }
+
+            (async () => {
+              await request("pages.attach", id);
+              const {url, token} = ui.pages.get(id).server;
+              const results = {};
+              results.valid = await post(url, {token});
+              results.missing = await post(url, {});
+              results.wrong = await post(url, {token: token + "-not-it"});
+              results.origin = await post(url, {token, origin: "https://evil.example"});
+              ui.pages.get(id).destroy();
+              ui.pages.delete(id);
+              results.revoked = await post(url, {token});
+              done(results);
+            })().catch(e => done({error: String(e)}));
+        """)
+        self.assertNotIn("error", result, result.get("error"))
+        self.assertEqual(result["valid"], 200, "a freshly attached chat's token authenticates")
+        self.assertEqual(result["missing"], 401, "a request with no bearer token is refused")
+        self.assertEqual(result["wrong"], 401, "a token that doesn't match any binding is refused")
+        self.assertEqual(result["origin"], 403,
+                          "a request carrying a web Origin is refused, even with the right token")
+        self.assertEqual(result["revoked"], 401, "a revoked token stops authenticating (401, not 200)")
 
     def test_page_updates(self):
         self.wait_for_chat()
