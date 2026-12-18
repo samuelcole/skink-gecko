@@ -68,7 +68,7 @@ class Site(SimpleHTTPRequestHandler):
                 models = ("chat-model",)
             if getattr(self.server, "require_gateway_key", False):
                 self.server.discovered = self.headers.get("Authorization") == "Bearer fixture-key"
-                models = ("fixture-key", "fixture")
+                models = ("fixture-key", "fixture", "second-model")
             self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in models]}).encode())
             return
         if self.path != "/auth":

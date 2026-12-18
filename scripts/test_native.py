@@ -1055,6 +1055,25 @@ class Native(e2e.Skink):
         self.assertEqual(saved(), {fifth: self.url + "/Orchid.html"})
         self.assertEqual(visible("Orchid"), fifth)
 
+    def test_gateway_switch_model(self):
+        self.choose_gateway()
+        requests = []
+        self.server.hold_reply = lambda body: not requests.append(body)
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "first reply", 20)
+        self.type_question("second question")
+        self.click_ui("Otari · fixture")
+        self.click_ui("second-model")
+        self.wait(lambda: "Otari · second-model" in self.text(), "new selection")
+        self.assertIn("The answer is 42", self.text())
+        self.assertEqual(self.ui("return document.querySelector('[data-testid=chat-input]').value"), "second question")
+        self.assertEqual(len(requests), 1)
+        self.click_ui("Send")
+        self.wait(lambda: self.text().count("The answer is 42") == 2, "second reply", 20)
+        self.assertEqual([r["model"] for r in requests], ["fixture", "second-model"])
+        turns = [m["content"] for m in requests[-1]["messages"] if m["role"] in ("user", "assistant")]
+        self.assertEqual(turns, [e2e.QUESTION, "The answer is 42.", "second question"])
+
     def test_gateway_history(self):
         self.choose_gateway()
         for question in ["keep-orchid", "remove-cobalt"]:
