@@ -423,12 +423,15 @@ class Skink(unittest.TestCase):
             const boundBrowser = agent.host.selected();
             const actor = boundBrowser.browsingContext.currentWindowGlobal.getActor("PageActions");
             const c = {securityProperties:{setUntrustedInput(){}}};
-            const call = (ac, siteOnly = false) => pa.callPageTool({name:"saved:books"}, c,
+            const call = (ac, siteOnly = false) => pa.callPageTool({name:"saved:books", arguments:{n:1}}, c,
               ac.signal, null, null, {boundBrowser, siteOnly});
             (async () => {
               const controller = new AbortController();
+              const queued = [];
+              const dispatch = actor.sendQuery.bind(actor);
               let calls = 0;
-              actor.sendQuery = () => {
+              actor.sendQuery = (message, data) => {
+                queued.push(() => dispatch(message, data));
                 ++calls;
                 if (calls === 1) window.setTimeout(() => controller.abort(), 0);
                 return new Promise(() => {});
@@ -438,7 +441,9 @@ class Skink(unittest.TestCase):
                 const cancelled = await call(controller);
                 const before = ChromeUtils.now();
                 const expired = await call(new AbortController());
-                return [other, cancelled, expired, calls, ChromeUtils.now() - before];
+                const elapsed = ChromeUtils.now() - before;
+                const late = await Promise.all(queued.map(release => release()));
+                return [other, cancelled, expired, calls, elapsed, late.map(result => result.ok)];
               } finally {
                 delete actor.sendQuery;
               }
@@ -450,6 +455,8 @@ class Skink(unittest.TestCase):
         self.assertEqual(results[3], 2)
         self.assertGreaterEqual(results[4], 1800)
         self.assertLess(results[4], 5000)
+        self.assertEqual(results[5], [False, False])
+        self.title("page0.html")
 
     def test_live_tool_limits(self):
         self.live_page()
