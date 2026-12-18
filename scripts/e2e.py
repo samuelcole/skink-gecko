@@ -1,6 +1,7 @@
 """Run with the Firefox checkout's ./mach python (see README)."""
 
 import argparse
+import base64
 import json
 import os
 import signal
@@ -285,6 +286,211 @@ class Skink(unittest.TestCase):
         """, QUESTION)
         self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
+
+    def live_action(self, operation, params=None, approve=True):
+        result = self.m.execute_async_script(AGENT + """
+            const [op, params, approve, done] = arguments;
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            const original = pa.confirm;
+            let prompt = "";
+            pa.confirm = async (_, title, body) => {
+                prompt = title + " " + body;
+                if (approve === "navigate") {
+                    const previous = boundBrowser.browsingContext.currentWindowGlobal;
+                    boundBrowser.reload();
+                    while (previous === boundBrowser.browsingContext.currentWindowGlobal)
+                        await new Promise(resolve => window.setTimeout(resolve, 20));
+                }
+                return !!approve;
+            };
+            const ac = new AbortController();
+            if (approve === "cancel") ac.abort();
+            pa[op](params, c, ac.signal, null, null, {boundBrowser})
+              .then(value => done({value, prompt}), e => done({error:String(e)}))
+              .finally(() => pa.confirm = original);
+        """, script_args=[operation, params or {}, approve])
+        self.assertNotIn("error", result)
+        return result
+
+    def live_page(self):
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.pageActions.enabled", true)')
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.liveSiteTools.enabled", true)')
+        self.open_page("<button>Library</button><iframe></iframe>", """
+            window.longTask = () => {
+                let n = 0;
+                for (let i = 0; i < 5000000; ++i) n += i;
+                document.title = "completed " + n;
+            };
+            frames[0].longTask = frames[0].Function("let n=0; for(let i=0;i<5000000;i++)n+=i; parent.document.title='finished '+n");
+            window.library = {count: 10, add(n) {
+                document.title = "Books " + (this.count += n);
+                return {total:this.count};
+            }};
+            document.modelContext.registerTool({name:"books", description:"Site books",
+              inputSchema:{type:"object"},annotations:{readOnlyHint:true},execute(){return "site result"}});
+        """)
+        self.books = dict(name="books", description="Add books", code="(page, input) => page.library.add(input.n)")
+
+    def test_live_tools(self):
+        self.live_page()
+        denied = self.live_action("saveSiteTool", self.books, False)
+        self.assertIn(self.url, denied["prompt"])
+        self.assertIn(self.books["code"], denied["prompt"])
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        saved = self.live_action("saveSiteTool", self.books)
+        self.assertIn("saved:books", saved["value"])
+        self.assertIn("saved:books", self.live_action("listPageTools")["value"])
+        args = dict(name="saved:books", arguments={"n": 2})
+        self.assertIn("12", self.live_action("callPageTool", args)["value"])
+        self.title("Books 12")
+        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+        self.live_action("saveSiteTool", dict(self.books, code="() => 0"), False)
+        self.assertIn("14", self.live_action("callPageTool", args)["value"])
+        self.title("Books 14")
+        self.live_action("callPageTool", args, "cancel")
+        self.title("Books 14")
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.liveSiteTools.enabled", false)')
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        self.live_action("callPageTool", args)
+        self.title("Books 14")
+        self.assertFalse(self.live_action("saveSiteTool", self.books)["prompt"])
+        self.assertFalse(self.js("""
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            return pa.toolsConfig.some(t => t.function.name === "save_site_tool");
+        """))
+
+    def test_live_tool_review(self):
+        self.live_page()
+        self.js(AGENT + """
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            const definition = arguments[0];
+            window.setTimeout(() => pa.saveSiteTool(definition, c, null, null, null, {boundBrowser})
+              .then(value => window.savedResult = value), 0);
+        """, self.books)
+        self.wait_js("origin and permission details", """
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .map(w => w.document.getElementById("commonDialog")).find(Boolean);
+            const title = dialog?.ownerDocument.getElementById("infoTitle");
+            const body = dialog?.ownerDocument.getElementById("infoBody");
+            return title?.checkVisibility() && body?.checkVisibility() &&
+                title.textContent.includes(arguments[0]) && body.textContent.includes("signed-in") &&
+                body.textContent.includes(arguments[1]) && dialog._buttons.accept.label === "Allow tool" &&
+                dialog._buttons.accept.checkVisibility() && !dialog._buttons.accept.disabled;
+        """, self.url, self.books["code"])
+        # The system prompt is a separate window with a transparent background.
+        image = self.js("""
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .find(w => w.document.getElementById("commonDialog"));
+            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            canvas.width = dialog.innerWidth;
+            canvas.height = dialog.innerHeight;
+            const dark = dialog.matchMedia("(prefers-color-scheme: dark)").matches;
+            canvas.getContext("2d").drawWindow(dialog, 0, 0, canvas.width, canvas.height,
+                dark ? "#282828" : "white");
+            return canvas.toDataURL().split(",")[1];
+        """)
+        (args.output / "live-grant.png").write_bytes(base64.b64decode(image))
+        self.accept_dialog()
+        self.wait_js("saved grant", "return window.savedResult?.includes('saved:books')")
+        self.click(right=True)
+        self.wait_js("review tool", """
+            const menu = document.getElementById("contentAreaContextMenu");
+            const item = menu.querySelector('[label="Review tool: books"]');
+            if (menu.state !== "open" || !item) return false;
+            menu.hidePopup();
+            window.setTimeout(() => item.doCommand(), 0);
+            return true;
+        """)
+        self.accept_dialog()
+        self.wait(lambda: "saved:books" not in self.live_action("listPageTools")["value"], "tool removed")
+
+    def test_live_tool_scope(self):
+        (self.root / "profile/smartwindow-site-tools.json").write_text(json.dumps({
+            self.url: {"old": {"code": "() => 42", "description": "Old reader"}}
+        }))
+        self.live_page()
+        self.assertNotIn("Old reader", self.live_action("listPageTools")["value"])
+        self.live_action("saveSiteTool", self.books)
+        args = dict(name="saved:books", arguments={"n":"x" * 8001})
+        self.assertIn("large", self.live_action("callPageTool", args)["value"])
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Site, directory=self.pages)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.live_page()
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        self.assertIn("unavailable", self.live_action("callPageTool", {"name":"saved:books"})["value"])
+        self.title("page1.html")
+
+    def test_live_tool_deadline(self):
+        self.live_page()
+        self.live_action("saveSiteTool", self.books)
+        results = self.m.execute_async_script(AGENT + """
+            const done = arguments[0];
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const actor = boundBrowser.browsingContext.currentWindowGlobal.getActor("PageActions");
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            const call = (ac, siteOnly = false) => pa.callPageTool({name:"saved:books", arguments:{n:1}}, c,
+              ac.signal, null, null, {boundBrowser, siteOnly});
+            (async () => {
+              const controller = new AbortController();
+              const queued = [];
+              const dispatch = actor.sendQuery.bind(actor);
+              let calls = 0;
+              actor.sendQuery = (message, data) => {
+                queued.push(() => dispatch(message, data));
+                ++calls;
+                if (calls === 1) window.setTimeout(() => controller.abort(), 0);
+                return new Promise(() => {});
+              };
+              try {
+                const other = await call(controller, true);
+                const cancelled = await call(controller);
+                const before = ChromeUtils.now();
+                const expired = await call(new AbortController());
+                const elapsed = ChromeUtils.now() - before;
+                const late = await Promise.all(queued.map(release => release()));
+                return [other, cancelled, expired, calls, elapsed, late.map(result => result.ok)];
+              } finally {
+                delete actor.sendQuery;
+              }
+            })().then(done, e => done([String(e)]));
+        """)
+        self.assertIn("only site-provided", results[0])
+        self.assertIn("already have occurred", results[1])
+        self.assertIn("already have occurred", results[2])
+        self.assertEqual(results[3], 2)
+        self.assertGreaterEqual(results[4], 1800)
+        self.assertLess(results[4], 5000)
+        self.assertEqual(results[5], [False, False])
+        self.title("page0.html")
+
+    def test_live_tool_limits(self):
+        self.live_page()
+        self.assertFalse(self.live_action("saveSiteTool", dict(self.books, code=" " * 8001))["prompt"])
+        self.live_action("saveSiteTool", self.books, "navigate")
+        self.title("page0.html")
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        for code, error in [
+            ("(page) => page.longTask()", "budget"),
+            ("(page) => page.frames[0].longTask()", "budget"),
+            ("() => 'x'.repeat(9000)", "large"),
+            ("() => Promise.resolve(1)", "synchronous"),
+        ]:
+            self.live_action("saveSiteTool", dict(self.books, code=code))
+            result = self.live_action("callPageTool", {"name":"saved:books"})
+            self.assertIn(error, result["value"])
+            self.title("page0.html")
+        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
 
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""

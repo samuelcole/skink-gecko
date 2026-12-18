@@ -5,9 +5,7 @@
 // The page side of Smart Window's page actions. Offers the
 // page a WebMCP host (document.modelContext / navigator.modelContext) before
 // its scripts run, reads and points through Xrays the page can't tamper with,
-// clicks with trusted input, runs Skink-style generated read-only tools in a
-// null-principal sandbox over an inert copy of the page, and reports the
-// user's own input so the agent yields.
+// clicks with trusted input, and reports user input so the agent yields.
 
 import { setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
@@ -45,6 +43,9 @@ export class PageActionsChild extends JSWindowActorChild {
   }
 
   #install() {
+    if (Services.prefs.getBoolPref("browser.smartwindow.pageActions.enabled", false)) {
+      this.sendAsyncMessage("PageActions:Ready");
+    }
     const win = this.contentWindow;
     const host = Cu.createObjectIn(win);
     Cu.exportFunction(
@@ -156,8 +157,13 @@ export class PageActionsChild extends JSWindowActorChild {
         return this.#findCandidates(data.target);
       case "PageActions:Click":
         return this.#click(data.index);
-      case "PageActions:RunGenerated":
-        return this.#runGenerated(data);
+      case "PageActions:RunLive": {
+        const grant = await this.sendQuery("PageActions:TakeLive", { id: data.id });
+        if (!grant || Date.now() >= grant.expires) {
+          return { ok: false, error: "Tool request expired." };
+        }
+        return this.#runLive(grant);
+      }
     }
     return null;
   }
@@ -188,61 +194,85 @@ export class PageActionsChild extends JSWindowActorChild {
     }
   }
 
-  // A generated tool sees a plain JSON snapshot of the page, cloned into a
-  // null-principal sandbox with no window, DOM, fetch, XHR, WebSocket or
-  // RTCPeerConnection. A DOM document can't be offered safely: one made
-  // outside the sandbox keeps its creator's prototypes, which reach that
-  // global, and a null-principal sandbox can't construct DOMParser itself.
-  #snapshot() {
-    const doc = this.document;
-    const text = el => (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
-    const take = (sel, n, f) => [...doc.querySelectorAll(sel)].slice(0, n).map(f);
-    return {
-      url: doc.documentURI,
-      title: doc.title,
-      text: (doc.body?.innerText ?? "").slice(0, 100_000),
-      headings: take("h1,h2,h3,h4", 200, h => ({ level: +h.localName[1], text: text(h).slice(0, 300) })),
-      links: take("a[href]", 1000, a => ({ text: text(a).slice(0, 300), href: a.href })),
-      controls: take("input:not([type=hidden]),select,textarea,button", 500, c => ({
-        tag: c.localName,
-        type: c.type ?? null,
-        name: c.name ?? null,
-        value: c.type === "password" ? null : String(c.value ?? "").slice(0, 300),
-        checked: c.checked ?? null,
-        label: (c.labels?.[0] ? text(c.labels[0]) : c.getAttribute("aria-label") ?? "").slice(0, 300),
-      })),
-      tables: take("table", 50, t => [...t.rows].slice(0, 200).map(r => [...r.cells].map(td => text(td).slice(0, 300)))),
-    };
-  }
+  #runLive({ origin, code, input }) {
+    const win = this.contentWindow;
+    const principal = this.document.nodePrincipal;
+    if (this.browsingContext.parent || !this.manager.isCurrentGlobal ||
+        !principal.isContentPrincipal || principal.originNoSuffix !== origin ||
+        !/^https?:\/\//.test(origin) || !Services.prefs.getBoolPref("browser.smartwindow.pageActions.enabled", false) ||
+        !Services.prefs.getBoolPref("browser.smartwindow.liveSiteTools.enabled", false) ||
+        typeof code !== "string" || code.length > 8000 ||
+        typeof input !== "string" || input.length > 8000) {
+      return { ok: false, error: "Tool unavailable in this document." };
+    }
 
-  #runGenerated({ code, input }) {
-    const sandbox = Cu.Sandbox(
-      Services.scriptSecurityManager.createNullPrincipal({}),
-      {
-        sandboxName: "smartwindow-generated-site-tool",
-        wantComponents: false,
-        wantXrays: false,
-        wantGlobalProperties: [],
-      }
-    );
-    try {
-      sandbox.page = Cu.cloneInto(this.#snapshot(), sandbox);
-      sandbox.input = Cu.cloneInto(input ?? {}, sandbox);
-      const out = Cu.evalInSandbox(
-        `(() => { const tool = (${code}); return JSON.stringify(tool(page, input) ?? null); })()`,
-        sandbox,
-        "latest",
-        "smartwindow-generated-site-tool",
-        1,
-        // The filename filter guards system-principal code; this sandbox has a
-        // null principal. Needs security review before anything ships.
-        false
+    // Like DevTools' eager evaluation, interrupt synchronous JS at bytecode
+    // steps. The page thread cannot service a timer while the tool is running.
+    if (!globalThis.Debugger) {
+      const { addDebuggerToGlobal } = ChromeUtils.importESModule(
+        "moz-src:///devtools/platform/jsdebugger.sys.mjs"
       );
-      return { ok: true, result: JSON.parse(String(out)) };
-    } catch (e) {
-      return { ok: false, error: String(e?.message || e).slice(0, 1024) };
+      addDebuggerToGlobal(globalThis);
+    }
+    const dbg = new globalThis.Debugger();
+    let exhausted = false;
+    try {
+      const page = dbg.addDebuggee(win);
+      // A site can keep its implementation in a same-origin frame. Avoid
+      // collecting any globals belonging to unrelated tabs or principals.
+      const contexts = [this.browsingContext];
+      for (const context of contexts) {
+        if (contexts.length + context.children.length > 64) {
+          return { ok: false, error: "Too many page frames." };
+        }
+        contexts.push(...context.children);
+        const other = context.window;
+        if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
+          dbg.addDebuggee(other);
+        }
+      }
+      const deadline = ChromeUtils.now() + 250;
+      let steps = 0;
+      const check = () => {
+        if (++steps > 100000 || (steps % 100 === 0 && ChromeUtils.now() >= deadline)) {
+          exhausted = true;
+          return null;
+        }
+        return undefined;
+      };
+      dbg.onEnterFrame = frame => {
+        frame.onStep = check;
+        return check();
+      };
+
+      // Use the page's own constructor and pass only strings. No chrome
+      // objects, callbacks or actor references cross into page script.
+      const constructor = page.getOwnPropertyDescriptor("Function")?.value;
+      const compiled = constructor?.call(undefined, "input", `
+        "use strict";
+        const result = (\n${code}\n)(globalThis, JSON.parse(input));
+        if (typeof result?.then === "function") return null;
+        return JSON.stringify(result ?? null);
+      `);
+      const result = compiled?.return?.call(undefined, input);
+      if (exhausted) {
+        return { ok: false, error: "Tool exceeded its execution budget." };
+      }
+      if (result?.return === null) {
+        return { ok: false, error: "Site tools must be synchronous." };
+      }
+      const json = result?.return;
+      if (typeof json !== "string") {
+        return { ok: false, error: "The site blocked the tool or it failed." };
+      }
+      if (json.length > 8000) {
+        return { ok: false, error: "Tool result too large." };
+      }
+      return { ok: true, result: JSON.parse(json) };
+    } catch {
+      return { ok: false, error: "Could not run the tool on this page." };
     } finally {
-      Cu.nukeSandbox(sandbox);
+      dbg.removeAllDebuggees();
     }
   }
 
