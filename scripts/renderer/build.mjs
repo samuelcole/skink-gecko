@@ -56,19 +56,30 @@ await build({
       if (id.endsWith("/src/components/Hub.tsx") || id.endsWith("/src/components/BaseChat.tsx")) {
         const hub = id.endsWith("/Hub.tsx");
         const place = hub ? "  const handleStartLiveVoice =" : "  const sessionLoaded =";
-        return replace(overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code, place, `
+        const component = overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code;
+        const source = hub ? component.replaceAll("initialMessage: { msg: userMessage, images }", "initialMessage: input") : component;
+        return replace(source, place, `
   useEffect(() => {
     const receive = (e) => {
       if (${hub ? 'isCreatingSession || window.electron.currentChat' : '!isActiveSession || !session || chatState !== ChatState.Idle || acpRecovering || window.electron.currentChat !== sessionId'}) return;
       if (!document.querySelector('[data-testid=chat-input]') || e.defaultPrevented) return;
       e.preventDefault();
       const { words, id } = JSON.parse(e.detail);
-      window.electron.pendingSpeech = { words, id };
-      void handleSubmit({msg: words, images: []});
+      void handleSubmit({msg: words, images: [], skinkSpeech: id});
     };
     window.addEventListener("SkinkSpeech", receive);
     return () => window.removeEventListener("SkinkSpeech", receive);
   });
+` + place);
+      }
+      if (id.endsWith("/src/hooks/useChatSession.ts")) {
+        const place = "      const messagesForStore = clearsConversation";
+        return replace(code, place, `      if (input.skinkSpeech) newMessage.skinkSpeech = input.skinkSpeech;
+` + place);
+      }
+      if (id.endsWith("/src/acp/prompt.ts")) {
+        const place = "      prompt: [...recallBlocks,";
+        return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
 ` + place);
       }
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");

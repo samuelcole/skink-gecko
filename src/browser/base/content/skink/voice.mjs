@@ -217,7 +217,7 @@ export function installVoice(host, win) {
     if (session) {
       await loaded;
       if (offline.length >= 64) return "Shortcut ran. Offline history full.";
-      offline.push({session,words,action:turn.action,id:win.crypto.randomUUID()});
+      offline.push({session,words,action:turn.action,id:turn.id});
       await storeHistory();
       return "Shortcut ran. History will sync when you reopen this chat.";
     }

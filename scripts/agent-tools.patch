@@ -28,7 +28,7 @@
      next.push_back(user);
      catalog = tools();
      int left = 12;
-@@ -319,6 +322,9 @@
+@@ -322,6 +325,9 @@
      require(!stopped);
      if (!visible.empty())
        commitTurn(visible, next.back().content);
@@ -38,7 +38,7 @@
      history.swap(next);
      busy = false;
      result(id, {{"stopReason", "end_turn"}});
-@@ -354,6 +360,7 @@
+@@ -357,6 +363,7 @@
  void serve(Provider *provider, const string &modelName) {
    localTools = provider && provider->id == "native";
    thread worker;
@@ -46,7 +46,7 @@
 
    json config = json::object();
    json defaults =
-@@ -386,6 +393,13 @@
+@@ -389,6 +396,13 @@
        }
        if (id.is_null())
          continue;
@@ -60,7 +60,7 @@
        if (m == "initialize") {
          result(id, {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
-@@ -459,11 +473,20 @@
+@@ -470,11 +484,20 @@
          require(!busy);
          string key = p.at("sessionId");
          require(provider && live.contains(key));
@@ -84,7 +84,7 @@
            require(part.at("type") == "text");
            const auto &text = part.at("text").get_ref<const string &>();
            prompt += text;
-@@ -507,10 +530,44 @@
+@@ -511,10 +534,44 @@
            continue;
          }
          busy = true;
@@ -131,7 +131,7 @@
            result(id, defaults);
          else if (m == "config/read")
            result(id, {{"value", config[p.at("key").get<string>()]}});
-@@ -525,6 +582,15 @@
+@@ -529,6 +586,15 @@
            result(id,
                   {{"entries", json::array({{{"providerId", provider->id},
                                              {"providerName", provider->name},

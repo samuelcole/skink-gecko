@@ -941,7 +941,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       }
       case "open": {
         check(Number.isSafeInteger(key));
-        this.disconnectAgent();
+        this.disconnectAgent(!!this.nativeVoice && !!win.skinkPaneHost.dictate);
         this.channel = key;
         await this.stopping;
         check(!this.reloading && this.channel === key);
@@ -976,9 +976,22 @@ export class SkinkUIParent extends JSWindowActorParent {
               this.prompt = null;
             }
             if (!reply.method && this.historyLoads.has(reply.id)) {
-              const rows = this.historyLoads.get(reply.id);
+              const {rows, session} = this.historyLoads.get(reply.id);
               this.historyLoads.delete(reply.id);
-              if (reply.result) this.window().skinkPaneHost.voiceRecorded(rows).catch(Cu.reportError);
+              if (reply.result) {
+                const host = this.window().skinkPaneHost;
+                const browser = host.selected();
+                const pages = this.pages.get(session);
+                if (pages && !pages.browser && browser?.offlineSession === session) {
+                  delete browser.offlineSession;
+                  pages.host = host;
+                  pages.browser = browser;
+                  browser.skinkChat = pages;
+                  host.place(browser, pages.placement);
+                  pages.report();
+                }
+                if (rows.length) host.voiceRecorded(rows).catch(Cu.reportError);
+              }
             }
           }
           // Other clients can create chats outside our workspace. Only the agent
@@ -1011,7 +1024,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         return;
       }
       case "close":
-        if (key === this.channel) this.disconnectAgent();
+        if (key === this.channel) this.disconnectAgent(!!this.nativeVoice && !!win.skinkPaneHost.dictate);
         return;
       case "send": {
         check(this.proc && key === this.channel && typeof value === "string");
@@ -1063,6 +1076,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (params._meta) {
             delete params._meta.skinkSpeech;
             delete params._meta.skinkControl;
+            delete params._meta.skinkControlId;
             delete params._meta.skinkOffline;
           }
           if (this.nativeVoice && host.voicePrompt && msg.id != null) {
@@ -1071,8 +1085,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               check(this.proc && key === this.channel && this.nativeVoice);
               if (rows.length) {
                 (params._meta ??= {}).skinkOffline = rows;
-                this.historyLoads.set(msg.id, rows);
               }
+              this.historyLoads.set(msg.id, {rows, session:params.sessionId});
             }
             if (msg.method === "session/prompt" && !this.prompt) {
               const words = params.prompt.filter(p => p.type === "text").map(p => p.text).join("");
@@ -1083,7 +1097,10 @@ export class SkinkUIParent extends JSWindowActorParent {
                 })});
                 return;
               }
-              if (speech?.action) (params._meta ??= {}).skinkControl = speech.action;
+              if (speech?.action) {
+                params._meta.skinkControl = speech.action;
+                params._meta.skinkControlId = speech.id;
+              }
               this.prompt = { id: msg.id, session: params.sessionId, words, speech, binding:pages?.bindingId };
             }
           }

@@ -41,16 +41,6 @@ class AgentSocket extends EventTarget {
     request("open", this.channel).catch(() => this.receive("error"));
   }
   send(text) {
-    const speech = window.electron.pendingSpeech;
-    if (speech) {
-      const msg = JSON.parse(text);
-      if (msg.method === "session/prompt" &&
-          msg.params.prompt.filter(p => p.type === "text").map(p => p.text).join("").trim() === speech.words) {
-        delete window.electron.pendingSpeech;
-        (msg.params._meta ??= {}).skinkSpeech = speech.id;
-        text = JSON.stringify(msg);
-      }
-    }
     request("send", this.channel, text).catch(() => this.receive("error"));
   }
   receive(type, text) {

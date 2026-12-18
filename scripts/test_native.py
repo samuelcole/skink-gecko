@@ -171,6 +171,11 @@ class Native(e2e.Skink):
           <button aria-label="Listen to The Time Machine" onclick="document.title='wrong'">▶</button>
           <div style="height:5000px">Books</div>""")
         try:
+            self.assertTrue(self.js("""
+              const button = document.getElementById("listen");
+              const box = button.getBoundingClientRect();
+              return box.width > 0 && document.elementFromPoint(box.x+4, box.y+4) === button;
+            """))
             self.assertEqual(self.say(f"Open {self.url}/books.html using webpane_open."),"In chat")
             self.title("Books")
             self.js("document.defaultView.confirm = msg => msg.includes('The Time Machine')")
@@ -180,19 +185,30 @@ class Native(e2e.Skink):
             for i in range(4):
                 self.assertEqual(self.say("Zoom in."),"In chat")
                 self.assertAlmostEqual(zoom(),1.1+i/10,places=2)
-            self.assertIn("Shortcut · zoom in",self.text())
+            self.wait(lambda: "Shortcut · zoom in" in self.text(), "rendered shortcut receipt")
             self.ui("localStorage.setItem('skink.acting', JSON.stringify({ceiling:1}))")
             self.assertIn("guiding only",self.say("Zoom in."))
             self.assertAlmostEqual(zoom(),1.4,places=2)
             self.ui("localStorage.removeItem('skink.acting')")
             self.js("""
               const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+              // Hold automatic reconnection until the offline assertion finishes.
+              const w = document.defaultView;
+              const barrier = new w.Promise(resolve => w.resumeAgent = resolve);
+              const disconnect = actor.disconnectAgent.bind(actor);
+              actor.disconnectAgent = keep => {
+                disconnect(keep);
+                actor.stopping = Promise.all([actor.stopping, barrier]);
+              };
               actor.proc.stdin.close();
             """)
             self.wait_js("detached page", "return !!window.skinkPaneHost.selected()?.offlineSession")
             self.assertIn("History will sync", self.say("Zoom in."))
             self.assertAlmostEqual(zoom(),1.5,places=2)
-            self.wait_js("agent reconnected", "return !!document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI').proc")
+            self.js("document.defaultView.resumeAgent()")
+            self.wait(lambda:self.js("return !!window.skinkPaneHost.selected()?.skinkChat"), "page reattached", 35)
+            self.assertEqual(self.say("Zoom out."), "In chat")
+            self.assertAlmostEqual(zoom(),1.4,places=2)
             self.restart()
             self.wait_for_chat()
             self.open_history(1)
