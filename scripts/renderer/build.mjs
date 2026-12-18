@@ -142,6 +142,8 @@ await build({
           .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
+      if (id.endsWith("/src/components/onboarding/OnboardingGuard.tsx"))
+        return replace(code, "max-w-2xl w-full mx-auto", "max-w-5xl w-full mx-auto");
       if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
         return readFileSync(new URL("ProviderSelector.tsx", import.meta.url), "utf8");
       }

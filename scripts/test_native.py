@@ -1191,11 +1191,14 @@ class Native(e2e.Skink):
                 parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'rgba(0, 0, 0, 0)';
         """)
 
-    def otari_setup(self):
+    def otari_setup(self, suffix="/v1"):
         self.welcome()
         self.assertIn("Sign in to Otari", self.text())
-        for _ in range(3):
+        self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")
+        for label in ("Download Nemotron", "Use Codex"):
             self.press_tab()
+            self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith(arguments[0])", label), label)
+        self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari server field")
         self.assertTrue(self.focus_ring())
         self.assertEqual(self.ui("return document.activeElement.value"), "https://otari.ai")
@@ -1203,7 +1206,7 @@ class Native(e2e.Skink):
             const field = document.activeElement;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
             field.dispatchEvent(new Event("input", {bubbles:true}));
-        """, self.url + "/v1")
+        """, self.url + suffix)
         self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.innerText === 'Sign in to Otari'"), "sign-in focus")
         self.assertTrue(self.focus_ring())
@@ -1215,12 +1218,13 @@ class Native(e2e.Skink):
         self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
 
     def no_chat_contact(self):
+        self.assertFalse(self.js('return !!document.querySelector("#panes browser")'))
         self.assertFalse(getattr(self.server, "model_requests", 0))
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
 
     def test_gateway_onboarding(self):
         self.server.chat_login = True
-        self.otari_setup()
+        self.otari_setup("")
         self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use saved Otari'"), "saved chat sign-in", 20)
         self.no_chat_contact()
         self.assertEqual(self.js("""
@@ -1228,6 +1232,12 @@ class Native(e2e.Skink):
             return otariKeys().saved();
         """), [])
         self.enter_otari()
+        self.wait_js("chat disclosure", """
+            const body = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("infoBody")).find(Boolean);
+            return body?.checkVisibility() && body.textContent.includes(arguments[0]) &&
+                body.textContent.includes("messages, tool definitions and page content");
+        """, self.url + "/api/v1")
+        self.no_chat_contact()
         self.accept_dialog(cancel=True)
         self.welcome()
         self.no_chat_contact()
@@ -1241,6 +1251,15 @@ class Native(e2e.Skink):
         self.assertTrue(self.server.discovered)
         self.send_question(e2e.QUESTION)
         self.wait(lambda: "The answer is 42." in self.text(), "Otari chat reply", 20)
+        self.open_search_settings()
+        self.click_ui("Use chat sign-in for search")
+        self.wait(lambda: "Disconnect Otari" in self.text(), "search opt-in")
+        self.assertTrue(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            return otariKeys().saved()[0] === arguments[0] + '/api/v1' &&
+                !!document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI').proc;
+        """, self.url))
+        self.assertFalse(getattr(self.server, "revoked", False))
 
     def test_gateway_onboarding_recovery(self):
         self.server.pause_login = True
@@ -1262,6 +1281,9 @@ class Native(e2e.Skink):
         self.accept_dialog()
         self.wait(lambda: "Could not connect to Otari" in self.text(), "search only")
         self.assertTrue(self.server.chat_discovery)
+        self.click_ui("Disconnect " + self.url + "/v1")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "chat sign-in removed")
+        self.assertTrue(self.server.revoked)
         self.click_ui("Use Codex")
         self.accept_dialog(cancel=True)
         self.welcome()

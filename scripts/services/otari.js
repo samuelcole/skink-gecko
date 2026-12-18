@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { parseOtariAddress } from "skink/otari/otariAddress";
 import { registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
 import { registerWebSearchIpc, WEB_SEARCH_IPC } from "skink/search/searchMain";
 
@@ -34,6 +35,7 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
           // Cancelling the primary password prompt must not reroute searches.
         }
       }
+      if (provider === "chat" && !secret) return;
       data.delete(api);
       data.set(api, {provider, secret});
       Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
@@ -44,7 +46,8 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
       Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
     },
     saved() {
-      return [...records().keys()].reverse();
+      // Only search sign-ins may route queries away from the default provider.
+      return [...records()].filter(([, record]) => record.provider !== "chat").map(([api]) => api).reverse();
     },
     keyed() {
       return this.saved().flatMap(api => {
@@ -64,16 +67,37 @@ export function otariServices(open) {
     fetch(url, {...init, credentials: "omit", redirect: "error"}));
   const routes = new Map(Object.entries(OTARI_IPC).map(([name, id]) => ["otari." + name, id]));
   routes.set("search.web", WEB_SEARCH_IPC);
-  async function connectSearch(address) {
+  async function signIn(address, provider) {
+    if (provider === "chat") {
+      const parsed = parseOtariAddress(address);
+      if (!parsed.ok) return "failed";
+      // Bare addresses normally probe /models. That must wait for chat consent.
+      address = parsed.origin + (parsed.prefix || "/api/v1");
+      if (records().has(address)) return "failed";
+    }
     const result = await handlers.get(OTARI_IPC.connect)(null, address, "skink");
     if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
-    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, "search");
+    if (records().has(result.api)) return "failed";
+    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, provider);
     const info = await handlers.get(OTARI_IPC.keyInfo)(null, result.api);
     return info.revocable ? "connected" : "locked";
   }
   return (action, args) => {
     if (action === "otari.searchServers") return keys.saved();
-    if (action === "otari.connectSearch") return connectSearch(args[0]);
+    if (action === "otari.useChatForSearch") {
+      const data = records();
+      const record = data.get(args[0]);
+      if (record?.provider !== "chat" || !record.secret || keys.saved().length) return "failed";
+      // Changing the encrypted secret would revoke the active chat.
+      record.provider = "search";
+      Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
+      return "connected";
+    }
+    if (action === "otari.connectSearch") return signIn(args[0], "search");
+    if (action === "otari.connectChat") return signIn(args[0], "chat");
+    if (action === "otari.chatServers") {
+      return [...records()].filter(([, record]) => record.provider === "chat").map(([api]) => api);
+    }
     const handler = handlers.get(routes.get(action));
     if (!handler) throw new Error("Unknown Otari request");
     return handler(null, ...args);

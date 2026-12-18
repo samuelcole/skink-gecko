@@ -33,6 +33,8 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if getattr(self.server, "chat_login", False):
+            self.path = self.path.removeprefix("/api")
         if hasattr(self.server, "visits") and self.path.endswith(".html"):
             self.server.visits.append(self.path)
             if self.path in self.server.statuses:
@@ -43,7 +45,7 @@ class Site(SimpleHTTPRequestHandler):
             fields = parse_qs(urlsplit(self.path).query)
             self.server.challenge = fields["code_challenge"][0]
             callback = fields["redirect_uri"][0]
-            if getattr(self.server, "pause_login", False) and "49152" not in callback:
+            if getattr(self.server, "pause_login", False) and callback != "http://localhost:49152/":
                 self.server.waiting = True
                 self.send_response(200)
                 self.end_headers()
@@ -78,6 +80,8 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if getattr(self.server, "chat_login", False):
+            self.path = self.path.removeprefix("/api")
         self.server.received_post = True
         if self.path == "/v1/live/sessions":
             body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -1226,7 +1230,7 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
-    def connect_search(self):
+    def open_search_settings(self):
         self.wait_for_services()
         self.click_ui("Settings")
         self.wait(lambda: self.ui("""
@@ -1236,6 +1240,9 @@ class Skink(unittest.TestCase):
             tab.click();
             return true;
         """), "app settings")
+
+    def connect_search(self):
+        self.open_search_settings()
         self.wait(lambda: self.ui("""
             const field = document.querySelector('#otari-search-address');
             if (!field) return false;
@@ -1264,6 +1271,8 @@ class Skink(unittest.TestCase):
         self.assertTrue(self.js("""
             const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
             const keys = otariKeys(() => { throw new Error("No primary password"); });
+            keys.set(arguments[0], {provider:"chat", key:"test-key"});
+            if (keys.get(arguments[0])) return false;
             keys.set(arguments[0], {provider:"fixture", key:"test-key"});
             return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
                 !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");

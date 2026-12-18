@@ -1073,6 +1073,24 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
     if (action.startsWith("otari.") || action === "search.web") {
       const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+      if (action === "otari.connectChat") {
+        check(this.setup && !this.reloading && !this.choosing);
+        this.choosing = true;
+        const host = win.skinkPaneHost;
+        let pane;
+        this.otari = otariServices(async url => {
+          this.window();
+          pane = await host.open(url, {window: true});
+        });
+        try {
+          return await this.otari(action, data.args);
+        } finally {
+          this.otari = null;
+          this.choosing = false;
+          if (pane?.isConnected) host.close(String(pane.browserId));
+          if (!win.closed) win.document.getElementById("chat")?.focus();
+        }
+      }
       this.otari ??= otariServices(url => {
         this.window();
         SkinkAgent.openLink(url);

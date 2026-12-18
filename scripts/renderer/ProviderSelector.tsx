@@ -2,8 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useEffect, useState } from 'react';
-import { Cloud, Laptop } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Cloud, Laptop, Globe } from 'lucide-react';
+import { HOSTED_OTARI_ADDRESS } from '../../skink/otari/otariAddress';
 import { Button } from '../ui/button';
 
 const choices = [
@@ -26,16 +27,46 @@ const choices = [
 export default function ProviderSelector() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [hasOtari, setHasOtari] = useState(false);
+  const [hasOtari, setHasOtari] = useState<boolean | null>(null);
+  const [address, setAddress] = useState(HOSTED_OTARI_ADDRESS);
+  const [chatServers, setChatServers] = useState<string[]>([]);
+  const otariButton = useRef<HTMLButtonElement>(null);
+  const api = window.electron.otari;
+
+  async function refreshOtari() {
+    const [available, servers] = await Promise.all([window.electron.hasOtari(), api.chatServers()]);
+    setHasOtari(available);
+    setChatServers(servers);
+  }
   const [cached, setCached] = useState(false);
   const [progress, setProgress] = useState('');
   useEffect(() => {
-    window.electron.hasOtari().then(setHasOtari).catch(() => {});
+    refreshOtari().catch(() => setError('Could not load Otari sign-ins.'));
     window.electron.modelCached().then(setCached).catch(() => {});
 
     window.electron.setupError().then(setError).catch(() => {});
     return window.electron.on('modelProgress', ([text]) => setProgress(text));
   }, []);
+
+  async function updateSignIn(disconnect?: string) {
+    setBusy(disconnect ? 'disconnect' : 'signin');
+    setError('');
+    try {
+      if (disconnect) {
+        if (await api.disconnect(disconnect) === 'failed') setError('Could not disconnect Otari. Try again later.');
+      } else {
+        const result = await api.connectChat(address.trim());
+        if (result === 'failed') setError('Could not sign in. Check the Otari server address and try again.');
+        if (result === 'locked') setError('Unlock credential storage and try again.');
+      }
+      await refreshOtari();
+    } catch {
+      setError('Could not update your Otari sign-in.');
+    } finally {
+      setBusy('');
+      requestAnimationFrame(() => otariButton.current?.focus());
+    }
+  }
 
   async function choose(id: string) {
     setBusy(id);
@@ -50,12 +81,13 @@ export default function ProviderSelector() {
       setError('Could not switch providers. Please try again.');
     }
     setBusy('');
+    if (id === 'otari') requestAnimationFrame(() => otariButton.current?.focus());
   }
 
   return (
     <>
       {error && <p role="alert" className="mb-4 text-sm">{error}</p>}
-      <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16}}>
+      <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 270px), 1fr))', gap: 16}}>
         {choices.map(({id, title, icon: Icon, description, action}) => (
           <section key={id} className="flex flex-col gap-3 border border-border-default rounded-xl p-6">
             <Icon size={24} aria-hidden />
@@ -69,17 +101,38 @@ export default function ProviderSelector() {
             )}
           </section>
         ))}
-      </div>
-      {hasOtari && (
-        <div className="mt-4">
-          <p className="text-sm text-text-muted mb-2">
-            Web search sign-in doesn’t switch your chat provider. Confirm the Otari server before using it for chat.
+        <section className="flex min-w-0 flex-col gap-3 border border-border-default rounded-xl p-6">
+          <Globe size={24} aria-hidden />
+          <h2 className="text-lg font-medium">Otari</h2>
+          <p className="text-sm text-text-muted flex-1" id="otari-info">
+            {chatServers.length ? 'Signed in to Otari. Your web search settings are unchanged.' :
+              hasOtari ? 'Web search sign-in doesn’t switch your chat provider.' :
+              'Sign in without a download. Web search stays the same.'}
+            {' '}Confirm the server before Skink requests models or sends messages, tool definitions or page content.
           </p>
-          <Button disabled={!!busy} onClick={() => choose('otari')}>
-            {busy === 'otari' ? 'Connecting…' : 'Use saved Otari'}
-          </Button>
-        </div>
-      )}
+          <div className="flex flex-col gap-3">
+            {hasOtari === false && (
+              <label className="flex flex-1 flex-col gap-1 text-sm">
+                Otari server
+                <input id="otari-chat-address" type="url" value={address} disabled={!!busy}
+                  className="min-w-0 rounded-lg border border-border-default bg-transparent px-3 py-2"
+                  onChange={event => setAddress(event.target.value)} />
+              </label>
+            )}
+            <Button ref={otariButton} disabled={!!busy || hasOtari === null || (!hasOtari && !address.trim())}
+              aria-describedby="otari-info" onClick={() => hasOtari ? choose('otari') : updateSignIn()}>
+              {busy === 'signin' ? 'Signing in…' : busy === 'otari' ? 'Connecting…' :
+                hasOtari ? 'Use saved Otari' : 'Sign in to Otari'}
+            </Button>
+            {busy === 'signin' && <Button onClick={() => api.cancelConnect()}>Cancel</Button>}
+            {chatServers.map(server => (
+              <Button key={server} variant="ghost" disabled={!!busy} className="h-auto whitespace-normal break-all" onClick={() => updateSignIn(server)}>
+                Disconnect {server}
+              </Button>
+            ))}
+          </div>
+        </section>
+      </div>
       <p className="text-sm text-text-muted mt-4">You can switch later. Each provider and server has its own chat history.</p>
     </>
   );
