@@ -286,7 +286,10 @@ class Skink(unittest.TestCase):
             prefs["skink.agent.model"] = ""
         elif self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_installed_model", "test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in (
+            "test_external_links", "test_page_apis", "test_installed_model",
+            "test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache",
+        ):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -303,8 +306,13 @@ class Skink(unittest.TestCase):
         }
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
+        command = [app / "Contents/MacOS/skink", "--marionette", "--profile", profile, "--no-remote"]
+        if self._testMethodName == "test_external_links":
+            for name in ("cold", "warm"):
+                (self.pages / f"{name}.html").write_text(f"<title>{name}</title><h1>{name}</h1>")
+            command.extend(["-url", self.url + "/cold.html"])
         self.app = subprocess.Popen(
-            [app / "Contents/MacOS/skink", "--marionette", "--profile", profile, "--no-remote"],
+            command,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
