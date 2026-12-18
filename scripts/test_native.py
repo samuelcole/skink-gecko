@@ -10,6 +10,9 @@ from types import SimpleNamespace
 import e2e
 
 
+MODEL_BYTES = 5_060_482_240
+
+
 class Native(e2e.Skink):
     def test_voice_peer(self):
         self.server.answer_ready = threading.Event()
@@ -857,6 +860,13 @@ class Native(e2e.Skink):
             / "goose/service/models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
         )
 
+    def test_installed_model(self):
+        self.welcome()
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
+        self.assertNotIn("Could not open the saved model", self.text())
+        self.click_ui("Use Nemotron")
+        self.local_answer()
+
     def test_choose_local(self):
         self.welcome()
         self.wait(
@@ -885,7 +895,7 @@ class Native(e2e.Skink):
         self.assertFalse(any(self.model_file().parent.iterdir()))
         self.click_ui(label)
         self.local_answer(timeout=1800)
-        self.assertEqual(self.model_file().stat().st_size, 5_060_482_240)
+        self.assertEqual(self.model_file().stat().st_size, MODEL_BYTES)
 
     def local_answer(self, timeout=90):
         def ready():
@@ -903,12 +913,14 @@ class Native(e2e.Skink):
             return False
 
         self.wait(ready, "chosen model", timeout)
+        selected = self.js('return Services.prefs.getStringPref("skink.agent.model")')
+        self.assertEqual(Path(selected), self.model_file())
         self.wait_for_chat()
-        e2e.QUESTION = "Repeat just the word marigold."
-        self.send_question()
-        self.wait(
-            lambda: self.text().lower().count("marigold") >= 2, "local answer", 30
-        )
+        self.send_question("Repeat just the word marigold.")
+        self.wait(lambda: self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+              .some(message => message.innerText.toLowerCase().includes("marigold"));
+        """), "Nemotron assistant reply", 45)
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
     def choose_codex(self):
@@ -1050,13 +1062,17 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
-        if self._testMethodName == "test_choose_local":
+        if self._testMethodName in ("test_installed_model", "test_choose_local"):
+            source = Path(e2e.args.gguf).expanduser().resolve()
+            self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
+            size = source.stat().st_size
+            self.assertEqual(size, MODEL_BYTES, f"{source} has {size} bytes. Expected {MODEL_BYTES} for {self.model_file().name}")
             self.model_file().parent.mkdir(parents=True, exist_ok=True)
-            self.model_file().symlink_to(e2e.args.gguf)
+            self.model_file().symlink_to(source)
         if self._testMethodName == "test_bad_cache":
             self.model_file().parent.mkdir(parents=True, exist_ok=True)
             with self.model_file().open("xb") as damaged:
-                damaged.truncate(5_060_482_240)
+                damaged.truncate(MODEL_BYTES)
         super().launch()
 
     def start_stream(self):
@@ -1254,6 +1270,7 @@ if __name__ == "__main__":
                     "Native.test_gateway_handback",
                     "Native.test_gateway_srcdoc",
                     "Native.test_gateway_frame",
+                    "Native.test_installed_model",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",
                     "Native.test_recovery",

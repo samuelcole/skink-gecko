@@ -70,6 +70,14 @@ python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resourc
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
+To check first-run selection with an existing model, run
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/installed Native.test_installed_model)
+```
+
+Use the Nemotron build named above. The check links the file into a temporary cache with no saved provider, clicks **Use Nemotron**, verifies the selected path and waits for an assistant reply. A missing or wrong-size file fails before launch. The app checks the digest. The separate `Native.test_choose_local` check starts with a broken saved path to test recovery. Neither check needs Ollama or a download.
+
 The default gateway test uses an encrypted fixture and a loopback server. It opens and reads a local library form in the packaged chat. Inspect `page-form.png` and `page-tools.json` in the output directory for the visible pane and the tool names received by the simulated provider before navigation and after reading. The catalog requires open, read, point, snapshot, act and set_site_level. Separate form tests cover approval, refusal, Stop, takeover, stale references and site limits. An absent optional tool is reported without failing the test.
 
 To require additional tools, pass their exact names separated by commas. This example also requires the saved tool list. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
