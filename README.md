@@ -8,6 +8,8 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 Open **Session History** to rename a chat with the pencil or delete it with the trash button. Confirm the chat name before deleting. Closing a chat keeps its transcript. Deleting removes the stored transcript from the selected provider on this machine and leaves separate memory entries alone. If the agent cannot save the change, the original chat remains available.
 
+In **Session History**, press Command+F to search saved messages from the selected provider. Any word you enter can match part of a message. ASCII case is ignored. Titles are excluded, so renaming a chat leaves the results unchanged. Clear the field to see all chats again.
+
 The native history view omits archive, export, import, duplication and opening a separate window. Each provider directory keeps a numeric `chat-sequence` beside `chats.json` so deleted chat IDs are never assigned again.
 
 ## What you need to run it
