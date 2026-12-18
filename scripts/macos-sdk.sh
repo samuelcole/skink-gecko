@@ -3,7 +3,7 @@
 #
 # Firefox's bootstrap downloads the SDK from Apple in one go. Apple's server
 # often cuts that transfer short, and the bootstrap's retries can't recover
-# from it, so CI fetches the package here in chunks, checks it against
+# from it, so CI fetches the package here with resume, checks it against
 # Firefox's own checksum, and unpacks it with Firefox's own script.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,24 +18,10 @@ prefix=$(grep -o 'Library/[^ ]*MacOSX[0-9.]*\.sdk' <<<"$entry" | head -1)
 echo "macOS SDK $need from $url" >&2
 
 pkg=$(mktemp -d)/sdk.pkg
-# Some CDN edges close open-ended requests at 16 MiB, including resumes.
-# Retry each bounded range separately so a partial response never enters the SDK.
-start=0
-while :; do
-  end=$((start + 8 * 1024 * 1024 - 1))
-  curl -fsSL --retry 5 --retry-all-errors --range "$start-$end" -D "$pkg.headers" -o "$pkg.part" "$url"
-  range=$(awk 'tolower($1) == "content-range:" {print $3}' "$pkg.headers" | tr -d '\r' | tail -1)
-  total=${range##*/}
-  [[ "$total" =~ ^[0-9]+$ ]] || { echo "Missing SDK byte range" >&2; exit 1; }
-  if (( end >= total )); then end=$((total - 1)); fi
-  [[ "$range" == "$start-$end/$total" ]] && [ "$(wc -c < "$pkg.part")" -eq "$((end - start + 1))" ] || {
-    echo "Unexpected SDK byte range: $range" >&2; exit 1;
-  }
-  cat "$pkg.part" >> "$pkg"
-  start=$((end + 1))
-  if (( start == total )); then break; fi
+for attempt in $(seq 1 20); do
+  curl -sSL --retry 5 --retry-all-errors -C - -o "$pkg" "$url" && break || echo "Download cut short (attempt $attempt); resuming" >&2
+  sleep 2
 done
-rm -f "$pkg.part" "$pkg.headers"
 [ "$(shasum -a 512 "$pkg" | cut -d' ' -f1)" = "$sha" ] || { echo "SDK package checksum mismatch" >&2; exit 1; }
 
 rm -rf "$out"; mkdir -p "$out"
