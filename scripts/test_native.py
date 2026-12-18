@@ -1180,6 +1180,153 @@ class Native(e2e.Skink):
 
         self.wait(matches, f"search {term!r} for {titles}", 8)
 
+    def press_tab(self):
+        self.m.actions.sequence("key", "keyboard").key_down(e2e.Keys.TAB).key_up(e2e.Keys.TAB).perform()
+
+    def focus_ring(self):
+        return self.ui("""
+            const el = document.activeElement;
+            const style = getComputedStyle(el);
+            return el.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+                parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'rgba(0, 0, 0, 0)';
+        """)
+
+    def test_gateway_focus(self):
+        self.welcome()
+        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use Codex")]:
+            self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', scheme)
+            self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", scheme), scheme)
+            self.press_tab()
+            self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith(arguments[0])", label), label)
+            self.assertTrue(self.focus_ring(), label)
+            self.wait(lambda: self.ui("""
+                const style = getComputedStyle(document.activeElement);
+                return style.outlineOffset === "2px" && style.outlineColor === arguments[0];
+            """, "rgb(9, 89, 199)" if scheme == "light" else "rgb(135, 197, 255)"), "contrasting ring")
+            (e2e.args.output / f"focus-{scheme}.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+    def test_composer_focus(self):
+        self.wait_for_chat()
+        self.js('document.getElementById("chat").focus()')
+        self.watch_announcements()
+        self.type_question("draft")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.getAttribute('aria-haspopup') === 'menu'"), "model menu")
+        model = self.ui("return [document.activeElement.ariaLabel, document.activeElement.innerText]")
+        model_ring = self.focus_ring()
+        (e2e.args.output / "model.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.ariaLabel === 'Send'"), "Send")
+        self.wait(self.focus_ring, "Send focus")
+        (e2e.args.output / "send.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.assertNotIn("Send", self.announcements())
+        with self.subTest("model"):
+            self.assertIn("Current model", model[0] or "", model)
+            self.assertIn("on this computer", model[1], model)
+        with self.subTest("focus rings"):
+            self.assertTrue(model_ring and self.focus_ring())
+        with self.subTest("no duplicate tooltip announcement"):
+            self.assertTrue(self.ui("""
+                return !document.activeElement.closest('[aria-describedby]') &&
+                    !document.querySelector('[data-slot=tooltip-content]');
+            """))
+
+        # Leave the renderer, cross the browser toolbar, and return via the sidebar.
+        stops = []
+        for _ in range(20):
+            self.press_tab()
+            control = self.js("""
+                const el = document.activeElement;
+                const style = getComputedStyle(el);
+                return [el.id, style.outlineStyle, parseFloat(style.outlineWidth)];
+            """)
+            if control[0] == "chat":
+                self.wait(self.focus_ring, "visible focus in the chat")
+                stops.append(self.ui("return document.activeElement.ariaLabel || document.activeElement.innerText.trim()"))
+                if stops[-1] == "What would you like to do?":
+                    break
+            else:
+                stops.append(control[0])
+                if control[0] == "model-file":
+                    (e2e.args.output / "toolbar.png").write_bytes(self.m.screenshot(format="binary", full=False))
+                self.assertEqual(control[1], "solid", control)
+                self.assertGreaterEqual(control[2], 2, control)
+        self.assertEqual(stops[:2], ["model-file", "include-text"])
+        self.assertIn("Settings", stops)
+        self.assertEqual(stops[-1], "What would you like to do?", stops)
+        self.send_question("Reply with just the word marigold.")
+        self.wait(lambda: any("marigold" in a.lower() for a in self.announcements()), "local reply announcement", 60)
+        self.assertEqual(sum("marigold" in a.lower() for a in self.announcements()), 1)
+
+    def watch_announcements(self):
+        self.js("""
+            const w = document.defaultView;
+            const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+            w.ax = [];
+            w.watch = (subject, topic, name) => {
+                if (name === "AXAnnouncementRequested") {
+                    w.ax.push(subject.QueryInterface(Ci.nsIAccessibleMacEvent).data.AXAnnouncementKey);
+                }
+            };
+            Services.obs.addObserver(w.watch, "accessible-mac-event");
+            w.addEventListener("unload", () => Services.obs.removeObserver(w.watch, "accessible-mac-event"), {once:true});
+            w.acc = svc.getAccessibleFor(document.getElementById("chat"));
+        """)
+
+    def announcements(self):
+        return self.js("return document.defaultView.ax")
+
+    def test_gateway_spoken_reply(self):
+        self.choose_gateway()
+        self.server.answers = [["The answer ", "is 42."]] * 2
+        self.server.sent = []
+        self.js('document.getElementById("chat").focus()')
+        self.watch_announcements()
+        for count in (1, 2):
+            self.send_question(e2e.QUESTION)
+            self.wait(lambda: len(self.server.sent) == count, "streamed response", 20)
+            self.wait(lambda: self.ui("""
+                return document.querySelectorAll(".assistant .agent-message-bubble").length >= arguments[0] &&
+                    !!document.querySelector('button[aria-label=Send]');
+            """, count), "completed reply", 20)
+            self.wait(lambda: self.ui("return document.activeElement.matches('[data-testid=chat-input]')"), "composer focus")
+            self.assertEqual(self.announcements(), ["The answer is 42."] * count)
+
+    def test_gateway_reply_focus(self):
+        self.choose_gateway()
+        self.watch_announcements()
+        gates = [threading.Event(), threading.Event()]
+        for gate in gates:
+            self.addCleanup(gate.set)
+        self.server.sent = []
+        self.server.answers = [["Visible reply."], ["Hidden reply."]]
+        self.server.hold_reply = lambda body: gates[len(self.server.sent)].wait(30)
+        self.send_question(e2e.QUESTION)
+        self.wait(lambda: self.ui("return !!document.querySelector('button[aria-label=Stop]')"), "working")
+        self.wait(lambda: self.ui("""
+            const button = [...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'New Chat');
+            button?.focus();
+            return button && document.activeElement === button;
+        """), "sidebar focus")
+        gates[0].set()
+        self.wait(lambda: "Visible reply." in self.announcements(), "visible announcement", 20)
+        # The chat schedules a delayed focus change on turn completion.
+        time.sleep(0.3)
+        with self.subTest("keep sidebar focus"):
+            self.assertEqual(self.ui("return document.activeElement.innerText.trim()"), "New Chat")
+        self.send_question(e2e.QUESTION)
+        self.wait(lambda: self.ui("return !!document.querySelector('button[aria-label=Stop]')"), "working")
+        self.click_ui("Settings")
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=settings-app-tab]')"), "settings")
+        gates[1].set()
+        self.wait(lambda: len(self.server.sent) == 2, "hidden reply")
+        self.wait(lambda: self.js("""
+            const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+            return !actor.prompt;
+        """), "background completion")
+        time.sleep(0.3)
+        self.assertNotIn("Hidden reply.", self.announcements())
+
     def test_gateway_keyboard(self):
         self.welcome()
         self.js("""
@@ -1187,7 +1334,9 @@ class Native(e2e.Skink):
             Services.prefs.setIntPref("browser.display.document_color_use", 2);
         """)
         self.wait(lambda: self.ui("return matchMedia('(forced-colors: active)').matches"), "forced colors")
-        self.ui("document.querySelector('button').focus()")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith('Download Nemotron')"),
+                  "Tab to first provider in forced colors")
 
         def key(value):
             self.m.actions.sequence("key", "keyboard").key_down(value).key_up(value).perform()
@@ -1270,6 +1419,7 @@ class Native(e2e.Skink):
 
     def test_gateway_composer(self):
         self.choose_gateway()
+        self.watch_announcements()
         gates = [threading.Event() for _ in range(5)]
         for gate in gates:
             self.addCleanup(gate.set)
@@ -1368,6 +1518,7 @@ class Native(e2e.Skink):
         gates[4].set()
         idle()
         self.assertEqual(len(prompts), 5)
+        self.assertEqual(self.announcements().count("The answer is 42."), 3)
 
     def test_provider_switch(self):
         self.connect_search()
@@ -1486,6 +1637,7 @@ class Native(e2e.Skink):
         self.server.granted = threading.Event()
         self.server.granted.set()
         self.server.steps = [("webpane_open", {"url": url}), ("webpane_read", {})]
+        self.watch_announcements()
         self.server.point_at = passage
         self.server.sent = []
         answer = ["Very ", "very ", "good. ", "Very very good."]
@@ -1525,6 +1677,9 @@ class Native(e2e.Skink):
         """), "turn settled")
         if give_directions:
             self.wait(lambda: directions in self.text(), "directions after failed highlight")
+        # The browser can also announce the page title when the pane opens.
+        spoken = [text for text in self.announcements() if text != "Library"]
+        self.assertEqual(spoken, [expected + ("\n" + directions if give_directions else "")])
         live = self.text()
         (e2e.args.output / f"{self._testMethodName}-live.png").write_bytes(
             self.m.screenshot(format="binary", full=False)
@@ -1549,8 +1704,10 @@ class Native(e2e.Skink):
         self.click_ui("Use saved Otari")
         self.accept_dialog()
         self.wait_for_chat()
+        self.watch_announcements()
         self.open_history(1)
         self.wait(lambda: expected in self.text(), "reopened answer", 20)
+        self.assertFalse(any(expected in text for text in self.announcements()))
         self.assertEqual(self.text().count(expected), 1, "reopened answer")
         self.assertEqual(live.count(expected), 1, "live answer")
 
@@ -2468,6 +2625,10 @@ if __name__ == "__main__":
                     "Native.test_gateway",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_focus",
+                    "Native.test_composer_focus",
+                    "Native.test_gateway_spoken_reply",
+                    "Native.test_gateway_reply_focus",
                     "Native.test_gateway_keyboard",
                     "Native.test_gateway_appearance",
                     "Native.test_gateway_composer",

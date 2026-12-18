@@ -14,6 +14,13 @@
   <!-- This file is preprocessed: no line in this style may start with "#". -->
   <html:style>
     /* The chat fills the window until a page opens; then it keeps its width and the pages take the rest. */
+    :is(button, input, select, textarea):focus-visible {
+      outline: 2px solid light-dark(#0959c7, #87c5ff);
+      outline-offset: 1px;
+    }
+    @media (forced-colors: active) {
+      :is(button, input, select, textarea):focus-visible { outline-color: Highlight; }
+    }
     div#notice { padding: 8px 16px; background: var(--background-color-box); overflow-wrap: anywhere; }
     browser#chat { flex: 1; background: var(--background-color-box); }
     :root[pages] #chat { flex: none; width: 380px; border-inline-end: 1px solid var(--border-color-deemphasized); }
