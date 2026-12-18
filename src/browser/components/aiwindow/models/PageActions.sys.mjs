@@ -400,6 +400,19 @@ export const PageActions = {
     return stateFor(browser).byWindow.get(id) ?? [];
   },
 
+  liveEnabled,
+
+  async listLiveTools(browser) {
+    const tools = await describeTools(browser);
+    return clip(tools.filter(t => t.from === "saved").map(t => ({
+      name: t.name.slice(PREFIX.length), description: t.description,
+    })));
+  },
+
+  runLiveTool(browser, name, input, signal) {
+    return runLive(browser, PREFIX + name, input, signal);
+  },
+
   get toolsConfig() {
     return liveEnabled() ? PAGE_ACTIONS_TOOLS_CONFIG :
       PAGE_ACTIONS_TOOLS_CONFIG.filter(t => t.function.name !== SAVE_SITE_TOOL);
@@ -641,9 +654,15 @@ export const PageActions = {
   },
 
   async saveSiteTool({ name, description, code }, conversation, signal, _mode, _id, bc) {
-    const browser = pageBrowser(bc);
+    const browser = bc?.siteOnly ? null : pageBrowser(bc);
+    const result = await PageActions.saveLiveTool(browser, { name, description, code }, signal);
+    if (result.startsWith("Saved ")) conversation.securityProperties.setUntrustedInput();
+    return result;
+  },
+
+  async saveLiveTool(browser, { name, description, code }, signal) {
     const origin = browser && liveOrigin(browser);
-    if (bc?.siteOnly || !origin || !liveEnabled() || signal?.aborted) {
+    if (!origin || !liveEnabled() || signal?.aborted) {
       return "Error: live tools unavailable here.";
     }
     if (typeof name !== "string" || !NAME.test(name) ||
@@ -669,7 +688,6 @@ export const PageActions = {
       return [...all.filter(t => !matches(t)), {origin, name, description, code}];
     });
     if (!stored) return "The page or tool changed. Nothing was saved.";
-    conversation.securityProperties.setUntrustedInput();
     return `Saved ${PREFIX}${name} for ${origin}.`;
   },
 };

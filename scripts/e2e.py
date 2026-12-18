@@ -184,7 +184,7 @@ class Skink(unittest.TestCase):
         app = self.root / "Skink Gecko.app"
         if not app.exists():
             subprocess.run(["ditto", args.app.resolve(), app], check=True)
-        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
+        if self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, app / 'Contents/Resources/bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
@@ -204,6 +204,8 @@ class Skink(unittest.TestCase):
 
         prefs = {
             "marionette.port": 0,
+            "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
+            "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
             "skink.goose.dataRoot": str(data),
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -610,6 +612,44 @@ class Skink(unittest.TestCase):
             self.assertIn(error, result["value"])
             self.title("page0.html")
         self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+
+    def test_live_chat(self):
+        (self.pages / "library.html").write_text("""
+            <title>Library</title><script>
+            window.library = { count: 10, add(n) {
+                document.title = "Books " + (this.count += n);
+                return {total:this.count};
+            }};
+            </script>""")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        code = "(page, input) => page.library.add(input.n)"
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/library.html"}),
+            ("webpane_tool_save", dict(site=self.url, name="books", description="Add books", code=code)),
+            ("webpane_tool_list", dict(site=self.url)),
+            ("webpane_tool_run", dict(site="https://example.org", name="books", input={"n": 8})),
+            ("webpane_tool_run", dict(site=self.url, name="books", input={"n": 2})),
+        ]
+        self.wait(lambda: "fixture" in self.text(), "fixture", 90)
+        self.send_question()
+        self.wait(lambda: hasattr(self.server, "initial_tools"), "agent request", 30)
+        self.assertTrue(any(t.endswith("webpane_tool_save") for t in self.server.initial_tools))
+        self.wait_js("live chat approval", """
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .map(w => w.document.getElementById("commonDialog")).find(Boolean);
+            const doc = dialog?.ownerDocument;
+            return doc?.getElementById("infoTitle")?.textContent.includes(arguments[0]) &&
+                doc.getElementById("infoBody").textContent.includes(arguments[1]) &&
+                !dialog._buttons.accept.disabled;
+        """, self.url, code)
+        self.accept_dialog()
+        self.wait(lambda: len(self.server.results) == 5, "live calls", 30)
+        self.assertIn("Saved saved:books", self.server.results[1])
+        self.assertIn("books", self.server.results[2])
+        self.assertIn("origin", self.server.results[3])
+        self.assertIn("12", self.server.results[4])
+        self.assertTrue(self.js("return document.querySelector('#panes browser')?.contentTitle === 'Books 12'"))
 
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""

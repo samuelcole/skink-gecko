@@ -69,9 +69,9 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 - A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
 
-## Live tools in Smart Window
+## Live site tools
 
-Live tools are experimental and off by default. They require both `browser.smartwindow.pageActions.enabled` and `browser.smartwindow.liveSiteTools.enabled`. The React chat and the ACP publisher tools do not expose them.
+Live tools are experimental and off by default. They require both `browser.smartwindow.pageActions.enabled` and `browser.smartwindow.liveSiteTools.enabled`. Enable both before opening React chat. With a site visible beside the chat, ask Skink to save, list or run a tool for its exact origin. Guiding mode blocks runs. The ACP publisher interface remains separate.
 
 A tool runs a synchronous function against the current website window. It can call site functions, change account data and send requests with your signed-in access. Approve only code you trust. Approval applies to the exact origin and code until you remove or replace the tool. Old snapshot approvals do not transfer. Right-click the page and choose **Review tool** to inspect or remove a grant. Private and container tabs are excluded.
 
@@ -79,7 +79,6 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ## Limits
 
-- Agent-authored site tools remain disabled pending review of their execution environment.
 - Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download.
 - Live voice and dictation need a configured provider and microphone permission. The suite uses fake audio for dictation and checks that a failed WebRTC offer allows a retry. It does not place a real call.
 - No updater. A new build is a new download.

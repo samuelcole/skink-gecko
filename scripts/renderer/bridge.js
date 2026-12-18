@@ -136,6 +136,8 @@ window.electron = {
     onGateWithdraw: handler => window.electron.on("relay.withdraw", ([id]) => handler(id)),
   },
   webPane: {
+    liveTools: config.liveTools,
+    live: (session, id) => request("pane.live", session, id),
     onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
     ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","point","callTool","cancelTool"]
       .map(name => [name, (...args) => request("pane." + name, ...args)])),

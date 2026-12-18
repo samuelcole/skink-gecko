@@ -282,7 +282,17 @@
 +      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
        doc.tools = pageToolsSchema.parse(event.tools);
        doc.settled = true;
-@@ -2355,11 +2356,17 @@
+@@ -2293,3 +2294,9 @@
+   if (refused) return { text: refused, isError: true };
++  if (window.electron.webPane.liveTools.some(tool => tool.name === name)) {
++    if (name === 'webpane_tool_run' && currentLevel(sessionId, String(args.site)) === 1) {
++      return { text: 'Guiding only. This tool may change the site.', isError: true };
++    }
++    return await window.electron.webPane.live(sessionId, callId);
++  }
+   if (name === 'webpane_open') return await openWebPaneTool(sessionId, args, callId, calls);
+   if (name === 'webpane_read') return await readWebPaneTool(sessionId, args);
+@@ -2355,11 +2362,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();
@@ -292,7 +302,7 @@
 +      ? { ...tool, description: 'Show an HTTP(S) page beside the chat. Returns its final URL and title. Pass show to highlight a short exact passage. Site tools require permission.' }
 +      : tool
 +  );
-+  setPaneTools(sessionId, tools, paneToolHandler(sessionId));
++  setPaneTools(sessionId, [...tools, ...window.electron.webPane.liveTools], paneToolHandler(sessionId));
    await client.goose.sessionExtensionsAdd_unstable({
      sessionId,
      extension: { type: 'mcp', server },
