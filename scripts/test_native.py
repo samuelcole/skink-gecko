@@ -2257,7 +2257,11 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             manifest = app / "Contents/Resources/skink-memory.json"
-            manifest.write_text(json.dumps({"build": "1", "sha256": digest.hexdigest()}))
+            if manifest.exists():
+                self.assertEqual(json.loads(manifest.read_text())["sha256"], digest.hexdigest())
+            else:
+                # Local development packages have no release manifest.
+                manifest.write_text(json.dumps({"build": "1", "sha256": digest.hexdigest()}))
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
             app = self.root / "Skink Gecko.app"

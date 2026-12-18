@@ -73,17 +73,17 @@ Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repos
 
 The signed build packages [skink-memory](https://github.com/samuelcole/skink-memory) from the full commit in `memory.txt`. Goose still supplies the chat UI. The memory build fetches its own source and installs the frozen runtime dependencies without development packages. To use a local clone, set `SKINK_MEMORY_SOURCE` to its absolute path. Only committed files from the pin enter the archive.
 
-To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On macOS, test the new pin against a packaged app with temporary data and a local model:
+To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On Apple silicon, run `RUNNER_TEMP="$(mktemp -d)" scripts/prepare-memory.sh` to check the local build. macOS can quarantine an unsigned interpreter when Gecko installs it. For the installation check, use the matching app and notarized archive from a signed CI build with release publishing disabled. Put both in `dist/` and set MODEL to an absolute GGUF path.
 
 ```sh
-export RUNNER_TEMP="$(mktemp -d)"
-scripts/prepare-memory.sh
-export SKINK_MEMORY_ARCHIVE="$RUNNER_TEMP/Skink-Memory.zip"
-ditto -c -k --keepParent "$RUNNER_TEMP/skink-memory/runtime" "$SKINK_MEMORY_ARCHIVE"
-scripts/slot.sh run -- ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$RUNNER_TEMP/results" Native.test_memory_install Native.test_memory_bad_archive
+scripts/check.sh "dist/Skink Gecko.app" --signed
+export SKINK_MEMORY_ARCHIVE="$PWD/dist/Skink-Memory.zip"
+scripts/slot.sh run -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$(mktemp -d)" Native.test_memory_install Native.test_memory_bad_archive
 ```
 
-The test supplies the archive and digest to a temporary copy of the app. Signing and notarization remain separate release steps. To roll back, restore the previous reviewed SHA in `memory.txt` and repeat these checks before rebuilding. For the first extraction, revert the packaging change to restore the previous Goose build path. Keep stores and existing runtime directories intact.
+The install test substitutes a local file for the download and checks it against the packaged digest. For development apps without a manifest, the test supplies a temporary digest, which cannot verify release integrity.
+
+To roll back, restore the previous reviewed SHA in `memory.txt` and repeat these checks before rebuilding. For the first extraction, revert the packaging change to restore the previous Goose build path. Keep stores and existing runtime directories intact.
 
 ## Test the packaged app
 
