@@ -1357,7 +1357,7 @@ class Skink(unittest.TestCase):
             agent.host.selected().skinkChat = null;
         """)
 
-    def start_microphone(self, control):
+    def start_microphone(self, control, *, retry=False):
         self.wait_for_chat()
         self.wait(lambda: self.ui("""
             const mic = document.querySelector(arguments[0]);
@@ -1373,6 +1373,8 @@ class Skink(unittest.TestCase):
             for (const type of ["mousedown", "mouseup"])
                 window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button:0, clickCount:1}, {});
         """, *position)
+        if retry:
+            return
         self.wait_js("microphone permission", """
             const panel = document.getElementById("notification-popup");
             const prompt = panel.querySelector("popupnotification:not([hidden])");
@@ -1388,6 +1390,9 @@ class Skink(unittest.TestCase):
             const button = document.querySelector("[data-testid=live-voice-button]");
             return button?.ariaLabel?.includes("failed") && !button.disabled;
         """), "retry after provider failure")
+        self.server.offered = False
+        self.start_microphone("[data-testid=live-voice-button]", retry=True)
+        self.wait(lambda: self.server.offered, "second authenticated offer", 20)
 
     def test_dictation(self):
         self.start_microphone("[data-testid=voice-dictation]")
