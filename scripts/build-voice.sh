@@ -17,3 +17,5 @@ clang++ -O2 -std=c++17 -I"$SHERPA_ONNX_INCLUDE" scripts/voice/recognize.cpp \
   -L"$SHERPA_ONNX_LIB" -lsherpa-onnx-c-api -Wl,-rpath,@executable_path -o "$out/recognize.new"
 "$out/recognize.new" "$out/p110" </dev/null
 mv "$out/recognize.new" "$out/recognize"
+swiftc -parse-as-library -O scripts/voice/meeting-audio.swift -o "$out/meeting-audio.new"
+mv "$out/meeting-audio.new" "$out/meeting-audio"

@@ -1,4 +1,4 @@
-async function line(proc) {
+export async function line(proc) {
   let value = "";
   while (!value.endsWith("\n")) {
     const part = await proc.stdout.readString();
@@ -8,7 +8,7 @@ async function line(proc) {
   return value.trim();
 }
 
-function encode(samples) {
+export function encode(samples) {
   const buffer = new ArrayBuffer(4 + samples.byteLength);
   new DataView(buffer).setUint32(0, samples.length, true);
   new Float32Array(buffer, 4).set(samples);

@@ -431,6 +431,120 @@ class Native(e2e.Skink):
         self.assertEqual(self.say("Zoom in."), "In chat")
         self.assertAlmostEqual(self.js("return window.skinkPaneHost.selected().fullZoom"), 1.1, places=2)
 
+    def test_meeting(self):
+        self.wait_for_chat()
+        self.assertTrue(self.js("return !!document.getElementById('meeting')"))
+        self.js(r"""
+            const chat = document.getElementById("chat").browsingContext.currentWindowGlobal;
+            const actor = chat.getActor("SkinkUI");
+            const send = actor.sendAsyncMessage.bind(actor);
+            actor.sendAsyncMessage = (name, data) => {
+              if (name === "Event" && data.type === "message") {
+                const reply = JSON.parse(data.text);
+                if (reply.id === "meeting-1") document.defaultView.receivedReply = true;
+                else if (String(reply.id).startsWith("meeting-")) document.defaultView.leaked = true;
+              }
+              return send(name, data);
+            };
+            actor.proc.stdin.write(JSON.stringify({
+              jsonrpc: "2.0", id: "meeting-1", method: "_goose/unstable/defaults/read", params: {}
+            }) + "\n");
+        """)
+        self.js("""
+            const w = document.defaultView;
+            const ctx = new w.AudioContext();
+            const sink = ctx.createMediaStreamDestination();
+            w.fixture = {ctx, sink, calls: 0};
+            Object.defineProperty(w.navigator.mediaDevices, "getUserMedia", {
+              value: async () => {
+                w.fixture.calls++;
+                if (w.fixture.calls > 1) throw new Error("Denied");
+                return sink.stream;
+              }
+            });
+            document.getElementById("meeting").click();
+        """)
+        click = lambda name: self.js("document.getElementById(arguments[0]).click()", name)
+        field = lambda name, key="textContent": self.js("return document.getElementById(arguments[0])[arguments[1]]", name, key)
+        self.assertTrue(field("meetingStart", "disabled"))
+        click("meetingConsent")
+        self.assertFalse(field("meetingStart", "disabled"))
+        click("meeting")
+        click("meeting")
+        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertEqual(self.js("return document.defaultView.fixture.calls"), 0)
+        self.assertFalse((self.root / "opened").exists())
+        opened = self.root / "opened"
+
+        def exited():
+            try:
+                os.kill(int(opened.read_text()), 0)
+                return False
+            except ProcessLookupError:
+                return True
+
+        stall = self.root / "stall"
+        stall.touch()
+        self.js("document.getElementById('meetingSource').value = 'mac'")
+        click("meetingConsent")
+        click("meetingStart")
+        self.wait(opened.exists, "starting Mac audio", 30)
+        self.assertEqual(self.js("return document.defaultView.fixture.calls"), 0)
+        click("meetingStop")
+        self.wait(exited, "canceled helper")
+        self.assertFalse(field("meetingConsent", "checked"))
+        stall.unlink()
+        opened.unlink()
+        self.js("document.getElementById('meetingSource').value = 'both'")
+        click("meetingConsent")
+        click("meetingStart")
+        self.wait(lambda: field("meetingStatus").startswith("Recording ·"), "both sources with silent Mac", 12)
+        self.assertTrue((self.root / "opened").exists())
+        self.assertTrue(field("listen", "disabled"))
+        self.assertTrue(self.js("""
+            const b = document.getElementById('meetingStop');
+            const r = b.getBoundingClientRect();
+            return r.width && document.elementFromPoint(r.x+5,r.y+5) === b;
+        """))
+        (e2e.args.output / "recording.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.assertEqual(self.m.execute_async_script("""
+            const [file, done] = arguments;
+            const {ctx, sink} = document.defaultView.fixture;
+            (async () => {
+              const source = ctx.createBufferSource();
+              source.buffer = await ctx.decodeAudioData((await IOUtils.read(file)).buffer);
+              source.connect(sink);
+              await ctx.resume();
+              source.onended = () => done("played");
+              source.start();
+            })().catch(e => done(String(e)));
+        """, [str(self.root / "meeting.wav")]), "played")
+        (self.root / "play").touch()
+        time.sleep(0.5)
+        click("meetingStop")
+        self.wait(exited, "stopped helper")
+        self.assertFalse(self.js("return document.defaultView.fixture.sink.stream.active"))
+        self.wait(lambda: field("meetingStart", "hidden") is False, "summary", 120)
+        (e2e.args.output / "notes.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        transcript = field("meetingTranscript").lower()
+        self.assertFalse(self.js("return !!document.defaultView.leaked"))
+        self.assertTrue(self.js("return !!document.defaultView.receivedReply"))
+        self.assertIn("tuesday", transcript)
+        self.assertIn("budget", transcript)
+        self.assertIn("tuesday", field("meetingNotes").lower(), field("meetingStatus"))
+        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertTrue(field("meetingStart", "disabled"))
+        click("meeting")
+        self.assertEqual(field("meetingTranscript"), "")
+        self.assertEqual(field("meetingNotes"), "")
+        click("meeting")
+        click("meetingConsent")
+        click("meetingStart")
+        self.wait(lambda: "access" in field("meetingStatus"), "refusal", 30)
+        self.assertFalse(field("listen", "disabled"))
+        self.assertFalse(field("meetingConsent", "checked"))
+        self.assertTrue(exited())
+
     def test_voice_controls(self):
         self.wait_for_chat()
         (self.pages / "books.html").write_text("""
@@ -1135,6 +1249,7 @@ class Native(e2e.Skink):
         log_path = e2e.args.output / "test_gateway_revoke.log"
         log_start = log_path.stat().st_size
         self.choose_gateway()
+        self.assertTrue(self.js("return document.getElementById('meeting').hidden"))
         (self.pages / "active.html").write_text("<title>Active</title>")
         self.incoming("-url", self.url + "/active.html")
         self.title("Active")
@@ -1965,6 +2080,33 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName == "test_meeting":
+            # Replace the Mac audio binary before launch. No hardware or live call.
+            app = self.root / "Skink Gecko.app"
+            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
+            helper = app / "Contents/Resources/bin/parakeet/meeting-audio"
+            helper.unlink(missing_ok=True)
+            for name, words in [("meeting", "We agreed to launch on Tuesday. The launch date is Tuesday."),
+                                ("mac", "Alice will review the budget and send the budget to the team.")]:
+                subprocess.run(["say", "-o", str(self.root / (name + ".wav")), "--data-format=LEI16@16000", words], check=True)
+            helper.write_text(f"#!{sys.executable}\n" + """
+import array, os, pathlib, sys, time, wave
+root = pathlib.Path(__file__).resolve().parents[5]
+(root / "opened").write_text(str(os.getpid()))
+if (root / "stall").exists():
+    sys.stdin.read()
+    sys.exit()
+sys.stdout.buffer.write(b"ready")
+sys.stdout.flush()
+while not (root / "play").exists():
+    time.sleep(0.05)
+with wave.open(str(root / "mac.wav")) as wav:
+    pcm = array.array("h", wav.readframes(wav.getnframes()))
+sys.stdout.buffer.write(array.array("f", [x / 32768 for x in pcm] + [0] * 2048))
+sys.stdout.flush()
+sys.stdin.read()
+""")
+            helper.chmod(0o700)
         if self._testMethodName in ("test_codex_memory", "test_first_run"):
             # Keep the real CLI and home directory out of the child process.
             app = self.root / "Skink Gecko.app"
@@ -2164,7 +2306,7 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_native",
                     "Native.test_history",
