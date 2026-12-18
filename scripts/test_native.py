@@ -792,7 +792,7 @@ class Native(e2e.Skink):
               ["advance", {destructiveHint:false}], ["publish", {destructiveHint:true}],
               ["lookup", {readOnlyHint:true}], ["unknown", {}]
             ]) document.modelContext.registerTool({
-              name, description: name, annotations, inputSchema:{type:"object",properties:{}},
+              name, description: "Fixture action " + name, annotations, inputSchema:{type:"object",properties:{}},
               execute() { document.title = name; return {ok:true}; }
             });
             </script>
@@ -833,6 +833,7 @@ class Native(e2e.Skink):
         call("lookup")
         complete("lookup")
         call("advance")
+        self.wait(lambda: "Fixture action advance" in self.text(), "tool description")
         self.click_ui("Yes, don't ask again for this tool")
         complete("advance")
         call("advance")

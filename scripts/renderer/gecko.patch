@@ -577,7 +577,7 @@
 +import { grantedTools, revokeTool, subscribeToToolGrants } from '../../acp/toolGrants';
  import { siteLabel, QuestionCard } from '../PendingQuestions/QuestionCard';
 
-@@ -135,5 +136,8 @@
+@@ -135,7 +136,13 @@
      >
        {prompt.kind === 'actions' ? (
 -        <ol className="mt-2 max-h-80 space-y-2 overflow-y-auto">
@@ -587,7 +587,12 @@
 +        >
            {prompt.actions.map((action, index) => (
              <li key={index} className="rounded-md border border-border-primary p-2">
-@@ -205,4 +209,7 @@
+               <div className="text-sm font-medium text-text-primary">{action.tool}</div>
++              {!action.yours && action.description && (
++                <p className="break-words text-xs text-text-secondary">Site description “{action.description}”</p>
++              )}
+               {action.yours && (
+@@ -205,4 +212,7 @@
    const { level, ceiling } = useSiteLevel(sessionId, origin);
    const own = prefs.origins[origin];
 +  const remembered = useSyncExternalStore(subscribeToToolGrants, () =>
@@ -988,15 +993,29 @@
 @@ -3,4 +3,6 @@
  // trust invariant). A grant widens what the agent can reach, so only the
  // user's own answer -- "This session", "Always" or "No" -- can create one.
-+import { grantedTools, revokeTool } from './toolGrants';
++import { revokePageTools } from './toolGrants';
 +
  const ALWAYS_ORIGINS_KEY = 'goose.pages.alwaysOrigins';
 
-@@ -89,4 +91,7 @@
+@@ -89,4 +91,5 @@
    alwaysOrigins.delete(origin);
    persistAlways();
-+  for (const key of grantedTools(origin)) {
-+    if (key.startsWith('page:')) revokeTool(origin, key);
-+  }
++  revokePageTools(origin);
    for (const origins of sessionOrigins.values()) origins.delete(origin);
    for (const [sessionId, banner] of banners) {
+--- a/src/acp/toolGrants.ts
++++ b/src/acp/toolGrants.ts
+@@ -66,3 +66,13 @@
+
++export function revokePageTools(origin: string): void {
++  const current = load();
++  const keys = Object.keys(current[origin] ?? {}).filter(key => key.startsWith('page:'));
++  if (!keys.length) return;
++  const remaining = { ...current[origin] };
++  for (const key of keys) delete remaining[key];
++  if (Object.keys(remaining).length) save({ ...current, [origin]: remaining });
++  else revokeSiteTools(origin);
++}
++
+ export function revokeSiteTools(origin: string): void {
+   const current = load();
