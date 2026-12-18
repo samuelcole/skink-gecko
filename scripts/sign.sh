@@ -5,9 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/dist/Skink Gecko.app"
-# Firefox's signing list doesn't cover Skink's agent: sign it first, with the hardened runtime, then the app around it.
-codesign --force --options runtime --timestamp -s "$SIGNING_IDENTITY" "$app/Contents/Resources/bin/skink-agent"
 (cd firefox && ./mach macos-sign -v -a "$app" -s "$SIGNING_IDENTITY" -e production-without-restricted -c release)
+codesign --verify --strict "$app/Contents/Resources/bin/skink-agent"
 ditto -c -k --keepParent "$app" dist/notarize.zip
 xcrun notarytool submit dist/notarize.zip --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 1h
 rm dist/notarize.zip

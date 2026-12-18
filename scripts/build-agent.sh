@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 git -C "$source_dir" archive "$revision" | tar -xf - -C "$tmp"
 cmake -S "$tmp" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF
 cmake --build "$tmp/build" --target skink-agent -j 6
-test "$("$tmp/build/skink-agent" --version)" = "skink-agent 0.1.0"
+test "$("$tmp/build/skink-agent" --version)" = "skink-agent 0.2.0"
 mkdir -p "$1"
 install -m 755 "$tmp/build/skink-agent" "$1/skink-agent.new"
 mv "$1/skink-agent.new" "$1/skink-agent"

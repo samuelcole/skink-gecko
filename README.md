@@ -8,11 +8,13 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 - A Mac with Apple silicon.
 
-Choose a local tool-capable GGUF with **Choose local model**. The app starts its bundled `skink-agent` and loads the model. Switching models restarts the chat connection. Hosted providers and Goose service discovery are disabled in this build.
+On first launch, choose **On this Mac** or **Codex**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Change provider…** restarts the chat window and returns to setup.
+
+Codex requires the installed CLI on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. The CLI selects its default model. A failed startup returns to setup.
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
-Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. Only one agent can own the store at a time. There is no import of existing Goose history.
+Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. Codex chats are stored separately in `native/codex/chats.json` under the same support directory. Only one agent can own each store at a time. There is no import of existing Goose history.
 
 ## What's in it
 
@@ -56,7 +58,13 @@ python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
+To opt in to a live Codex test with synthetic text and a loopback page, run
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_codex)
+```
+
+The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
 
 ## How it works
 

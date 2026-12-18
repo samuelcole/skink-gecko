@@ -55,8 +55,7 @@ await build({
     transform(code, id) {
       if (overrides.has(id)) return readFileSync(overrides.get(id), "utf8");
       if (id.endsWith("/src/components/onboarding/ProviderSelector.tsx")) {
-        const choices = omit(code, "<ChoiceCard\n            selected={selectedPath === OTARI}", "{localInference && (");
-        return replace(choices, "'grid-cols-3' : 'grid-cols-2'", "'grid-cols-2' : 'grid-cols-1'");
+        return readFileSync(new URL("ProviderSelector.tsx", import.meta.url), "utf8");
       }
       if (id.endsWith("/SuggestedLocalModel.tsx"))
         return code.replaceAll("onClick={onChooseOtari}", "hidden");

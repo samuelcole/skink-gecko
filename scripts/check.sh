@@ -31,12 +31,13 @@ done
 agent="$res/bin/skink-agent"
 if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
 if v=$("$agent" --version 2>/dev/null); then
-  expect "agent version" "$v" "skink-agent 0.1.0"
+  expect "agent version" "$v" "skink-agent 0.2.0"
 else
   echo "FAIL missing or broken skink-agent"; fail=1
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 if [ "$signed" = "--signed" ]; then
+  if codesign --verify --strict "$agent"; then echo "ok   signed agent"; else echo "FAIL unsigned agent"; fail=1; fi
   if codesign --verify --deep --strict "$app" 2>&1; then echo "ok   codesign"; else echo "FAIL codesign"; fail=1; fi
   src=$(spctl --assess --type execute -vv "$app" 2>&1 | sed -n 's/^source=//p')
   expect "Gatekeeper" "$src" "Notarized Developer ID"
