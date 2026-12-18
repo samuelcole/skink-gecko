@@ -233,14 +233,13 @@ diff --git a/browser/components/aiwindow/models/Chat.sys.mjs b/browser/component
 index 0c6df37fad..20f95d5312 100644
 --- a/browser/components/aiwindow/models/Chat.sys.mjs
 +++ b/browser/components/aiwindow/models/Chat.sys.mjs
-@@ -34,6 +34,12 @@ import { runSearchTheWeb } from "moz-src:///browser/components/aiwindow/models/s
+@@ -34,6 +34,11 @@ import { runSearchTheWeb } from "moz-src:///browser/components/aiwindow/models/s
  import { expandUrlTokensInToolParams } from "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs";
  import { runLLMaJTelemetry } from "moz-src:///browser/components/aiwindow/models/TelemetryUtils.sys.mjs";
  import { getSmartPageName } from "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs";
 +import {
 +  PageActions,
 +  PAGE_ACTION_HANDLERS,
-+  PAGE_ACTIONS_TOOLS_CONFIG,
 +  OPEN_WEBSITE,
 +} from "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs";
  
@@ -260,7 +259,7 @@ index 0c6df37fad..20f95d5312 100644
  function filterFeatureGatedTools(tools, conversation) {
 -  let filtered = tools;
 +  let filtered = PageActions.isEnabled()
-+    ? [...tools, ...PAGE_ACTIONS_TOOLS_CONFIG]
++    ? [...tools, ...PageActions.toolsConfig]
 +    : tools;
    // The three search_the_web paths return different shapes, so the description
    // and parameters the model sees have to match the path that will run. Both

@@ -430,7 +430,7 @@ async function callTool(binding, name, args, signal) {
   if (ACTS.has(name) && win.gBrowser.selectedBrowser !== browser) {
     return "Error: the user is looking at another tab, so Firefox paused acting on this one. Reading still works. Ask the user to come back to the tab.";
   }
-  const scope = { boundBrowser: browser, topChromeWindow: win };
+  const scope = { boundBrowser: browser, topChromeWindow: win, siteOnly: true };
   const PA = lazy.PageActions;
   switch (name) {
     case "read_tab": {

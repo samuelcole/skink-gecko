@@ -22,7 +22,12 @@ export class PageActionsParent extends JSWindowActorParent {
     if (!browser || this.browsingContext.parent) {
       return;
     }
-    if (
+    if (name === "PageActions:TakeLive") {
+      return lazy.PageActions.takeLiveTool(this, data?.id);
+    }
+    if (name === "PageActions:Ready") {
+      lazy.PageActions.enableToolReview(browser);
+    } else if (
       name === "PageActions:Tools" &&
       Array.isArray(data?.tools) &&
       data.tools.length <= 64
