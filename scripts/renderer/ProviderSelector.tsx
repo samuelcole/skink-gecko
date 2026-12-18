@@ -7,19 +7,20 @@ import { Cloud, Laptop, Globe } from 'lucide-react';
 import { HOSTED_OTARI_ADDRESS } from '../../skink/otari/otariAddress';
 import { Button } from '../ui/button';
 
+const mac = window.electron.platform === 'darwin';
 const choices = [
   {
     id: 'local',
     icon: Laptop,
     title: 'Local',
-    description: 'Run Nemotron 3.5 on your Mac. Messages and page content stay here for inference. Recommended for Macs with 16 GB of memory or more.',
+    description: `Run Nemotron 3.5 on your ${mac ? 'Mac' : 'computer'}. Messages and page content stay here for inference. Recommended for ${mac ? 'Macs' : 'computers'} with 16 GB of memory or more.`,
     action: 'Download Nemotron · 5.1 GB',
   },
   {
     id: 'chatgpt',
     icon: Cloud,
     title: 'ChatGPT',
-    description: 'Sign in through your browser to use your ChatGPT plan. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your Mac.',
+    description: `Sign in through your browser to use your ChatGPT plan. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your ${mac ? 'Mac' : 'computer'}.`,
     action: 'Continue with ChatGPT',
   },
 ];

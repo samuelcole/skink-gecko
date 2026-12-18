@@ -22,6 +22,17 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+MAC = sys.platform == "darwin"
+APP = "Skink Gecko.app" if MAC else "skink"
+
+
+def resources(app):
+    return app / "Contents/Resources" if MAC else app
+
+
+def executable(app):
+    return app / "Contents/MacOS/skink" if MAC else app / "skink"
+
 AGENT = 'const { SkinkAgent: agent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");'
 QUESTION = "What is six times seven?"
 
@@ -252,13 +263,13 @@ class Skink(unittest.TestCase):
         data = self.root / "goose"
         profile.mkdir(exist_ok=True)
         data.mkdir(exist_ok=True)
-        app = self.root / "Skink Gecko.app"
+        app = self.root / APP
         if not app.exists():
-            subprocess.run(["ditto", args.app.resolve(), app], check=True)
+            subprocess.run(["ditto", args.app.resolve(), app] if MAC else ["cp", "-a", args.app.resolve(), app], check=True)
         if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
-            self.seed(data, app / 'Contents/Resources/bin/skink')
+            self.seed(data, resources(app) / 'bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
-            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
         if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
             runtime = self.root / "fixture"
@@ -269,10 +280,14 @@ class Skink(unittest.TestCase):
             binary.chmod(0o700)
             if self._testMethodName == "test_native_recall":
                 binary.with_name("sample").touch()
-            self.archive = self.root / "fixture.zip"
-            subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
+            if MAC:
+                self.archive = self.root / "fixture.zip"
+                subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
+            else:
+                self.archive = self.root / "fixture.tar.gz"
+                subprocess.run(["tar", "-czf", self.archive, "-C", runtime, "runtime"], check=True)
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
-            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"1","sha256":digest}))
             if self._testMethodName == "test_memory_sidecar":
                 # A previous installation lost its interpreter.
@@ -333,7 +348,7 @@ class Skink(unittest.TestCase):
         }
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
-        command = [app / "Contents/MacOS/skink", "--marionette", "--profile", profile, "--no-remote"]
+        command = [executable(app), "--marionette", "--profile", profile, "--no-remote"]
         if self._testMethodName in ("test_external_links", "test_external_ready"):
             for name in ("cold", "warm", "browser"):
                 (self.pages / f"{name}.html").write_text(f"<title>{name}</title><h1>{name}</h1>")
@@ -397,7 +412,7 @@ class Skink(unittest.TestCase):
 
     def stop_agent(self):
         data = self.root / "goose"
-        binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink"
+        binary = resources(self.root / APP) / "bin/skink"
         if binary.exists():
             subprocess.run([binary, "stop"], env={"HOME": str(data), "GOOSE_DISABLE_KEYRING": "1",
                 "SKINK_AGENT_SERVICE_DIR": str(data / "service"),
@@ -1955,7 +1970,7 @@ if __name__ == "__main__":
     args, tests = parser.parse_known_args()
     if args.local_model is not None:
         parser.error("Ollama selection has been retired. Run scripts/test_native.py APP GGUF OUTPUT Native.test_installed_model with the installed Nemotron file.")
-    if not (args.app / "Contents/MacOS/skink").is_file():
-        parser.error("expected a packaged Skink Gecko.app")
+    if not executable(args.app).is_file():
+        parser.error("expected a packaged Skink Gecko.app, or the Linux app folder")
     args.output.mkdir(exist_ok=True, parents=True)
     unittest.main(argv=["e2e", *tests], verbosity=2)
