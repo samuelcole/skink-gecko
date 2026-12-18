@@ -268,8 +268,9 @@ class Native(e2e.Skink):
             )
             self.click_ui("Allow Once")
         self.wait(lambda: "The answer is 42" in self.text(), "gateway answer", 30)
-        self.assertIn("Middlemarch" if public else "Book list", self.server.results[-1])
-        if not public:
+        if public:
+            self.assertIn("Middlemarch", self.server.results[-1])
+        else:
             self.check_page_tools(url)
         self.assertNotIn("fixture-key", self.text())
         stores = list(
@@ -289,22 +290,7 @@ class Native(e2e.Skink):
         self.assertNotIn("Use saved Otari", self.text())
 
     def check_page_tools(self, url):
-        self.assertIn("Book title", self.server.results[-1])
-        self.assertIn("Search", self.server.results[-1])
-        self.wait_js(
-            "visible library form",
-            e2e.AGENT + """
-            const pane = agent.host.selected();
-            return pane?.currentURI.spec === arguments[0] &&
-                pane.contentTitle === "Library" && pane.checkVisibility() &&
-                pane.browsingContext.isActive && pane.getBoundingClientRect().width > 0 &&
-                pane.getBoundingClientRect().height > 0;
-            """,
-            url,
-        )
-        (e2e.args.output / "page-form.png").write_bytes(
-            self.m.screenshot(format="binary", full=False)
-        )
+        completed = len(self.server.results)
         offered = set(self.server.tools)
         required = {"pages__webpane_open", "pages__webpane_read", "pages__webpane_point"}
         required.update(
@@ -320,12 +306,32 @@ class Native(e2e.Skink):
         report = {
             "provider": "loopback gateway",
             "before_open": sorted(self.server.initial_tools),
-            "after_read": sorted(offered),
+            "after_read": sorted(offered) if completed == 2 else None,
+            "last_catalog": sorted(offered),
+            "tool_results": completed,
             "absent": sorted(tracked - offered),
             "missing_required": sorted(required - offered),
         }
         (e2e.args.output / "page-tools.json").write_text(
             json.dumps(report, indent=2) + "\n"
+        )
+        self.assertEqual(completed, 2, report)
+        self.assertIn("Book list", self.server.results[-1])
+        self.assertIn("Book title", self.server.results[-1])
+        self.assertIn("Search", self.server.results[-1])
+        self.wait_js(
+            "visible library form",
+            e2e.AGENT + """
+            const pane = agent.host.selected();
+            return pane?.currentURI.spec === arguments[0] &&
+                pane.contentTitle === "Library" && pane.checkVisibility() &&
+                pane.browsingContext.isActive && pane.getBoundingClientRect().width > 0 &&
+                pane.getBoundingClientRect().height > 0;
+            """,
+            url,
+        )
+        (e2e.args.output / "page-form.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
         )
         self.assertFalse(report["missing_required"], report)
 
