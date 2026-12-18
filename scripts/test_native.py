@@ -1281,7 +1281,7 @@ class Native(e2e.Skink):
         self.click_ui("Disconnect " + self.url + "/v1")
         self.wait(lambda: "Sign in to Otari" in self.text(), "chat sign-in removed")
         self.assertTrue(self.server.revoked)
-        self.click_ui("Use ChatGPT")
+        self.click_ui("Continue with ChatGPT")
         self.accept_dialog(cancel=True)
         self.welcome()
 
@@ -1295,7 +1295,7 @@ class Native(e2e.Skink):
     def test_gateway_focus(self):
         self.welcome()
         self.tab_through_otari()
-        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use ChatGPT")]:
+        for scheme, label in [("light", "Download Nemotron"), ("dark", "Continue with ChatGPT")]:
             self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', scheme)
             self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", scheme), scheme)
             self.press_tab()
@@ -1445,7 +1445,7 @@ class Native(e2e.Skink):
             self.m.actions.sequence("key", "keyboard").key_down(value).key_up(value).perform()
 
         key(e2e.Keys.TAB)
-        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use ChatGPT'"), "Tab to ChatGPT")
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Continue with ChatGPT'"), "Tab to ChatGPT")
         self.assertTrue(self.ui("""
             const el = document.activeElement;
             const style = getComputedStyle(el);
@@ -2273,7 +2273,7 @@ class Native(e2e.Skink):
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
         (e2e.args.output / "setup.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
-    def test_chatgpt(self):
+    def connect_chatgpt(self):
         self.welcome()
         self.assertIn("Continue with ChatGPT", self.text())
         self.install_chatgpt()
@@ -2281,30 +2281,89 @@ class Native(e2e.Skink):
         self.accept_dialog()
         self.wait_for_chat_document("ChatGPT")
         self.wait_for_chat()
+        self.assertEqual(self.fixture("return fixture.invalid"), 400)
+
+    def test_chatgpt(self):
+        self.connect_chatgpt()
+        self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const win = document.defaultView;
+            win.fetch(ui.chatGPT.gateway.api + "/chat/completions", {method:"POST"})
+                .then(response => win.probeStatus = response.status);
+        """)
+        self.wait(lambda: self.js("return window.probeStatus === 403"), "unauthorized request refused")
+        self.assertEqual(self.fixture("return fixture.requests.length"), 0)
         self.send_question("Name a flower.")
         self.wait(lambda: "orchid" in self.text(), "ChatGPT reply", 20)
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
-    def old_first_run(self):
+        self.assertEqual(self.fixture("return fixture.exchanges"), 2)
+        saved = self.root / "profile/skink-chatgpt.json"
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("refresh2", saved.read_text())
+        self.assertTrue(self.js("""
+            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            return !ui.localMemory && !!ui.chatGPT;
+        """))
+        self.restart()
+        self.wait_for_chat()
+        self.install_chatgpt()
+        self.send_question("Repeat the flower.")
+        self.wait(lambda: self.fixture("return fixture.requests.length") > 0, "restart", 20)
+        self.assertEqual(self.fixture("return fixture.exchanges"), 0)
+        self.wait(lambda: "orchid" in self.text(), "resumed chat", 20)
+        self.js("document.getElementById('model-file').click()")
+        self.wait(lambda: self.js("return document.getElementById('local-options')?.style.display === 'none'"), "setup")
+        self.wait_for_chat_document()
         self.welcome()
-        self.click_ui("Use ChatGPT")
-        self.accept_dialog(cancel=True)
-        self.wait(
-            lambda: self.ui("return !!document.querySelector('button:enabled')"),
-            "choices restored",
-        )
+        self.click_ui("Sign out of ChatGPT")
+        self.wait(lambda: self.fixture("return fixture.revoked"), "refresh token revoked")
+        self.wait(lambda: "Sign out of ChatGPT" not in self.text(), "sign-out")
+        self.assertEqual(self.fixture("return fixture.models"), 0)
+
+    def test_chatgpt_refusal(self):
         self.welcome()
-        self.assertFalse((self.root / "goose/service/native/codex").exists())
-        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
-        self.assertNotIn("Use saved Otari", self.text())
-        self.click_ui("Use ChatGPT")
+        self.install_chatgpt()
+        self.fixture("fixture.mode = 'hold'")
+        self.click_ui("Continue with ChatGPT")
         self.accept_dialog()
-        self.wait_for_chat_document("ChatGPT")
-        self.wait(lambda: "Could not connect to ChatGPT" in self.text(), "missing CLI recovery", 30)
+        self.wait(lambda: self.fixture("return fixture.invalid === 400"), "wrong state ignored")
+        self.click_ui("Cancel")
+        self.wait(lambda: "Continue with ChatGPT" in self.text(), "cancel")
+        for mode in ("deny", "identity", "bad", "signature"):
+            self.fixture(f"fixture.mode = '{mode}'")
+            self.click_ui("Continue with ChatGPT")
+            self.accept_dialog()
+            self.wait(lambda: "Could not connect to ChatGPT" in self.text(), mode)
+            self.assertEqual(self.fixture("return fixture.models"), 0)
+            self.assertNotIn("Sign out of ChatGPT", self.text())
+            self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
+        self.assertEqual(self.fixture("return fixture.exchanges"), 3)
         self.welcome()
-        self.assertIn("Open Terminal, run codex login", self.text())
-        self.assertNotIn("CLI", self.text())
-        (e2e.args.output / "missing-cli.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+    def test_chatgpt_stop(self):
+        self.connect_chatgpt()
+        self.fixture("fixture.mode = 'stream'")
+        self.send_question("Wait for Stop.")
+        self.wait(lambda: self.fixture("return fixture.requests.length === 1"), "active request")
+        self.click_ui("Stop")
+        self.wait(lambda: self.fixture("return fixture.stopped"), "upstream cancellation")
+        self.fixture("fixture.mode = 'ok'")
+        self.send_question("Name a flower.")
+        self.wait(lambda: "orchid" in self.text(), "chat after stop", 20)
+
+    def test_chatgpt_tools(self):
+        self.connect_chatgpt()
+        (self.pages / "flower.html").write_text("<title>Garden</title><h1>Flower</h1>")
+        self.fixture(f"fixture.openPage = '{self.url}/flower.html'")
+        self.send_question("Open the garden.")
+        self.wait(lambda: self.fixture("return fixture.requests.length >= 2"), "tool reply", 20)
+        self.assertTrue(self.fixture("""
+            const items = fixture.requests[1].input;
+            return items.some(i => i.type === 'function_call' && i.call_id === 'open') &&
+                items.some(i => i.type === 'function_call_output' && i.call_id === 'open' && i.output.includes('flower.html'));
+        """))
+        self.wait(lambda: "orchid" in self.text(), "answer after opening a page", 20)
 
     def test_recovery(self):
         self.welcome()
@@ -2395,25 +2454,18 @@ class Native(e2e.Skink):
         """), "Nemotron assistant reply", 45)
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
-    def choose_codex(self):
-        self.welcome()
-        self.click_ui("Use ChatGPT")
-        self.accept_dialog()
-        self.wait(
-            lambda: self.js(
-                """
-                const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
-                return document.getElementById('model-file')?.textContent.includes('ChatGPT') &&
-                    chat?.documentURI.spec.startsWith("resource://skink-ui/") && !!chat.getActor("SkinkUI").proc;
-                """
-            ),
-            "provider reload",
-            20,
-        )
-        self.wait_for_chat()
+    def install_chatgpt(self):
+        self.js("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, Path(__file__).resolve().parent.as_uri() + "/")
 
-    def test_codex_memory(self):
-        self.choose_codex()
+    def fixture(self, script):
+        return self.js('const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs"); ' + script)
+
+    def test_chatgpt_memory(self):
+        self.connect_chatgpt()
         self.js("""
             Services.prefs.setStringPref("skink.ui.skinkMemory", JSON.stringify({backend:"milamem", mode:"turn"}));
         """)
@@ -2461,49 +2513,15 @@ class Native(e2e.Skink):
             };
         """)
         self.send_question("What wood do I prefer for bookshelves?")
-        self.wait(lambda: "orchid" in self.text(), "offline Codex answer", 30)
+        self.wait(lambda: "orchid" in self.text(), "hosted response", 20)
         root = self.root / "goose/service/native"
-        log = (root / "codex/workspace/inputs").read_text()
+        log = self.fixture("return JSON.stringify(fixture.requests)")
         self.assertEqual(self.js("return document.documentElement.dataset.recalled"), "yes")
         self.assertNotIn("private sampling probe", log)
         self.assertIn("What wood do I prefer", log)
         self.assertNotIn("cedar", log.lower())
         self.assertIn("pages__web_search", log)
         self.assertFalse((root / "chats.json").exists())
-
-    def test_codex(self):
-        # Opt-in only. Send synthetic page content through the installed CLI.
-        self.choose_codex()
-        self.assertFalse(
-            self.js("return document.getElementById('include-text').checked")
-        )
-        (self.pages / "sample.html").write_text(
-            "<title>Sample</title><p>The flower is freesia.</p>"
-        )
-        e2e.QUESTION = (
-            f"Open {self.url}/sample.html with webpane_open. What is the flower?"
-        )
-        self.send_question()
-        store = self.root / "goose/service/native/codex/chats.json"
-        self.wait(
-            lambda: store.exists() and "freesia" in store.read_text().lower(),
-            "Codex page answer",
-            90,
-        )
-        self.assertIn(
-            "freesia",
-            json.loads(store.read_text())["codex-1"]["turns"][0]["assistant"].lower(),
-        )
-        self.assertFalse((store.parent.parent / "chats.json").exists())
-        self.js("document.getElementById('model-file').click()")
-        self.wait(
-            lambda: self.js(
-                "return document.getElementById('local-options')?.style.display === 'none'"
-            ),
-            "switch provider",
-            20,
-        )
-        self.welcome()
 
     def test_missing(self):
         self.wait(
@@ -2543,21 +2561,6 @@ sys.stdout.flush()
 sys.stdin.read()
 """)
             helper.chmod(0o700)
-        if self._testMethodName in ("test_codex_memory", "test_first_run"):
-            # Keep the real CLI and home directory out of the child process.
-            app = self.root / "Skink Gecko.app"
-            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
-            agent = app / "Contents/Resources/bin/skink-agent"
-            real = agent.rename(agent.with_suffix(".real"))
-            if self._testMethodName == "test_codex_memory":
-                cli = self.root / "codex"
-                cli.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("codex_fixture.py").read_text())
-                cli.chmod(0o700)
-            agent.write_text(
-                f"#!{sys.executable}\nimport os, sys\n"
-                f"os.execve({str(real)!r}, sys.argv, {{'HOME': {str(self.root)!r}, 'PATH': {str(self.root)!r}}})\n"
-            )
-            agent.chmod(0o700)
         if self._testMethodName == "test_missing":
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
@@ -2799,7 +2802,11 @@ if __name__ == "__main__":
                     "Native.test_native_recall",
                     "Native.test_memory_restart",
                     "Native.test_memory_adoption",
-                    "Native.test_codex_memory",
+                    "Native.test_chatgpt",
+                    "Native.test_chatgpt_refusal",
+                    "Native.test_chatgpt_tools",
+                    "Native.test_chatgpt_stop",
+                    "Native.test_chatgpt_memory",
                     "Native.test_memory_sidecar",
                     "Native.test_memory_bad_archive",
                     "Native.test_memory_cancel",

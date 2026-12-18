@@ -170,7 +170,7 @@ async function chooseGateway(win) {
 
 async function startAgent(model, gateway) {
   const { home, dir, testRoot, cwd } = paths();
-  check(model === "--setup" || model === "--codex" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
+  check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const environment = { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
@@ -185,10 +185,7 @@ async function startAgent(model, gateway) {
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment: model === "--codex" ? {
-      HOME: home,
-      PATH: PathUtils.join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-    } : environment,
+    environment,
   });
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
@@ -832,6 +829,21 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
   }
 
+  async startChatGPT(win) {
+    const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const service = await ChatGPT.start();
+    try {
+      win.document.getElementById("model-file").textContent = "ChatGPT · " + service.label + " · Change provider…";
+      const proc = await startAgent("--gateway", service.gateway);
+      this.chatGPT = service;
+      proc.wait().finally(() => service.close()).catch(() => {});
+      return proc;
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+  }
+
   async startGateway(win) {
     const { api, model } = JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
     const { secret, key } = gatewayCredentials(api);
@@ -922,6 +934,9 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   disconnectAgent(keep = false) {
+    this.chatGPT?.cancel();
+    this.chatGPT = null;
+    this.login?.abort();
     this.meeting?.finish();
     this.meetingIds.clear();
     for (const call of this.memoryRequests.values()) call.reject(new Error("Agent disconnected"));
@@ -1167,14 +1182,45 @@ export class SkinkUIParent extends JSWindowActorParent {
         return this.cancelModel();
       case "setupError":
         return this.setupError || "";
+      case "cancelChatGPT":
+        this.login?.abort();
+        return;
+      case "chatGPTAccounts":
+      case "signOutChatGPT": {
+        check(this.setup && !this.reloading);
+        const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+        if (action === "chatGPTAccounts") return ChatGPT.accounts();
+        check(!this.choosing);
+        this.choosing = true;
+        try { return await ChatGPT.signOut(key); }
+        finally { this.choosing = false; }
+      }
       case "hasOtari":
         return this.setup && savedGateways().size > 0;
       case "chooseProvider": {
         check(this.proc && this.setup && !this.choosing && !this.reloading);
-        check(key === "local" || key === "codex" || key === "otari");
+        check(key === "local" || key === "chatgpt" || key === "otari");
         this.choosing = true;
         try {
-          if (key === "codex") return await win.skinkChooseProvider("--codex");
+          if (key === "chatgpt") {
+            if (!Services.prompt.confirm(win, "Use ChatGPT?",
+              "Skink will use your ChatGPT plan and send messages, tool definitions and page content the agent reads to OpenAI. This choice is saved until you change providers.")) return false;
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const login = this.login = new AbortController();
+            try {
+              await ChatGPT.connect(value, win.AbortSignal.any([login.signal, win.AbortSignal.timeout(300000)]));
+              this.window();
+              if (login.signal.aborted || this.reloading) return false;
+              return await win.skinkChooseProvider("--chatgpt");
+            } catch (error) {
+              if (login.signal.aborted) return false;
+              if (error.name === "BrowserUnavailable")
+                return {error:"Could not open sign-in. Choose a different default browser and try again."};
+              return {error:"Could not connect to ChatGPT. Check that your plan allows Skink to use it, then try again."};
+            } finally {
+              this.login = null;
+            }
+          }
           if (key === "otari") {
             try {
               const selection = await chooseGateway(win);
@@ -1219,14 +1265,17 @@ export class SkinkUIParent extends JSWindowActorParent {
         const source = this.source;
         this.setup = source === "--setup";
         this.setupError = "";
-        const pending = (source === "--gateway" ? this.startGateway(win) : startAgent(source)).catch(error => {
+        const pending = (source === "--chatgpt" ? this.startChatGPT(win) :
+          source === "--gateway" ? this.startGateway(win) : startAgent(source)).catch(error => {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = source === "--gateway"
+          this.setupError = error.name === "ChatGPTPortBusy"
+            ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
-            : source === "--codex"
-            ? "Could not connect to ChatGPT. Make sure the Codex command-line tool is installed. Open Terminal, run codex login and sign in with ChatGPT, then try again."
+            : source === "--chatgpt"
+            ? "Could not open ChatGPT. Try signing in again or choose another provider."
             : "Could not open the saved model. Try Nemotron or use ChatGPT.";
           return startAgent("--setup");
         });
@@ -1391,8 +1440,8 @@ export class SkinkUIParent extends JSWindowActorParent {
             delete params._meta.skinkOffline;
           }
           // Typed memory and prompt tracking also run with voice disabled.
-          if (this.localMemory && msg.id != null) {
-            if (host.voicePrompt && msg.method === "session/load") {
+          if ((this.localMemory || this.chatGPT) && msg.id != null) {
+            if (this.localMemory && host.voicePrompt && msg.method === "session/load") {
               const rows = await host.voiceHistory(params.sessionId);
               check(this.proc && key === this.channel && this.nativeVoice);
               if (rows.length) {
@@ -1410,7 +1459,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             }
             if (msg.method === "session/prompt") {
               const words = params.prompt.filter(p => p.type === "text").map(p => p.text).join("");
-              const typed = this.typedTurn;
+              const typed = this.localMemory && this.typedTurn;
               this.typedTurn = null;
               (params._meta ??= {}).skinkTyped = !!typed && !speechId &&
                 typed.session === params.sessionId &&
@@ -1432,7 +1481,10 @@ export class SkinkUIParent extends JSWindowActorParent {
             }
           }
           if (msg.method === "session/cancel") {
-            if (this.prompt?.session === params.sessionId) this.prompt.speech?.cancel();
+            if (this.prompt?.session === params.sessionId) {
+              this.chatGPT?.cancel();
+              this.prompt.speech?.cancel();
+            }
             pages?.cancelActions();
           }
           if (msg.method === "session/delete") {

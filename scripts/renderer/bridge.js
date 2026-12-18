@@ -80,7 +80,10 @@ const notice = text => request("notice", String(text).slice(0, 500));
 window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
 window.electron = {
   hasOtari: () => request("hasOtari"),
-  chooseProvider: provider => request("chooseProvider", provider),
+  chooseProvider: (provider, account) => request("chooseProvider", provider, account),
+  chatGPTAccounts: () => request("chatGPTAccounts"),
+  cancelChatGPT: () => request("cancelChatGPT"),
+  signOutChatGPT: id => request("signOutChatGPT", id),
   modelCached: () => request("modelCached"),
   cancelModel: () => request("cancelModel"),
   setupError: () => request("setupError"),

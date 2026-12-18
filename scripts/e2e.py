@@ -311,9 +311,9 @@ class Skink(unittest.TestCase):
             prefs["skink.agent.model"] = ""
         elif self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in (
+        elif getattr(args, "gguf", None) and not self._testMethodName.startswith("test_chatgpt") and self._testMethodName not in (
             "test_external_links", "test_page_apis", "test_installed_model",
-            "test_first_run", "test_chatgpt", "test_codex", "test_codex_memory", "test_download", "test_bad_cache",
+            "test_first_run", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(

@@ -20,7 +20,9 @@ After a restart, revisiting a chat reopens its last saved web address. Chats you
 
 On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Change provider…** restarts the chat window and returns to setup.
 
-Setup has no API key field or in-app ChatGPT login. The ChatGPT option requires the installed Codex command-line tool on the app's search path (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or system paths). Run `codex login` with ChatGPT before selecting it. Confirming the choice allows Skink to send messages, tool schemas and tool results including page text to OpenAI until you switch providers. Memory is off by default. Memory and learned site notes are available only in local chat. Switching to Codex pauses memory without changing your local preference. The CLI selects its default model. A failed startup returns to setup.
+Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your Mac. Cancel or decline to return to setup.
+
+Skink encrypts account registrations and rotating credentials in the Firefox profile using Gecko’s secret decoder ring. The native agent gets a temporary key to a loopback adapter. To sign out, choose **Change provider…**, select the account and choose **Sign out of ChatGPT**. This clears local tokens and requests revocation. If revocation fails, disconnect Skink in ChatGPT settings too. Skink retains the registration and local history for later sign-in.
 
 **Settings → App → Memory** controls memory for this Skink across local clients. If you have memories in this browser profile and the Skink has no store yet, choose **Copy memory from this browser profile** before turning memory on. Skink checks the copy and leaves the original in place. Copying does not turn on memory. A failed copy leaves the profile usable. The browser never combines two existing stores.
 
@@ -34,7 +36,7 @@ Signing in for chat leaves web search unchanged. To use the same account for sea
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
-Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. Codex chats are stored separately in `native/codex/chats.json` under the same support directory. Only one agent can own each store at a time. There is no import of existing Goose history.
+Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
 
 The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERVICE_DIR`, default `~/Library/Application Support/Skink`). The native agent keeps consent and memory under `native/`. After closing Gecko, a local client can start `skink-agent acp MODEL.gguf STORE` with that same absolute native directory as `STORE` and `SKINK_MEMORY_RUNTIME` set to the verified `runtimes/<digest>/runtime` directory under the service directory. Give a different Skink its own service directory. An ACP client cannot enable or import memory. After recall the client must obtain explicit approval for each outbound tool call. An unavailable approval prompt denies the call.
 
@@ -148,7 +150,7 @@ To check first-run selection with an existing model, run
 
 ```sh
 scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/installed Native.test_installed_model
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_codex_memory
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_chatgpt_memory
 ```
 
 Use the Nemotron build named above. The check links the file into a temporary cache with no saved provider, clicks **Use Nemotron**, verifies the selected path and waits for an assistant reply. A missing or wrong-size file fails before launch. The app checks the digest. The separate `Native.test_choose_local` check starts with a broken saved path to test recovery. Neither check needs Ollama or a download.
@@ -163,15 +165,17 @@ scripts/slot.sh run -- env SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach p
 
 Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
-To opt in to a live Codex test with synthetic text and a loopback page, run
+For offline ChatGPT checks with signed synthetic tokens, a real loopback callback and simulated OpenAI responses, run
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_codex
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_chatgpt Native.test_chatgpt_refusal Native.test_chatgpt_stop Native.test_chatgpt_tools
 ```
 
-The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The native suite also runs compatible service and page tests from e2e.py.
+For live acceptance with a fresh profile, continue with ChatGPT, authorize plan access in the system browser, ask for a flower name, restart, send another message and sign out.
 
-Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. Run `Native.test_memory_restart` and `Native.test_memory_adoption` with the native test runner to check local client isolation across restart, a failed profile copy, explicit adoption and forgetting. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
+The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of the ChatGPT checks above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The native suite also runs compatible service and page tests from e2e.py.
+
+Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. Run `Native.test_memory_restart` and `Native.test_memory_adoption` with the native test runner to check local client isolation across restart, a failed profile copy, explicit adoption and forgetting. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline ChatGPT fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
 After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history.
 

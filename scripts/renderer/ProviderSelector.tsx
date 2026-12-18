@@ -16,11 +16,11 @@ const choices = [
     action: 'Download Nemotron · 5.1 GB',
   },
   {
-    id: 'codex',
+    id: 'chatgpt',
     icon: Cloud,
     title: 'ChatGPT',
-    description: 'Install the Codex command-line tool and sign in with ChatGPT. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your Mac.',
-    action: 'Use ChatGPT',
+    description: 'Sign in through your browser to use your ChatGPT plan. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your Mac.',
+    action: 'Continue with ChatGPT',
   },
 ];
 
@@ -38,9 +38,30 @@ export default function ProviderSelector() {
     setHasOtari(available);
     setChatServers(servers);
   }
+  const [accounts, setAccounts] = useState<{id:string; label:string; active:boolean; connected:boolean}[]>([]);
+  const [account, setAccount] = useState('');
+  const selected = accounts.find(a => a.id === account);
+  async function signOut() {
+    setBusy('signout');
+    setError('');
+    try {
+      const revoked = await window.electron.signOutChatGPT(account);
+      setAccounts(await window.electron.chatGPTAccounts());
+      if (!revoked) setError('Signed out locally. Check ChatGPT Settings to disconnect Skink.');
+    } catch {
+      setError('Could not sign out of ChatGPT.');
+    } finally {
+      setBusy('');
+    }
+  }
+
   const [cached, setCached] = useState(false);
   const [progress, setProgress] = useState('');
   useEffect(() => {
+    window.electron.chatGPTAccounts().then(list => {
+      setAccounts(list);
+      setAccount(list.find(a => a.active)?.id || list[0]?.id || '');
+    }).catch(() => setError('Could not load ChatGPT accounts. Unlock credential storage and try again.'));
     refreshOtari().catch(() => setError('Could not load Otari sign-ins.'));
     window.electron.modelCached().then(setCached).catch(() => {});
 
@@ -73,7 +94,7 @@ export default function ProviderSelector() {
     setProgress('');
     setError('');
     try {
-      const result = await window.electron.chooseProvider(id);
+      const result = await window.electron.chooseProvider(id, id === 'chatgpt' ? account : undefined);
       if (result === true) return;
       if (result?.damaged) setCached(false);
       if (result?.error) setError(result.error);
@@ -124,9 +145,23 @@ export default function ProviderSelector() {
             <Icon size={24} aria-hidden />
             <h2 className="text-lg font-medium">{title}</h2>
             <p className="text-sm text-text-muted flex-1 mb-3">{description}</p>
+            {id === 'chatgpt' && accounts.length > 0 && (
+              <select aria-label="ChatGPT account" value={account} disabled={!!busy}
+                className="min-w-0 rounded-lg border border-border-default bg-transparent px-2 py-2"
+                onChange={event => setAccount(event.target.value)}>
+                {accounts.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+                <option value="">Add another account</option>
+              </select>
+            )}
             <Button disabled={!!busy} onClick={() => choose(id)}>
               {busy === id ? progress || 'Opening…' : id === 'local' && cached ? 'Use Nemotron' : action}
             </Button>
+            {id === 'chatgpt' && busy === 'chatgpt' && (
+              <Button variant="ghost" onClick={() => window.electron.cancelChatGPT()}>Cancel</Button>
+            )}
+            {id === 'chatgpt' && selected?.connected && (
+              <Button variant="ghost" disabled={!!busy} onClick={signOut}>Sign out of ChatGPT</Button>
+            )}
             {busy === 'local' && id === 'local' && (
               <Button variant="ghost" onClick={() => window.electron.cancelModel()}>Cancel</Button>
             )}
