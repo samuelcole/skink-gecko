@@ -286,6 +286,86 @@ class Skink(unittest.TestCase):
         self.ui("""document.querySelector('[data-testid=chat-input]').dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 
+    def live_action(self, operation, params=None, approve=True):
+        result = self.m.execute_async_script(AGENT + """
+            const [op, params, approve, done] = arguments;
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            const original = pa.confirm;
+            let prompt = "";
+            pa.confirm = async (_, title, body) => {
+                prompt = title + " " + body;
+                if (approve === "navigate") {
+                    const previous = boundBrowser.browsingContext.currentWindowGlobal;
+                    boundBrowser.reload();
+                    while (previous === boundBrowser.browsingContext.currentWindowGlobal)
+                        await new Promise(resolve => window.setTimeout(resolve, 20));
+                }
+                return !!approve;
+            };
+            const ac = new AbortController();
+            if (approve === "cancel") ac.abort();
+            pa[op](params, c, ac.signal, null, null, {boundBrowser})
+              .then(value => done({value, prompt}), e => done({error:String(e)}))
+              .finally(() => pa.confirm = original);
+        """, script_args=[operation, params or {}, approve])
+        self.assertNotIn("error", result)
+        return result
+
+    def live_page(self):
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.pageActions.enabled", true)')
+        self.open_page("<button>Library</button>", """
+            window.library = {count: 10, add(n) {
+                document.title = "Books " + (this.count += n);
+                return {total:this.count};
+            }};
+            document.modelContext.registerTool({name:"books", description:"Site books",
+              inputSchema:{type:"object"},annotations:{readOnlyHint:true},execute(){return "site result"}});
+        """)
+        self.books = dict(name="books", description="Add books", code="(page, input) => page.library.add(input.n)")
+
+    def test_live_tools(self):
+        self.live_page()
+        denied = self.live_action("saveSiteTool", self.books, False)
+        self.assertIn(self.url, denied["prompt"])
+        self.assertIn(self.books["code"], denied["prompt"])
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        saved = self.live_action("saveSiteTool", self.books)
+        self.assertIn("saved:books", saved["value"])
+        self.assertIn("saved:books", self.live_action("listPageTools")["value"])
+        args = dict(name="saved:books", arguments={"n": 2})
+        self.assertIn("12", self.live_action("callPageTool", args)["value"])
+        self.title("Books 12")
+        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+        self.live_action("saveSiteTool", dict(self.books, code="() => 0"), False)
+        self.assertIn("14", self.live_action("callPageTool", args)["value"])
+        self.title("Books 14")
+        self.live_action("callPageTool", args, "cancel")
+        self.title("Books 14")
+        self.js('Services.prefs.setBoolPref("browser.smartwindow.pageActions.enabled", false)')
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        self.live_action("callPageTool", args)
+        self.title("Books 14")
+        self.assertFalse(self.live_action("saveSiteTool", self.books)["prompt"])
+
+    def test_live_tool_limits(self):
+        self.live_page()
+        self.assertFalse(self.live_action("saveSiteTool", dict(self.books, code=" " * 8001))["prompt"])
+        self.live_action("saveSiteTool", self.books, "navigate")
+        self.title("page0.html")
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        for code, error in [
+            ("() => {let n=0; for(let i=0;i<5000000;i++) n+=i; return n}", "budget"),
+            ("() => 'x'.repeat(9000)", "large"),
+            ("() => Promise.resolve(1)", "synchronous"),
+        ]:
+            self.live_action("saveSiteTool", dict(self.books, code=code))
+            result = self.live_action("callPageTool", {"name":"saved:books"})
+            self.assertIn(error, result["value"])
+        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+
     def test_agent_pages(self):
         (self.pages / "tools.html").write_text("""
             <title>Library</title><p>The cedar shelf</p>
