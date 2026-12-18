@@ -40,6 +40,28 @@
     <html:span id="heard" role="status" style="overflow-wrap:anywhere;max-height:5em;overflow:auto"/>
     <html:span id="learning" role="status" style="margin-inline-start:auto;overflow-wrap:anywhere"/>
     <html:button style="flex:none" id="manageVoice">Shortcuts</html:button>
+    <html:button style="flex:none" id="meeting" hidden="hidden">Meeting</html:button>
+  </html:div>
+  <html:div id="meetingPanel" hidden="hidden" style="flex:none;padding:8px 14px;background:Canvas;color:CanvasText;font:13px system-ui;overflow-wrap:anywhere">
+    <html:button id="meetingStop" hidden="hidden">Stop recording</html:button>
+    <html:strong id="meetingStatus" role="status"/>
+    <html:div>
+      <html:select id="meetingSource" aria-label="Meeting audio">
+        <html:option value="mic">Microphone</html:option>
+        <html:option value="mac">Mac audio</html:option>
+        <html:option value="both">Microphone and Mac audio</html:option>
+      </html:select>
+      <html:div style="display:inline-block;vertical-align:top">
+        <html:button id="meetingStart" aria-describedby="meetingReminder">Start recording</html:button>
+        <html:div id="meetingReminder" style="font-size:12px;margin:2px 4px 6px">Make sure everyone knows you’re recording.</html:div>
+      </html:div>
+      <html:button id="meetingRetry" hidden="hidden">Summarize transcript</html:button>
+    </html:div>
+    <html:div>Mac audio includes other apps. Transcription and summaries stay on this Mac. Closing this panel or starting again clears the notes.</html:div>
+    <html:div style="max-height:25vh;overflow:auto;white-space:pre-wrap">
+      <html:div id="meetingNotes" style="font-size:15px"/>
+      <html:div id="meetingTranscript"/>
+    </html:div>
   </html:div>
   <html:div id="voicePanel" hidden="hidden" style="padding:8px 12px;max-height:160px;overflow:auto;font:13px system-ui;overflow-wrap:anywhere">
     <html:span id="phrase">Say a short command first.</html:span>

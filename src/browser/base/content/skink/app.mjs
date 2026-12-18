@@ -4,6 +4,7 @@
 
 // Path 1: the pane host for Skink's own Gecko window.
 import { installVoice } from "./voice.mjs";
+import { installMeeting } from "./meeting.mjs";
 import { installDictation } from "./dictation.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
 import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
@@ -431,6 +432,7 @@ const voiceEnabled = modelPath && PathUtils.isAbsolute(modelPath) &&
 if (voiceEnabled) {
   installVoice(host, window);
   installDictation(window, host);
+  installMeeting(window);
 } else {
   document.getElementById("voice").style.display = "none";
 }

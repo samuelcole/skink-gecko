@@ -20,7 +20,7 @@ diff --git a/browser/base/jar.mn b/browser/base/jar.mn
 index 769a943bea..b04b5979b8 100644
 --- a/browser/base/jar.mn
 +++ b/browser/base/jar.mn
-@@ -36,6 +36,15 @@ browser.jar:
+@@ -36,6 +36,16 @@ browser.jar:
          content/browser/blanktab.html                 (content/blanktab.html)
          content/browser/browser.js                    (content/browser.js)
  *       content/browser/browser.xhtml                 (content/browser.xhtml)
@@ -30,6 +30,7 @@ index 769a943bea..b04b5979b8 100644
 +        content/browser/skink/contextmenu.mjs                   (content/skink/contextmenu.mjs)
 +        content/browser/skink/fullscreen.mjs                    (content/skink/fullscreen.mjs)
 +        content/browser/skink/voice.mjs (content/skink/voice.mjs)
++        content/browser/skink/meeting.mjs (content/skink/meeting.mjs)
 +        content/browser/skink/dictation.mjs (content/skink/dictation.mjs)
 +        content/browser/skink/directCommand.mjs (content/skink/directCommand.mjs)
 +        content/browser/skink/app.mjs                           (content/skink/app.mjs)

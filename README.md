@@ -219,6 +219,14 @@ Shortcuts start empty. A single control can run directly after three successful 
 
 For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute path to a short spoken WAV and run scripts/test_native.py with Native.test_overlap, Native.test_quiet_start and Native.test_stop_queue. Native.test_voice_controls checks click selection, takeover, zoom learning, site restrictions, process exit and history recovery with the installed Ollama teacher. Native.test_named_engine checks the requested search destination without contacting a search engine. Native.test_history checks that local recall makes no browser calls.
 
+### Meeting notes on macOS
+
+The optional Parakeet build adds Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio (macOS 13 or later), or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
+
+Parakeet transcribes short chunks separately for each source. The local model summarizes the text without browser tools. Check the notes against the transcript, especially around overlapping speech and chunk boundaries. Skink keeps the meeting in the window only. Clear meeting, starting again, switching providers or closing the window discards it. No Electron settings are imported.
+
+Run Native.test_meeting in scripts/test_native.py with a local GGUF and Parakeet. The test substitutes synthetic speech for both devices in a temporary app. It does not exercise installed macOS permission prompts.
+
 ## License
 
 Skink's files are under the [Mozilla Public License 2.0](LICENSE), like the Firefox source they patch.
