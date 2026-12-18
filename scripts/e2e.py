@@ -528,6 +528,11 @@ class Skink(unittest.TestCase):
         self.server.granted = threading.Event()
         self.server.requests = []
         phrase = "I prefer cedar bookshelves."
+        if getattr(args, "gguf", None):
+            self.wait_for_chat()
+            # Seed a different chat before the native turn. Only the agent's
+            # recall notification can protect the session under test.
+            self.exercise_memory("seed")
         self.server.steps = [
             ("webpane_open", {"url": self.url + "/books.html"}),
             ("book_title", {"filter": phrase}),
@@ -541,7 +546,15 @@ class Skink(unittest.TestCase):
         self.click_ui("This session")
         self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
         session = self.js("return document.querySelector('#panes browser').skinkChat.sessionId")
-        self.exercise_memory(session)
+        if getattr(args, "gguf", None):
+            self.ui("""
+                window.wrappedJSObject.electron.memory.containsRecalled(...arguments)
+                  .then(value => document.body.dataset.protected = String(value));
+            """, session, phrase)
+            self.wait(lambda: self.ui("return document.body.dataset.protected === 'true'"),
+                      "agent recall registered with disclosure guard")
+        else:
+            self.exercise_memory(session)
         self.server.granted.set()
         self.wait(lambda: len(self.server.results) >= 4, "site result", 30)
         for result in self.server.results[1:3]:
@@ -1279,13 +1292,13 @@ class Skink(unittest.TestCase):
               out.stage = "off";
               out.done = "yes";
             })().catch(() => out.done = "failed");
-        """, session, self._testMethodName == "test_native_recall", session is None)
+        """, session, self._testMethodName == "test_native_recall" or session == "seed", session is None)
         self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
                   600 if self._testMethodName == "test_memory_install" else 45)
         if session is None:
             self.assertEqual(self.ui("return document.body.dataset.done"), "yes")
             return
-        if self._testMethodName == "test_native_recall":
+        if self._testMethodName == "test_native_recall" or session == "seed":
             self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
             return
         self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
