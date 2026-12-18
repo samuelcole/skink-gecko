@@ -77,6 +77,58 @@ await build({
         return replace(code, place, `      if (input.skinkSpeech) newMessage.skinkSpeech = input.skinkSpeech;
 ` + place);
       }
+      if (id.endsWith("/src/components/settings/app/MemoryCard.tsx")) {
+        const source = replace(code, "  const intl = useIntl();", `
+  const intl = useIntl();
+  const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [working, setWorking] = useState(false);
+  async function changeMemory(copy: boolean) {
+    setWorking(true);
+    try {
+      if (copy) {
+        await window.electron.memory.adopt();
+        setState(prev => prev ? {...prev, canAdopt:false} : prev);
+        setNotice("Copied. Turn on memory to use the copy. The original is unchanged.");
+      } else {
+        const result = await window.electron.memory.forget(query);
+        setNotice(result);
+        setQuery("");
+      }
+    } catch {
+      setNotice(copy ? "Could not copy memory. The original is unchanged." : "Could not forget that memory.");
+    } finally { setWorking(false); }
+  }`);
+        const toggle = replace(source, "    await setMemoryBackend(checked);", `
+    setNotice("");
+    try {
+      await setMemoryBackend(checked);
+    } catch {
+      setState(prev => prev ? {...prev, enabled:!checked} : prev);
+      setNotice("Memory settings could not be changed. Please try again.");
+    }`);
+        return replace(toggle, "        {renderStatus()}", `
+        <p className="text-sm text-text-muted">Other local clients using this Skink can recall and save memories while memory is on.</p>
+        {state?.canAdopt && <Button disabled={working} onClick={() => changeMemory(true)}>Copy memory from this browser profile</Button>}
+        {renderStatus()}
+        {enabled && state?.server === "ready" && <div className="flex gap-2">
+          <input className="min-w-0 flex-1 bg-transparent" aria-label="Memory to forget" placeholder="What should Skink forget?"
+            maxLength={1000} value={query} onChange={e => setQuery(e.target.value)} />
+          <Button disabled={working || !query.trim()} onClick={() => changeMemory(false)}>Forget</Button>
+        </div>}
+        {notice && <p role="status">{notice}</p>}`);
+      }
+      if (id.endsWith("/src/skink/memory/turnMemory.ts")) {
+        // Keep the typed-message claim and disclosure exception. The agent
+        // supplies its own context and writes once after a successful turn.
+        const withReceipts = replace(code, "bridge.noteTyped(sessionId, claimed.text)",
+          "bridge.noteTyped(sessionId, claimed.text, message.id)") +
+          '\nwindow.electron.on("memory.receipt", ([id, records]) => rememberRecall(id, records));\n';
+        const source = omit(withReceipts, "  const settings = await getSessionMemorySettings(sessionId);",
+          "  return memories.map(memoryResourceBlock);");
+        return omit(replace(source, "  return memories.map(memoryResourceBlock);", "  return [];"),
+          "  void getSessionMemorySettings(sessionId).then", "\n}");
+      }
       if (id.endsWith("/src/acp/prompt.ts")) {
         const place = "      prompt: [...recallBlocks,";
         return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),

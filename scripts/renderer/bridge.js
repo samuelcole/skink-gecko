@@ -121,7 +121,7 @@ window.electron = {
       [name, (...args) => request("otari." + name, ...args)])),
   search: { web: query => request("search.web", query) },
   memory: {
-    ...Object.fromEntries(["getState", "getSettings", "retryInstall", "recallForTurn",
+    ...Object.fromEntries(["getState", "getSettings", "retryInstall", "forget", "adopt", "recallForTurn",
       "retainUserTurn", "retainObserved", "retainInferred", "containsRecalled", "noteTyped",
       "listMaps", "putMap", "deleteMap", "getSiteTool", "putSiteTool", "deleteSiteTool"]
       .map(name => [name, (...args) => request("memory." + name, ...args)])),

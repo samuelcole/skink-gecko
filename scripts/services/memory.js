@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import {createMemoryHost, registerMemoryIpc, withPackagedDefault} from "skink/memory/memoryHost";
+import {createMemoryHost, registerMemoryIpc} from "skink/memory/memoryHost";
 import {argumentsToCheck, DISCLOSURE_REFUSAL_MESSAGE, disclosesRecalledMemory,
   registerDisclosureIpc} from "skink/memory/disclosureGuard";
 import {recalledTexts, typedTexts} from "skink/memory/recalledLedger";
@@ -20,9 +20,6 @@ export function disclosureRefusal(session, args, paneTool) {
 const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 const join = (...args) => PathUtils.join(...args);
-const PREF = "skink.ui.skinkMemory";
-const settings = () => withPackagedDefault(JSON.parse(Services.prefs.getStringPref(PREF, "null")), true);
-
 class Runtime {
   state = {state: "not-installed"};
   status = () => this.state;
@@ -114,41 +111,64 @@ class Runtime {
   }
 }
 
-let shared;
-let shutdown = Promise.resolve();
-export function memoryServices(owner) {
-  shared ??= shutdown.then(createServices);
-  return shared.then(service => {
-    service.owners.add(owner);
-    return service;
-  });
+// Only the current profile is eligible. Neither endpoint comes from the renderer.
+async function legacyFiles(root) {
+  if (!await IOUtils.exists(root)) return [];
+  const files = [];
+  async function visit(path, relative) {
+    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    file.initWithPath(path);
+    if (file.isSymlink()) throw new Error("Cannot adopt a linked memory file");
+    const stat = await IOUtils.stat(path);
+    if (stat.type === "directory") {
+      for (const child of (await IOUtils.getChildren(path)).sort()) {
+        const name = PathUtils.filename(child);
+        if (!relative.length && ["runtimes", "hf-cache", ".DS_Store"].includes(name)) continue;
+        await visit(child, [...relative, name]);
+      }
+    } else if (stat.type === "regular") {
+      files.push({relative, size:stat.size, modified:stat.lastModified});
+    } else throw new Error("Unsupported memory file");
+  }
+  await visit(root, []);
+  return files;
 }
 
-async function createServices() {
-  const storageDir = join(PathUtils.profileDir, "skink-memory");
-  const env = {HOME: PathUtils.profileDir, PATH: "/usr/bin:/bin"};
-  const runtime = new Runtime(storageDir, env);
+async function adoptLegacy(source, target) {
+  const files = await legacyFiles(source);
+  if (!files.length || await IOUtils.exists(target)) throw new Error("Cannot adopt memory");
+  const stage = join(PathUtils.parent(target), crypto.randomUUID());
+  await IOUtils.makeDirectory(stage, {permissions:0o700, ignoreExisting:false});
+  try {
+    for (const {relative} of files) {
+      const from = join(source, ...relative);
+      const to = join(stage, ...relative);
+      await IOUtils.makeDirectory(PathUtils.parent(to), {permissions:0o700});
+      await IOUtils.copy(from, to, {noOverwrite:true});
+      if (await IOUtils.computeHexDigest(from, "sha256") !== await IOUtils.computeHexDigest(to, "sha256"))
+        throw new Error("Memory verification failed");
+    }
+    if (JSON.stringify(files) !== JSON.stringify(await legacyFiles(source)) || await IOUtils.exists(target))
+      throw new Error("Memory changed during adoption");
+    await IOUtils.move(stage, target, {noOverwrite:true});
+  } finally {
+    await IOUtils.remove(stage, {recursive:true, ignoreAbsent:true});
+  }
+}
+
+export async function memoryServices(owner, dir) {
+  const agent = params => owner.memoryRequest(params);
+  const storageDir = join(dir, "native", "memory");
+  const legacy = join(PathUtils.profileDir, "skink-memory");
+  let changing = false;
+  const env = {HOME: dir, PATH: "/usr/bin:/bin"};
+  const runtime = new Runtime(dir, env);
   await runtime.initialize();
-  const owners = new Set();
-  const pending = new Map();
+  let {enabled} = await agent({action:"status"});
   const host = createMemoryHost({
-    storageDir, env, isPackaged: true, runtime, readMemorySettings: settings,
+    storageDir, env, agent, isPackaged:true, runtime,
+    readMemorySettings: () => ({backend:enabled ? "milamem" : "off", mode:"turn"}),
     logger: {info() {}, error() { console.error("Skink memory operation failed"); }},
-    complete(request) {
-      const owner = [...owners].at(-1);
-      const id = Services.uuid.generateUUID().toString();
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(null), 75000);
-        function finish(text) {
-          clearTimeout(timer);
-          pending.delete(id);
-          if (typeof text === "string") resolve(text);
-          else reject(new Error("Model unavailable"));
-        }
-        pending.set(id, {owner, finish});
-        owner.sendAsyncMessage("Event", {pane:"memory.model", args:[id, request]});
-      });
-    },
   });
   const handlers = new Map();
   const ipc = {handle: (key, handler) => handlers.set(key, handler)};
@@ -156,36 +176,49 @@ async function createServices() {
   registerDisclosureIpc(ipc, recalledTexts);
   void host.start();
   return {
-    owners,
+    owners:new Set([owner]),
     async request(owner, action, args) {
+      if (action === "memory.adopt") {
+        if (enabled || changing) throw new Error("Memory is busy");
+        changing = true;
+        try { await adoptLegacy(legacy, storageDir); }
+        finally { changing = false; }
+        return;
+      }
       if (action === "set") {
+        if (changing) throw new Error("Memory is busy");
         const value = args[1];
         if (!["milamem", "off"].includes(value?.backend) || value.mode !== "turn")
           throw new Error("Invalid memory setting");
-        Services.prefs.setStringPref(PREF, JSON.stringify({backend: value.backend, mode: value.mode}));
-        return host.applySettings();
-      }
-      if (action === "memory.modelResult") {
-        const call = pending.get(args[0]);
-        if (call?.owner === owner) call.finish(args[1]);
+        const enable = value.backend === "milamem";
+        changing = true;
+        try {
+          await agent({action:enable ? "enable" : "disable"});
+          enabled = enable;
+          await host.applySettings();
+        } finally {
+          changing = false;
+        }
         return;
+      }
+      if (action === "memory.forget") {
+        const [query] = args;
+        if (!enabled || typeof query !== "string" || !query.trim() || query.length > 1000)
+          throw new Error("Invalid memory deletion");
+        return (await agent({action:"call", name:"delete", arguments:{query}})).result;
       }
       const channel = "skink-memory:" + action.slice(7).replace(/[A-Z]/g, c => "-" + c.toLowerCase());
       const handler = handlers.get(channel);
       if (!handler) throw new Error("Invalid memory request");
-      return handler(null, ...args);
-    },
-    async release(owner) {
-      owners.delete(owner);
-      for (const call of pending.values()) if (call.owner === owner) call.finish(null);
-      if (!owners.size) {
-        shared = null;
-        shutdown = (async () => {
-          await runtime.cancel();
-          await host.stop();
-        })();
-        await shutdown;
+      const result = await handler(null, ...args);
+      if (action === "memory.getState" && !enabled && !await IOUtils.exists(storageDir)) {
+        result.canAdopt = (await legacyFiles(legacy).catch(() => [])).length > 0;
       }
+      return result;
+    },
+    async release() {
+      await runtime.cancel();
+      await host.stop();
     },
   };
 }
