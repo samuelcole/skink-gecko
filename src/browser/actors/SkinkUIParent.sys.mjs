@@ -98,6 +98,7 @@ async function installModel(job, replace) {
     if ((await IOUtils.stat(temp)).size !== BYTES || download.saver.getSha256HashHex() !== SHA256) {
       return { error: "Nemotron failed verification. Please download it again." };
     }
+    if (job.cancelled) return false;
     await IOUtils.move(temp, path);
     return path;
   } finally {
@@ -550,7 +551,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             const result = await installModel(job, this.damaged);
             if (job.cancelled) return false;
             if (result.error) {
-              this.damaged = result.damaged === true;
+              if (result.damaged) this.damaged = true;
               return result;
             }
             this.window();
