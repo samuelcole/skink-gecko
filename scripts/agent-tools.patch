@@ -1,18 +1,18 @@
 --- a/main.cpp
 +++ b/main.cpp
-@@ -94,7 +94,10 @@
+@@ -100,7 +100,10 @@
    for (auto &t : available) {
      auto name = "pages__" + t.at("name").get<string>();
      if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
--        name == "pages__webpane_point" || name == searchName) {
+-        name == "pages__webpane_point" || name == searchName ||
 +        name == "pages__webpane_point" || name == "pages__webpane_close" ||
 +        name == "pages__web_search" || name == "pages__webpane_tool_save" ||
 +        name == "pages__webpane_tool_list" || name == "pages__webpane_tool_run" ||
-+        name.starts_with("pages__linked__") || name == searchName) {
++        name.starts_with("pages__linked__") || name == searchName ||
+         (localTools && (siteTool(name) || name == "pages__browser_control" ||
+                         name == "pages__browser_choose"))) {
        t["name"] = name;
-       list.push_back(t);
-     }
-@@ -227,13 +230,13 @@
+@@ -273,13 +276,13 @@
    }
  }
 
@@ -28,7 +28,7 @@
      next.push_back(user);
      catalog = tools();
      int left = 12;
-@@ -269,6 +272,9 @@
+@@ -319,6 +322,9 @@
      require(!stopped);
      if (!visible.empty())
        commitTurn(visible, next.back().content);
@@ -38,15 +38,15 @@
      history.swap(next);
      busy = false;
      result(id, {{"stopReason", "end_turn"}});
-@@ -303,6 +309,7 @@
- }
+@@ -354,6 +360,7 @@
  void serve(Provider *provider, const string &modelName) {
+   localTools = provider && provider->id == "native";
    thread worker;
 +  bool sampling = false;
 
    json config = json::object();
    json defaults =
-@@ -335,6 +342,13 @@
+@@ -386,6 +393,13 @@
        }
        if (id.is_null())
          continue;
@@ -60,7 +60,7 @@
        if (m == "initialize") {
          result(id, {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
-@@ -406,11 +420,20 @@
+@@ -459,11 +473,20 @@
          require(!busy);
          string key = p.at("sessionId");
          require(provider && live.contains(key));
@@ -84,9 +84,9 @@
            require(part.at("type") == "text");
            const auto &text = part.at("text").get_ref<const string &>();
            prompt += text;
-@@ -435,10 +458,44 @@
-         sid = key;
-         stopped = false;
+@@ -507,10 +530,44 @@
+           continue;
+         }
          busy = true;
 -        worker = thread(run, ref(*provider), id, prompt, visible);
 +        worker = thread(run, ref(*provider), id, prompt, visible, recall);
@@ -131,7 +131,7 @@
            result(id, defaults);
          else if (m == "config/read")
            result(id, {{"value", config[p.at("key").get<string>()]}});
-@@ -453,6 +510,15 @@
+@@ -525,6 +582,15 @@
            result(id,
                   {{"entries", json::array({{{"providerId", provider->id},
                                              {"providerName", provider->name},

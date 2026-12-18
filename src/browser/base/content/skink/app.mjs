@@ -3,6 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // Path 1: the pane host for Skink's own Gecko window.
+import { installVoice } from "./voice.mjs";
+import { installDictation } from "./dictation.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
 import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
@@ -187,6 +189,10 @@ window.addEventListener("DOMWindowClose", e => {
 }, true);
 
 const host = {
+  detach(browser, session) {
+    browser.offlineSession = session;
+    render();
+  },
   createPane(chat) {
     const b = create();
     b.skinkChat = chat;
@@ -417,6 +423,14 @@ async function switchProvider(source) {
   return true;
 }
 
+const voiceEnabled = modelPath && PathUtils.isAbsolute(modelPath) &&
+  await IOUtils.exists(PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin", "parakeet", "recognize"));
+if (voiceEnabled) {
+  installVoice(host, window);
+  installDictation(window, host);
+} else {
+  document.getElementById("voice").style.display = "none";
+}
 if (modelPath) {
   const name = modelPath === "--codex" ? "Codex" :
     modelPath === "--gateway" ? "Otari" :

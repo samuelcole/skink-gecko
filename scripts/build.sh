@@ -12,4 +12,7 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$dmg"
 ditto "$mnt/Skink Gecko.app" "dist/Skink Gecko.app"
 hdiutil detach -quiet "$mnt"
 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
+if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
+  scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
+fi
 echo "dist/Skink Gecko.app"

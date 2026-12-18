@@ -168,7 +168,7 @@ export class PageActionsChild extends JSWindowActorChild {
     return null;
   }
 
-  async #call({ id, tool, input, revision }) {
+  async #call({ id, tool, input, revision, spokenPlay }) {
     if (revision !== undefined && revision !== this.#revision) {
       return { ok: false, error: "Page tools changed. Ask again." };
     }
@@ -183,6 +183,8 @@ export class PageActionsChild extends JSWindowActorChild {
       const arg = Cu.cloneInto(input ?? {}, win);
       const ctx = Cu.waiveXrays(Cu.cloneInto({}, win));
       ctx.signal = ac.signal;
+      if (spokenPlay && tool === "play" && revision === this.#revision &&
+          this.browsingContext.isActive && !this.document.hidden) this.document.notifyUserGestureActivation();
       const result = await (entry.legacy
         ? entry.execute(arg)
         : entry.execute.call(entry.self, arg, ctx));

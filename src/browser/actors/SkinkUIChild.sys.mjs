@@ -20,7 +20,23 @@ export class SkinkUIChild extends JSWindowActorChild {
     }
   }
 
-  receiveMessage({ data }) {
+  receiveMessage({ name, data }) {
+    if (this.document.documentURIObject.specIgnoringRef !== "resource://skink-ui/index.html") return false;
+    if (name === "VoiceContext" || name === "VoiceSubmit") {
+      const win = this.contentWindow;
+      const session = Cu.waiveXrays(win).electron.currentChat;
+      if (name === "VoiceContext") return session;
+      if (session !== data.session) return "changed";
+      const field = [...this.document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length);
+      if (field?.value) return "draft";
+      if (!field || field.disabled) return "busy";
+      const event = new win.CustomEvent("SkinkSpeech", { detail: JSON.stringify(data), cancelable: true });
+      return win.dispatchEvent(event) ? "busy" : "accepted";
+    }
+    if (name === "VoiceAllowed") {
+      const prefs = JSON.parse(this.contentWindow.localStorage.getItem("skink.acting") || "{}");
+      return [3, 4].includes(prefs.origins?.[data]?.ceiling ?? prefs.ceiling ?? 3);
+    }
     this.deliver(data);
   }
 
