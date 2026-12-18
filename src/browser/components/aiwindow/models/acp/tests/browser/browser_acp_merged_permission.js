@@ -71,3 +71,37 @@ add_task(async function test_b_denying_the_agents_card_stops_the_call() {
     "denying the agent's own card stops it before the real tool runs"
   );
 });
+
+/** The sidebar chat beside tools.html, its WebMCP tools registered. */
+async function besideTools(win) {
+  await useAcpTestAgent();
+  await openSidebarBeside(win, fixtureUrl("shop.html"));
+  registerCleanupFunction(async () => {
+    if (AIWindow.isAIWindowActive(win)) {
+      AIWindow.toggleAIWindow(win, false, "other");
+    }
+    for (const tab of [...win.gBrowser.tabs].slice(1)) {
+      BrowserTestUtils.removeTab(tab);
+    }
+  });
+  const opened = await turn(win, `tool open_in_tab {"url":"${fixtureUrl("tools.html")}"}`);
+  Assert.ok(/increment/.test(lastAssistantText(opened)), "the page's tools are listed");
+}
+
+add_task(async function test_c_a_grant_covers_only_the_next_call() {
+  const win = window;
+  await besideTools(win);
+
+  await typeAndSend(win, `askandcall call_page_tool {"name":"increment"}`);
+  Assert.equal((await answerConfirm(win, true)).answered, "accept", "the agent's card is allowed");
+  let t = await waitTurn(win);
+  Assert.ok(/value.{0,6}1/.test(lastAssistantText(t)), "the covered call ran");
+
+  // The same tool again, straight away, without a new grant.
+  await typeAndSend(win, `tool call_page_tool {"name":"increment"}`);
+  const c = await answerConfirm(win, false);
+  Assert.equal(c.answered, "cancel", "a second call asks again: one grant covers one call");
+  Assert.ok(/increment/.test(c.title), "and Firefox's own card names the tool");
+  t = await waitTurn(win);
+  Assert.ok(/declined/.test(lastAssistantText(t)), "denying it stops the call");
+});

@@ -320,8 +320,8 @@ function onConversationDeleted(_subject, _topic, conversationId) {
   if (session.queue) {
     session.cancelled = true;
     session.connection.notify("session/cancel", { sessionId: session.sessionId });
-    session.permission?.();
   }
+  cancelPermissionCards(conversationId, { persist: false });
   // The chat is gone: nothing should still route session/update or
   // session/request_permission to its sessionId.
   session.connection.unregister(session.sessionId);
@@ -429,7 +429,6 @@ async function sessionFor(conversation, browsingContext) {
     tools,
     modes: modes ?? null,
     queue: null,
-    permission: null,
     onUpdate: update => {
       if (update.sessionUpdate === "current_mode_update" && session.modes) {
         session.modes = { ...session.modes, currentModeId: update.currentModeId };
@@ -488,9 +487,12 @@ function announceStatus(session) {
   );
 }
 
-// toolCallId -> resolve(allow: boolean), for each chat card askInChat has
+// card id -> { conversation, resolve }, for each chat card askInChat has
 // shown (whether askPermission's own ask or PageActions.sys.mjs's) that's
-// still awaiting the user's click.
+// still awaiting the user's click. Card ids are always this module's own
+// UUIDs, never an agent's toolCallId: agents number their tool calls per
+// session, so two chats could otherwise share an id and one chat's click
+// answer the other's card.
 const pendingPermissionCards = new Map();
 
 const AGENT_PERMISSION_UI_TYPE = "agent-permission-confirmation";
@@ -506,26 +508,51 @@ const RECENT_GRANT_MS = 10_000;
  * as toolUIData on the turn's current assistant message. Resolves once the
  * card is answered (handleAgentPermissionUpdate below).
  */
-function askInChat(conversation, { toolCallId, question, detail }) {
+function askInChat(conversation, { question, detail }) {
+  const id = `agent-permission-${Services.uuid.generateUUID().toString().slice(1, -1)}`;
   conversation.addUIToolToCurrentMessage(
-    toolCallId,
+    id,
     { uiType: AGENT_PERMISSION_UI_TYPE, properties: { question, detail, answered: false } },
     { emitComplete: false }
   );
   lazy.ChatStore.updateConversation(conversation).catch(() => {});
-  return new Promise(resolve => pendingPermissionCards.set(toolCallId, resolve));
+  return new Promise(resolve => pendingPermissionCards.set(id, { conversation, resolve }));
 }
 
 /**
- * Finds the already-shown card for `toolCallId`, if there still is one
- * pending, and resolves it without an answer from the user - used to clean
- * up a card left over from a cancelled turn.
+ * Settles one pending card: resolves its promise with `answer` (true or
+ * false for a click, null when it's cancelled without one) and disables
+ * its buttons. `persist` is false only for a chat that's being deleted, so
+ * saving the card's state doesn't bring the chat back.
  */
-function cancelPermissionCard(toolCallId) {
-  const resolve = pendingPermissionCards.get(toolCallId);
-  if (resolve) {
-    pendingPermissionCards.delete(toolCallId);
-    resolve(false);
+function settlePermissionCard(id, answer, { persist = true } = {}) {
+  const pending = pendingPermissionCards.get(id);
+  if (!pending) {
+    return;
+  }
+  pendingPermissionCards.delete(id);
+  pending.resolve(answer);
+  const { conversation } = pending;
+  const message = conversation.messages.findLast(m => m.toolUIData?.toolCallId === id);
+  if (message) {
+    conversation.updateToolUI(message, { properties: { answered: true } }, AGENT_PERMISSION_UI_TYPE);
+    if (persist) {
+      lazy.ChatStore.updateConversation(conversation).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Cancels every card still waiting in this chat - the agent's own and
+ * PageActions.sys.mjs's alike - for Stop, a superseded turn, or a deleted
+ * chat. Each resolves null, which askPermission reports as cancelled and
+ * PageActions.confirm() treats as not allowed.
+ */
+function cancelPermissionCards(conversationId, options) {
+  for (const [id, { conversation }] of [...pendingPermissionCards]) {
+    if (conversation.id === conversationId) {
+      settlePermissionCard(id, null, options);
+    }
   }
 }
 
@@ -556,17 +583,13 @@ async function askPermission(session, { toolCall, options }) {
       : { outcome: "cancelled" };
   }
   const title = toolCall?.title ?? "a tool";
-  const toolCallId = toolCall?.toolCallId ?? Services.uuid.generateUUID().toString();
-  const pending = askInChat(session.conversation, {
-    toolCallId,
+  // Stop, a superseded turn or a deleted chat resolves this null
+  // (cancelPermissionCards).
+  const ok = await askInChat(session.conversation, {
     question: `Allow ${agentName()} to use \u201c${title}\u201d?`,
     detail: `${agentName()} asked first. Input: ${JSON.stringify(toolCall?.rawInput ?? {}).slice(0, 400)}`,
   });
-  const cancelled = new Promise(r => (session.permission = r));
-  const ok = await Promise.race([pending, cancelled.then(() => null)]);
-  session.permission = null;
-  if (ok === null) {
-    cancelPermissionCard(toolCallId);
+  if (ok === null || session.cancelled) {
     return { outcome: "cancelled" };
   }
   if (!ok && !reject) {
@@ -608,7 +631,7 @@ function lastUserText(conversation) {
 function endSupersededTurn(session) {
   session.cancelled = true;
   session.connection.notify("session/cancel", { sessionId: session.sessionId });
-  session.permission?.();
+  cancelPermissionCards(session.conversationId);
   session.queue.push({ sessionUpdate: "_done", stopReason: "cancelled" });
 }
 
@@ -674,23 +697,29 @@ export const AcpAgent = {
    * ai-window.mjs's handleToolUIUpdate checks first.
    */
   handleAgentPermissionUpdate(data, conversation) {
-    const resolve = pendingPermissionCards.get(data.toolCallId);
-    if (!resolve) {
+    const pending = pendingPermissionCards.get(data.toolCallId);
+    if (pending) {
+      // Only the chat that shows a card can answer it.
+      if (pending.conversation.id !== conversation?.id) {
+        return false;
+      }
+      settlePermissionCard(data.toolCallId, !!data.updateData?.allow);
+      return true;
+    }
+    // A card nothing waits on any more - one saved while it was still
+    // asking, then reopened after a restart. Its click answers nothing, so
+    // it only disables the card.
+    const message = conversation?.messages.findLast(
+      m =>
+        m.toolUIData?.toolCallId === data.toolCallId &&
+        m.toolUIData.uiType === AGENT_PERMISSION_UI_TYPE &&
+        !m.toolUIData.properties?.answered
+    );
+    if (!message) {
       return false;
     }
-    pendingPermissionCards.delete(data.toolCallId);
-    resolve(!!data.updateData?.allow);
-    const message = conversation?.messages.findLast(
-      m => m.toolUIData?.toolCallId === data.toolCallId
-    );
-    if (message) {
-      conversation.updateToolUI(
-        message,
-        { properties: { answered: true } },
-        AGENT_PERMISSION_UI_TYPE
-      );
-      lazy.ChatStore.updateConversation(conversation).catch(() => {});
-    }
+    conversation.updateToolUI(message, { properties: { answered: true } }, AGENT_PERMISSION_UI_TYPE);
+    lazy.ChatStore.updateConversation(conversation).catch(() => {});
     return true;
   },
 
@@ -720,7 +749,7 @@ export const AcpAgent = {
       session.connection.notify("session/cancel", {
         sessionId: session.sessionId,
       });
-      session.permission?.();
+      cancelPermissionCards(session.conversationId);
     };
     signal?.addEventListener("abort", onAbort, { once: true });
 

@@ -66,14 +66,12 @@ add_task(async function test_acp_core_flow() {
   Assert.ok(/deny\./.test(lastAssistantText(t)), "the agent sees the deny outcome");
 
   await typeAndSend(win, "ask write_note");
-  await sleep(800);
+  await TestUtils.waitForCondition(() => dialogShowing(win), "the permission card appears");
   stopGeneration(win);
+  // Stop settles the card itself too, so no Allow/Deny is left to click
+  // for a turn that's already over.
+  await TestUtils.waitForCondition(() => !dialogShowing(win), "Stop settles the waiting card");
   await sleep(1500);
-  // The original harness's own check never asserted on this: stopping mid-ask
-  // cancels the turn, but the native tab-modal dialog itself isn't force-
-  // closed by that, so it can be left showing until the user answers it.
-  // Clear it either way, so it doesn't carry into the next check.
-  await answerConfirm(win, false).catch(() => ({ answered: null }));
 
   // 5: cancel a long stream.
   await typeAndSend(win, "slow");

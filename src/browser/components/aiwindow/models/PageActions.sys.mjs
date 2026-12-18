@@ -356,11 +356,12 @@ export const PageActions = {
       if (lazy.AcpAgent.consumeRecentGrant(conversation.id)) {
         return true;
       }
-      return lazy.AcpAgent.askInChat(conversation, {
-        toolCallId: Services.uuid.generateUUID().toString(),
+      // Resolves null if Stop or a deleted chat cancels the card.
+      const allowed = await lazy.AcpAgent.askInChat(conversation, {
         question: title,
         detail: text,
       });
+      return !!allowed;
     }
     if (action) {
       const ps = Services.prompt;
