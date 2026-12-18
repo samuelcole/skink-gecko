@@ -101,6 +101,7 @@ export class SiteRelay {
     });
     if (binding !== this.revision || answer?.allow !== true || !this.current() || signal.aborted)
       return {text:answer?.text || "Declined", isError:true};
+    this.chat.event("linkedDispatch", {id:requestId, origin:this.target.origin, tool, input:args});
     const result = await this.client.callTool({name:tool, arguments:args}, undefined, {signal});
     return {text:result.content.map(item => item.type === "text" ? item.text : JSON.stringify(item)).join("\n"),
       isError:!!result.isError};

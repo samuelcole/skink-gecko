@@ -1,5 +1,6 @@
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,74 @@ import e2e
 
 
 class Native(e2e.Skink):
+    def test_voice_peer(self):
+        self.server.answer_ready = threading.Event()
+        self.addCleanup(self.server.answer_ready.set)
+        self.start_microphone("[data-testid=live-voice-button]")
+        self.wait(lambda: hasattr(self.server, "offer"), "loopback offer", 20)
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const peer = new w.RTCPeerConnection();
+            w.testPeer = peer;
+            const out = document.body.dataset;
+            const offer = arguments[0];
+            (async () => {
+                peer.ondatachannel = event => {
+                    const channel = event.channel;
+                    const ready = () => channel.send(JSON.stringify({type:"session.started"}));
+                    if (channel.readyState === "open") ready();
+                    else channel.onopen = ready;
+                };
+                await peer.setRemoteDescription(w.JSON.parse(JSON.stringify({type:"offer",sdp:offer})));
+                const input = peer.getReceivers().find(r => r.track?.kind === "audio");
+                peer.addTrack(input.track);
+                await peer.setLocalDescription(await peer.createAnswer());
+                if (peer.iceGatheringState !== "complete") await new Promise(resolve => {
+                    peer.onicegatheringstatechange = () => {
+                        if (peer.iceGatheringState === "complete") resolve();
+                    };
+                });
+                out.answer = peer.localDescription.sdp;
+            })().catch(e => out.peerError = String(e));
+        """, self.server.offer)
+        self.wait(lambda: self.ui("return !!(document.body.dataset.answer || document.body.dataset.peerError)"),
+                  "loopback answer", 12)
+        self.assertIsNone(self.ui("return document.body.dataset.peerError"))
+        self.server.answer = self.ui("return document.body.dataset.answer")
+        self.server.answer_ready.set()
+        self.wait(lambda: self.ui("""return !!document.querySelector('[data-testid=live-voice-mute-button]:enabled')"""),
+                  "connected live audio", 20)
+        self.ui("""
+            const w = window.wrappedJSObject;
+            const check = async () => {
+                const stats = await w.testPeer.getStats();
+                let sent = false, received = false;
+                stats.forEach(item => {
+                    if (item.type === "outbound-rtp" && item.packetsSent > 0) sent = true;
+                    if (item.type === "inbound-rtp" && item.packetsReceived > 0) received = true;
+                });
+                if (sent && received) document.body.dataset.audioFlow = "yes";
+                else if (w.testPeer.connectionState !== "closed") window.setTimeout(check, 200);
+            };
+            check();
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.audioFlow === 'yes'"), "two-way packets")
+        self.ui("""document.querySelector('[data-testid=live-voice-button]').click()""")
+        self.wait(lambda: self.ui("""return !document.querySelector('[data-testid=live-voice-mute-button]')"""),
+                  "voice stopped")
+        self.ui("window.wrappedJSObject.testPeer.close()")
+
+    def test_native_recall(self):
+        self.wait_for_chat()
+        self.exercise_memory("second")
+        self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
+        store = self.root / "goose/service/native/chats.json"
+        self.wait(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
+                  "saved answer", 60)
+        turn = json.loads(store.read_text())["native-1"]["turns"][0]
+        self.assertNotIn("cedar", turn["user"].lower())
+        self.assertIn("cedar", turn["assistant"].lower())
+
     def test_native(self):
         self.assertFalse(
             (self.root / "Skink Gecko.app/Contents/Resources/bin/skink").exists()
@@ -397,6 +466,29 @@ if __name__ == "__main__":
                     "Native.test_page_isolation",
                     "Native.test_bridge",
                     "Native.test_dialogs",
+                    "Native.test_native_recall",
+                    "Native.test_memory_sidecar",
+                    "Native.test_memory_bad_archive",
+                    "Native.test_memory_cancel",
+                    "Native.test_memory_consent",
+                    "Native.test_browsing_memory",
+                    "Native.test_otari_locked",
+                    "Native.test_otari_search",
+                    "Native.test_otari_oauth",
+                    "Native.test_live_chat",
+                    "Native.test_site_relay",
+                    "Native.test_voice_settings",
+                    "Native.test_voice_bridge",
+                    "Native.test_chat_microphone",
+                    "Native.test_dictation",
+                    "Native.test_live_voice",
+                    "Native.test_voice_peer",
+                    "Native.test_live_tools",
+                    "Native.test_live_tool_limits",
+                    "Native.test_live_tool_review",
+                    "Native.test_live_tool_deadline",
+                    "Native.test_live_tool_scope",
+                    "Native.test_onboarding",
                 ]
             ),
         ],

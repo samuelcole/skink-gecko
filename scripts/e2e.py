@@ -59,6 +59,15 @@ class Site(SimpleHTTPRequestHandler):
         if self.path == "/v1/live/sessions":
             body = self.rfile.read(int(self.headers["Content-Length"]))
             self.server.offered = self.headers.get("Authorization") == "Bearer fixture-live" and b"m=audio" in body
+            if getattr(self.server, "answer_ready", None) and self.server.offered:
+                self.server.offer = json.loads(body)["transport"]["sdp"]
+                if self.server.answer_ready.wait(20):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"session":{"id":"local"},
+                                                "transport":{"sdp":self.server.answer}}).encode())
+                    return
             return self.send_error(503)
         if self.path == "/v1/audio/transcriptions":
             audio = self.rfile.read(int(self.headers["Content-Length"]))
@@ -171,6 +180,21 @@ class Skink(unittest.TestCase):
         self.launch()
         self.wait(self.window, "Skink window")
         self.addCleanup(self.screenshot, self.m)
+        if getattr(args, "gguf", None) and self._testMethodName in ("test_dictation", "test_live_voice", "test_voice_peer"):
+            self.js("""
+                const [base, key] = arguments;
+                const send = window.fetch.bind(window);
+                window.fetch = (url, options) => {
+                  if (url === "https://api.openai.com/v1/audio/transcriptions" ||
+                      url === "https://api.openai.com/v1/live/sessions") {
+                    return send(base + new URL(url).pathname, options);
+                  }
+                  return send(url, options);
+                };
+                const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+                Services.prefs.setStringPref("skink.voice.OPENAI_API_KEY",
+                  cipher.encryptString(JSON.stringify({key:"OPENAI_API_KEY", value:key})));
+            """, self.url, "fixture-live" if self._testMethodName in ("test_live_voice", "test_voice_peer") else "fixture")
         self.wait(
             lambda: self.js("return !!document.getElementById('chat')?.browsingContext?.currentWindowGlobal?.documentURI?.spec.startsWith('resource://skink-ui/index.html')"),
             "bundled React document",
@@ -190,13 +214,15 @@ class Skink(unittest.TestCase):
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = app / "Contents/Resources/skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
             fixture = Path(__file__).with_name("memory_fixture.py")
             binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
             binary.chmod(0o700)
+            if self._testMethodName == "test_native_recall":
+                binary.with_name("sample").touch()
             self.archive = self.root / "fixture.zip"
             subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
@@ -210,6 +236,8 @@ class Skink(unittest.TestCase):
 
         prefs = {
             "marionette.port": 0,
+            "skink.voice.GOOSE_LIVE_VOICE_ENABLED": json.dumps(self._testMethodName in ("test_live_voice", "test_voice_peer")),
+            "skink.voice.voice_dictation_provider": json.dumps("openai" if self._testMethodName == "test_dictation" else ""),
             "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
             "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
             **({"skink.agent.model": args.gguf} if getattr(args, "gguf", None) and self._testMethodName != "test_first_run" else {}),
@@ -478,6 +506,10 @@ class Skink(unittest.TestCase):
         call = next(m for m in self.server.requests if m["method"] == "tools/call")
         self.assertEqual(call["params"], {"name": "book_title", "arguments": {}})
         self.assertNotIn("_meta", call)
+        self.assertEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
+        """, self.url), ["book_title"])
         self.js('document.querySelector("#panes browser").reload()')
         self.wait(lambda: sum(m["method"] == "tools/list" for m in self.server.requests) == 2,
                   "reconnect to the same server on reload", 15)
@@ -1134,7 +1166,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.private === 'true' && document.body.dataset.denied === 'yes'"), "private connection and denied file link")
 
 
-        if args.local_model:
+        if getattr(args, "local_model", None):
             self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
             self.click_ui("Use " + args.local_model)
             self.click_ui("Get Started")
@@ -1172,14 +1204,14 @@ class Skink(unittest.TestCase):
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
                 Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
             """, str(self.archive))
         self.ui("""
-            const session = arguments[0];
+            const [session, keep] = arguments;
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
             const setting = backend => window.wrappedJSObject.JSON.parse(JSON.stringify({backend, mode:"turn"}));
@@ -1199,15 +1231,22 @@ class Skink(unittest.TestCase):
               out.stage = "recall";
               const hits = await api.memory.recallForTurn(session, "cedar bookshelves");
               out.recalled = String(hits.some(hit => hit.content.includes("cedar")));
+              if (keep) {
+                out.done = "yes";
+                return;
+              }
               await api.setSetting("skinkMemory", setting("off"));
               const after = await api.memory.recallForTurn("new", "cedar bookshelves");
               out.hidden = String(!after.length);
               out.stage = "off";
               out.done = "yes";
             })().catch(() => out.done = "failed");
-        """, session)
+        """, session, self._testMethodName == "test_native_recall")
         self.wait(lambda: self.ui("return !!document.body.dataset.done"), "memory installation and recall",
-                  600 if self._testMethodName == "test_memory_install" else 20)
+                  600 if self._testMethodName == "test_memory_install" else 45)
+        if self._testMethodName == "test_native_recall":
+            self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
+            return
         self.assertEqual(self.ui("return document.body.dataset.stage"), "off")
         self.assertEqual(self.ui("return document.body.dataset.recalled"), "true")
         self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")

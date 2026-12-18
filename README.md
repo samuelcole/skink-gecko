@@ -8,7 +8,7 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 - A Mac with Apple silicon.
 
-Choose a local tool-capable GGUF with **Choose local model**. The app starts its bundled `skink-agent` and loads the model. Switching models restarts the chat connection. Hosted providers and Goose service discovery are disabled in this build.
+Choose a local tool-capable GGUF with **Choose local model**. The app starts its bundled `skink-agent` and loads the model. Switching models restarts the chat connection. Hosted chat and Goose service discovery are disabled in this build.
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
@@ -56,21 +56,21 @@ python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The older Goose-specific e2e tests require the retired service and do not cover this build.
+The default tests use temporary profiles, synthetic loopback pages and the installed model. The last command uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. Use the native test entry point above. It also runs the compatible service and page tests from e2e.py.
 
-Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip and checks retention, recall in another chat and turning memory off. It uses the test interpreter and downloads no model.
+Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model.
 
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`.
 - Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent launches skink-agent, checks its readiness line, then exchanges ACP over private standard streams. Disconnect closes stdin and ends the model worker.
-- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. Grant access to use a site's own WebMCP tools. Stop cancels the running call in the document that offered the tool.
+- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
-- The native agent currently exposes open, read, point and Tale search. Other provider, extension and developer settings inherited from the renderer are unsupported.
+- The build applies `scripts/agent-tools.patch` to the pinned standalone agent. It adds web search, pane close, approved linked server tools and saved site tools. Recalled text is supplied for one turn. Memory service requests use the local model without chat history or tools.
 
 ## Live site tools
 
@@ -83,7 +83,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 ## Limits
 
 - Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
-- Live voice and dictation need a configured provider and microphone permission. The suite uses fake audio for dictation and checks that a failed WebRTC offer allows a retry. It does not place a real call.
+- Dictation sends recordings to OpenAI, Groq or ElevenLabs. On-device dictation is unavailable. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.

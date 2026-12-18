@@ -66,7 +66,7 @@ await build({
           import { DictationSettings } from "../dictation/DictationSettings";
           import { LiveVoiceSettings } from "./LiveVoiceSettings";
           export default function ChatSettingsSection() {
-            return <div className="space-y-4"><LiveVoiceSettings /><DictationSettings /></div>;
+            return <div className="space-y-4"><p>Dictation sends audio to the provider you choose. Live voice uses your OpenAI dictation key and starts a separate conversation without chat history or tools.</p><LiveVoiceSettings /><DictationSettings /></div>;
           }`;
       if (id.endsWith("/src/components/ChatInput.tsx"))
         return omit(omit(code, "{/* Left: working directory", "{/* Spacer */}"),

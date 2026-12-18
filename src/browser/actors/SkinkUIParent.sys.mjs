@@ -487,6 +487,8 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.pages.clear();
     this.sessionQueries.clear();
     this.directories.clear();
+    this.voice?.controller.abort();
+    this.voice = null;
     this.channel = null;
     const pending = this.starting;
     this.proc = null;
@@ -731,6 +733,22 @@ export class SkinkUIParent extends JSWindowActorParent {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
               text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
             return;
+          }
+          if (msg.method.startsWith("_goose/unstable/")) {
+            const method = msg.method.slice("_goose/unstable/".length);
+            const { VoiceServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            this.voice ??= new VoiceServices();
+            if (this.voice.handles(method, params)) {
+              const reply = {jsonrpc:"2.0", id:msg.id};
+              try {
+                reply.result = await this.voice.request(win, method, params);
+              } catch {
+                reply.error = {code:-32603, message:"Voice request failed"};
+              }
+              if (key === this.channel && msg.id != null)
+                this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify(reply)});
+              return;
+            }
           }
           if (load) params.mcpServers = [server()];
           if (msg.method === "session/cancel") pages?.stop();

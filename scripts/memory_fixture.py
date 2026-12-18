@@ -1,6 +1,7 @@
 """Isolated MCP fixture for the packaged memory transport."""
 import json
 import sys
+from pathlib import Path
 
 memories = []
 for line in sys.stdin:
@@ -18,7 +19,14 @@ for line in sys.stdin:
     elif method == "tools/call":
         if params["name"] == "retain":
             provenance = params["_meta"]["skink/provenance"]
-            assert provenance["chat_id"] == "first" and provenance["source"] == "user_turn"
+            if not memories and Path(__file__).with_name("sample").exists():
+                prompt = {"type": "text", "text": "Reply with only the word marigold."}
+                print(json.dumps({"jsonrpc": "2.0", "id": "sample", "method": "sampling/createMessage",
+                                  "params": {"messages": [{"role": "user", "content": prompt}],
+                                             "maxTokens": 32}}), flush=True)
+                answer = json.loads(next(sys.stdin))
+                assert "marigold" in answer["result"]["content"]["text"].lower()
+            assert provenance["chat_id"] in ("first", "native-1") and provenance["source"] == "user_turn"
             memories.append({"content": params["arguments"]["content"], "provenance": provenance})
         result = {"content": [], "structuredContent": {"memories": memories}}
     else:

@@ -336,8 +336,14 @@
 +  if (siteServers.get(sessionId)) {
      detachSiteServerInBackground(sessionId);
    }
-@@ -590,3 +591,9 @@
+@@ -590,3 +591,15 @@
    switch (event.type) {
++    case 'linkedDispatch':
++      recordReceipt({
++        id: event.id, sessionId, origin: event.origin, kind: 'site_server',
++        tool: event.tool, exposedName: 'linked__' + event.tool, received: event.input,
++      });
++      return;
 +    case 'liveDispatch':
 +      recordReceipt({
 +        id: `page:${sessionId}:${event.id}`, sessionId, origin: event.origin, kind: 'page',
@@ -451,3 +457,23 @@
  }
 
  // Sits in the document like the chat does, so dialogs, menus, tooltips and
+--- a/src/acp/siteServerGate.ts
++++ b/src/acp/siteServerGate.ts
+@@ -3,16 +3,13 @@
+ // user's levels and the approval prompt live.
+ import type { GateAnswer, GateRequest } from '../siteRelay';
+ import { ANSWER_RESULTS, askApproval, classifyTool, decide, type GateDecision } from './actionGate';
+-import { noteWithheldSiteCall } from './siteServerReceipts';
+ import { siteServerToolPrefix } from './extensionKey';
+ import { checkSiteToolPin } from './siteToolApprovals';
+
+ const withdrawals = new Map<string, () => void>();
+
+ export async function answerGate(request: GateRequest): Promise<GateAnswer> {
+-  const answer = await decideGate(request);
+-  if (!answer.allow) noteWithheldSiteCall(request.sessionId, request.tool, request.args);
+-  return answer;
++  return decideGate(request);
+ }
+
+ // The goose tool name a site's own MCP server tool is exposed under: goose
