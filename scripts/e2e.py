@@ -350,6 +350,54 @@ class Skink(unittest.TestCase):
         self.title("Books 14")
         self.assertFalse(self.live_action("saveSiteTool", self.books)["prompt"])
 
+    def test_live_tool_review(self):
+        self.live_page()
+        self.js(AGENT + """
+            const {PageActions: pa} = ChromeUtils.importESModule(
+                "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
+            const boundBrowser = agent.host.selected();
+            const c = {securityProperties:{setUntrustedInput(){}}};
+            pa.saveSiteTool(arguments[0], c, null, null, null, {boundBrowser})
+              .then(value => window.savedResult = value);
+        """, self.books)
+        self.wait_js("origin and permission details", """
+            const dialog = [...Services.wm.getEnumerator(null)]
+              .map(w => w.document.getElementById("commonDialog")).find(Boolean);
+            const text = dialog?.ownerDocument.documentElement.textContent || "";
+            return text.includes("signed-in") && text.includes(arguments[0]) && text.includes(arguments[1]);
+        """, self.url, self.books["code"])
+        self.accept_dialog()
+        self.wait_js("saved grant", "return window.savedResult?.includes('saved:books')")
+        self.click(right=True)
+        self.wait_js("review tool", """
+            const menu = document.getElementById("contentAreaContextMenu");
+            const item = menu.querySelector('[label="Review tool: books"]');
+            if (menu.state !== "open" || !item) return false;
+            item.doCommand();
+            menu.hidePopup();
+            return true;
+        """)
+        self.accept_dialog()
+        self.wait(lambda: "saved:books" not in self.live_action("listPageTools")["value"], "tool removed")
+
+    def test_live_tool_scope(self):
+        (self.root / "profile/smartwindow-site-tools.json").write_text(json.dumps({
+            self.url: {"old": {"code": "() => 42", "description": "Old reader"}}
+        }))
+        self.live_page()
+        self.assertNotIn("Old reader", self.live_action("listPageTools")["value"])
+        self.live_action("saveSiteTool", self.books)
+        args = dict(name="saved:books", arguments={"n":"x" * 8001})
+        self.assertIn("large", self.live_action("callPageTool", args)["value"])
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Site, directory=self.pages)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.live_page()
+        self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
+        self.assertIn("unavailable", self.live_action("callPageTool", {"name":"saved:books"})["value"])
+        self.title("page1.html")
+
     def test_live_tool_limits(self):
         self.live_page()
         self.assertFalse(self.live_action("saveSiteTool", dict(self.books, code=" " * 8001))["prompt"])
