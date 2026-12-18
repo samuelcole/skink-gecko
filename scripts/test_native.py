@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import time
@@ -435,9 +436,24 @@ class Native(e2e.Skink):
         self.assertIn(marker, ask(state))
         self.assertEqual(records(), [taught])
 
+    def test_memory_install(self):
+        # Only substitute the download. The actual installer checks the digest,
+        # unpacks the archive and starts the agent's offline Python service.
+        self.wait_for_chat()
+        self.js("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            const archive = arguments[0];
+            Downloads.createDownload = async ({target}) => ({start: () => IOUtils.copy(archive, target)});
+        """, str(self.archive))
+        self.exercise_memory("seed")
+        self.check_recalled_answer()
+
     def test_native_recall(self):
         self.wait_for_chat()
         self.exercise_memory("second")
+        self.check_recalled_answer()
+
+    def check_recalled_answer(self):
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
         store = self.root / "goose/service/native/chats.json"
         self.wait(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
@@ -445,6 +461,7 @@ class Native(e2e.Skink):
         turn = json.loads(store.read_text())["native-1"]["turns"][0]
         self.assertNotIn("cedar", turn["user"].lower())
         self.assertIn("cedar", turn["assistant"].lower())
+        self.wait(lambda: "cedar" in self.text().lower(), "rendered recalled answer")
 
     def say(self, words):
         self.m.timeout.script = 60
@@ -2231,6 +2248,16 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName == "test_memory_install":
+            self.archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+            digest = hashlib.sha256()
+            with self.archive.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            app = self.root / "Skink Gecko.app"
+            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
+            manifest = app / "Contents/Resources/skink-memory.json"
+            manifest.write_text(json.dumps({"build": "1", "sha256": digest.hexdigest()}))
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
             app = self.root / "Skink Gecko.app"

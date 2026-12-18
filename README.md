@@ -69,6 +69,22 @@ A slot's first build needs about 22 GB of free disk and takes about 25 minutes. 
 
 Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
 
+### Update or roll back local memory
+
+The signed build packages [skink-memory](https://github.com/samuelcole/skink-memory) from the full commit in `memory.txt`. Goose still supplies the chat UI. The memory build fetches its own source and installs the frozen runtime dependencies without development packages. To use a local clone, set `SKINK_MEMORY_SOURCE` to its absolute path. Only committed files from the pin enter the archive.
+
+To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On macOS, test the new pin against a packaged app with temporary data and a local model:
+
+```sh
+export RUNNER_TEMP="$(mktemp -d)"
+scripts/prepare-memory.sh
+export SKINK_MEMORY_ARCHIVE="$RUNNER_TEMP/Skink-Memory.zip"
+ditto -c -k --keepParent "$RUNNER_TEMP/skink-memory/runtime" "$SKINK_MEMORY_ARCHIVE"
+scripts/slot.sh run -- ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$RUNNER_TEMP/results" Native.test_memory_install Native.test_memory_bad_archive
+```
+
+The test supplies the archive and digest to a temporary copy of the app. Signing and notarization remain separate release steps. To roll back, restore the previous reviewed SHA in `memory.txt` and repeat these checks before rebuilding. For the first extraction, revert the packaging change to restore the previous Goose build path. Keep stores and existing runtime directories intact.
+
 ## Test the packaged app
 
 Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3.5 Bolt E4B Q4_K_XL. With Python 3.11+ and the Firefox build checkout, run
