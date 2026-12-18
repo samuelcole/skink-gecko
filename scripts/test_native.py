@@ -119,7 +119,8 @@ class Native(e2e.Skink):
             document.getElementById("listen").click();
         """)
         self.wait(lambda: self.js(
-                     "return document.getElementById('heard').textContent.includes('Listening')"), "local dictation ready", 60)
+                     "return document.getElementById('heard').textContent.startsWith('Waiting for microphone signal')"),
+                  "silent input warning", 60)
         self.js("""
             const { audio, sink } = document.defaultView.testAudio;
             const typing = audio.createBufferSource();
@@ -137,7 +138,8 @@ class Native(e2e.Skink):
             typing.start();
         """)
         time.sleep(2)
-        self.assertEqual(self.js("return document.getElementById('heard').textContent"), "Listening on this Mac")
+        self.assertEqual(self.js("return document.defaultView.received.length"), 0)
+        self.assertEqual(self.js("return document.getElementById('listen').getAttribute('aria-pressed')"), "true")
         error = self.m.execute_async_script("""
             const [file, quiet, done] = arguments;
             const { audio, source, sink } = document.defaultView.testAudio;

@@ -148,13 +148,17 @@ export function installDictation(win, host) {
       if (signal.aborted) return;
       const block = event.inputBuffer.getChannelData(0);
       const now = win.performance.now();
-      if (!started) {
-        started = true;
-        status.textContent = "Listening on this Mac";
-      }
       // Quiet headsets may never reach the normal speech threshold. Track
       // background power over roughly two seconds, including pauses.
       const power = block.reduce((sum, v) => sum + v * v, 0) / block.length;
+      if (!started) {
+        if (power === 0) {
+          if (!levels.length) status.textContent = "Waiting for microphone signal. Check your input device.";
+        } else {
+          started = true;
+          status.textContent = "Listening on this Mac";
+        }
+      }
       const floor = levels.length < 8 ? 0 : levels.toSorted((a, b) => a - b)[Math.floor(levels.length / 5)];
       levels.push(power);
       if (levels.length > 2 * ctx.sampleRate / block.length) levels.shift();

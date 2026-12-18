@@ -106,11 +106,11 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 For a local GGUF chat, set SKINK_PARAKEET_MODEL to the Parakeet TDT 110M int8 directory (encoder, decoder and joiner .int8.onnx files plus tokens.txt), SHERPA_ONNX_INCLUDE to the directory containing sherpa-onnx/c-api/c-api.h, and SHERPA_ONNX_LIB to the directory containing libsherpa-onnx-c-api.dylib and libonnxruntime.dylib before running scripts/build.sh. These inputs must be installed locally. Without them the normal build omits dictation.
 
-Start listening to submit completed utterances in order to an idle chat with an empty composer. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
+Start listening to submit completed utterances in order to an idle chat with an empty composer. If the microphone sends only silence at startup, check the selected input device and wait for “Listening on this Mac”. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
 
 Shortcuts start empty. A single control can run directly after three successful trials that agree with local Ollama nemotron-bolt:latest. Inspect, correct or forget them under Shortcuts. If available, local Ollama nemotron-bolt:latest independently checks hits without acting. With the agent disconnected, a learned control can still run. Pending receipts for an existing chat are stored in voice-history.json in the profile until that chat reloads. Page-defined tools require approval each time and are never replayed from a saved page binding.
 
-For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute path to a short spoken WAV and run scripts/test_native.py with Native.test_overlap and Native.test_stop_queue. Native.test_voice_controls checks click selection, zoom learning, site restrictions, process exit and history recovery with the installed Ollama teacher.
+For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute path to a short spoken WAV and run scripts/test_native.py with Native.test_overlap, Native.test_quiet_start and Native.test_stop_queue. Native.test_voice_controls checks click selection, zoom learning, site restrictions, process exit and history recovery with the installed Ollama teacher.
 
 ## License
 
