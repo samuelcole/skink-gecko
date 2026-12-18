@@ -93,7 +93,10 @@ class Native(e2e.Skink):
     def test_stop_queue(self):
         self.check_queue(True)
 
-    def check_queue(self, cancel):
+    def test_quiet_start(self):
+        self.check_queue(False, quiet=True)
+
+    def check_queue(self, cancel, quiet=False):
         self.wait_for_chat()
         self.js("""
             const w = document.defaultView;
@@ -136,10 +139,15 @@ class Native(e2e.Skink):
         time.sleep(2)
         self.assertEqual(self.js("return document.getElementById('heard').textContent"), "Listening on this Mac")
         error = self.m.execute_async_script("""
-            const [file, done] = arguments;
+            const [file, quiet, done] = arguments;
             const { audio, source, sink } = document.defaultView.testAudio;
             (async () => {
               source.buffer = await audio.decodeAudioData((await IOUtils.read(file)).buffer);
+              if (quiet) {
+                const samples = source.buffer.getChannelData(0);
+                const gain = 0.026 / samples.reduce((peak, x) => Math.max(peak, Math.abs(x)), 0);
+                for (let i=0; i<samples.length; ++i) samples[i] *= gain;
+              }
               source.connect(sink);
               await audio.resume();
               source.start(audio.currentTime + 0.35);
@@ -149,7 +157,7 @@ class Native(e2e.Skink):
               next.start(audio.currentTime + 1.55 + source.buffer.duration);
               done();
             })().catch(e => done(String(e)));
-        """, script_args=[str(Path(os.environ["SKINK_VOICE_WAV"]).resolve())])
+        """, script_args=[str(Path(os.environ["SKINK_VOICE_WAV"]).resolve()), quiet])
         self.assertFalse(error)
         self.wait(lambda: "1 queued" in self.js("return document.getElementById('heard').textContent")
                   and self.js("return !!document.defaultView.release"), "second transcript", 15)
@@ -163,6 +171,16 @@ class Native(e2e.Skink):
         else:
             self.wait_js("both delivered", "return document.defaultView.received.length === 2")
             self.js("document.getElementById('listen').click()")
+
+    def test_zoom_after_empty_pane(self):
+        self.wait_for_chat()
+        self.assertEqual(self.say("Zoom in."), "In chat")
+        self.assertEqual(self.say("Zoom and"), "In chat")
+        (self.pages / "zoom.html").write_text("<title>Zoom test</title><p>Test page</p>")
+        self.assertEqual(self.say(f"Open {self.url}/zoom.html using webpane_open."), "In chat")
+        self.title("Zoom test")
+        self.assertEqual(self.say("Zoom in."), "In chat")
+        self.assertAlmostEqual(self.js("return window.skinkPaneHost.selected().fullZoom"), 1.1, places=2)
 
     def test_voice_controls(self):
         self.wait_for_chat()
@@ -910,8 +928,8 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_voice_controls"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
-                    *(["Native.test_overlap", "Native.test_stop_queue"] if os.environ.get("SKINK_VOICE_WAV") else []),
+                    *(["Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_native",
                     "Native.test_history",
                     "Native.test_stop",

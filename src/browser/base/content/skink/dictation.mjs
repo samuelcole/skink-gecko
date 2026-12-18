@@ -28,7 +28,7 @@ export function hasSpeech(samples) {
   // qualify as speech when a transient raises the overall peak.
   if (powers.length < 7) return false;
   const floor = powers.toSorted((a, b) => a - b)[Math.floor(powers.length / 4)];
-  const threshold = Math.max(320 * 0.01 ** 2, 4 * floor);
+  const threshold = Math.max(320 * 0.0025 ** 2, 4 * floor);
   let consecutive = 0;
   for (const [frame, power] of powers.entries()) {
     const start = 230 + frame * 160;
@@ -99,7 +99,7 @@ export function installDictation(win, host) {
     processor.connect(ctx.destination);
     await ctx.resume();
     signal.throwIfAborted();
-    status.textContent = "Listening on this Mac";
+    let started = false;
     let decoding = Promise.resolve();
     let sending = Promise.resolve();
     let outstanding = 0;
@@ -143,11 +143,22 @@ export function installDictation(win, host) {
     let last = 0;
     let documentAtStart;
     const active = () => host.selected()?.browsingContext.currentWindowGlobal;
+    const levels = [];
     processor.onaudioprocess = event => {
       if (signal.aborted) return;
       const block = event.inputBuffer.getChannelData(0);
       const now = win.performance.now();
-      const loud = block.reduce((sum, v) => sum + v * v, 0) > 0.000225 * block.length;
+      if (!started) {
+        started = true;
+        status.textContent = "Listening on this Mac";
+      }
+      // Quiet headsets may never reach the normal speech threshold. Track
+      // background power over roughly two seconds, including pauses.
+      const power = block.reduce((sum, v) => sum + v * v, 0) / block.length;
+      const floor = levels.length < 8 ? 0 : levels.toSorted((a, b) => a - b)[Math.floor(levels.length / 5)];
+      levels.push(power);
+      if (levels.length > 2 * ctx.sampleRate / block.length) levels.shift();
+      const loud = power > Math.min(0.015 ** 2, Math.max(0.003 ** 2, 4 * floor));
       if (loud) {
         if (!voiced) { documentAtStart = active(); context = host.voiceContext(); }
         voiced++;

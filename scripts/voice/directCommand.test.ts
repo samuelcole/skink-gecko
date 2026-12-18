@@ -199,6 +199,7 @@ it('rejects silence, ambient hiss, fan hum and bursts of typing before decoding'
   assert.equal(hasSpeech(typing.map((v, i) => v + hum[i])), false);
   const vowel = clip.map((_, i) => (i > 4000 && i < 6400 ? 0.1 * Math.sin(i * 0.08) : 0));
   assert.equal(hasSpeech(vowel), true);
+  assert.equal(hasSpeech(vowel.map(v => v * 0.08)), true);
 });
 
 it('checks the destination of Google /url?q= links before matching Guardian', () => {
