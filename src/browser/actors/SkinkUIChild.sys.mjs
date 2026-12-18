@@ -3,9 +3,17 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 export class SkinkUIChild extends JSWindowActorChild {
+  #disconnected = false;
+
+  didDestroy() {
+    this.#disconnected = true;
+  }
+
   async handleEvent(event) {
+    if (this.#disconnected) return;
     if (this.document.documentURIObject.specIgnoringRef !== "resource://skink-ui/index.html") return;
     if (event.type === "pagehide") {
+      this.#disconnected = true;
       this.sendAsyncMessage("Disconnect");
       return;
     }
@@ -45,6 +53,8 @@ export class SkinkUIChild extends JSWindowActorChild {
   }
 
   deliver(data) {
+    // A provider switch can tear down this document while sendQuery is pending.
+    if (this.#disconnected) return;
     const win = this.contentWindow;
     if (win) win.dispatchEvent(new win.CustomEvent("SkinkResponse", { detail: JSON.stringify(data) }));
   }

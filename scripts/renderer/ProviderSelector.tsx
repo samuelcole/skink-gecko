@@ -71,9 +71,14 @@ export default function ProviderSelector() {
         ))}
       </div>
       {hasOtari && (
-        <Button className="mt-4" disabled={!!busy} onClick={() => choose('otari')}>
-          {busy === 'otari' ? 'Connecting…' : 'Use saved Otari'}
-        </Button>
+        <div className="mt-4">
+          <p className="text-sm text-text-muted mb-2">
+            Web search sign-in doesn’t switch your chat provider. Confirm the Otari server before using it for chat.
+          </p>
+          <Button disabled={!!busy} onClick={() => choose('otari')}>
+            {busy === 'otari' ? 'Connecting…' : 'Use saved Otari'}
+          </Button>
+        </div>
       )}
       <p className="text-sm text-text-muted mt-4">You can switch later. Each provider and server has its own chat history.</p>
     </>
