@@ -6,7 +6,7 @@ const label = action => action.replaceAll("_", " ");
 async function ask(win, words, signal) {
   const options = {
     credentials: "omit", redirect: "error",
-    signal: win.AbortSignal.any([signal, win.AbortSignal.timeout(30000)]),
+    signal: win.AbortSignal.any([signal, win.AbortSignal.timeout(90000)]),
   };
   const base = "http://127.0.0.1:11434/api/";
   const tags = await win.fetch(base + "tags", options);
@@ -33,6 +33,9 @@ export function installVoice(host, win) {
   let shortcuts;
   let latest;
   let writes = Promise.resolve();
+  let lessons = Promise.resolve();
+  let queued = 0;
+  let edits = 0;
   let offered;
   let pending;
   let controller = new win.AbortController();
@@ -50,6 +53,7 @@ export function installVoice(host, win) {
       const forget = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
       forget.textContent = "Forget";
       forget.onclick = () => {
+        edits++;
         shortcuts.forget(key);
         save();
       };
@@ -80,6 +84,7 @@ export function installVoice(host, win) {
       status.textContent = "Forget an old shortcut first.";
       return;
     }
+    edits++;
     status.textContent = "Remembered · " + label(action);
     await save();
   };
@@ -97,7 +102,7 @@ export function installVoice(host, win) {
   win.addEventListener("unload", host.cancelVoice, { once: true });
   const sleep = ms => new Promise(resolve => win.setTimeout(resolve, ms));
   const ui = () => element("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-  const allowed = origin => ui().sendQuery("VoiceAllowed", origin);
+
   const changed = "Page changed. Please try again.";
 
   host.voiceContext = () => {
@@ -107,9 +112,15 @@ export function installVoice(host, win) {
 
   const offlineFile = PathUtils.join(PathUtils.profileDir, "voice-history.json");
   let offline = [];
-  const loaded = IOUtils.readJSON(offlineFile).then(rows => { offline = rows; }, error => {
-    if (error.name !== "NotFoundError") throw error;
-  });
+  // Leave an unreadable queue intact for recovery without blocking chat loads.
+  const loaded = IOUtils.readJSON(offlineFile).then(rows => {
+    if (!Array.isArray(rows) || rows.length > 64 || !rows.every(row =>
+        typeof row?.session === "string" && typeof row.words === "string" && row.words.trim() &&
+        new TextEncoder().encode(row.words).length <= 512 && typeof row.id === "string" &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id) && learnable.includes(row.action))) return false;
+    offline = rows;
+    return true;
+  }, error => error.name === "NotFoundError");
   function storeHistory() {
     const snapshot = offline.slice();
     writes = writes.catch(() => {}).then(() => IOUtils.writeJSON(offlineFile, snapshot, {tmpPath: offlineFile + ".tmp"}));
@@ -124,6 +135,14 @@ export function installVoice(host, win) {
     offline = offline.filter(row => !ids.has(row.id));
     await storeHistory();
   };
+  host.voiceDeleted = async session => {
+    if (pending?.session === session) {
+      pending.deleted = true;
+      pending.cancel();
+    }
+    const rows = await host.voiceHistory(session);
+    if (rows.length) await host.voiceRecorded(rows);
+  };
   host.voicePrompt = (session, words, id) => {
     if (!pending || pending.id !== id || pending.cancelled || pending.started || pending.words !== words.trim() ||
         (pending.session && pending.session !== session)) return null;
@@ -132,11 +151,34 @@ export function installVoice(host, win) {
     return pending;
   };
 
+  // Apply observations in speech order, without holding up the next chat turn
+  // while Ollama cold-starts. A manual edit invalidates outstanding lessons.
+  function learn(key, words, action, signal) {
+    if (queued >= 8) {
+      status.textContent = "Shortcut teacher busy";
+      return;
+    }
+    const revision = edits;
+    const stale = () => signal.aborted || edits !== revision || shortcuts.hit(key);
+    queued++;
+    lessons = lessons.then(async () => {
+      if (stale()) return;
+      const teacher = await ask(win, words, signal);
+      if (!stale() && teacher.action === action) {
+        shortcuts.observe(key, action);
+        if (shortcuts.hit(key)) await save();
+      }
+    }).catch(() => {
+      if (!stale() && latest === key) status.textContent = "Shortcut teacher unavailable";
+    }).finally(() => { queued--; });
+  }
+
   host.dictate = async (words, context = host.voiceContext(), signal = controller.signal) => {
     const browser = host.selected();
     const global = browser?.browsingContext.currentWindowGlobal;
     const session = browser?.offlineSession ?? await context.session;
     await ready;
+    const historyAvailable = await loaded;
     const valid = () => !signal.aborted && context.actor === ui() &&
       host.selected() === browser && global === browser?.browsingContext.currentWindowGlobal;
     if (!valid() || session === false) return changed;
@@ -145,6 +187,7 @@ export function installVoice(host, win) {
     element("teach").disabled = !latest;
     element("phrase").textContent = latest ? "“" + latest + "”" : "Say a short command first.";
     status.textContent = "";
+    const revision = edits;
     const entry = shortcuts.entry(key);
     const hit = latest && shortcuts.hit(key);
     let resolve;
@@ -186,20 +229,18 @@ export function installVoice(host, win) {
 
       }
       for (let i = 0; i < 50 && !signal.aborted; i++) {
-        if (!turn.action && !valid()) return changed;
+        if (turn.deleted || (!turn.action && !valid())) return changed;
         if (browser?.offlineSession || !context.actor.nativeVoice || context.actor !== ui()) break;
+        if (context.actor.prompt) {
+          await sleep(100);
+          continue;
+        }
         const state = await context.actor.sendQuery("VoiceSubmit", {words:turn.words, session, id:turn.id});
         if (state === "accepted" || turn.started) {
           for (let j=0; j<180 && !turn.started && !turn.cancelled; j++) await sleep(50);
           if (turn.started && await finished) {
-            if (!turn.action && turn.observed && !turn.multiple && shortcuts.entry(key) === entry) {
-              const teacher = await ask(win, words, signal).catch(() => null);
-              if (!signal.aborted && shortcuts.entry(key) === entry && teacher?.action === turn.observed) {
-                shortcuts.observe(key, turn.observed);
-                if (shortcuts.hit(key)) await save();
-              } else if (!teacher && !signal.aborted) {
-                status.textContent = "Shortcut teacher unavailable";
-              }
+            if (!turn.action && turn.observed && !turn.multiple && edits === revision) {
+              learn(key, words, turn.observed, signal);
             }
             return "In chat";
           }
@@ -215,7 +256,8 @@ export function installVoice(host, win) {
       ? "This needs a connected local agent."
       : "Open an idle local chat with an empty input.";
     if (session) {
-      await loaded;
+      if (turn.deleted) return changed;
+      if (!historyAvailable) return "Shortcut ran. Offline history unavailable.";
       if (offline.length >= 64) return "Shortcut ran. Offline history full.";
       offline.push({session,words,action:turn.action,id:turn.id});
       await storeHistory();
@@ -226,18 +268,20 @@ export function installVoice(host, win) {
 
   host.controlActions = [...learnable,"reload"];
   host.browserAction = async (browser, args, words, valid, speech) => {
-    const error = await execute(browser, args, words, valid, !!speech);
+    const error = await execute(browser, args, words, valid, !!speech, true);
     if (!error && speech && learnable.includes(args.action)) {
       speech.observed = args.action;
     }
     return error;
   };
 
-  async function execute(browser, args, words, valid, voice) {
+  async function execute(browser, args, words, valid, voice, agent = false) {
     if (!valid() || !browser || !["http","https"].includes(browser.currentURI.scheme)) return changed;
     const global = browser.browsingContext.currentWindowGlobal;
     const site = browser.currentURI.prePath;
-    if (global.documentPrincipal.originNoSuffix !== site || !await allowed(site)) return "This site is set to guiding only.";
+    const session = browser.offlineSession ?? browser.skinkChat?.sessionId;
+    const allowed = origin => ui().sendQuery("VoiceAllowed", { session, origin, agent });
+    if (global.documentPrincipal.originNoSuffix !== site || !await allowed(site)) return agent ? "The agent does not have control of this page." : "This site is set to guiding only.";
     if (!valid()) return changed;
     const current = () => browser === host.selected() && !controller.signal.aborted;
     if (guard(words)) return "Please confirm that action on the page.";
@@ -245,7 +289,7 @@ export function installVoice(host, win) {
       if (!host.controlActions.includes(args.action)) return "Unsupported control.";
       if (voice && args.action === "play" && !shortcuts.hit(normalize(words)) &&
           !win.confirm("Allow playback on " + site + "?")) return "Playback declined.";
-      if (!valid()) return changed;
+      if (!await allowed(site) || !valid()) return changed;
       const step = interpret(words,args).intent;
       if (step.kind === "zoom") {
         const previous = browser.fullZoom;

@@ -35,7 +35,11 @@ export class SkinkUIChild extends JSWindowActorChild {
     }
     if (name === "VoiceAllowed") {
       const prefs = JSON.parse(this.contentWindow.localStorage.getItem("skink.acting") || "{}");
-      return [3, 4].includes(prefs.origins?.[data]?.ceiling ?? prefs.ceiling ?? 3);
+      const { session, origin } = data;
+      const api = Cu.waiveXrays(this.contentWindow).electron;
+      if (data.agent && !api.agentMayDrivePane?.(session)) return false;
+      return [3, 4].includes(prefs.origins?.[origin]?.ceiling ?? prefs.ceiling ?? 3) &&
+        [3, 4].includes(api.currentLevel?.(session, origin));
     }
     this.deliver(data);
   }

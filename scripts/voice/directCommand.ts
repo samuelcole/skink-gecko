@@ -337,7 +337,9 @@ export function matchTarget(
     intent.role !== 'button' && intent.ordinal === undefined
       ? matches.filter((target) => target.visibleResult)
       : [];
-  const exact = matches.filter(t => normalize(t.name) === normalize(intent.phrase));
+  // The model may omit an initial article when extracting a title.
+  const title = (text: string) => normalize(text).replace(/^(?:the|a|an) /, '');
+  const exact = matches.filter(t => title(t.name) === title(intent.phrase));
   const exactLink = exact.length === 1 && exact[0].role === 'link' &&
     matches.every(t => t === exact[0] || t.role === 'button');
   const distinct = dedupe(exactLink ? exact : visible.length ? visible : matches);

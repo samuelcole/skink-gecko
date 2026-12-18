@@ -139,8 +139,8 @@ class Site(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if hasattr(self.server, "steps") and body.get("tools"):
-            tools = [t["function"]["name"] for t in body.get("tools", [])]
+        if hasattr(self.server, "steps"):
+            tools = [t["function"]["name"] for t in (body.get("tools") or [])]
             self.server.tools = tools
             if not hasattr(self.server, "initial_tools"):
                 self.server.initial_tools = tools
@@ -148,8 +148,12 @@ class Site(SimpleHTTPRequestHandler):
             self.server.results = results
             if len(results) == 1:
                 self.server.granted.wait(30)
-            if len(results) < len(self.server.steps):
-                suffix, arguments = self.server.steps[len(results)]
+            steps = self.server.steps
+            if getattr(self.server, "point_at", None) and len(results) == len(steps):
+                if body["messages"][-1]["role"] == "user":
+                    steps = [*steps, ("webpane_point", {"text": self.server.point_at})]
+            if len(results) < len(steps):
+                suffix, arguments = steps[len(results)]
                 name = next((n for n in tools if n.endswith(suffix)), None)
                 if name:
                     call = dict(index=0, id=f"call{len(results)}", type="function",
@@ -160,7 +164,12 @@ class Site(SimpleHTTPRequestHandler):
                         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                     self.wfile.write(b"data: [DONE]\n\n")
                     return
-        for text, finish in [("The answer is ", None), ("42.", None), ("", "stop")]:
+        parts = ["The answer is ", "42."]
+        if hasattr(self.server, "answers"):
+            parts = self.server.answers[len(self.server.sent)]
+            self.server.sent.append("".join(parts))
+        for text in [*parts, ""]:
+            finish = None if text else "stop"
             delta = {"role": "assistant", "content": text}
             chunk = {
                 "id": "test",
@@ -277,7 +286,7 @@ class Skink(unittest.TestCase):
             prefs["skink.agent.model"] = ""
         elif self._testMethodName in ("test_choose_local", "test_recovery"):
             prefs["skink.agent.model"] = str(self.root / "missing.gguf")
-        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
+        elif getattr(args, "gguf", None) and self._testMethodName not in ("test_installed_model", "test_first_run", "test_codex", "test_codex_memory", "test_download", "test_bad_cache"):
             prefs["skink.agent.model"] = args.gguf
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -1184,21 +1193,6 @@ class Skink(unittest.TestCase):
         """)
         self.wait(lambda: self.ui("return document.body.dataset.private === 'true' && document.body.dataset.denied === 'yes'"), "private connection and denied file link")
 
-
-        if getattr(args, "local_model", None):
-            self.wait(lambda: "Use " + args.local_model in self.text(), "local model choice", 90)
-            self.click_ui("Use " + args.local_model)
-            self.click_ui("Get Started")
-            self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=onboarding-memory]')"), "memory choice")
-            self.click_ui("Get Started")
-            self.wait(lambda: args.local_model in self.text() and self.ui("return !!document.querySelector('[data-testid=chat-input]')"), "installed model ready", 45)
-            self.send_question()
-            # The clock can also show 42 before the model has answered.
-            self.wait(lambda: self.ui(r"""
-                return [...document.querySelectorAll(".assistant .agent-message-bubble")]
-                  .some(message => /\b42\b/.test(message.innerText));
-            """), "local model answer", 240)
-
     def test_chat_crash(self):
         self.wait_for_chat()
         self.js("""
@@ -1822,8 +1816,10 @@ if __name__ == "__main__":
         "--output", type=Path, default=Path(__file__).resolve().parents[1] / "dist/e2e-results"
     )
     parser.add_argument("--install-memory", action="store_true")
-    parser.add_argument("--local-model", help="also choose this installed Ollama model in onboarding")
+    parser.add_argument("--local-model", help=argparse.SUPPRESS)
     args, tests = parser.parse_known_args()
+    if args.local_model is not None:
+        parser.error("Ollama selection has been retired. Run scripts/test_native.py APP GGUF OUTPUT Native.test_installed_model with the installed Nemotron file.")
     if not (args.app / "Contents/MacOS/skink").is_file():
         parser.error("expected a packaged Skink Gecko.app")
     args.output.mkdir(exist_ok=True, parents=True)

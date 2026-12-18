@@ -252,6 +252,7 @@ it('matches a visible Google result by displayed site when /goto hides the desti
 it('distinguishes an exact title link from a separate playback button', () => {
   const page = '- link "The Time Machine" -> https://books.test/read [ref=e1]\n- button "Listen to The Time Machine" [ref=e2]';
   const choose = (phrase: string) => outcome(planIntent({ kind: 'open', phrase }, page));
+  assert.deepEqual(choose('time machine'), { kind: 'act', ref: 'e1' });
   assert.deepEqual(choose('the time machine'), { kind: 'act', ref: 'e1' });
   assert.deepEqual(choose('listen to the time machine'), { kind: 'act', ref: 'e2' });
 });

@@ -144,7 +144,7 @@ window.electron = {
     liveTools: config.liveTools,
     live: (session, id) => request("pane.live", session, id),
     onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
-    ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","point","callTool","cancelTool"]
+    ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","snapshot","targets","prepare","act","point","callTool","cancelTool"]
       .map(name => [name, (...args) => request("pane." + name, ...args)])),
   },
   getMenuBarIconState: off, getWakelockState: off, getDockIconState: off,

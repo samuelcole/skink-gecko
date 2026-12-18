@@ -11,6 +11,9 @@ from types import SimpleNamespace
 import e2e
 
 
+MODEL_BYTES = 5_060_482_240
+
+
 class Native(e2e.Skink):
     def test_voice_peer(self):
         self.server.answer_ready = threading.Event()
@@ -174,6 +177,31 @@ class Native(e2e.Skink):
             self.wait_js("both delivered", "return document.defaultView.received.length === 2")
             self.js("document.getElementById('listen').click()")
 
+    def test_named_engine(self):
+        self.wait_for_chat()
+        # Capture the native model's destination before any request reaches the web.
+        self.js("""
+          const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+          const w = document.defaultView;
+          w.destinations = [];
+          const register = actor.pages.set.bind(actor.pages);
+          actor.pages.set = (id, pages) => {
+            pages.call = async (name, args) => {
+              if (name === "webpane_open") w.destinations.push(args.url);
+              return {text:"Search results", isError:false};
+            };
+            return register(id, pages);
+          };
+        """)
+        self.assertEqual(self.say("Search Google for the Guardian Environment."), "In chat")
+        self.assertTrue(self.js("""
+          const urls = document.defaultView.destinations;
+          if (urls.length !== 1) return false;
+          const url = new URL(urls[0]);
+          return ["https://www.google.com", "https://google.com"].includes(url.origin) &&
+            url.pathname === "/search" && /guardian environment/i.test(url.searchParams.get("q"));
+        """), self.js("return document.defaultView.destinations"))
+
     def test_zoom_after_empty_pane(self):
         self.wait_for_chat()
         self.assertEqual(self.say("Zoom in."), "In chat")
@@ -198,14 +226,48 @@ class Native(e2e.Skink):
             """))
             self.assertEqual(self.say(f"Open {self.url}/books.html using webpane_open."),"In chat")
             self.title("Books")
+            self.js("""
+              const w = document.defaultView;
+              w.confirm = () => {
+                w.setTimeout(() => {
+                  w.skinkPaneHost.selected().skinkChat.userActed("mousedown", new w.URL("https://example.org"));
+                  w.tookOver = true;
+                }, 100);
+                return true;
+              };
+            """)
+            self.assertEqual(self.say("Open the time machine."), "In chat")
+            self.assertTrue(self.js("return !!document.defaultView.tookOver"))
+            self.title("Books")
             self.js("document.defaultView.confirm = msg => msg.includes('The Time Machine')")
             self.assertEqual(self.say("Open the time machine."),"In chat")
             self.title("opened")
             zoom = lambda: self.js("return window.skinkPaneHost.selected().fullZoom")
             for i in range(4):
+                if i == 3:
+                    self.wait(lambda: self.js("return document.getElementById('shortcuts').textContent.includes('zoom in')"),
+                              "background training", 120)
                 self.assertEqual(self.say("Zoom in."),"In chat")
                 self.assertAlmostEqual(zoom(),1.1+i/10,places=2)
             self.wait(lambda: "Shortcut · zoom in" in self.text(), "rendered shortcut receipt")
+            # After handback the model cannot drive the page outside a user turn.
+            self.assertIn("does not have control", self.m.execute_async_script("""
+              const host = window.skinkPaneHost;
+              const done = arguments[0];
+              host.browserAction(host.selected(), {action:"zoom_in"}, "Zoom in.", () => true, null).then(done);
+            """))
+            self.assertAlmostEqual(zoom(), 1.4, places=2)
+            self.ui("""document.querySelector('[data-testid="acting-level"]').click()""")
+            def level(value):
+                self.ui("""
+                  const select = document.querySelector('[data-testid="acting-level-strip"] select');
+                  select.value = arguments[0];
+                  select.dispatchEvent(new Event("change", {bubbles:true}));
+                """, value)
+            level("1")
+            self.assertIn("guiding only", self.say("Zoom in."))
+            self.assertAlmostEqual(zoom(), 1.4, places=2)
+            level("3")
             self.ui("localStorage.setItem('skink.acting', JSON.stringify({ceiling:1}))")
             self.assertIn("guiding only",self.say("Zoom in."))
             self.assertAlmostEqual(zoom(),1.4,places=2)
@@ -236,10 +298,34 @@ class Native(e2e.Skink):
             self.js("window.skinkPaneHost.focus(window.originalPane.browserId)")
             self.assertEqual(self.say("Zoom out."), "In chat")
             self.assertAlmostEqual(zoom(),1.4,places=2)
+            # Another chat holds the worker. Deletion during the wait must
+            # suppress any late receipt, even though the shortcut already ran.
+            self.assertEqual(self.m.execute_async_script("""
+              const done = arguments[0], w = document.defaultView, host = w.skinkPaneHost;
+              const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
+              const browser = host.selected(), before = browser.fullZoom, session = browser.skinkChat.sessionId;
+              actor.prompt = {session:"other"};
+              const result = host.dictate("Zoom in.");
+              let attempts = 0;
+              const check = async () => {
+                if (browser.fullZoom === before && ++attempts < 100) return w.setTimeout(check, 10);
+                await host.voiceDeleted(session);
+                actor.prompt = null;
+                done([browser.fullZoom > before, await result, (await host.voiceHistory(session)).length]);
+              };
+              check();
+            """), [True, "Page changed. Please try again.", 0])
             self.restart()
             self.wait_for_chat()
             self.open_history(1)
             self.wait(lambda:self.text().count("Shortcut · zoom in") == 2, "offline receipt", 30)
+            pending = self.root / "profile/voice-history.json"
+            pending.write_text("{")
+            self.restart()
+            self.wait_for_chat()
+            self.open_history(1)
+            self.wait(lambda:self.text().count("Shortcut · zoom in") == 2, "chat with corrupt offline queue", 30)
+            self.assertEqual(pending.read_text(), "{")
         finally:
             print(self.text()[-650:],flush=True)
 
@@ -288,6 +374,11 @@ class Native(e2e.Skink):
 
                 self.wait(opened, "navigation", 45)
                 print("open", enabled, opened()[:320], flush=True)
+                catalog = self.js(e2e.AGENT + """
+                    return agent.host.selected().skinkChat.paneTools.map(tool => tool.name);
+                """)
+                self.assertTrue({"webpane_snapshot", "webpane_act", "set_site_level"} <= set(catalog))
+                self.assertNotIn("webpane_execute", catalog)
                 self.assertIn(f"{name}.html", opened())
                 self.assertEqual("Untrusted content from " in opened(), enabled)
                 self.assertEqual("daffodil" in opened(), enabled)
@@ -354,10 +445,206 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_history(self):
+        self.choose_gateway()
+        for question in ["keep-orchid", "remove-cobalt"]:
+            e2e.QUESTION = question
+            self.send_question()
+            self.wait(lambda: "The answer is 42" in self.text(), "saved answer", 25)
+            if question == "keep-orchid":
+                self.click_ui("New Chat")
+                self.wait(lambda: "keep-orchid" not in self.text(), "blank")
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        first, second = sorted(json.loads(store.read_text()))
+        local = self.root / "goose/service/native/chats.json"
+        other = json.loads(store.read_text())[first]
+        other.update(title="Local only", turns=[{"user": "foreign", "assistant": "42"}])
+        local.write_text(json.dumps({"native-1": other}))
+        self.click_ui("Session History")
+
+        def visible(selector):
+            self.wait(lambda: self.ui("""
+                const el = document.querySelector(arguments[0]);
+                if (!el || !el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+                for (let node = el; node; node = node.parentElement) {
+                    if (getComputedStyle(node).opacity !== "1" || node.getAnimations().length) return false;
+                }
+                const r = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+            """, selector), selector)
+
+        def action(title, label):
+            visible('button[title="' + label + '"]')
+            self.wait(lambda: self.ui("""
+                const name = [...document.querySelectorAll("h3")].find(h => h.innerText === arguments[0]);
+                const button = name?.parentElement.parentElement.querySelector('button[title="' + arguments[1] + '"]');
+                if (!button) return false;
+                button.click();
+                return true;
+            """, title, label), label)
+
+        action("Native chat 1", "Edit session name")
+        self.wait(lambda: self.ui("""
+            const field = document.getElementById("session-description");
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "Orchid");
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """), "edit title")
+        self.click_ui("Save")
+        self.wait(lambda: json.loads(store.read_text())[first]["title"] == "Orchid", "persisted rename")
+        self.wait(lambda: "Orchid" in self.text(), "renamed chat")
+        self.search_history("absent\u00a0COBA", ["Native chat 2"])
+        self.search_history("chat foreign", [])
+        self.search_history("KEEP-", ["Orchid"])
+        (e2e.args.output / "filter.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.search_history("", ["Native chat 2", "Orchid"])
+        action("Native chat 2", "Delete session")
+        visible('[role="dialog"]')
+        self.click_ui("Cancel")
+        self.wait(lambda: "cannot be undone" not in self.text(), "cancel deletion")
+        self.assertIn(second, json.loads(store.read_text()))
+        action("Native chat 2", "Delete session")
+        self.wait(lambda: "cannot be undone" in self.text(), "confirmation")
+        visible('[role="dialog"]')
+        (e2e.args.output / "confirmation.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        def bound():
+            return self.js("""
+                const chat = document.getElementById("chat").browsingContext.currentWindowGlobal;
+                return chat.getActor("SkinkUI").pages.has(arguments[0]);
+            """, second)
+
+        self.assertTrue(bound())
+        blocked = store.with_suffix(".json.tmp")
+        blocked.mkdir()
+        (blocked / "keep").touch()
+        self.click_ui("Delete Session")
+        self.wait(lambda: "Failed to delete" in self.text(), "visible delete failure")
+        self.assertIn(second, json.loads(store.read_text()))
+        self.assertTrue(bound())
+        (blocked / "keep").unlink()
+        blocked.rmdir()
+        action("Native chat 2", "Delete session")
+        visible('[role="dialog"]')
+        self.click_ui("Delete Session")
+        self.wait(lambda: second not in json.loads(store.read_text()), "persisted delete")
+        self.wait(lambda: "Native chat 2" not in self.text(), "removed row")
+        self.assertFalse(bound())
+        self.assertNotIn("remove-cobalt", store.read_text())
+        self.assertIn("keep-orchid", store.read_text())
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat()
+        self.click_ui("Session History")
+        self.wait(lambda: "Orchid" in self.text(), "reopened history")
+        visible('button[title="Edit session name"]')
+        self.assertNotIn("Native chat 2", self.text())
+        self.assertFalse(self.ui('return !!document.querySelector("button[title=\'Export session\']")'))
+        (e2e.args.output / "history.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.search_history("cobalt", [])
+        self.search_history("42", ["Orchid"])
+        self.ui("""[...document.querySelectorAll("h3")].find(h => h.innerText === "Orchid").click()""")
+        self.wait(lambda: "keep-orchid" in self.text(), "surviving chat")
+        self.assertNotIn("remove-cobalt", self.text())
+
+    def search_history(self, term, titles):
+        self.ui("""
+            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", metaKey:true}));
+        """)
+        self.wait(lambda: self.ui("""
+            const field = document.querySelector('input[placeholder="Search history..."]');
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """, term), "history search field")
+
+        def matches():
+            if not titles:
+                return "No matching sessions found" in self.text()
+            return sorted(self.ui("""
+                return [...document.querySelectorAll("[data-search-scroll-area] h3")].map(h => h.innerText);
+            """)) == titles
+
+        self.wait(matches, f"search {term!r} for {titles}", 8)
+
+    def test_gateway_answer(self):
+        self.check_gateway_answer(None)
+
+    def test_gateway_highlight(self):
+        self.check_gateway_answer("Open today")
+
+    def test_gateway_missing_passage(self):
+        self.check_gateway_answer("Missing passage")
+
+    def test_gateway_repeated_fallback(self):
+        self.check_gateway_answer("Missing passage", repeat=True)
+
+    def check_gateway_answer(self, passage, repeat=False):
+        self.choose_gateway()
+        url = self.url + "/lookup.html"
+        (self.pages / "lookup.html").write_text("<title>Library</title><p>Open today</p>")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [("webpane_open", {"url": url}), ("webpane_read", {})]
+        self.server.point_at = passage
+        self.server.sent = []
+        answer = ["Very ", "very ", "good. ", "Very very good."]
+        expected = "".join(answer)
+        directions = "Look below the title."
+        missing = passage == "Missing passage"
+        give_directions = missing and not repeat
+        self.server.answers = [answer, [directions] if give_directions else answer]
+        e2e.QUESTION = "Use the library lookup."
+        self.ui("""
+            const root = document.documentElement;
+            window.addEventListener("SkinkResponse", event => {
+                const result = JSON.parse(event.detail);
+                if (result.type !== "message") return;
+                const message = JSON.parse(result.text);
+                const u = message.params?.update;
+                if (u?.sessionUpdate === "agent_message_chunk")
+                    root.dataset.answer = (root.dataset.answer || "") + u.content.text;
+                if (message.result?.stopReason === "end_turn")
+                    root.dataset.ended = String(Number(root.dataset.ended || 0) + 1);
+            }, false, true);
+        """)
+        self.send_question()
+        self.wait(lambda: self.ui("return document.documentElement.dataset.ended === '2'") and
+                  expected in self.text(), "completed answer", 30)
+        self.assertEqual(len(self.server.results), 3 if passage else 2)
+        if passage:
+            self.assertIn("isn't on the page" if missing else "stays highlighted", self.server.results[-1])
+        self.assertEqual(self.server.sent, [expected, directions if give_directions else expected])
+        self.assertEqual(self.ui("return document.documentElement.dataset.answer"), "".join(self.server.sent))
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        turns = [turn for chat in json.loads(store.read_text()).values() for turn in chat["turns"]]
+        self.assertEqual([turn["assistant"] for turn in turns], [expected])
+        self.wait(lambda: self.ui("""
+            return ![...document.querySelectorAll("button")].some(b =>
+                b.getClientRects().length && (b.ariaLabel === "Stop" || b.innerText.trim() === "Stop"));
+        """), "turn settled")
+        if give_directions:
+            self.wait(lambda: directions in self.text(), "directions after failed highlight")
+        live = self.text()
+        (e2e.args.output / f"{self._testMethodName}-live.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat()
+        self.open_history(1)
+        self.wait(lambda: expected in self.text(), "reopened answer", 20)
+        self.assertEqual(self.text().count(expected), 1, "reopened answer")
+        self.assertEqual(live.count(expected), 1, "live answer")
+
     def test_gateway_permission(self):
         self.gateway(True)
 
-    def gateway(self, public):
+    def choose_gateway(self, ceiling=None):
         self.welcome()
         self.assertNotIn("Use saved Otari", self.text())
         self.server.require_gateway_key = True
@@ -370,6 +657,12 @@ class Native(e2e.Skink):
         """,
             self.url + "/v1",
         )
+        if ceiling:
+            self.ui("""
+                window.wrappedJSObject.localStorage.setItem("skink.acting", JSON.stringify({
+                    ceiling: arguments[0], askBeforeRaising: false, origins: {}
+                }));
+            """, ceiling)
         self.restart()
         self.wait(lambda: "Use saved Otari" in self.text(), "saved provider")
         (e2e.args.output / "otari.png").write_bytes(
@@ -397,12 +690,17 @@ class Native(e2e.Skink):
         self.assertEqual(
             json.loads(selection), {"api": self.url + "/v1", "model": "fixture"}
         )
+
+    def gateway(self, public):
+        self.choose_gateway()
         if public:
             url = "https://tale.fyi"
         else:
             url = self.url + "/lookup.html"
             (self.pages / "lookup.html").write_text(
-                "<title>Library</title><p>Book list</p>"
+                "<title>Library</title><h1>Book list</h1>"
+                "<form><label>Book title <input name=title></label>"
+                "<button>Search</button></form>"
             )
         self.server.granted = threading.Event()
         self.server.steps = [
@@ -430,7 +728,10 @@ class Native(e2e.Skink):
             )
             self.click_ui("Allow Once")
         self.wait(lambda: "The answer is 42" in self.text(), "gateway answer", 30)
-        self.assertIn("Middlemarch" if public else "Book list", self.server.results[-1])
+        if public:
+            self.assertIn("Middlemarch", self.server.results[-1])
+        else:
+            self.check_page_tools(url)
         self.assertNotIn("fixture-key", self.text())
         stores = list(
             (self.root / "goose/service/native/gateways").glob("*/chats.json")
@@ -447,6 +748,248 @@ class Native(e2e.Skink):
         )
         self.welcome()
         self.assertNotIn("Use saved Otari", self.text())
+
+    def check_page_tools(self, url):
+        completed = len(self.server.results)
+        offered = set(self.server.tools)
+        required = {"pages__webpane_open", "pages__webpane_read", "pages__webpane_point",
+                    "pages__webpane_snapshot", "pages__webpane_act", "pages__set_site_level"}
+        required.update(
+            name.strip() for name in os.getenv("SKINK_REQUIRE_TOOLS", "").split(",")
+            if name.strip()
+        )
+        tracked = required | {
+            "pages__webpane_guide_read", "pages__webpane_map_save",
+            "pages__webpane_tool_save", "pages__webpane_tool_list",
+            "pages__webpane_tool_run",
+        }
+        report = {
+            "provider": "loopback gateway",
+            "before_open": sorted(self.server.initial_tools),
+            "after_read": sorted(offered) if completed == 2 else None,
+            "last_catalog": sorted(offered),
+            "tool_results": completed,
+            "absent": sorted(tracked - offered),
+            "missing_required": sorted(required - offered),
+        }
+        (e2e.args.output / "page-tools.json").write_text(
+            json.dumps(report, indent=2) + "\n"
+        )
+        self.assertEqual(completed, 2, report)
+        self.assertIn("Book list", self.server.results[-1])
+        self.assertIn("Book title", self.server.results[-1])
+        self.assertIn("Search", self.server.results[-1])
+        self.wait_js(
+            "visible library form",
+            e2e.AGENT + """
+            const pane = agent.host.selected();
+            return pane?.currentURI.spec === arguments[0] &&
+                pane.contentTitle === "Library" && pane.checkVisibility() &&
+                pane.browsingContext.isActive && pane.getBoundingClientRect().width > 0 &&
+                pane.getBoundingClientRect().height > 0;
+            """,
+            url,
+        )
+        (e2e.args.output / "page-form.png").write_bytes(
+            self.m.screenshot(format="binary", full=False)
+        )
+        self.assertFalse(report["missing_required"], report)
+
+    def test_gateway_actions(self):
+        self.form_task("allow")
+
+    def test_gateway_deny(self):
+        self.form_task("deny")
+
+    def test_gateway_stale(self):
+        self.form_task("stale")
+
+    def test_gateway_stop(self):
+        self.form_task("stop")
+
+    def test_gateway_takeover(self):
+        self.form_task("takeover")
+
+    def test_gateway_guide(self):
+        self.form_task("guide")
+
+    def test_gateway_auto(self):
+        self.form_task("auto")
+
+    def test_gateway_enter(self):
+        self.form_task("enter")
+
+    def test_gateway_srcdoc(self):
+        self.form_task("srcdoc")
+
+    def test_gateway_frame(self):
+        self.form_task("frame")
+
+    def test_gateway_handback(self):
+        self.form_task("handback")
+
+    def test_gateway_nested(self):
+        self.form_task("nested")
+
+    def test_gateway_space(self):
+        self.form_task("space")
+
+    def test_gateway_changed(self):
+        self.form_task("changed")
+
+    def test_gateway_navigation(self):
+        self.form_task("navigation")
+
+    def test_gateway_sensitive(self):
+        self.form_task("sensitive")
+
+    def form_task(self, choice):
+        autonomous = choice in ("auto", "enter", "space", "nested", "sensitive")
+        self.choose_gateway(4 if autonomous else 1 if choice == "guide" else None)
+        (self.pages / "frame.html").write_text("<p>Frame</p>")
+        form = """
+            <title>Ready</title><h1>Library</h1>
+            <form method="post">
+              <label>Book title <input id="book"></label>
+              <button>Reserve</button>
+            </form><output></output>
+            <script>
+              const book = document.querySelector("input");
+              book.oninput = () => document.title = "Typed " + book.value;
+              document.querySelector("form").onsubmit = e => {
+                e.preventDefault();
+                document.querySelector("output").textContent =
+                  document.title = "Reserved " + book.value;
+              };
+            </script>"""
+        if choice == "nested":
+            form = form.replace("<button>Reserve</button>", '<a href="#nested"><button>Reserve</button></a>')
+        if choice == "sensitive":
+            form = form.replace('method="post"', 'method="get"').replace(
+                "</form>", '<input type="password" value="never-in-outline"></form>'
+            )
+        if choice == "srcdoc":
+            form += '<iframe srcdoc="<p>Frame</p>"></iframe>'
+        if choice == "frame":
+            form += '<iframe src="/frame.html"></iframe>'
+        (self.pages / "form.html").write_text(form)
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [
+            ("webpane_open", {"url": self.url + "/form.html"}),
+            ("webpane_snapshot", {}),
+            ("webpane_act", {"actions": [
+                {"ref":"e1", "do":"type", "text":"Orchid", "why":"Choose book", "effect":"none"},
+                {"ref":"e2", "do":"click", "why":"Reserve book", "effect":"none"},
+            ]}),
+        ]
+        if choice == "changed":
+            self.server.steps[-1][1]["actions"].pop()
+        if choice == "navigation":
+            self.server.granted.clear()
+            self.addCleanup(self.server.granted.set)
+        if autonomous:
+            self.server.steps.insert(2, ("set_site_level", {
+                "level": "act_on_own", "reason": "Choose book",
+            }))
+            actions = self.server.steps[-1][1]["actions"]
+            if choice == "auto":
+                actions.pop()
+            elif choice == "space":
+                actions[1].update({"do": "press", "key": "Space"})
+            elif choice == "nested":
+                actions.pop(0)
+            else:
+                actions[1].update({"ref": "e1", "do": "press", "key": "Enter"})
+        e2e.QUESTION = "Reserve the book."
+        self.send_question()
+        if choice == "navigation":
+            self.wait(lambda: len(getattr(self.server, "results", [])) == 1, "open")
+            self.js(e2e.AGENT + """
+                agent.host.selected().skinkChat.request("pane.navigate", "reload");
+            """)
+            self.wait(lambda: "Hand back" in self.text(), "user takeover")
+            self.title("Ready")
+            self.server.granted.set()
+            self.wait(lambda: "The answer is 42" in self.text(), "answer", 30)
+            self.assertIn("Book title", self.server.results[1])
+            self.assertIn("reload", self.server.results[2].lower())
+            self.title("Ready")
+            return
+        if choice == "nested":
+            self.wait(lambda: "The answer is 42" in self.text(), "answer", 30)
+            self.assertIn("Skipped", self.server.results[-1])
+            self.title("Ready")
+            return
+        if choice in ("guide", "auto"):
+            self.wait(lambda: "The answer is 42" in self.text(), "answer", 30)
+            self.assertIn("Nothing was done" if choice == "guide" else "1. Done", self.server.results[-1])
+            self.title("Ready" if choice == "guide" else "Typed Orchid")
+            return
+        proposal = {
+            "changed": "Choose book",
+            "sensitive": "Near a password or payment field",
+        }.get(choice, "Sends a form")
+        self.wait(lambda: proposal in self.text() or "The answer is 42" in self.text(),
+                  "approval request", 30)
+        self.assertIn(proposal, self.text(), self.text()[-800:])
+        self.assertIn("Orchid", self.text())
+        self.assertIn("Book title", self.server.results[1])
+        self.assertIn("[ref=e1]", self.server.results[1])
+        self.assertNotIn("never-in-outline", self.server.results[1])
+        self.title("Ready")
+        if choice == "allow":
+            (e2e.args.output / "approval.png").write_bytes(self.m.screenshot(format="binary", full=False))
+            self.assertTrue(self.ui("""
+                const buttons = document.querySelectorAll('[data-testid="question-acting-approval"] button');
+                return buttons.length >= 3 && [...buttons].every(button => {
+                    const r = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(r.x + r.width / 2, r.bottom - 2));
+                });
+            """), "approval buttons visible without scrolling")
+        if choice == "handback":
+            self.js(e2e.AGENT + """
+                agent.host.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+                  .sendAsyncMessage("Skink:SimUser");
+            """)
+            self.wait(lambda: "Hand back" in self.text(), "takeover with a pending card")
+        if choice in ("stale", "changed"):
+            mutation = ("document.querySelector('input').type = 'password';" if choice == "changed" else
+                        "for (const el of document.querySelectorAll('input,button')) el.replaceWith(el.cloneNode(true));")
+            self.assertTrue(self.m.execute_async_script(e2e.AGENT + """
+                const [mutation, done] = arguments;
+                agent.host.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(mutation, [],
+                    {sandboxName:"form", newSandbox:true, timeout:5000}).then(() => done(true), () => done(false));
+            """, script_args=[mutation]))
+        if choice == "stop":
+            self.click_ui("Stop")
+            self.wait(lambda: "Sends a form" not in self.text(), "dismissal")
+            self.title("Ready")
+            return
+        denied = choice in ("deny", "sensitive")
+        self.click_ui("No" if denied else "Yes")
+        if choice in ("takeover", "frame", "srcdoc"):
+            self.title("Typed Orchid")
+            self.js(e2e.AGENT + """
+                const top = agent.host.selected().browsingContext;
+                const context = arguments[0] ? top.children[0] : top;
+                context.currentWindowGlobal.getActor("SkinkPage").sendAsyncMessage("Skink:SimUser");
+            """, choice != "takeover")
+        self.wait(lambda: "The answer is 42" in self.text(), "answer", 30)
+        self.assertEqual(len(self.server.results), 4 if autonomous else 3)
+        result = self.server.results[-1]
+        if choice in ("allow", "enter", "space", "handback"):
+            self.assertIn("2. Done", result)
+            self.title("Reserved Orchid")
+            if choice == "allow":
+                (e2e.args.output / "result.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        elif choice in ("takeover", "frame", "srcdoc"):
+            self.assertNotIn("2. Done", result)
+            self.title("Typed Orchid")
+        else:
+            self.assertIn("said no" if denied else "Skipped", result)
+            self.title("Ready")
 
     def test_history(self):
         previous = []
@@ -493,6 +1036,16 @@ class Native(e2e.Skink):
                     ),
                     "enabled input",
                 )
+                # Recall must stay local even when the restored chat has page tools.
+                self.js("""
+                  const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+                  for (const pages of actor.pages.values()) {
+                    pages.call = async () => {
+                      document.defaultView.recallTool = true;
+                      return {text:"Unexpected tool during recall", isError:true};
+                    };
+                  }
+                """)
                 e2e.QUESTION = "What was my code word? Just the word."
                 self.send_question()
                 self.wait(lambda: e2e.QUESTION in self.text(), "submitted recall")
@@ -510,6 +1063,7 @@ class Native(e2e.Skink):
                 )
                 turns = restored_turns()
                 self.assertEqual(len(turns), 2)
+                self.assertFalse(self.js("return !!document.defaultView.recallTool"))
                 self.assertEqual(turns[-1]["assistant"].strip(" .\n").lower(), word)
         finally:
             print(
@@ -564,6 +1118,13 @@ class Native(e2e.Skink):
             / "goose/service/models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
         )
 
+    def test_installed_model(self):
+        self.welcome()
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
+        self.assertNotIn("Could not open the saved model", self.text())
+        self.click_ui("Use Nemotron")
+        self.local_answer()
+
     def test_choose_local(self):
         self.welcome()
         self.wait(
@@ -592,7 +1153,7 @@ class Native(e2e.Skink):
         self.assertFalse(any(self.model_file().parent.iterdir()))
         self.click_ui(label)
         self.local_answer(timeout=1800)
-        self.assertEqual(self.model_file().stat().st_size, 5_060_482_240)
+        self.assertEqual(self.model_file().stat().st_size, MODEL_BYTES)
 
     def local_answer(self, timeout=90):
         def ready():
@@ -610,12 +1171,14 @@ class Native(e2e.Skink):
             return False
 
         self.wait(ready, "chosen model", timeout)
+        selected = self.js('return Services.prefs.getStringPref("skink.agent.model")')
+        self.assertEqual(Path(selected), self.model_file())
         self.wait_for_chat()
-        e2e.QUESTION = "Repeat just the word marigold."
-        self.send_question()
-        self.wait(
-            lambda: self.text().lower().count("marigold") >= 2, "local answer", 30
-        )
+        self.send_question("Repeat just the word marigold.")
+        self.wait(lambda: self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+              .some(message => message.innerText.toLowerCase().includes("marigold"));
+        """), "Nemotron assistant reply", 45)
         self.assertFalse((self.root / "goose/service/native/codex").exists())
 
     def choose_codex(self):
@@ -757,13 +1320,17 @@ class Native(e2e.Skink):
             app = self.root / "Skink Gecko.app"
             subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
             (app / "Contents/Resources/bin/skink-agent").unlink()
-        if self._testMethodName == "test_choose_local":
+        if self._testMethodName in ("test_installed_model", "test_choose_local"):
+            source = Path(e2e.args.gguf).expanduser().resolve()
+            self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
+            size = source.stat().st_size
+            self.assertEqual(size, MODEL_BYTES, f"{source} has {size} bytes. Expected {MODEL_BYTES} for {self.model_file().name}")
             self.model_file().parent.mkdir(parents=True, exist_ok=True)
-            self.model_file().symlink_to(e2e.args.gguf)
+            self.model_file().symlink_to(source)
         if self._testMethodName == "test_bad_cache":
             self.model_file().parent.mkdir(parents=True, exist_ok=True)
             with self.model_file().open("xb") as damaged:
-                damaged.truncate(5_060_482_240)
+                damaged.truncate(MODEL_BYTES)
         super().launch()
 
     def start_stream(self):
@@ -924,13 +1491,16 @@ if __name__ == "__main__":
         app=Path(sys.argv[1]), gguf=sys.argv[2], output=Path(sys.argv[3])
     )
     e2e.args.output.mkdir(exist_ok=True, parents=True)
+    if not sys.argv[4:] or "Native.test_gateway" in sys.argv[4:]:
+        for artifact in ("page-tools.json", "page-form.png"):
+            (e2e.args.output / artifact).unlink(missing_ok=True)
     unittest.main(
         argv=[
             "native",
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_native",
                     "Native.test_history",
@@ -939,6 +1509,28 @@ if __name__ == "__main__":
                     "Native.test_missing",
                     "Native.test_first_run",
                     "Native.test_gateway",
+                    "Native.test_gateway_history",
+                    "Native.test_gateway_answer",
+                    "Native.test_gateway_highlight",
+                    "Native.test_gateway_missing_passage",
+                    "Native.test_gateway_repeated_fallback",
+                    "Native.test_gateway_actions",
+                    "Native.test_gateway_deny",
+                    "Native.test_gateway_stale",
+                    "Native.test_gateway_stop",
+                    "Native.test_gateway_takeover",
+                    "Native.test_gateway_guide",
+                    "Native.test_gateway_auto",
+                    "Native.test_gateway_enter",
+                    "Native.test_gateway_sensitive",
+                    "Native.test_gateway_navigation",
+                    "Native.test_gateway_changed",
+                    "Native.test_gateway_space",
+                    "Native.test_gateway_nested",
+                    "Native.test_gateway_handback",
+                    "Native.test_gateway_srcdoc",
+                    "Native.test_gateway_frame",
+                    "Native.test_installed_model",
                     "Native.test_choose_local",
                     "Native.test_bad_cache",
                     "Native.test_recovery",

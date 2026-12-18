@@ -4,6 +4,14 @@ Skink's own browser window, built from Firefox's source. The same React app as d
 
 This repo holds only Skink's changes. A build fetches a pinned Firefox release, adds Skink's files and a small patch, and builds the result.
 
+## Manage saved chats
+
+Open **Session History** to rename a chat with the pencil or delete it with the trash button. Confirm the chat name before deleting. Closing a chat keeps its transcript. Deleting removes the stored transcript from the selected provider on this machine and leaves separate memory entries alone. If the agent cannot save the change, the original chat remains available.
+
+In **Session History**, press Command+F to search saved messages from the selected provider. Any word you enter can match part of a message. ASCII case is ignored. Titles are excluded, so renaming a chat leaves the results unchanged. Clear the field to see all chats again.
+
+The native history view omits archive, export, import, duplication and opening a separate window. Each provider directory keeps a numeric `chat-sequence` beside `chats.json` so deleted chat IDs are never assigned again.
+
 ## What you need to run it
 
 - A Mac with Apple silicon.
@@ -43,7 +51,9 @@ scripts/build.sh        # build the renderer and Firefox, package both with skin
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-Install CMake 3.24+ and Ninja. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision and packages the resulting binary in `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
+Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
+
+Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.
 
 A full build needs about 30 GB of free disk. Firefox's build downloads its own compilers and macOS SDK on the first run.
 
@@ -55,12 +65,28 @@ Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3
 
 ```sh
 app="$PWD/dist/Skink Gecko.app"
-python3 "$SKINK_AGENT_SOURCE/tests/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
+python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results)
 (cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
 ```
 
-The default gateway test uses an encrypted fixture and a loopback server. Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
+To check first-run selection with an existing model, run
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/installed Native.test_installed_model)
+```
+
+Use the Nemotron build named above. The check links the file into a temporary cache with no saved provider, clicks **Use Nemotron**, verifies the selected path and waits for an assistant reply. A missing or wrong-size file fails before launch. The app checks the digest. The separate `Native.test_choose_local` check starts with a broken saved path to test recovery. Neither check needs Ollama or a download.
+
+The default gateway test uses an encrypted fixture and a loopback server. It opens and reads a local library form in the packaged chat. Inspect `page-form.png` and `page-tools.json` in the output directory for the visible pane and the tool names received by the simulated provider before navigation and after reading. The catalog requires open, read, point, snapshot, act and set_site_level. Separate form tests cover approval, refusal, Stop, takeover, stale references and site limits. An absent optional tool is reported without failing the test.
+
+To require additional tools, pass their exact names separated by commas. This example also requires the saved tool list. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
+
+```sh
+(cd firefox && SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python ../scripts/test_native.py "$app" unused ../dist/native-results Native.test_gateway)
+```
+
+Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
 
 To opt in to a live Codex test with synthetic text and a loopback page, run
 
@@ -72,12 +98,20 @@ The default tests use temporary profiles, synthetic loopback pages and the refer
 
 Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline Codex CLI fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
+After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history.
+
+## Acting on a page
+
+Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
+
+The default asks for approval of the whole batch. Guide mode blocks actions. If you allow autonomous actions, declared effects, uncertain effects, line breaks and structurally sensitive clicks or key presses still require approval. For example, pressing Enter to submit a POST form asks even when the agent reports no effect. Stop or take over in the pane to interrupt remaining actions. This cannot reverse a step that already ran.
+
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`.
 - Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent launches skink-agent, checks its readiness line, then exchanges ACP over private standard streams. Disconnect closes stdin and ends the model worker.
-- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
+- React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text or controls, act on a snapshot under the site’s approval rules and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.
 - The pages extension uses a per-chat loopback binding. Gecko supplies its credentials to the agent, keeps them out of React and revokes them when the chat or connection closes.
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - Use **Settings → App → Web search** to sign in to Otari or disconnect. This does not switch chat providers. A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
@@ -108,9 +142,9 @@ For a local GGUF chat, set SKINK_PARAKEET_MODEL to the Parakeet TDT 110M int8 di
 
 Start listening to submit completed utterances in order to an idle chat with an empty composer. If the microphone sends only silence at startup, check the selected input device and wait for “Listening on this Mac”. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
 
-Shortcuts start empty. A single control can run directly after three successful trials that agree with local Ollama nemotron-bolt:latest. Inspect, correct or forget them under Shortcuts. If available, local Ollama nemotron-bolt:latest independently checks hits without acting. With the agent disconnected, a learned control can still run. Pending receipts for an existing chat are stored in voice-history.json in the profile until that chat reloads. Page-defined tools require approval each time and are never replayed from a saved page binding.
+Shortcuts start empty. A single control can run directly after three successful trials that agree with local Ollama nemotron-bolt:latest. Inspect, correct or forget them under Shortcuts. Learning and review run in the background. A cold or unavailable teacher can delay learning without blocking chat. Reviews cannot run a browser tool. The current chat’s Guide setting blocks controls, including shortcuts. Taking over during a click highlight cancels that click. With the agent disconnected, a learned control can still run. Pending receipts for an existing chat are stored in voice-history.json in the profile until that chat reloads or is deleted. A corrupt queue stays on disk for recovery and disables offline recording while normal chat remains available. Page-defined tools require approval each time and are never replayed from a saved page binding.
 
-For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute path to a short spoken WAV and run scripts/test_native.py with Native.test_overlap, Native.test_quiet_start and Native.test_stop_queue. Native.test_voice_controls checks click selection, zoom learning, site restrictions, process exit and history recovery with the installed Ollama teacher.
+For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute path to a short spoken WAV and run scripts/test_native.py with Native.test_overlap, Native.test_quiet_start and Native.test_stop_queue. Native.test_voice_controls checks click selection, takeover, zoom learning, site restrictions, process exit and history recovery with the installed Ollama teacher. Native.test_named_engine checks the requested search destination without contacting a search engine. Native.test_history checks that local recall makes no browser calls.
 
 ## License
 

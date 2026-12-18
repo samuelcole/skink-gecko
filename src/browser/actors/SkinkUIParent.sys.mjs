@@ -234,6 +234,9 @@ const liveTools = [
 class ChatPages {
   live = new Map();
   calls = new Map();
+  batches = new Map();
+  nextRef = 1;
+  snapshotGlobal = null;
   running = new Map();
 
   constructor(owner, sessionId) {
@@ -294,7 +297,10 @@ class ChatPages {
     if (name === "browser_control" || name === "browser_choose") {
       const b = this.browser;
       const global = b?.browsingContext.currentWindowGlobal;
-      const valid = () => !!b && this.owner.nativeVoice && !signal.aborted &&
+      const input = this.inputEpoch;
+      const location = this.locationEpoch;
+      const valid = () => input === this.inputEpoch && location === this.locationEpoch &&
+        !!b && this.owner.nativeVoice && !signal.aborted &&
         turn && turn === this.owner.prompt && turn.session === this.sessionId &&
         !speech?.cancelled && this.browser === b && this.host.selected() === b &&
         binding === String(global?.innerWindowId) && global === b.browsingContext.currentWindowGlobal;
@@ -355,7 +361,11 @@ class ChatPages {
       if (liveTools.some(tool => tool.name === name)) {
         this.live.set(id, { name, args, documentId: this.documentId, controller: new AbortController() });
       }
+      if (name === "webpane_act") {
+        this.batches.set(id, { documentId: this.documentId, actions: args.actions, index: 0 });
+      }
       this.calls.set(id, result => {
+        this.batches.delete(id);
         this.live.get(id)?.controller.abort();
         this.live.delete(id);
         signal.removeEventListener("abort", cancel);
@@ -411,6 +421,17 @@ class ChatPages {
   }
 
   stop() {
+    for (const id of this.batches.keys()) {
+      this.send("pages.cancel", id);
+      this.finish(id, { text: "Stopped", isError: true });
+    }
+    this.leaveDocument();
+  }
+
+  // Navigation invalidates refs. A pending approval stays answerable, but
+  // cannot drive the replacement document with the old batch.
+  leaveDocument() {
+    this.snapshotGlobal = null;
     for (const call of this.live.values()) call.controller.abort();
     for (const id of this.running.keys()) this.abort(id);
   }
@@ -446,11 +467,24 @@ class ChatPages {
     else if (browser.isConnected) this.host.close(browser.browserId);
   }
 
+  userActed(kind, url) {
+    this.inputEpoch++;
+    this.event("userActed", { kind, at:Date.now(), url:url.origin + url.pathname });
+  }
+
+  inputEpoch = 0;
+  locationEpoch = 0;
+
   report() {
     const b = this.browser;
     if (!b?.isConnected) return;
     const uri = b.currentURI;
     const global = b.browsingContext?.currentWindowGlobal;
+    if (uri.spec !== this.lastLocation) {
+      this.lastLocation = uri.spec;
+      this.locationEpoch++;
+      this.snapshotGlobal = null;
+    }
     const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
     if (!global || !["http", "https"].includes(uri.scheme) ||
         global.documentPrincipal.originNoSuffix !== uri.prePath) {
@@ -458,7 +492,7 @@ class ChatPages {
       this.closeRelay();
       this.documentId = null;
       this.record = null;
-      this.stop();
+      this.leaveDocument();
       this.event("navigated", { ...page, url: ["http", "https"].includes(uri.scheme) ? uri.spec : "about:blank" });
       return;
     }
@@ -467,7 +501,7 @@ class ChatPages {
     this.event("navigated", page);
     if (documentId !== this.documentId) {
       this.record = null;
-      this.stop();
+      this.leaveDocument();
       this.closeRelay();
       this.documentId = documentId;
       global.getActor("SkinkPage").observe().catch(() => {});
@@ -561,7 +595,8 @@ class ChatPages {
       case "pane.go": {
         const url = new URL(extra);
         check(["http:", "https:"].includes(url.protocol) && !url.username && !url.password);
-        this.stop();
+        this.leaveDocument();
+        if (action === "pane.go") this.userActed("address", url);
         this.host = this.owner.window().skinkPaneHost;
         const browser = this.browser ??= this.host.createPane(this);
         this.host.place(browser, this.placement);
@@ -579,6 +614,10 @@ class ChatPages {
     const b = this.browser;
     if (!b?.isConnected) return null;
     if (action === "pane.navigate") {
+      check(["back", "forward", "reload"].includes(value));
+      this.userActed(value, new URL(b.currentURI.spec));
+      this.leaveDocument();
+      if (value === "forward" && b.canGoForward) b.goForward();
       if (value === "back" && b.canGoBack) b.goBack();
       if (value === "reload") b.reload();
       return;
@@ -603,9 +642,85 @@ class ChatPages {
       }
       case "pane.read":
         return global.getActor("SkinkPage").sendQuery("Skink:Read");
+      case "pane.snapshot": {
+        const epoch = this.locationEpoch;
+        const first = this.nextRef;
+        this.nextRef += 1000;
+        this.snapshotGlobal = null;
+        const snapshot = await global.getActor("SkinkPage").sendQuery("Skink:Snapshot", { first });
+        check(b === this.browser && global === b.browsingContext.currentWindowGlobal &&
+          epoch === this.locationEpoch && uri.spec === b.currentURI.spec &&
+          typeof snapshot.outline === "string" && snapshot.outline.length <= 1000000);
+        this.snapshotGlobal = global;
+        return { url: uri.spec, title: b.contentTitle, outline: snapshot.outline, truncated: !!snapshot.truncated };
+      }
+      case "pane.targets": {
+        const batch = this.batches.get(extra);
+        check(batch?.documentId === this.documentId && Array.isArray(value) && value.length <= 50 &&
+          value.length === batch.actions.length && value.every((ref, i) => ref === batch.actions[i].ref));
+        if (this.snapshotGlobal !== global) return value.map(() => null);
+        const targets = await global.getActor("SkinkPage").sendQuery("Skink:Targets", value);
+        check(Array.isArray(targets) && targets.length === value.length);
+        return targets.map(t => {
+          if (!t) return null;
+          const reason = v => [false, "form", "sensitive"].includes(v) ? v : "unchecked";
+          check(typeof t.role === "string" && typeof t.name === "string");
+          return { role:t.role.slice(0, 64), name:t.name.slice(0, 256),
+            under:typeof t.under === "string" ? t.under.slice(0, 160) : undefined,
+            clickAlwaysAsks:reason(t.clickAlwaysAsks), enterAlwaysAsks:reason(t.enterAlwaysAsks) };
+        });
+      }
+      case "pane.prepare": {
+        const batch = this.batches.get(name);
+        if (!batch || batch.documentId !== this.documentId || this.snapshotGlobal !== global ||
+            uri.prePath !== value || !this.placement || this.host.selected() !== b || !b.checkVisibility()) return false;
+        const original = batch.actions[batch.index++];
+        check(original?.ref === extra);
+        const epoch = this.inputEpoch;
+        batch.ready = null;
+        if (!await global.getActor("SkinkPage").sendQuery("Skink:Highlight", extra) ||
+            epoch !== this.inputEpoch) return false;
+        batch.ready = { original, epoch };
+        return true;
+      }
+      case "pane.act": {
+        const { asActRequest } = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+        const step = asActRequest(extra);
+        const batch = this.batches.get(name);
+        if (!batch || this.snapshotGlobal !== global || batch.documentId !== this.documentId ||
+            uri.prePath !== value) return { ok:false, reason:"stale" };
+        if (batch.ready?.epoch !== this.inputEpoch) return { ok:false, reason:"stale" };
+        const { original } = batch.ready;
+        batch.ready = null;
+        check(step && original && step.ref === original.ref && step.do === original.do &&
+          (step.do !== "type" || step.text === original.text) &&
+          (step.do !== "press" || step.key === original.key) &&
+          (step.approved || original.effect === "none"));
+        const visible = () => this.placement && b === this.browser && this.host.selected() === b &&
+          b.checkVisibility() && global === b.browsingContext.currentWindowGlobal &&
+          this.batches.get(name) === batch;
+        if (!visible()) return { ok:false, reason:"covered" };
+        const actor = global.getActor("SkinkPage");
+        const previous = this.owner.window().document.activeElement;
+        let result;
+        try {
+          if (step.do === "press") b.focus();
+          result = await actor.sendQuery("Skink:Act", step);
+        } finally {
+          if (step.do === "press" && visible() && b.matches(":focus")) previous?.focus();
+        }
+        if (result?.ok === true) return { ok:true };
+        const reasons = ["stale","changed","disabled","not_text","covered","unfocused","unfocusable","now_asks"];
+        return { ok:false, reason:reasons.includes(result?.reason) ? result.reason : "failed" };
+      }
       case "pane.navigation":
         return { url: uri.spec, text: "" };
       case "pane.point": {
+        if (typeof value.ref === "string") {
+          check(uri.prePath === extra && this.snapshotGlobal === global);
+          const ok = await global.getActor("SkinkPage").sendQuery("Skink:Highlight", value.ref);
+          return ok ? { ok:true } : { ok:false, reason:"stale" };
+        }
         check(uri.prePath === extra && typeof value.text === "string" && value.text.length);
         const result = await global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: value.text });
         return result.ok ? result : { ok: false, reason: "notFound" };
@@ -651,6 +766,7 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   pages = new Map();
   sessionQueries = new Map();
+  pendingDeletes = new Map();
   directories = new Map();
 
   window() {
@@ -716,6 +832,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     for (const pages of this.pages.values()) pages.destroy(keep && pages.browser === pages.host?.selected());
     this.pages.clear();
     this.sessionQueries.clear();
+    this.pendingDeletes.clear();
     this.directories.clear();
     this.voice?.controller.abort();
     this.voice = null;
@@ -1012,8 +1129,19 @@ export class SkinkUIParent extends JSWindowActorParent {
           }
           // Other clients can create chats outside our workspace. Only the agent
           // can authorize the original directory for a particular session.
-          if (type === "message" && this.sessionQueries.size) {
+          if (type === "message" && (this.sessionQueries.size || this.pendingDeletes.size)) {
             const reply = JSON.parse(text);
+            if (!reply.method && this.pendingDeletes.has(reply.id)) {
+              const id = this.pendingDeletes.get(reply.id);
+              this.pendingDeletes.delete(reply.id);
+              // A failed write leaves the original chat and its page usable.
+              if ("result" in reply && !reply.error) {
+                if (this.nativeVoice) this.window().skinkPaneHost.voiceDeleted?.(id).catch(Cu.reportError);
+                this.pages.get(id)?.destroy();
+                this.pages.delete(id);
+                this.directories.delete(id);
+              }
+            }
             if (!reply.method && this.sessionQueries.has(reply.id)) {
               const id = this.sessionQueries.get(reply.id);
               this.sessionQueries.delete(reply.id);
@@ -1088,7 +1216,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (load) params.mcpServers = [server()];
           const host = win.skinkPaneHost;
           const speechId = params._meta?.skinkSpeech;
-          if (speechId) check(this.nativeVoice && !this.prompt && msg.method === "session/prompt");
+          if (speechId) check(this.nativeVoice && msg.method === "session/prompt");
           if (params._meta) {
             delete params._meta.skinkSpeech;
             delete params._meta.skinkControl;
@@ -1104,7 +1232,15 @@ export class SkinkUIParent extends JSWindowActorParent {
               }
               this.historyLoads.set(msg.id, {rows, session:params.sessionId});
             }
-            if (msg.method === "session/prompt" && !this.prompt) {
+            // Native ACP has one worker shared by every chat. Refuse just
+            // this request if another chat won the race to the worker.
+            if (msg.method === "session/prompt" && this.prompt) {
+              this.sendAsyncMessage("Event", {channel:key, type:"message", text:JSON.stringify({
+                jsonrpc:"2.0", id:msg.id, error:{code:-32603, message:"Another chat is busy"}
+              })});
+              return;
+            }
+            if (msg.method === "session/prompt") {
               const words = params.prompt.filter(p => p.type === "text").map(p => p.text).join("");
               const speech = speechId && host.voicePrompt(params.sessionId, words, speechId);
               if (speechId && !speech) {
@@ -1124,7 +1260,11 @@ export class SkinkUIParent extends JSWindowActorParent {
             if (this.prompt?.session === params.sessionId) this.prompt.speech?.cancel();
             pages?.stop();
           }
-          if (["session/delete", "session/close"].includes(msg.method)) {
+          if (msg.method === "session/delete") {
+            check(msg.id != null && typeof params.sessionId === "string");
+            this.pendingDeletes.set(msg.id, params.sessionId);
+          }
+          if (msg.method === "session/close") {
             pages?.destroy();
             this.pages.delete(params.sessionId);
           }
