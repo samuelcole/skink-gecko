@@ -68,7 +68,7 @@ class Site(SimpleHTTPRequestHandler):
                 models = ("chat-model",)
             if getattr(self.server, "require_gateway_key", False):
                 self.server.discovered = self.headers.get("Authorization") == "Bearer fixture-key"
-                models = ("fixture-key", "fixture")
+                models = ("fixture-key", "fixture", "second-model")
             self.wfile.write(json.dumps({"object":"list","data":[{"id":m,"object":"model","created":1,"owned_by":"test"} for m in models]}).encode())
             return
         if self.path != "/auth":
@@ -152,6 +152,8 @@ class Site(SimpleHTTPRequestHandler):
             return self.do_GET()
         if self.path != "/v1/chat/completions":
             return self.send_error(404)
+        if hasattr(self.server, "expected_key") and self.headers.get("Authorization") != "Bearer " + self.server.expected_key:
+            return self.send_error(401)
         if getattr(self.server, "require_gateway_key", False) and self.headers.get("Authorization") != "Bearer fixture-key":
             return self.send_error(401)
         if getattr(self.server, "chat_login", False) and self.headers.get("Authorization") != "Bearer fixture":
@@ -457,7 +459,7 @@ class Skink(unittest.TestCase):
                 proc.terminate()
 
     def text(self):
-        return self.ui("return document.body.innerText")
+        return self.ui("return document.body?.innerText ?? ''")
 
     def click_ui(self, label):
         self.wait(lambda: self.ui("""
