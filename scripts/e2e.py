@@ -38,21 +38,32 @@ class Site(SimpleHTTPRequestHandler):
             if self.path in self.server.statuses:
                 return self.send_error(self.server.statuses[self.path])
         if self.path.startswith("/v1/oauth/apps/authorize?"):
+            if getattr(self.server, "deny_login", False):
+                return self.send_error(403)
             fields = parse_qs(urlsplit(self.path).query)
             self.server.challenge = fields["code_challenge"][0]
             callback = fields["redirect_uri"][0]
+            if getattr(self.server, "pause_login", False) and "49152" not in callback:
+                self.server.waiting = True
+                self.send_response(200)
+                self.end_headers()
+                return
             self.send_response(302)
             self.send_header("Location", callback + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
             self.end_headers()
             return
         if self.path == "/v1/models":
-            if getattr(self.server, "issued", False):
+            self.server.model_requests = getattr(self.server, "model_requests", 0) + 1
+            if getattr(self.server, "issued", False) and not getattr(self.server, "chat_login", False):
                 self.server.chat_discovery = True
                 return self.send_error(503)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             models = ("fixture", "second-model")
+            if getattr(self.server, "chat_login", False):
+                self.server.discovered = self.headers.get("Authorization") == "Bearer fixture"
+                models = ("chat-model",)
             if getattr(self.server, "require_gateway_key", False):
                 self.server.discovered = self.headers.get("Authorization") == "Bearer fixture-key"
                 models = ("fixture-key", "fixture")
@@ -138,6 +149,8 @@ class Site(SimpleHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             return self.send_error(404)
         if getattr(self.server, "require_gateway_key", False) and self.headers.get("Authorization") != "Bearer fixture-key":
+            return self.send_error(401)
+        if getattr(self.server, "chat_login", False) and self.headers.get("Authorization") != "Bearer fixture":
             return self.send_error(401)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):

@@ -1191,6 +1191,81 @@ class Native(e2e.Skink):
                 parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'rgba(0, 0, 0, 0)';
         """)
 
+    def otari_setup(self):
+        self.welcome()
+        self.assertIn("Sign in to Otari", self.text())
+        for _ in range(3):
+            self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari server field")
+        self.assertTrue(self.focus_ring())
+        self.assertEqual(self.ui("return document.activeElement.value"), "https://otari.ai")
+        self.ui("""
+            const field = document.activeElement;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+        """, self.url + "/v1")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Sign in to Otari'"), "sign-in focus")
+        self.assertTrue(self.focus_ring())
+        (e2e.args.output / "otari-setup.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.enter_otari()
+
+    def enter_otari(self):
+        key = e2e.Keys.RETURN
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+
+    def no_chat_contact(self):
+        self.assertFalse(getattr(self.server, "model_requests", 0))
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
+
+    def test_gateway_onboarding(self):
+        self.server.chat_login = True
+        self.otari_setup()
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use saved Otari'"), "saved chat sign-in", 20)
+        self.no_chat_contact()
+        self.assertEqual(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            return otariKeys().saved();
+        """), [])
+        self.enter_otari()
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.no_chat_contact()
+        self.restart()
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved after restart")
+        self.no_chat_contact()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        self.assertTrue(self.server.discovered)
+        self.send_question(e2e.QUESTION)
+        self.wait(lambda: "The answer is 42." in self.text(), "Otari chat reply", 20)
+
+    def test_gateway_onboarding_recovery(self):
+        self.server.pause_login = True
+        self.otari_setup()
+        self.wait(lambda: getattr(self.server, "waiting", False), "authorization page")
+        self.click_ui("Cancel")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "cancelled")
+        self.no_chat_contact()
+        self.server.pause_login = False
+        self.server.deny_login = True
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Could not sign in" in self.text(), "sign-in failure")
+        self.no_chat_contact()
+        self.server.deny_login = False
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Use saved Otari" in self.text(), "retry sign-in", 20)
+        self.no_chat_contact()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait(lambda: "Could not connect to Otari" in self.text(), "search only")
+        self.assertTrue(self.server.chat_discovery)
+        self.click_ui("Use Codex")
+        self.accept_dialog(cancel=True)
+        self.welcome()
+
     def test_gateway_focus(self):
         self.welcome()
         for scheme, label in [("light", "Download Nemotron"), ("dark", "Use Codex")]:
@@ -2625,6 +2700,8 @@ if __name__ == "__main__":
                     "Native.test_gateway",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_onboarding",
+                    "Native.test_gateway_onboarding_recovery",
                     "Native.test_gateway_focus",
                     "Native.test_composer_focus",
                     "Native.test_gateway_spoken_reply",
