@@ -195,6 +195,99 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_history(self):
+        self.choose_gateway()
+        for question in ["keep-orchid", "remove-cobalt"]:
+            e2e.QUESTION = question
+            self.send_question()
+            self.wait(lambda: "The answer is 42" in self.text(), "saved answer", 25)
+            if question == "keep-orchid":
+                self.click_ui("New Chat")
+                self.wait(lambda: "keep-orchid" not in self.text(), "blank")
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        first, second = sorted(json.loads(store.read_text()))
+        self.click_ui("Session History")
+
+        def visible(selector):
+            self.wait(lambda: self.ui("""
+                const el = document.querySelector(arguments[0]);
+                if (!el || !el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+                for (let node = el; node; node = node.parentElement) {
+                    if (getComputedStyle(node).opacity !== "1" || node.getAnimations().length) return false;
+                }
+                const r = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+            """, selector), selector)
+
+        def action(title, label):
+            visible('button[title="' + label + '"]')
+            self.wait(lambda: self.ui("""
+                const name = [...document.querySelectorAll("h3")].find(h => h.innerText === arguments[0]);
+                const button = name?.parentElement.parentElement.querySelector('button[title="' + arguments[1] + '"]');
+                if (!button) return false;
+                button.click();
+                return true;
+            """, title, label), label)
+
+        action("Native chat 1", "Edit session name")
+        self.wait(lambda: self.ui("""
+            const field = document.getElementById("session-description");
+            if (!field) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "Orchid");
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+            return true;
+        """), "edit title")
+        self.click_ui("Save")
+        self.wait(lambda: json.loads(store.read_text())[first]["title"] == "Orchid", "persisted rename")
+        self.wait(lambda: "Orchid" in self.text(), "renamed chat")
+        action("Native chat 2", "Delete session")
+        visible('[role="dialog"]')
+        self.click_ui("Cancel")
+        self.wait(lambda: "cannot be undone" not in self.text(), "cancel deletion")
+        self.assertIn(second, json.loads(store.read_text()))
+        action("Native chat 2", "Delete session")
+        self.wait(lambda: "cannot be undone" in self.text(), "confirmation")
+        visible('[role="dialog"]')
+        (e2e.args.output / "confirmation.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        def bound():
+            return self.js("""
+                const chat = document.getElementById("chat").browsingContext.currentWindowGlobal;
+                return chat.getActor("SkinkUI").pages.has(arguments[0]);
+            """, second)
+
+        self.assertTrue(bound())
+        blocked = store.with_suffix(".json.tmp")
+        blocked.mkdir()
+        (blocked / "keep").touch()
+        self.click_ui("Delete Session")
+        self.wait(lambda: "Failed to delete" in self.text(), "visible delete failure")
+        self.assertIn(second, json.loads(store.read_text()))
+        self.assertTrue(bound())
+        (blocked / "keep").unlink()
+        blocked.rmdir()
+        action("Native chat 2", "Delete session")
+        visible('[role="dialog"]')
+        self.click_ui("Delete Session")
+        self.wait(lambda: second not in json.loads(store.read_text()), "persisted delete")
+        self.wait(lambda: "Native chat 2" not in self.text(), "removed row")
+        self.assertFalse(bound())
+        self.assertNotIn("remove-cobalt", store.read_text())
+        self.assertIn("keep-orchid", store.read_text())
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat()
+        self.click_ui("Session History")
+        self.wait(lambda: "Orchid" in self.text(), "reopened history")
+        visible('button[title="Edit session name"]')
+        self.assertNotIn("Native chat 2", self.text())
+        self.assertFalse(self.ui('return !!document.querySelector("button[title=\'Export session\']")'))
+        (e2e.args.output / "history.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.ui("""[...document.querySelectorAll("h3")].find(h => h.innerText === "Orchid").click()""")
+        self.wait(lambda: "keep-orchid" in self.text(), "surviving chat")
+        self.assertNotIn("remove-cobalt", self.text())
+
     def test_gateway_answer(self):
         self.check_gateway_answer(None)
 
@@ -1108,6 +1201,7 @@ if __name__ == "__main__":
                     "Native.test_missing",
                     "Native.test_first_run",
                     "Native.test_gateway",
+                    "Native.test_gateway_history",
                     "Native.test_gateway_answer",
                     "Native.test_gateway_highlight",
                     "Native.test_gateway_missing_passage",

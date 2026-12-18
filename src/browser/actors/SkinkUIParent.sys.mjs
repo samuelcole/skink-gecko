@@ -692,6 +692,7 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   pages = new Map();
   sessionQueries = new Map();
+  pendingDeletes = new Map();
   directories = new Map();
 
   window() {
@@ -752,6 +753,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     for (const pages of this.pages.values()) pages.destroy();
     this.pages.clear();
     this.sessionQueries.clear();
+    this.pendingDeletes.clear();
     this.directories.clear();
     this.voice?.controller.abort();
     this.voice = null;
@@ -1022,8 +1024,18 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (type === "close" || type === "error") this.disconnectAgent();
           // Other clients can create chats outside our workspace. Only the agent
           // can authorize the original directory for a particular session.
-          if (type === "message" && this.sessionQueries.size) {
+          if (type === "message" && (this.sessionQueries.size || this.pendingDeletes.size)) {
             const reply = JSON.parse(text);
+            if (!reply.method && this.pendingDeletes.has(reply.id)) {
+              const id = this.pendingDeletes.get(reply.id);
+              this.pendingDeletes.delete(reply.id);
+              // A failed write leaves the original chat and its page usable.
+              if ("result" in reply && !reply.error) {
+                this.pages.get(id)?.destroy();
+                this.pages.delete(id);
+                this.directories.delete(id);
+              }
+            }
             if (!reply.method && this.sessionQueries.has(reply.id)) {
               const id = this.sessionQueries.get(reply.id);
               this.sessionQueries.delete(reply.id);
@@ -1097,7 +1109,11 @@ export class SkinkUIParent extends JSWindowActorParent {
           }
           if (load) params.mcpServers = [server()];
           if (msg.method === "session/cancel") pages?.stop();
-          if (["session/delete", "session/close"].includes(msg.method)) {
+          if (msg.method === "session/delete") {
+            check(msg.id != null && typeof params.sessionId === "string");
+            this.pendingDeletes.set(msg.id, params.sessionId);
+          }
+          if (msg.method === "session/close") {
             pages?.destroy();
             this.pages.delete(params.sessionId);
           }
