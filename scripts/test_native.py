@@ -1191,9 +1191,111 @@ class Native(e2e.Skink):
                 parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'rgba(0, 0, 0, 0)';
         """)
 
+    def otari_setup(self, suffix="/v1"):
+        self.welcome()
+        self.assertIn("Sign in to Otari", self.text())
+        self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari server field")
+        self.assertTrue(self.focus_ring())
+        self.assertEqual(self.ui("return document.activeElement.value"), "https://otari.ai")
+        self.ui("""
+            const field = document.activeElement;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+        """, self.url + suffix)
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Sign in to Otari'"), "sign-in focus")
+        self.assertTrue(self.focus_ring())
+        (e2e.args.output / "otari-setup.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.enter_otari()
+
+    def enter_otari(self):
+        key = e2e.Keys.RETURN
+        self.m.actions.sequence("key", "keyboard").key_down(key).key_up(key).perform()
+
+    def no_chat_contact(self):
+        self.assertFalse(self.js('return !!document.querySelector("#panes browser")'))
+        self.assertFalse(getattr(self.server, "model_requests", 0))
+        self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
+
+    def test_gateway_onboarding(self):
+        self.server.chat_login = True
+        self.otari_setup("")
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use saved Otari'"), "saved chat sign-in", 20)
+        self.no_chat_contact()
+        self.assertEqual(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            return otariKeys().saved();
+        """), [])
+        self.enter_otari()
+        self.wait_js("chat disclosure", """
+            const body = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("infoBody")).find(Boolean);
+            return body?.checkVisibility() && body.textContent.includes(arguments[0]) &&
+                body.textContent.includes("messages, tool definitions and page content");
+        """, self.url + "/api/v1")
+        self.no_chat_contact()
+        self.accept_dialog(cancel=True)
+        self.welcome()
+        self.no_chat_contact()
+        self.restart()
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved after restart")
+        self.no_chat_contact()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        self.assertTrue(self.server.discovered)
+        self.send_question(e2e.QUESTION)
+        self.wait(lambda: "The answer is 42." in self.text(), "Otari chat reply", 20)
+        self.open_search_settings()
+        self.click_ui("Use chat sign-in for search")
+        self.wait(lambda: "Disconnect Otari" in self.text(), "search opt-in")
+        self.assertTrue(self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            return otariKeys().saved()[0] === arguments[0] + '/api/v1' &&
+                !!document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI').proc;
+        """, self.url))
+        self.assertFalse(getattr(self.server, "revoked", False))
+
+    def test_gateway_onboarding_recovery(self):
+        self.server.pause_login = True
+        self.otari_setup()
+        self.wait(lambda: getattr(self.server, "waiting", False), "authorization page")
+        self.click_ui("Cancel")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "cancelled")
+        self.no_chat_contact()
+        self.server.pause_login = False
+        self.server.deny_login = True
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Could not sign in" in self.text(), "sign-in failure")
+        self.no_chat_contact()
+        self.server.deny_login = False
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Use saved Otari" in self.text(), "retry sign-in", 20)
+        self.no_chat_contact()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait(lambda: "Could not connect to Otari" in self.text(), "search only")
+        self.assertTrue(self.server.chat_discovery)
+        self.click_ui("Disconnect " + self.url + "/v1")
+        self.wait(lambda: "Sign in to Otari" in self.text(), "chat sign-in removed")
+        self.assertTrue(self.server.revoked)
+        self.click_ui("Use ChatGPT")
+        self.accept_dialog(cancel=True)
+        self.welcome()
+
+    def tab_through_otari(self):
+        self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari first")
+        self.press_tab()
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Sign in to Otari'"), "Otari sign-in")
+
     def test_gateway_focus(self):
         self.welcome()
-        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use Codex")]:
+        self.tab_through_otari()
+        for scheme, label in [("light", "Download Nemotron"), ("dark", "Use ChatGPT")]:
             self.js('document.getElementById("chat").browsingContext.prefersColorSchemeOverride = arguments[0]', scheme)
             self.wait(lambda: self.ui("return document.documentElement.style.colorScheme === arguments[0]", scheme), scheme)
             self.press_tab()
@@ -1334,15 +1436,16 @@ class Native(e2e.Skink):
             Services.prefs.setIntPref("browser.display.document_color_use", 2);
         """)
         self.wait(lambda: self.ui("return matchMedia('(forced-colors: active)').matches"), "forced colors")
+        self.tab_through_otari()
         self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.innerText.startsWith('Download Nemotron')"),
-                  "Tab to first provider in forced colors")
+                  "Tab to Local in forced colors")
 
         def key(value):
             self.m.actions.sequence("key", "keyboard").key_down(value).key_up(value).perform()
 
         key(e2e.Keys.TAB)
-        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use Codex'"), "Tab to Codex")
+        self.wait(lambda: self.ui("return document.activeElement.innerText === 'Use ChatGPT'"), "Tab to ChatGPT")
         self.assertTrue(self.ui("""
             const el = document.activeElement;
             const style = getComputedStyle(el);
@@ -2149,7 +2252,9 @@ class Native(e2e.Skink):
             )
 
     def welcome(self):
-        self.wait(lambda: "Use Codex" in self.text(), "provider choices", 20)
+        self.wait(lambda: "Welcome to Skink" in self.text() and "Nemotron" in self.text(), "provider choices", 20)
+        self.assertEqual(self.ui("return Array.from(document.querySelectorAll('section h2'), h => h.innerText)"),
+                         ["Otari", "Local", "ChatGPT"])
         self.assertIn("Welcome to Skink", self.text())
         self.assertIn("Nemotron", self.text())
         self.assertNotIn("GGUF file", self.text())
@@ -2160,7 +2265,7 @@ class Native(e2e.Skink):
 
     def test_first_run(self):
         self.welcome()
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog(cancel=True)
         self.wait(
             lambda: self.ui("return !!document.querySelector('button:enabled')"),
@@ -2170,12 +2275,13 @@ class Native(e2e.Skink):
         self.assertFalse((self.root / "goose/service/native/codex").exists())
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.model")'))
         self.assertNotIn("Use saved Otari", self.text())
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog()
-        self.wait_for_chat_document("Codex")
-        self.wait(lambda: "Could not connect to Codex" in self.text(), "missing CLI recovery", 30)
+        self.wait_for_chat_document("ChatGPT")
+        self.wait(lambda: "Could not connect to ChatGPT" in self.text(), "missing CLI recovery", 30)
         self.welcome()
-        self.assertIn("codex login", self.text())
+        self.assertIn("Open Terminal, run codex login", self.text())
+        self.assertNotIn("CLI", self.text())
         (e2e.args.output / "missing-cli.png").write_bytes(self.m.screenshot(format="binary", full=False))
 
     def test_recovery(self):
@@ -2269,13 +2375,13 @@ class Native(e2e.Skink):
 
     def choose_codex(self):
         self.welcome()
-        self.click_ui("Use Codex")
+        self.click_ui("Use ChatGPT")
         self.accept_dialog()
         self.wait(
             lambda: self.js(
                 """
                 const chat = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
-                return document.getElementById('model-file')?.textContent.includes('Codex') &&
+                return document.getElementById('model-file')?.textContent.includes('ChatGPT') &&
                     chat?.documentURI.spec.startsWith("resource://skink-ui/") && !!chat.getActor("SkinkUI").proc;
                 """
             ),
@@ -2625,6 +2731,8 @@ if __name__ == "__main__":
                     "Native.test_gateway",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_onboarding",
+                    "Native.test_gateway_onboarding_recovery",
                     "Native.test_gateway_focus",
                     "Native.test_composer_focus",
                     "Native.test_gateway_spoken_reply",

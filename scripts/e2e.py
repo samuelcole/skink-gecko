@@ -33,26 +33,39 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if getattr(self.server, "chat_login", False):
+            self.path = self.path.removeprefix("/api")
         if hasattr(self.server, "visits") and self.path.endswith(".html"):
             self.server.visits.append(self.path)
             if self.path in self.server.statuses:
                 return self.send_error(self.server.statuses[self.path])
         if self.path.startswith("/v1/oauth/apps/authorize?"):
+            if getattr(self.server, "deny_login", False):
+                return self.send_error(403)
             fields = parse_qs(urlsplit(self.path).query)
             self.server.challenge = fields["code_challenge"][0]
             callback = fields["redirect_uri"][0]
+            if getattr(self.server, "pause_login", False) and callback != "http://localhost:49152/":
+                self.server.waiting = True
+                self.send_response(200)
+                self.end_headers()
+                return
             self.send_response(302)
             self.send_header("Location", callback + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
             self.end_headers()
             return
         if self.path == "/v1/models":
-            if getattr(self.server, "issued", False):
+            self.server.model_requests = getattr(self.server, "model_requests", 0) + 1
+            if getattr(self.server, "issued", False) and not getattr(self.server, "chat_login", False):
                 self.server.chat_discovery = True
                 return self.send_error(503)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             models = ("fixture", "second-model")
+            if getattr(self.server, "chat_login", False):
+                self.server.discovered = self.headers.get("Authorization") == "Bearer fixture"
+                models = ("chat-model",)
             if getattr(self.server, "require_gateway_key", False):
                 self.server.discovered = self.headers.get("Authorization") == "Bearer fixture-key"
                 models = ("fixture-key", "fixture")
@@ -67,6 +80,8 @@ class Site(SimpleHTTPRequestHandler):
         self.wfile.write(b"<title>Unauthorized</title>")
 
     def do_POST(self):
+        if getattr(self.server, "chat_login", False):
+            self.path = self.path.removeprefix("/api")
         self.server.received_post = True
         if self.path == "/v1/live/sessions":
             body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -138,6 +153,8 @@ class Site(SimpleHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             return self.send_error(404)
         if getattr(self.server, "require_gateway_key", False) and self.headers.get("Authorization") != "Bearer fixture-key":
+            return self.send_error(401)
+        if getattr(self.server, "chat_login", False) and self.headers.get("Authorization") != "Bearer fixture":
             return self.send_error(401)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):
@@ -1213,7 +1230,7 @@ class Skink(unittest.TestCase):
         self.send_question()
         self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
 
-    def connect_search(self):
+    def open_search_settings(self):
         self.wait_for_services()
         self.click_ui("Settings")
         self.wait(lambda: self.ui("""
@@ -1223,6 +1240,9 @@ class Skink(unittest.TestCase):
             tab.click();
             return true;
         """), "app settings")
+
+    def connect_search(self):
+        self.open_search_settings()
         self.wait(lambda: self.ui("""
             const field = document.querySelector('#otari-search-address');
             if (!field) return false;
@@ -1251,6 +1271,8 @@ class Skink(unittest.TestCase):
         self.assertTrue(self.js("""
             const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
             const keys = otariKeys(() => { throw new Error("No primary password"); });
+            keys.set(arguments[0], {provider:"chat", key:"test-key"});
+            if (keys.get(arguments[0])) return false;
             keys.set(arguments[0], {provider:"fixture", key:"test-key"});
             return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
                 !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");

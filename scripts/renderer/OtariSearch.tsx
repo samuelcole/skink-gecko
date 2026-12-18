@@ -10,11 +10,19 @@ import { HOSTED_OTARI_ADDRESS } from '../../../skink/otari/otariAddress';
 export default function OtariSearch() {
   const api = window.electron.otari;
   const [address, setAddress] = useState(HOSTED_OTARI_ADDRESS);
+  const [chatServer, setChatServer] = useState('');
+  const reuse = !!chatServer && address.trim() === chatServer;
   const [saved, setSaved] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
-    api.searchServers().then(setSaved).catch(() => setError('Could not load web search settings.'));
+    Promise.all([api.searchServers(), api.chatServers()]).then(([servers, chats]) => {
+      setSaved(servers);
+      if (chats.length) {
+        setChatServer(chats[0]);
+        setAddress(chats[0]);
+      }
+    }).catch(() => setError('Could not load web search settings.'));
     return () => { void api.cancelConnect(); };
   }, []);
 
@@ -27,7 +35,8 @@ export default function OtariSearch() {
           setError('Otari could not revoke the key. Try again when the server is available.');
         }
       } else {
-        const result = await api.connectSearch(address.trim());
+        const result = reuse ? await api.useChatForSearch(chatServer) : await api.connectSearch(address.trim());
+        if (result === 'connected') setChatServer('');
         if (result === 'failed') setError('Could not sign in. Check the Otari server address and try again.');
         if (result === 'locked') setError('The key could not be saved. Unlock credential storage and reconnect.');
       }
@@ -45,7 +54,7 @@ export default function OtariSearch() {
         <CardTitle className="mb-1">Web search</CardTitle>
         <CardDescription>
           {saved?.length ? 'Searches use ' + saved[0] + '. Disconnecting also ends any chat connection using this sign-in.' :
-            'Searches use Keenable until you sign in to Otari. Using Otari for chat requires separate confirmation.'}
+            'Searches use Keenable until you choose Otari for search. Chat requires separate confirmation.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-end gap-3 pt-4 px-4">
@@ -58,7 +67,7 @@ export default function OtariSearch() {
           </label>
         )}
         <Button disabled={busy || !saved || (!saved.length && !address.trim())} onClick={change}>
-          {saved?.length ? 'Disconnect Otari' : busy ? 'Signing in…' : 'Sign in to Otari'}
+          {saved?.length ? 'Disconnect Otari' : busy ? 'Signing in…' : reuse ? 'Use chat sign-in for search' : 'Sign in to Otari'}
         </Button>
         {busy && !saved?.length && <Button onClick={() => api.cancelConnect()}>Cancel</Button>}
         {error && <p className="w-full text-sm" role="alert">{error}</p>}

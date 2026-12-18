@@ -1073,6 +1073,24 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
     if (action.startsWith("otari.") || action === "search.web") {
       const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+      if (action === "otari.connectChat") {
+        check(this.setup && !this.reloading && !this.choosing);
+        this.choosing = true;
+        const host = win.skinkPaneHost;
+        let pane;
+        this.otari = otariServices(async url => {
+          this.window();
+          pane = await host.open(url, {window: true});
+        });
+        try {
+          return await this.otari(action, data.args);
+        } finally {
+          this.otari = null;
+          this.choosing = false;
+          if (pane?.isConnected) host.close(String(pane.browserId));
+          if (!win.closed) win.document.getElementById("chat")?.focus();
+        }
+      }
       this.otari ??= otariServices(url => {
         this.window();
         SkinkAgent.openLink(url);
@@ -1208,8 +1226,8 @@ export class SkinkUIParent extends JSWindowActorParent {
           this.setupError = source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--codex"
-            ? "Could not connect to Codex. Check that the Codex CLI is installed and run codex login with ChatGPT, then try again."
-            : "Could not open the saved model. Try Nemotron or use Codex.";
+            ? "Could not connect to ChatGPT. Make sure the Codex command-line tool is installed. Open Terminal, run codex login and sign in with ChatGPT, then try again."
+            : "Could not open the saved model. Try Nemotron or use ChatGPT.";
           return startAgent("--setup");
         });
         this.starting = pending;

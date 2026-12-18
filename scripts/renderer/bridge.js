@@ -116,7 +116,7 @@ window.electron = {
     return off;
   },
   localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
-  otari: Object.fromEntries(["searchServers", "connectSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
+  otari: Object.fromEntries(["searchServers", "connectSearch", "connectChat", "chatServers", "useChatForSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
     "saved", "keyInfo", "openManage", "disconnect"].map(name =>
       [name, (...args) => request("otari." + name, ...args)])),
   search: { web: query => request("search.web", query) },
