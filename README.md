@@ -82,7 +82,7 @@ Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, m
 - The build bundles the portable parts of the pinned Otari, search and memory services into a Gecko parent module. The app uses Gecko for OAuth loopback callbacks, encrypted profile storage and subprocesses. Node is only a build dependency.
 - Use **Settings → App → Web search** to sign in to Otari or disconnect. This does not switch chat providers. A saved Otari keeps web searches on Otari even if the key is unavailable. Without a saved Otari, search uses Keenable.
 - Pages may advertise a same-origin MCP server with a link. Skink waits for a site grant and checks each call against the chat’s approval settings. Navigation ends access to the old document.
-- The build applies `scripts/agent-tools.patch` to the pinned standalone agent. It adds web search, pane close, approved linked server tools and saved site tools. Recalled text is supplied for one turn. Memory service requests use the local model without chat history or tools.
+- The pinned standalone agent supports web search, pane close, approved linked server tools and saved site tools. Recalled text is supplied for one turn. Memory service requests use the local model without chat history or tools.
 
 ## Live site tools
 
