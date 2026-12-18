@@ -438,7 +438,7 @@ function readCapturedErrors() {
  *
  * @param {Window} win
  * @param {object} error - {clientReason, agentName}
- * @returns {Promise<{header: string|null, text: string, hasButton: boolean}>}
+ * @returns {Promise<{header: string|null, text: string, hasButton: boolean, buttonLabel: string|null}>}
  */
 async function renderedErrorText(win, error) {
   const doc = win.document;
