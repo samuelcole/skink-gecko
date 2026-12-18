@@ -43,7 +43,10 @@ await build({
 });
 
 await build({
-  entryPoints: [resolve("src/webPaneObserve.ts")],
+  stdin: {
+    resolveDir: resolve("src"),
+    contents: 'export * from "./webPaneObserve"; export { clickAlwaysAsks, asActRequest } from "./webPaneAct";',
+  },
   outfile: fileURLToPath(new URL("SkinkObserve.sys.mjs", pathToFileURL(resolve(process.argv[2])))),
   bundle: true,
   format: "esm",

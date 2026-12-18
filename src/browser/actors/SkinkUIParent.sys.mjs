@@ -234,6 +234,9 @@ const liveTools = [
 class ChatPages {
   live = new Map();
   calls = new Map();
+  batches = new Map();
+  nextRef = 1;
+  snapshotGlobal = null;
   running = new Map();
 
   constructor(owner, sessionId) {
@@ -315,7 +318,11 @@ class ChatPages {
       if (liveTools.some(tool => tool.name === name)) {
         this.live.set(id, { name, args, documentId: this.documentId, controller: new AbortController() });
       }
+      if (name === "webpane_act") {
+        this.batches.set(id, { documentId: this.documentId, actions: args.actions, index: 0 });
+      }
       this.calls.set(id, result => {
+        this.batches.delete(id);
         this.live.get(id)?.controller.abort();
         this.live.delete(id);
         signal.removeEventListener("abort", cancel);
@@ -371,6 +378,17 @@ class ChatPages {
   }
 
   stop() {
+    for (const id of this.batches.keys()) {
+      this.send("pages.cancel", id);
+      this.finish(id, { text: "Stopped", isError: true });
+    }
+    this.leaveDocument();
+  }
+
+  // Navigation invalidates refs. A pending approval stays answerable, but
+  // cannot drive the replacement document with the old batch.
+  leaveDocument() {
+    this.snapshotGlobal = null;
     for (const call of this.live.values()) call.controller.abort();
     for (const id of this.running.keys()) this.abort(id);
   }
@@ -405,11 +423,24 @@ class ChatPages {
     if (browser.isConnected) this.host.close(browser.browserId);
   }
 
+  userActed(kind, url) {
+    this.inputEpoch++;
+    this.event("userActed", { kind, at:Date.now(), url:url.origin + url.pathname });
+  }
+
+  inputEpoch = 0;
+  locationEpoch = 0;
+
   report() {
     const b = this.browser;
     if (!b?.isConnected) return;
     const uri = b.currentURI;
     const global = b.browsingContext?.currentWindowGlobal;
+    if (uri.spec !== this.lastLocation) {
+      this.lastLocation = uri.spec;
+      this.locationEpoch++;
+      this.snapshotGlobal = null;
+    }
     const page = { url: uri.spec, title: b.contentTitle || "", canGoBack: b.canGoBack };
     if (!global || !["http", "https"].includes(uri.scheme) ||
         global.documentPrincipal.originNoSuffix !== uri.prePath) {
@@ -417,7 +448,7 @@ class ChatPages {
       this.closeRelay();
       this.documentId = null;
       this.record = null;
-      this.stop();
+      this.leaveDocument();
       this.event("navigated", { ...page, url: ["http", "https"].includes(uri.scheme) ? uri.spec : "about:blank" });
       return;
     }
@@ -426,7 +457,7 @@ class ChatPages {
     this.event("navigated", page);
     if (documentId !== this.documentId) {
       this.record = null;
-      this.stop();
+      this.leaveDocument();
       this.closeRelay();
       this.documentId = documentId;
       global.getActor("SkinkPage").observe().catch(() => {});
@@ -503,7 +534,8 @@ class ChatPages {
       case "pane.go": {
         const url = new URL(extra);
         check(["http:", "https:"].includes(url.protocol) && !url.username && !url.password);
-        this.stop();
+        this.leaveDocument();
+        if (action === "pane.go") this.userActed("address", url);
         this.host = this.owner.window().skinkPaneHost;
         const browser = this.browser ??= this.host.createPane(this);
         this.host.place(browser, this.placement);
@@ -521,6 +553,10 @@ class ChatPages {
     const b = this.browser;
     if (!b?.isConnected) return null;
     if (action === "pane.navigate") {
+      check(["back", "forward", "reload"].includes(value));
+      this.userActed(value, new URL(b.currentURI.spec));
+      this.leaveDocument();
+      if (value === "forward" && b.canGoForward) b.goForward();
       if (value === "back" && b.canGoBack) b.goBack();
       if (value === "reload") b.reload();
       return;
@@ -545,9 +581,85 @@ class ChatPages {
       }
       case "pane.read":
         return global.getActor("SkinkPage").sendQuery("Skink:Read");
+      case "pane.snapshot": {
+        const epoch = this.locationEpoch;
+        const first = this.nextRef;
+        this.nextRef += 1000;
+        this.snapshotGlobal = null;
+        const snapshot = await global.getActor("SkinkPage").sendQuery("Skink:Snapshot", { first });
+        check(b === this.browser && global === b.browsingContext.currentWindowGlobal &&
+          epoch === this.locationEpoch && uri.spec === b.currentURI.spec &&
+          typeof snapshot.outline === "string" && snapshot.outline.length <= 1000000);
+        this.snapshotGlobal = global;
+        return { url: uri.spec, title: b.contentTitle, outline: snapshot.outline, truncated: !!snapshot.truncated };
+      }
+      case "pane.targets": {
+        const batch = this.batches.get(extra);
+        check(batch?.documentId === this.documentId && Array.isArray(value) && value.length <= 50 &&
+          value.length === batch.actions.length && value.every((ref, i) => ref === batch.actions[i].ref));
+        if (this.snapshotGlobal !== global) return value.map(() => null);
+        const targets = await global.getActor("SkinkPage").sendQuery("Skink:Targets", value);
+        check(Array.isArray(targets) && targets.length === value.length);
+        return targets.map(t => {
+          if (!t) return null;
+          const reason = v => [false, "form", "sensitive"].includes(v) ? v : "unchecked";
+          check(typeof t.role === "string" && typeof t.name === "string");
+          return { role:t.role.slice(0, 64), name:t.name.slice(0, 256),
+            under:typeof t.under === "string" ? t.under.slice(0, 160) : undefined,
+            clickAlwaysAsks:reason(t.clickAlwaysAsks), enterAlwaysAsks:reason(t.enterAlwaysAsks) };
+        });
+      }
+      case "pane.prepare": {
+        const batch = this.batches.get(name);
+        if (!batch || batch.documentId !== this.documentId || this.snapshotGlobal !== global ||
+            uri.prePath !== value || !this.placement || this.host.selected() !== b || !b.checkVisibility()) return false;
+        const original = batch.actions[batch.index++];
+        check(original?.ref === extra);
+        const epoch = this.inputEpoch;
+        batch.ready = null;
+        if (!await global.getActor("SkinkPage").sendQuery("Skink:Highlight", extra) ||
+            epoch !== this.inputEpoch) return false;
+        batch.ready = { original, epoch };
+        return true;
+      }
+      case "pane.act": {
+        const { asActRequest } = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+        const step = asActRequest(extra);
+        const batch = this.batches.get(name);
+        if (!batch || this.snapshotGlobal !== global || batch.documentId !== this.documentId ||
+            uri.prePath !== value) return { ok:false, reason:"stale" };
+        if (batch.ready?.epoch !== this.inputEpoch) return { ok:false, reason:"stale" };
+        const { original } = batch.ready;
+        batch.ready = null;
+        check(step && original && step.ref === original.ref && step.do === original.do &&
+          (step.do !== "type" || step.text === original.text) &&
+          (step.do !== "press" || step.key === original.key) &&
+          (step.approved || original.effect === "none"));
+        const visible = () => this.placement && b === this.browser && this.host.selected() === b &&
+          b.checkVisibility() && global === b.browsingContext.currentWindowGlobal &&
+          this.batches.get(name) === batch;
+        if (!visible()) return { ok:false, reason:"covered" };
+        const actor = global.getActor("SkinkPage");
+        const previous = this.owner.window().document.activeElement;
+        let result;
+        try {
+          if (step.do === "press") b.focus();
+          result = await actor.sendQuery("Skink:Act", step);
+        } finally {
+          if (step.do === "press" && visible() && b.matches(":focus")) previous?.focus();
+        }
+        if (result?.ok === true) return { ok:true };
+        const reasons = ["stale","changed","disabled","not_text","covered","unfocused","unfocusable","now_asks"];
+        return { ok:false, reason:reasons.includes(result?.reason) ? result.reason : "failed" };
+      }
       case "pane.navigation":
         return { url: uri.spec, text: "" };
       case "pane.point": {
+        if (typeof value.ref === "string") {
+          check(uri.prePath === extra && this.snapshotGlobal === global);
+          const ok = await global.getActor("SkinkPage").sendQuery("Skink:Highlight", value.ref);
+          return ok ? { ok:true } : { ok:false, reason:"stale" };
+        }
         check(uri.prePath === extra && typeof value.text === "string" && value.text.length);
         const result = await global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: value.text });
         return result.ok ? result : { ok: false, reason: "notFound" };

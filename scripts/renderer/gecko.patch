@@ -358,7 +358,46 @@
 +      doc.bindingId = (event as typeof event & { bindingId: string }).bindingId;
        doc.tools = pageToolsSchema.parse(event.tools);
        doc.settled = true;
-@@ -2293,3 +2301,13 @@
+@@ -1585,3 +1593,4 @@
+       sessionId,
+-      parsed.map((action) => action.ref)
++      parsed.map((action) => action.ref),
++      callId
+     );
+@@ -1591,2 +1600,4 @@
+   if (calls.cancelled.has(callId)) return ANSWER_RESULTS.stopped;
++  const takenBeforeApproval = paneRefusalText(sessionId, 'webpane_act');
++  if (takenBeforeApproval) return { text: takenBeforeApproval, isError: true };
+   if (!targets) return { text: 'No page is open in the web pane.', isError: true };
+@@ -1634,3 +1645,8 @@
++    const taken = paneRefusalText(sessionId, 'webpane_act');
++    if (taken) {
++      report.push(taken);
++      break;
++    }
+     const levelNow = currentLevel(sessionId, origin);
+     if (levelNow < 3 || (!asked && levelNow < 4)) {
+       report.push(`${n}. Not done: the user lowered how far you may act on this site.`);
+@@ -1640,3 +1656,12 @@
+     try {
++      const ready = await window.electron.webPane.prepare(sessionId, origin, action.ref, callId);
++      const levelAfterHighlight = currentLevel(sessionId, origin);
++      const lostControl = paneRefusalText(sessionId, 'webpane_act');
++      if (calls.cancelled.has(callId) || lostControl || levelAfterHighlight < (asked ? 3 : 4)) {
++        report.push(lostControl || `${n}. Not done: permission changed or the batch stopped.`);
++        break;
++      }
++      if (!ready) {
++        result = { ok: false, reason: 'stale' };
+-      result = await window.electron.webPane.act(sessionId, origin, {
++      } else result = await window.electron.webPane.act(sessionId, origin, {
+         ref: action.ref,
+@@ -1647,3 +1672,3 @@
+         approved: asked,
+-      });
++      }, callId);
+     } catch {
+@@ -2293,3 +2318,13 @@
    if (refused) return { text: refused, isError: true };
 +  if (window.electron.webPane.liveTools.some(tool => tool.name === name)) {
 +    if (name === 'webpane_tool_save') {
@@ -372,11 +411,11 @@
 +  }
    if (name === 'webpane_open') return await openWebPaneTool(sessionId, args, callId, calls);
    if (name === 'webpane_read') return await readWebPaneTool(sessionId, args);
-@@ -2355,11 +2373,17 @@
+@@ -2355,11 +2390,17 @@
  async function attach(sessionId: string): Promise<void> {
    const server = await pagesMcpServer(sessionId);
    const client = await getAcpClient();
-+  const supported = new Set(['webpane_open', 'webpane_read', 'webpane_point', 'webpane_close', 'web_search']);
++  const supported = new Set(['webpane_open', 'webpane_read', 'webpane_point', 'webpane_close', 'web_search', 'webpane_snapshot', 'webpane_act', 'set_site_level']);
 +  const tools = PANE_TOOLS.filter(tool => supported.has(tool.name)).map(tool =>
 +    tool.name === 'webpane_open'
 +      ? { ...tool, description: 'Show an HTTP(S) page beside the chat. Returns its final URL and title. Pass show to highlight a short exact passage. Site tools require permission.' }

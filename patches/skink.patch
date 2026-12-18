@@ -165,12 +165,13 @@ diff --git a/browser/components/DesktopActorRegistry.sys.mjs b/browser/component
 index d82a1a9413..87346c2e0a 100644
 --- a/browser/components/DesktopActorRegistry.sys.mjs
 +++ b/browser/components/DesktopActorRegistry.sys.mjs
-@@ -79,6 +79,26 @@ let JSPROCESSACTORS = {
+@@ -79,6 +79,27 @@ let JSPROCESSACTORS = {
   * available at https://firefox-source-docs.mozilla.org/dom/ipc/jsactors.html
   */
  let JSWINDOWACTORS = {
 +  // Skink spike: a WebMCP host and the agent's hands in http(s) pages.
 +  SkinkPage: {
++    allFrames: true,
 +    parent: { esModuleURI: "resource:///actors/SkinkPageParent.sys.mjs" },
 +    child: {
 +      esModuleURI: "resource:///actors/SkinkPageChild.sys.mjs",
