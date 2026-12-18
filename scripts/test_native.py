@@ -557,7 +557,7 @@ class Native(e2e.Skink):
             self.wait_js("both delivered", "return document.defaultView.received.length === 2")
             self.js("document.getElementById('listen').click()")
 
-    def named_site(self, site, hosts, continued):
+    def named_site(self, question, hosts, continued):
         self.wait_for_chat()
         (self.pages / "destination.html").write_text("<title>Destination</title><h1>Requested site</h1>")
         self.js("""
@@ -565,30 +565,36 @@ class Native(e2e.Skink):
             const handle = actor.handleRequest.bind(actor);
             const fixture = arguments[0];
             window.destinations = [];
+            window.searches = [];
             actor.handleRequest = request => {
                 const data = request.data;
                 if (data?.action === "pane.open" || data?.action === "pane.go") {
                     window.destinations.push(data.args[2]);
                     data.args[2] = fixture;
                 }
-                if (data?.action === "search.web") throw new Error("No external search");
+                if (data?.action === "search.web") {
+                    window.searches.push(data.args);
+                    throw new Error("No external search");
+                }
                 return handle(request);
             };
         """, self.url + "/destination.html")
         if continued:
             self.open_history(1)
             self.wait(lambda: "amber-731" in self.text(), "prior writing task")
-        self.send_question("can you go to " + site)
-        self.wait(lambda: self.js("return window.destinations.length") or self.ui("""
-            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
-                .length > arguments[0] && document.querySelector('[aria-label^="Current model,"]')?.disabled === false;
+        self.send_question(question)
+        self.wait(lambda: self.ui("""
+            return document.querySelectorAll(".assistant .agent-message-bubble").length > arguments[0] &&
+                !!document.querySelector('button[aria-label=Send]');
         """, 4 if continued else 0), "local navigation decision", 60)
+        self.assertEqual(self.js("return window.searches"), [])
         urls = self.js("return window.destinations")
         if not hosts:
             self.assertFalse(urls)
             return
         self.assertTrue(urls, self.text()[-350:])
-        self.assertIn(urls[0], ["https://" + h + suffix for h in hosts for suffix in ("", "/")])
+        for url in urls:
+            self.assertIn(url, ["https://" + h + suffix for h in hosts for suffix in ("", "/")])
         self.title("Destination")
         self.wait_js("visible pane", """
             const b = window.skinkPaneHost.selected();
@@ -597,16 +603,64 @@ class Native(e2e.Skink):
         """, self.url + "/destination.html")
 
     def test_named_fresh(self):
-        self.named_site("wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), False)
+        self.named_site("can you go to wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), False)
 
     def test_named_after_writing(self):
-        self.named_site("wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), True)
+        self.named_site("can you go to wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), True)
 
     def test_named_second_site(self):
-        self.named_site("github", ("github.com", "www.github.com"), True)
+        self.named_site("can you go to github", ("github.com", "www.github.com"), True)
 
     def test_named_ambiguous(self):
-        self.named_site("the site", (), False)
+        self.named_site("can you go to the site", (), False)
+        self.assertIn("?", self.ui('return document.querySelector(".assistant .agent-message-bubble").innerText'))
+
+    def test_named_question(self):
+        self.named_site("In one sentence, what is Wikipedia?", (), False)
+        self.assertIn("encyclopedia", self.text().lower())
+
+    def test_named_destination_guard(self):
+        self.wait_for_chat()
+        self.send_question("Reply only OK.")
+        self.wait(lambda: self.ui("""
+            return !!document.querySelector(".assistant .agent-message-bubble") &&
+                !!document.querySelector('button[aria-label=Send]');
+        """), "completed local turn", 60)
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [session, pages] = actor.pages.entries().next().value;
+            const fake = Object.create(pages);
+            fake.browser = {};
+            const owner = Object.create(actor);
+            owner.window = actor.window.bind(actor);
+            owner.pages = new Map([[session, fake]]);
+            fake.owner = owner;
+            window.allowed = [];
+            fake.invoke = async (name, args) => {
+                window.allowed.push(args.url || name);
+                return {text:"ok"};
+            };
+            (async () => {
+                const turn = {session, words:"Could you go to Example Books please?"};
+                await owner.prepareRoute(turn, {params:{prompt:[]}});
+                owner.prompt = turn;
+                try {
+                    for (const url of ["https://examplebooks.org/", "https://www.examplebooks.org/",
+                            "https://amber-731.examplebooks.org/", "https://lighthouse.com/",
+                            "https://examplebooks.org/wiki/Lighthouse", "https://examplebooks.org/?q=amber-731",
+                            "https://examplebooks.org:731/", "https://examplebooks.org.evil.com/"]) {
+                        await fake.call("webpane_open", {url});
+                    }
+                    await fake.call("web_search", {query:"lighthouse"});
+                } finally {
+                    owner.prompt = null;
+                }
+                window.checked = true;
+            })().catch(e => window.checked = String(e));
+        """)
+        self.wait_js("destination check", "return !!window.checked")
+        self.assertIs(self.js("return window.checked"), True)
+        self.assertEqual(self.js("return window.allowed"), ["https://examplebooks.org/", "https://www.examplebooks.org/"])
 
     def test_named_engine(self):
         self.wait_for_chat()
@@ -3149,7 +3203,10 @@ if __name__ == "__main__":
                     *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_named_after_writing",
+                    "Native.test_named_destination_guard",
                     "Native.test_named_fresh",
+                    "Native.test_named_ambiguous",
+                    "Native.test_named_question",
                     "Native.test_named_second_site",
                     "Native.test_native",
                     "Native.test_history",
