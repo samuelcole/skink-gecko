@@ -168,7 +168,7 @@ export default function ProviderSelector() {
           </section>
         ))}
       </div>
-      <p className="text-sm text-text-muted mt-4">You can switch later. Each provider and server has its own chat history.</p>
+      <p className="text-sm text-text-muted mt-4">Switch models in a chat. Skink asks before sharing earlier messages with another provider.</p>
     </>
   );
 }
