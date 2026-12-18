@@ -66,6 +66,9 @@ jobs:
         run: rm -rf firefox && df -h /
 
       - name: Build the memory runtime
+        env:
+          SKINK_WORK_DIR: ${{ runner.temp }}
+          SKINK_BUILD_NUMBER: ${{ github.run_number }}
         run: scripts/prepare-memory.sh && scripts/memory-archive.sh
 
       - name: Make the Debian package
