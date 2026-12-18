@@ -71,6 +71,109 @@ class Native(e2e.Skink):
                   "voice stopped")
         self.ui("window.wrappedJSObject.testPeer.close()")
 
+    def test_external_links(self):
+        def tabs():
+            return self.js("""
+                return [...Services.wm.getEnumerator("navigator:browser")]
+                    .flatMap(win => [...(win.gBrowser?.browsers || [])]
+                        .map(b => [b.currentURI?.spec, b.contentTitle]));
+            """)
+
+        def incoming(url, handlers=("clh", "final-clh")):
+            # Keep --no-remote. Drive Firefox's own warm handlers inside this profile.
+            return self.js("""
+                const cmd = Cu.createCommandLine(["-url", arguments[0]], null,
+                    Ci.nsICommandLine.STATE_REMOTE_EXPLICIT);
+                for (const handler of arguments[1])
+                    Cc["@mozilla.org/browser/" + handler + ";1"]
+                        .getService(Ci.nsICommandLineHandler).handle(cmd);
+                return cmd.preventDefault;
+            """, url, handlers)
+
+        def close_browser():
+            self.js("""
+                for (const win of Services.wm.getEnumerator("navigator:browser"))
+                    win.close();
+            """)
+            self.wait_js("browser closed", """
+                return !Services.wm.getMostRecentWindow("navigator:browser");
+            """)
+
+        def check(name):
+            self.wait(lambda: [self.url + "/" + name + ".html", name] in tabs(),
+                      name + " link in Firefox tab", 30)
+            self.assertEqual(self.js("return window.skinkPaneHost.list()"), [])
+
+        check("cold")
+        incoming(self.url + "/warm.html")
+        check("warm")
+        check("cold")
+        for handle in self.m.chrome_window_handles:
+            self.m.switch_to_window(handle)
+            if self.js('return document.documentElement.getAttribute("windowtype") === "navigator:browser"'):
+                (e2e.args.output / "external-tabs.png").write_bytes(
+                    self.m.screenshot(format="binary", full=False)
+                )
+                break
+        else:
+            self.fail("No Firefox window for incoming links")
+        self.assertTrue(self.window())
+        close_browser()
+        incoming(self.url + "/warm.html")
+        check("warm")
+        close_browser()
+        # The startup handler always sets preventDefault when it opens Skink.
+        # Test the URL handler alone so that flag actually proves rejection.
+        self.assertTrue(incoming("chrome://browser/content/browser.xhtml", ["final-clh"]))
+        self.assertEqual(tabs(), [])
+        self.assertEqual(self.js("return window.skinkPaneHost.list()"), [])
+        self.welcome()
+
+    def test_page_apis(self):
+        self.choose_gateway()
+        (self.pages / "probe.html").write_text("""<!doctype html>
+            <title>Loading</title>
+            <h1>Page APIs</h1><pre></pre>
+            <iframe srcdoc="<p>Frame</p>"></iframe>
+            <script>
+            function probe(w) {
+              return {
+                agent: typeof w.agent,
+                LanguageModel: typeof w.LanguageModel,
+                register: typeof w.agent?.mcp?.register,
+              };
+            }
+            onload = () => {
+              const report = {page:probe(window), frame:probe(frames[0])};
+              document.querySelector("pre").textContent = JSON.stringify(report, null, 2);
+              document.title = JSON.stringify(report);
+            };
+            </script>""")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [("webpane_open", {"url": self.url + "/probe.html"})]
+        e2e.QUESTION = "Open the API fixture."
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "fixture reply", 30)
+
+        def title():
+            return self.js("return window.skinkPaneHost.selected()?.contentTitle || ''")
+
+        self.wait(lambda: title().startswith("{"), "page APIs", 20)
+        report = json.loads(title())
+        (e2e.args.output / "page-apis.json").write_text(json.dumps(report, indent=2) + "\n")
+        (e2e.args.output / "page-apis.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        absent = dict(agent="undefined", LanguageModel="undefined", register="undefined")
+        self.assertEqual(report, dict(page=absent, frame=absent))
+        self.assertTrue(self.js("""
+            const host = window.skinkPaneHost;
+            const browser = host.selected();
+            const chat = browser.skinkChat;
+            host.close(String(browser.browserId));
+            return !browser.isConnected && !chat.browser && !host.list().length;
+        """))
+        self.wait_for_chat()
+
     def test_native_recall(self):
         self.wait_for_chat()
         self.exercise_memory("second")

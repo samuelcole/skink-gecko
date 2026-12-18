@@ -85,6 +85,24 @@ Inspect `report.json`. Source revisions are supplied by the caller. SHA-256 hash
 
 An interrupted report stays incomplete. A package failure stops the run. A failed or skipped journey or missing final screenshot makes the command exit nonzero after the remaining cases run. Optional page tools absent from the catalog are listed separately. Use `SKINK_REQUIRE_TOOLS` below to make extra tools mandatory.
 
+### Incoming links and page APIs
+
+Run the inventory on a disposable macOS package with no hosted account. These checks record current behavior. Revisit the assertions when routing or page permissions change.
+
+```sh
+(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/links Native.test_external_links Native.test_page_apis)
+```
+
+| Surface | Observed in standalone Gecko |
+| --- | --- |
+| Incoming HTTP link | A cold `-url` launch opens Skink and a Firefox browser tab. A warm link goes to a Firefox tab whether or not a browser window is already open. Neither path opens the page in a chat pane as Electron did. |
+| Privileged URL | Firefox's URL handler rejects an incoming `chrome:` address. |
+| Links inside a pane | A page's popup and `target="_blank"` use Skink panes. Closing a popup removes its pane. See `Native.test_panes`. |
+| Page APIs | The top-level loopback page and its same-origin frame both report `window.agent`, `window.LanguageModel` and `window.agent?.mcp?.register` as undefined. Electron provided these to eligible top-level pages. Without the bridge there is no page permission prompt or model session to revoke. |
+| Linked site tools | A same-origin `<link rel="mcp-server">` still works after a site grant. See `Native.test_site_relay`. This is separate from registering a server through JavaScript. |
+
+The warm check uses Firefox's command-line handlers in the isolated process. It keeps `--no-remote` and does not change the default browser or exercise macOS Launch Services. The page fixture runs its own script in a chat-owned pane and checks that closing it detaches the chat. Inspect `external-tabs.png`, `page-apis.png` and `page-apis.json`. Treat the missing Electron behavior as a parity gap pending a product decision. The tests make no claim that it was deliberately retired.
+
 ### Individual checks
 
 To check first-run selection with an existing model, run
