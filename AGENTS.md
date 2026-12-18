@@ -12,8 +12,10 @@ The workflow's skills (`start`, `orchestrate`, `finalize`, `merge`, `pre-close`)
 
 ## Build
 
-- `scripts/fetch.sh`, `scripts/apply.sh` and `scripts/build.sh` build the pinned Firefox release (`firefox.txt`) with this repo applied. A full build takes about 25 minutes on a fast Mac and 30 GB of disk. Check `df -h ~` first, and keep 15 GiB free.
-- To iterate, change files in a Firefox tree that already has a full build, then run `./mach build faster` and `./mach package` (seconds, not minutes). Copy each change back to the same path under `src/` and check the two are identical with `cmp`. This repo is the source of truth, and a change that exists only in the tree is lost.
+- A worktree holds only Skink's files. Run `scripts/fetch-goose.sh` once, then `scripts/build.sh`: it takes one of two shared Firefox trees (build slots, in `~/Code/skink-gecko-builds/slot-<N>`), sets it to the pinned release (`firefox.txt`) plus this worktree's `src/`, `branding/` and patches, builds there and leaves the app in `dist/`. Don't run `scripts/fetch.sh` in a worktree: a Firefox tree of its own is about 22 GB more. A slot's first build takes about 25 minutes; later ones, from any worktree, are incremental. Check `df -h ~` first, and keep 15 GiB free.
+- `scripts/slot.sh` runs any command in a synced slot (`scripts/slot.sh run -- ./mach …`) and shows which slots are busy (`scripts/slot.sh status`). A slot is locked while its command runs; when both are busy, the next build waits. Builds in a slot run mach at low priority, with 6 jobs and a stripped environment.
+- To iterate, edit `src/` in the worktree and run `scripts/build.sh --faster` (`mach build faster` and `mach package`: seconds, not minutes). Never edit a slot's tree: each sync resets it to the worktree and discards edits made there, with a warning.
+- CI, and an older worktree that already has `./firefox`, build in `./firefox` after `scripts/fetch.sh` and `scripts/apply.sh`, as before.
 - CI (`.github/workflows/build.yml`) builds, signs and notarizes when someone starts it by hand. It doesn't run on PRs. Publishing a release is the maintainer's call.
 
 ## Gates for a PR
@@ -27,7 +29,7 @@ Record each command's own exit code, never through a pipe.
 ## Rendered checks
 
 - Never test on the maintainer's own copy of the app or its profile. Copy the packaged app to a temporary folder, start it with its own `--profile` and `--no-remote`, and stop only what you started.
-- To drive it, set `marionette.port` (a free port) in the profile's `user.js`, then start the app with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`. Connect with `start_session(capabilities={"moz:windowless": True})` in the chrome context, and pick the window whose `windowtype` is `skink:app`. Run the client with `./mach python` from the Firefox tree.
+- To drive it, set `marionette.port` (a free port) in the profile's `user.js`, then start the app with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`. Connect with `start_session(capabilities={"moz:windowless": True})` in the chrome context, and pick the window whose `windowtype` is `skink:app`. Run the client with `./mach python` from a Firefox tree: `scripts/slot.sh run -- ./mach python "$PWD/<script>" …`, with absolute paths, since the command runs in the slot.
 - A window started with `--marionette` reports `navigator.webdriver = true` to every page, and Cloudflare's bot check then loops: a sign-in page behind it (OpenAI's) sends you from one check to the next. For a sign-in the maintainer does by hand, start the window without `--marionette` (and drop `marionette.port` from `user.js`); read the result from goose's data root afterwards.
 - Always set `skink.goose.dataRoot` to a temporary folder for checks. It isolates the supervisor, discovery file, agent data and model downloads and disables keychain access. Without it, the app connects to the real shared Skink service. Firefox's home folder ignores `HOME` on macOS. To test missing-agent handling, point `skink.goose.path` at a missing file too.
 - Serve test pages from a temporary folder on `127.0.0.1`.
@@ -46,7 +48,7 @@ Record each command's own exit code, never through a pipe.
 - Apple's CDN cuts the macOS SDK download short in CI, and Firefox's own retry can't recover. `scripts/macos-sdk.sh` resumes it and checks its hash.
 - Run every test and app launch headless. Use `./mach mochitest --headless`, and `--headless` or `MOZ_HEADLESS=1` when you start the app. Screens are often locked and several workers run at once, so a visible window steals focus. A locked screen also hangs the browser-chrome runner, which waits for its window to take focus. Don't count a visible window as proof that anyone saw it.
 - Browser-chrome tests need `--setpref skink.app.enabled=false`. Skink's branding opens its own `skink:app` window at startup, and the test runner waits for a `navigator:browser` window that never comes.
-- The shipping mozconfig has `--disable-tests`, so tests need their own objdir. Copy the mozconfig without that flag, point `MOZ_OBJDIR` at a separate objdir, and do one full build there.
+- The shipping mozconfig has `--disable-tests`, so tests need their own objdir. Copy the mozconfig without that flag and set `MOZ_OBJDIR=@TOPSRCDIR@/obj-skink-tests`, then build and test in a slot: `scripts/slot.sh run -- env MOZCONFIG=<that file> ./mach build`. The first one in each slot is a full build; after that it's shared by every worktree.
 - `fetch()` drops the `Origin` header in chrome tests. To test an Origin check, build the request on an `nsIHttpChannel`.
 - `SpecialPowers.pushPrefEnv` reverted a pref only after the next `add_task` had started. A task that depends on a pref sets it itself.
 - Debug output from `console.createInstance()` doesn't reach `console-api-log-event` observers. Listen with `nsIConsoleAPIStorage.addLogEventListener`.

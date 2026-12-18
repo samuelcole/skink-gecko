@@ -42,12 +42,10 @@ Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed 
 ## Build it
 
 ```sh
-scripts/fetch.sh        # shallow clone of the pinned Firefox release into ./firefox
-scripts/apply.sh        # add Skink's files, branding and patch
 scripts/fetch-goose.sh  # shallow clone of the pinned goose into ./goose
 export SKINK_AGENT_SOURCE="$HOME/Code/skink-agent"
 git clone https://github.com/samuelcole/skink-agent.git "$SKINK_AGENT_SOURCE"
-scripts/build.sh        # build the renderer and Firefox, package both with skink in dist/
+scripts/build.sh        # build the renderer and Firefox in a shared build slot, package both with skink in dist/
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
@@ -55,7 +53,11 @@ Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the 
 
 Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.
 
-A full build needs about 30 GB of free disk. Firefox's build downloads its own compilers and macOS SDK on the first run.
+`scripts/build.sh` doesn't build in the checkout. It takes one of two shared Firefox trees (build slots) in `~/Code/skink-gecko-builds/slot-<N>`, locks it, sets it to the pinned Firefox release (`firefox.txt`) with this checkout's `src/`, `branding/` and `patches/` applied, and builds there. Syncing rewrites only files that differ, so a build after another checkout used the slot is incremental. However many checkouts or worktrees exist, builds use about 22 GB per slot. `scripts/build.sh --faster` runs `mach build faster` for front-end changes. `scripts/slot.sh run -- <command>` runs any other command in a synced slot, and `scripts/slot.sh status` shows the slots. `SKINK_SLOT_ROOT` and `SKINK_SLOT_COUNT` change where the slots live and how many there are.
+
+To build in the checkout instead, as CI does, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
+
+A slot's first build needs about 22 GB of free disk and takes about 25 minutes. Firefox's build downloads its own compilers and macOS SDK on the first run.
 
 Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
 
@@ -66,8 +68,8 @@ Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3
 ```sh
 app="$PWD/dist/Skink Gecko.app"
 python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results)
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_allow Native.test_deny)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_allow Native.test_deny
 ```
 
 ### Check a candidate package
@@ -75,8 +77,8 @@ python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resourc
 Run this from the Gecko checkout with a new output directory. Set `PACKAGE_REV` and `AGENT_REV` to the full Git commit IDs from the candidate build. For a clean local build these are `git rev-parse HEAD` and the contents of `agent.txt` at build time.
 
 ```sh
-(cd firefox && ./mach python ../scripts/parity.py "$app" "$MODEL" ../dist/parity-run \
-  --package-revision "$PACKAGE_REV" --agent-revision "$AGENT_REV")
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/parity.py "$app" "$MODEL" "$PWD"/dist/parity-run \
+  --package-revision "$PACKAGE_REV" --agent-revision "$AGENT_REV"
 ```
 
 The command takes a private snapshot of the app, runs the package checker on that copy, then exercises setup, history and provider isolation, page reading, approval, takeover, site access, memory and search. Each check gets its own temporary profile and data directory. Use the existing reference GGUF. The tests use local providers and synthetic sites and memory records. Live accounts, downloads and signing are outside this run.
@@ -90,7 +92,7 @@ An interrupted report stays incomplete. A package failure stops the run. A faile
 Use a disposable macOS package and a local Nemotron model. The gateway fixture runs on loopback.
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis Native.test_gateway_page_permissions)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis Native.test_gateway_page_permissions
 ```
 
 | Surface | Observed in standalone Gecko |
@@ -113,7 +115,7 @@ Only the selected chat pane can ask. Frames receive no API of their own. As with
 New profiles follow the system appearance. Choosing a theme in Settings overrides it. Tool calls start as compact rows. Press Return on a row to inspect the call, or choose the detailed response style in Settings. In forced-colors mode, keyboard focus uses a solid system highlight outline.
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/keyboard Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/keyboard Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer
 ```
 
 The keyboard check starts focus on the first provider, tabs to Codex and opens the confirmation. It cancels, connects to a loopback provider, checks the composer name in Firefox’s accessibility tree, submits with Return and checks the formatted reply. From New Chat it tabs to Settings and opens it. Inspect `keyboard.png` for focus and `dark.png` for system appearance.
@@ -125,7 +127,7 @@ For a Mac acceptance pass, use VoiceOver to navigate setup, chat and Settings wi
 The chat composer has one action button. It changes from **Send** to **Stop** during a turn, including while an approval is pending. Type a draft and press Enter to queue it. Stop cancels the current turn, pauses queued messages and leaves an unsent draft in place. The button returns to Send when the queue finishes or pauses.
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" unused ../dist/composer Native.test_gateway_composer)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/composer Native.test_gateway_composer
 ```
 
 The loopback gateway holds each reply so the check can inspect the queue between turns. It verifies the button and polite status in Firefox’s accessibility tree, including “Working on it…” and “Done”, and checks cancellation and a failed response. Inspect `queued.png` for the visible queue. Spoken output still needs a screen reader check.
@@ -133,8 +135,8 @@ The loopback gateway holds each reply so the check can inspect the queue between
 To check first-run selection with an existing model, run
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/installed Native.test_installed_model)
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_codex_memory)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/installed Native.test_installed_model
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_codex_memory
 ```
 
 Use the Nemotron build named above. The check links the file into a temporary cache with no saved provider, clicks **Use Nemotron**, verifies the selected path and waits for an assistant reply. A missing or wrong-size file fails before launch. The app checks the digest. The separate `Native.test_choose_local` check starts with a broken saved path to test recovery. Neither check needs Ollama or a download.
@@ -144,7 +146,7 @@ The default gateway test uses an encrypted fixture and a loopback server. It ope
 To require additional tools, pass their exact names separated by commas. This example also requires the saved tool list. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
 
 ```sh
-(cd firefox && SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python ../scripts/test_native.py "$app" unused ../dist/native-results Native.test_gateway)
+scripts/slot.sh run -- env SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/native-results Native.test_gateway
 ```
 
 Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
@@ -152,7 +154,7 @@ Select `Native.test_gateway_permission` to verify the approval prompt and search
 To opt in to a live Codex test with synthetic text and a loopback page, run
 
 ```sh
-(cd firefox && ./mach python ../scripts/test_native.py "$app" "$MODEL" ../dist/native-results Native.test_codex)
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_codex
 ```
 
 The default tests use temporary profiles, synthetic loopback pages and the reference Nemotron file. To exercise a real 5.1 GB download, cancellation, verification and local chat, select `Native.test_download` in place of `Native.test_codex` above. The explicit `Native.test_allow` and `Native.test_deny` run uses the public Tale site and checks whether the Middlemarch search reaches the browser after Allow Once or Deny, including a fresh decision after restart. The native suite also runs compatible service and page tests from e2e.py.

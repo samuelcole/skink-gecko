@@ -30,7 +30,7 @@ Linear is team **Skink / SKK** in Mozilla's internal workspace (`linear.app/mozi
 
 - `main` is the integration branch every PR targets. Nobody pushes to it directly.
 - Feature branches are `sam/skk-<n>-<slug>`, the name Linear suggests, based on `origin/main`.
-- Worktrees go in `../skink-gecko-wt/skk-<n>-<slug>`. Each one needs its own Firefox tree (`scripts/fetch.sh`, `scripts/apply.sh`) and one full build before `./mach build faster` works there.
+- Worktrees go in `../skink-gecko-wt/skk-<n>-<slug>`. A worktree holds no Firefox tree: `scripts/build.sh` builds in a shared build slot (`scripts/slot.sh`, described in `AGENTS.md`).
 - Pass `--repo samuelcole/skink-gecko` to every `gh pr` and `gh issue` command.
 - The repo holds only Skink's changes. Firefox's own files change only through `patches/skink.patch`, which stays as small as it can, so moving to a new Firefox release stays cheap. Moving to one is a normal SKK issue that changes `firefox.txt` and the patch.
 - Pinned builds: `agent.txt` names the skink-agent commit and `goose.txt` the goose commit the React renderer is built from. A change to either project itself is made in its own repo, by that repo's rules; this repo only moves the pin.
@@ -145,7 +145,7 @@ Worktrees isolate source, not the machine. These are shared, so take turns with 
 
 - **Skink's real data.** `~/Library/Application Support/Skink/` (the agent's data, chats and models) and `~/Library/Application Support/Skink Gecko/` (browser profiles), with secrets in the keychain. Never delete or reset them. Checks set `skink.goose.dataRoot` to a temporary folder, which also keeps keychain access off.
 - **The maintainer's installed app and its shared Skink service.** Never test on it or its profile, never stop it, and never overwrite a binary it runs from.
-- **Builds.** A full Firefox build takes about 25 minutes and 30 GB. Run at most one at a time across sessions (`pgrep -fl "mach build"` first), as `nice -n 15 env MOZ_PARALLEL_BUILD=6 CARGO_BUILD_JOBS=6`. Check `df -h ~` and keep 15 GiB free. Remove a worktree's Firefox tree with the worktree.
+- **Builds.** Builds share two Firefox trees, the build slots in `~/Code/skink-gecko-builds/slot-<N>`. `scripts/build.sh` and `scripts/slot.sh run` take a free slot and hold its lock while they run, so at most two builds run at once, and a third waits. A slot's first build is full (about 25 minutes and 16 GB); later ones are incremental. Run any other mach build as `nice -n 15 env MOZ_PARALLEL_BUILD=6 CARGO_BUILD_JOBS=6`. Check `df -h ~` and keep 15 GiB free. An older worktree with its own `./firefox` should drop it once its work is merged.
 - **Ports.** Marionette and test servers take a free port each. Check with `lsof -nP -iTCP:<port> -sTCP:LISTEN` before binding. Stop only the processes you started.
 - **Local models.** Don't download or delete models in the real data folder. One local model at a time on the GPU: look for other sessions' checks before a real-model run.
 
