@@ -612,6 +612,9 @@ class ChatPages {
         this.leaveDocument();
         if (action === "pane.go") this.userActed("address", url);
         this.host = this.owner.window().skinkPaneHost;
+        const restoring = action === "pane.open" && name?.restoring === true && !this.browser;
+        const open = this.pendingOpen = {};
+        const input = this.inputEpoch;
         const browser = this.browser ??= this.host.createPane(this);
         this.host.place(browser, this.placement);
         browser.loadURI(Services.io.newURI(url.href), {
@@ -621,6 +624,16 @@ class ChatPages {
         check(this.browser === browser);
         const page = this.report();
         check(page);
+        // Only a missing saved page should be forgotten. A later navigation wins.
+        if (restoring && open === this.pendingOpen && input === this.inputEpoch) {
+          const global = browser.browsingContext.currentWindowGlobal;
+          const status = await global.getActor("SkinkPage").sendQuery("Skink:ResponseStatus").catch(() => null);
+          if ((status === 404 || status === 410) && browser === this.browser &&
+              open === this.pendingOpen && input === this.inputEpoch &&
+              global === browser.browsingContext.currentWindowGlobal && browser.currentURI.spec === page.url) {
+            return { ...page, status, shown: false };
+          }
+        }
         return page;
       }
     }
