@@ -937,7 +937,17 @@ class Native(e2e.Skink):
             const chat = document.getElementById("chat").browsingContext.currentWindowGlobal;
             const actor = chat.getActor("SkinkUI");
             const handle = actor.handleRequest.bind(actor);
+            const reload = actor.prepareReload.bind(actor);
+            actor.prepareReload = async function() {
+                const stopping = reload();
+                await actor.receiveMessage({name: "Request", data: {action: "get", args: ["during-reload"]}});
+                await stopping;
+            };
             actor.handleRequest = function(message) {
+                if (message.data?.args?.[0] === "during-reload") {
+                    Services.prefs.setBoolPref("skink.test.handledDuringReload", true);
+                    return;
+                }
                 if (message.data?.args?.[0] !== "pending-setting") return handle(message);
                 return new Promise(resolve => {
                     const release = () => {
@@ -975,9 +985,11 @@ class Native(e2e.Skink):
         """)
         self.wait(lambda: self.ui("return document.body.dataset.fresh === 'yes'"), "replacement bridge")
         self.assertFalse(self.ui("return !!document.body.dataset.stale"))
+        self.assertFalse(self.js('return Services.prefs.getBoolPref("skink.test.handledDuringReload", false)'))
         with log_path.open("rb") as current_log:
             current_log.seek(log_start)
             log = current_log.read().decode(errors="replace")
+        self.assertNotIn("Error: Skink could not complete this request", log)
         self.assertFalse("after actor 'SkinkUI' has been destroyed" in log, "reply delivered after teardown")
 
     def test_gateway_answer(self):

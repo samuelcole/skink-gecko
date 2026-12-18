@@ -29,6 +29,8 @@ export class SkinkUIChild extends JSWindowActorChild {
   }
 
   receiveMessage({ name, data }) {
+    if (name === "WillReload") this.#disconnected = true;
+    if (this.#disconnected) return false;
     if (this.document.documentURIObject.specIgnoringRef !== "resource://skink-ui/index.html") return false;
     if (name === "VoiceContext" || name === "VoiceSubmit") {
       const win = this.contentWindow;

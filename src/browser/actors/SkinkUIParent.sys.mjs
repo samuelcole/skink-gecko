@@ -873,6 +873,8 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   async prepareReload() {
     this.reloading = true;
+    // The old document stays live while we wait for the agent to exit.
+    this.sendAsyncMessage("WillReload");
     this.disconnect();
     await this.stopping;
   }
@@ -931,6 +933,7 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   async receiveMessage(message) {
+    if (this.reloading) return {};
     try {
       return { result: await this.handleRequest(message) };
     } catch {
