@@ -171,6 +171,18 @@ scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODE
 scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_allow Native.test_deny
 ```
 
+### Test on Linux
+
+Test in a throwaway x86-64 Ubuntu machine (an OrbStack or other virtual machine), never on a computer you use. Install the package there, then make a Python environment with Marionette's client instead of a Firefox checkout, and pass the installed folder as the app:
+
+```sh
+sudo apt install ./skink-gecko_*_amd64.deb python3-venv
+python3 -m venv ~/mn && ~/mn/bin/pip install marionette_driver
+MOZ_HEADLESS=1 ~/mn/bin/python scripts/test_native.py /opt/skink-gecko "$MODEL" "$(mktemp -d)" Native.test_first_run Native.test_gateway
+```
+
+On a slow machine, such as an x86-64 one emulated on Apple silicon, set `SKINK_TEST_TIMEOUT_SCALE` (for example `4`) to stretch every wait. Marionette lets a session skip waiting for a browser window only on macOS; `patches/marionette-linux.patch` allows it on Linux too, since Skink's only window isn't one.
+
 ### Check a candidate package
 
 Run this from the Gecko checkout with a new output directory. Set `PACKAGE_REV` and `AGENT_REV` to the full Git commit IDs from the candidate build. For a clean local build these are `git rev-parse HEAD` and the contents of `agent.txt` at build time.
