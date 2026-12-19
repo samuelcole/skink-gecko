@@ -81,6 +81,27 @@ const inactive = () => () => {};
 const off = async () => false;
 const empty = async () => [];
 const notice = text => request("notice", String(text).slice(0, 500));
+const policy = await request("permissions.load").catch(() => null);
+const permissionKeys = new Map([
+  ["goose.pages.alwaysOrigins", "access"],
+  ["skink.acting", "acting"],
+  ["skink.toolGrants", "tools"],
+]);
+const permissions = {
+  getItem(key) {
+    const field = permissionKeys.get(key);
+    if (!policy || (field === "acting" && !policy.acting?.ceiling))
+      return localStorage.getItem(key);
+    return JSON.stringify(policy[field]);
+  },
+  setItem(key, value) {
+    const field = permissionKeys.get(key);
+    if (!field || !policy) throw new Error("Skink permissions unavailable");
+    policy[field] = JSON.parse(value);
+    request("permissions.save", field, policy[field]).catch(() =>
+      notice("Skink could not save site permissions. Reopen Skink before continuing."));
+  },
+};
 window.appConfig = { get: key => config[key], getAll: () => ({ ...config }) };
 window.electron = {
   gatewayModelName(model) {
@@ -88,6 +109,7 @@ window.electron = {
     if (!/^gpt-\d/.test(model)) return model;
     return model.replace(/^gpt-/, "GPT ").replace(/-([a-z])/g, (_, ch) => " " + ch.toUpperCase());
   },
+  permissions,
   chatLocalMemory: session => request("chatLocalMemory", session),
   chatModel: session => request("chatModel", session),
   chatModels: (session, provider) => request("chatModels", session, provider),
@@ -179,4 +201,29 @@ window.electron = {
   },
   getMenuBarIconState: off, getWakelockState: off, getDockIconState: off,
   listFiles: empty, listDirs: empty,
+};
+
+
+// Native chat and voice use the same per-chat question queue as page tools.
+const browserQuestions = new Map();
+const { askApproval, decide } = await import("/src/acp/actionGate.ts");
+window.electron.withdrawApproval = id => browserQuestions.get(id)?.withdraw();
+window.electron.approveBrowserAction = async encoded => {
+  const { id, session, origin, tool, args, reason } = JSON.parse(encoded);
+  if (window.electron.currentChat !== session || !window.electron.agentMayDrivePane(session)) return "no";
+  const decision = decide(session, origin, tool, { destructiveHint: !!reason });
+  if (decision.kind === "refuse") return "no";
+  if (decision.kind === "run") return "automatic";
+  const question = askApproval({
+    kind: "actions", sessionId: session, origin,
+    actions: [{ tool, args, alwaysAsks: reason ? [reason] : [] }],
+  });
+  browserQuestions.set(id, question);
+  const timer = setTimeout(question.withdraw, 90000);
+  try {
+    return await question.answer;
+  } finally {
+    clearTimeout(timer);
+    browserQuestions.delete(id);
+  }
 };

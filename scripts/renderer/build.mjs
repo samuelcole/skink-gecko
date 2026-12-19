@@ -153,6 +153,11 @@ await build({
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
           .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
+      if (/\/src\/acp\/(pageGrants|siteLevels|toolGrants)\.ts$/.test(id)) {
+        const source = overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code;
+        return source.replaceAll("localStorage.getItem(", "window.electron.permissions.getItem(")
+          .replaceAll("localStorage.setItem(", "window.electron.permissions.setItem(");
+      }
       if (id.endsWith("/settings/models/bottom_bar/ModelsBottomBar.tsx")) {
         const picker = readFileSync(new URL("ChatModel.tsx", import.meta.url), "utf8");
         return replace(readFileSync(overrides.get(id), "utf8"), "export default function ModelsBottomBar({",

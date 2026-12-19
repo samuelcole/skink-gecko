@@ -173,6 +173,31 @@ export function installVoice(host, win) {
     }).finally(() => { queued--; });
   }
 
+  host.isLearned = words => !guard(words) && !!shortcuts?.hit(normalize(words));
+
+  host.previewVoice = async (words, context, signal) => {
+    const { actor } = context;
+    const session = await context.session;
+    const browser = host.selected(), pages = browser?.skinkChat;
+    if (!session || signal.aborted || pending || actor !== ui() || actor.prompt ||
+        !actor.nativeVoice || !actor.proc || pages?.sessionId !== session ||
+        guard(words) || words.length > 128 || host.isLearned(words)) return;
+    const token = win.crypto.randomUUID(), proc = actor.proc;
+    const { inputEpoch, locationEpoch, bindingId } = pages;
+    const valid = () => !signal.aborted && actor === ui() && actor.proc === proc &&
+      host.selected() === browser && browser.skinkChat === pages &&
+      inputEpoch === pages.inputEpoch && locationEpoch === pages.locationEpoch &&
+      bindingId === pages.bindingId;
+    const notify = (method, params) =>
+      proc.stdin.write(JSON.stringify({jsonrpc:"2.0",method,params}) + "\n");
+    context.preview = { token, words, valid };
+    signal.addEventListener("abort", () => {
+      notify("skink/discard", { token }).catch(() => {});
+    }, {once:true});
+    await notify("skink/preview", { token, sessionId:session, words });
+    win.performance.mark("skink-preview-start");
+  };
+
   host.dictate = async (words, context = host.voiceContext(), signal = controller.signal) => {
     const browser = host.selected();
     const global = browser?.browsingContext.currentWindowGlobal;
@@ -194,6 +219,10 @@ export function installVoice(host, win) {
     const finished = new Promise(r => { resolve = r; });
     if (pending) return "Chat is busy.";
     const turn = pending = {
+      // This only permits a short reply after a matching tool result.
+      // The normal model still chooses and requests the action.
+      quick:learnable.find(action => label(action) === key || label(action) === key + " page"),
+      preview:context.preview?.words === words ? context.preview : null,
       id:win.crypto.randomUUID(), session, words:words.trim(), valid, browser, key, entry,
       cancel() { this.cancelled = true; resolve(false); },
       finish(ok) { resolve(ok); },
@@ -267,28 +296,42 @@ export function installVoice(host, win) {
   };
 
   host.controlActions = [...learnable,"reload"];
-  host.browserAction = async (browser, args, words, valid, speech) => {
-    const error = await execute(browser, args, words, valid, !!speech, true);
+  host.browserAction = async (browser, args, words, valid, speech, signal) => {
+    const error = await execute(browser, args, words, valid, !!speech, true, signal);
     if (!error && speech && learnable.includes(args.action)) {
       speech.observed = args.action;
     }
     return error;
   };
 
-  async function execute(browser, args, words, valid, voice, agent = false) {
+  async function execute(browser, args, words, valid, voice, agent = false, signal) {
     if (!valid() || !browser || !["http","https"].includes(browser.currentURI.scheme)) return changed;
     const global = browser.browsingContext.currentWindowGlobal;
     const site = browser.currentURI.prePath;
     const session = browser.offlineSession ?? browser.skinkChat?.sessionId;
-    const allowed = origin => ui().sendQuery("VoiceAllowed", { session, origin, agent });
+    const gate = ui();
+    let automatic = false;
+    const allowed = async origin => await gate.permissionsCurrent() && gate === ui() && gate.sendQuery("VoiceAllowed", { session, origin, agent, automatic });
+    async function approve(tool, args, reason = false) {
+      if (!valid() || !agent || !session || gate !== ui()) return false;
+      const id = win.crypto.randomUUID();
+      const withdraw = () => gate.sendAsyncMessage("WithdrawApproval", id);
+      signal.addEventListener("abort", withdraw, { once: true });
+      try {
+        const choice = await gate.sendQuery("BrowserApproval", { id, session, origin: site, tool, args, reason });
+        automatic = choice === "automatic";
+        return (automatic || choice === "yes") && valid() && gate === ui();
+      } finally {
+        signal.removeEventListener("abort", withdraw);
+      }
+    }
     if (global.documentPrincipal.originNoSuffix !== site || !await allowed(site)) return agent ? "The agent does not have control of this page." : "This site is set to guiding only.";
     if (!valid()) return changed;
     const current = () => browser === host.selected() && !controller.signal.aborted;
     if (guard(words)) return "Please confirm that action on the page.";
     if (args.action) {
       if (!host.controlActions.includes(args.action)) return "Unsupported control.";
-      if (voice && args.action === "play" && !shortcuts.hit(normalize(words)) &&
-          !win.confirm("Allow playback on " + site + "?")) return "Playback declined.";
+      if (agent && args.action === "play" && !await approve("Play media", {})) return "Playback declined.";
       if (!await allowed(site) || !valid()) return changed;
       const step = interpret(words,args).intent;
       if (step.kind === "zoom") {
@@ -345,11 +388,13 @@ export function installVoice(host, win) {
     }
     if (!plan.target || guard(plan.target.name)) return "No safe matching control found.";
     const target = plan.target;
-    if (!win.confirm("Click “" + target.name + "” on " + site + "?")) return "Click declined.";
+    const info = await send({kind:"approval",ref:target.ref});
+    if (!info || typeof info !== "object") return changed;
+    if (!await approve("Click", { name: info.name, url: info.url }, info.alwaysAsks)) return "Click declined.";
     const error = await send({kind:"highlight",ref:target.ref});
     if (error) return error;
     await sleep(400);
-    if (!valid() || !await allowed(site)) return changed;
+    if (!await allowed(site) || !valid()) return changed;
     return send({kind:"click",ref:target.ref});
   }
 }

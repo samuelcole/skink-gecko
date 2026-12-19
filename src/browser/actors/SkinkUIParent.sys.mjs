@@ -201,7 +201,7 @@ async function startAgent(model, gateway) {
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment,
+    environment: { ...environment, SKINK_BROWSER_APPROVALS: "1" },
   });
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
@@ -211,6 +211,24 @@ async function startAgent(model, gateway) {
   } catch (error) {
     await proc.kill();
     throw error;
+  }
+}
+
+// The agent owns the durable policy. Settings use a model-free ACP process
+// so the same store works before chat connects and after it disconnects.
+async function permissionRequest(params) {
+  const proc = await startAgent("--setup");
+  try {
+    await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skink/permissions", params }) + "\n");
+    await proc.stdin.close();
+    let reply;
+    await readAgent(proc, (kind, line) => {
+      if (kind === "message") reply = JSON.parse(line);
+    });
+    check(reply?.id === 1 && Number.isSafeInteger(reply.result?.revision));
+    return reply.result;
+  } finally {
+    await proc.kill().catch(() => {});
   }
 }
 
@@ -309,6 +327,9 @@ class ChatPages {
   }
 
   async call(name, args, binding, signal) {
+    if (!await this.owner.permissionsCurrent() || signal.aborted) {
+      return { text: "Site permissions changed. Reopen Skink before trying again.", isError: true };
+    }
     const turn = this.owner.prompt;
     if (turn) {
       if (turn.called) turn.multiple = true;
@@ -361,7 +382,7 @@ class ChatPages {
       if (name === "browser_control" && (turn.multiple || (speech && !speech.valid())))
         return {text:"Request a control directly on the current page.",isError:true};
       const params = name === "browser_control" ? {action:args.action} : {target:args.target,pick:args.pick};
-      const error = await this.host.browserAction(b,params,turn.words,valid,speech);
+      const error = await this.host.browserAction(b,params,turn.words,valid,speech,signal);
       return {text:error || "Completed " + (params.action || "click"),isError:!!error};
     }
     const read = name === "webpane_open" && this.includeText;
@@ -1262,6 +1283,21 @@ export class SkinkUIParent extends JSWindowActorParent {
     return true;
   }
 
+  permissionRevision = null;
+  permissionWrites = Promise.resolve();
+
+  async permissionsCurrent() {
+    await this.permissionWrites;
+    if (this.permissionRevision === null) return false;
+    const path = PathUtils.join(paths().dir, "native", "permissions", "grants.json");
+    try {
+      const policy = await IOUtils.readJSON(path);
+      return policy.version === 1 && policy.revision === this.permissionRevision;
+    } catch (e) {
+      return e.name === "NotFoundError" && this.permissionRevision === 0;
+    }
+  }
+
   async receiveMessage(message) {
     if (this.reloading) return {};
     try {
@@ -1350,6 +1386,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     if (action === "relay.active") {
       return [...this.pages.values()].some(chat => chat.relay?.marker === key && chat.relay?.current());
     }
+    if (["pane.callTool", "pane.act"].includes(action)) check(await this.permissionsCurrent());
     if (action.startsWith("relay.") || action.startsWith("pages.") || action.startsWith("pane.")) {
       check(typeof key === "string" && key.length && key.length <= 256);
       if (action === "pages.attach" && !this.pages.has(key)) {
@@ -1358,6 +1395,21 @@ export class SkinkUIParent extends JSWindowActorParent {
       return this.pages.get(key)?.request(action, ...data.args.slice(1));
     }
     switch (action) {
+      case "permissions.load": {
+        const policy = await permissionRequest({});
+        this.permissionRevision = policy.revision;
+        return policy;
+      }
+      case "permissions.save": {
+        check(["access", "acting", "tools"].includes(key));
+        const write = this.permissionWrites.then(async () => {
+          check(this.permissionRevision !== null);
+          const result = await permissionRequest({ revision: this.permissionRevision, [key]: value });
+          this.permissionRevision = result.revision;
+        });
+        this.permissionWrites = write.catch(() => { this.permissionRevision = null; });
+        return write;
+      }
       case "config":
         return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd,
           isNemotron: this.localMemory && PathUtils.filename(this.source) === MODEL,
@@ -1573,6 +1625,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               return;
             }
             if (!reply.method && this.prompt && reply.id === this.prompt.id) {
+              if (this.prompt.speech && reply.result?._meta?.skinkPreviewUsed)
+                win.performance.mark("skink-preview-used");
               this.finishRoute(this.prompt, reply.result?.stopReason === "end_turn");
               this.prompt.finish();
               this.prompt.speech?.finish(reply.result?.stopReason === "end_turn");
@@ -1696,6 +1750,8 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (speechId) check(this.nativeVoice && host.voicePrompt && msg.method === "session/prompt");
           if (params._meta) {
             delete params._meta.skinkTyped;
+            delete params._meta.skinkQuick;
+            delete params._meta.skinkPreview;
             delete params._meta.skinkSpeech;
             delete params._meta.skinkControl;
             delete params._meta.skinkControlId;
@@ -1733,6 +1789,11 @@ export class SkinkUIParent extends JSWindowActorParent {
                   jsonrpc:"2.0", id:msg.id, error:{code:-32603, message:"Voice request expired"}
                 })});
                 return;
+              }
+              if (speech && !speech.action) {
+                if (Services.prefs.getBoolPref("skink.voice.quick", false) && speech.quick)
+                  params._meta.skinkQuick = speech.quick;
+                if (speech.preview?.valid()) params._meta.skinkPreview = speech.preview.token;
               }
               if (speech?.action) {
                 params._meta.skinkControl = speech.action;
