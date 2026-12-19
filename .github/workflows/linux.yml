@@ -87,7 +87,8 @@ jobs:
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /dist/*.deb >/dev/null
             /opt/skink-gecko/bin/skink-agent --version
-            ! ldd /opt/skink-gecko/bin/skink-agent /opt/skink-gecko/libxul.so | grep "not found"
+            # Firefox loads its own libraries from its folder; everything else must come from the system.
+            if LD_LIBRARY_PATH=/opt/skink-gecko ldd /opt/skink-gecko/bin/skink-agent /opt/skink-gecko/libxul.so | grep "not found"; then exit 1; fi
             MOZ_HEADLESS=1 skink-gecko --version'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
