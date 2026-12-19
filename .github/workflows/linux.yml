@@ -33,7 +33,7 @@ jobs:
           free -h
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build rsync
+        run: sudo apt-get update && sudo apt-get install -y ninja-build rsync libcurl4-openssl-dev dpkg-dev
 
       - name: Fetch Firefox
         run: scripts/fetch.sh
