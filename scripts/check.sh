@@ -17,10 +17,11 @@ else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
   expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p')" "Skink Gecko"
 fi
-expect "data folder" "$(ini Profile)" "Skink Gecko"
+if [ -d "$app/Contents" ]; then profile="Skink Gecko"; else profile=".skink-gecko"; fi
+expect "data folder" "$(ini Profile)" "$profile"
 expect "single-instance name" "$(ini RemotingName)" "skink-default"
 # The data folder and single-instance name are compiled into the binary too; it must not carry Firefox's.
-if strings "$exe" 2>/dev/null | grep -qx "Skink Gecko"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
+if strings "$exe" 2>/dev/null | grep -qxF "$profile"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
 links=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
 [ -n "$links" ] || { echo "FAIL found no localization links in skink.xhtml"; fail=1; }

@@ -13,4 +13,6 @@ ac_add_options --enable-bootstrap
 if [ -n "$SKINK_MACOS_SDK" ]; then ac_add_options --with-macos-sdk="$SKINK_MACOS_SDK"; fi
 # Skink ships no crash reporter, so symbols are unused; linking libxul with them outgrows a hosted Linux runner.
 if [ "$(uname)" = Linux ]; then ac_add_options --disable-debug-symbols; fi
-export SKINK_APP_PROFILE="Skink Gecko"
+# On Linux, Firefox makes a folder in $HOME named exactly this, then keeps profiles in its dotted, lowercase form;
+# a dotted, lowercase name makes both one hidden folder.
+if [ "$(uname)" = Linux ]; then export SKINK_APP_PROFILE=".skink-gecko"; else export SKINK_APP_PROFILE="Skink Gecko"; fi
