@@ -365,7 +365,8 @@ class Skink(unittest.TestCase):
         self.wait(lambda: active_port.exists() and active_port.read_text().isdigit(), "Marionette port", 30)
         self.m = Marionette(host="127.0.0.1", port=int(active_port.read_text()), socket_timeout=30)
         # The app has a skink:app window, not a Firefox tab for WebDriver to select.
-        self.m.start_session(capabilities={"moz:windowless": True})
+        # moz:windowless exists only on macOS; elsewhere the run is headless.
+        self.m.start_session(capabilities={"moz:windowless": True} if MAC else {})
         self.addCleanup(self.m.delete_session, send_request=False)
         self.m.set_context(self.m.CONTEXT_CHROME)
 
