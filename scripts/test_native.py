@@ -1113,7 +1113,7 @@ class Native(e2e.Skink):
         self.send_question("Name a flower.")
         self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
         self.open_picker("ChatGPT · GPT Test")
-        self.click_ui("Local · This Mac")
+        self.click_ui("Local · This Mac" if e2e.MAC else "Local · This computer")
         self.click_ui("Nemotron 3.5")
         self.wait(lambda: "Local · Nemotron 3.5" in self.text(), "local selection")
         self.send_question("Reply with only the name of that flower.")

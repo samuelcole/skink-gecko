@@ -46,6 +46,7 @@ function check(ok) {
 
 const MAC = Services.appinfo.OS === "Darwin";
 const DEVICE = MAC ? "this Mac" : "this computer";
+const LOCAL = MAC ? "This Mac" : "This computer";
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
@@ -888,7 +889,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       return {provider:"Otari", destination:api, account:this.gateway.account, model, name:model};
     }
     check(this.localMemory);
-    return {provider:"Local", destination:"This Mac", model:"local",
+    return {provider:"Local", destination:LOCAL, model:"local",
       name:PathUtils.filename(this.source) === MODEL ? "Nemotron 3.5" : "Local model"};
   }
 
@@ -911,7 +912,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       ({provider:"Otari", destination, account:gatewayIdentity(destination)}));
     const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
     if (account) destinations.push({provider:"ChatGPT", account:account.id, destination:"OpenAI · " + account.label});
-    if (this.localMemory || await cachedModel()) destinations.push({provider:"Local", destination:"This Mac"});
+    if (this.localMemory || await cachedModel()) destinations.push({provider:"Local", destination:LOCAL});
     const providers = destinations.filter(d => !this.sameDestination(d, target))
       .map(d => add(d, d.provider + " · " + d.destination));
     const verify = () => {
