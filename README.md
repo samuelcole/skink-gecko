@@ -312,7 +312,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ## Limits
 
-- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux, an unsigned Skink-Memory-linux-x86_64.tar.gz). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
+- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux, an unsigned Skink-Memory-linux-x86_64.tar.gz, whose digest comes from the equally unsigned package, so both are only as trustworthy as the release page they're downloaded from). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
 - Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control supports local dictation in opt-in builds. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
