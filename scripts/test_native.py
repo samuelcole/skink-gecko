@@ -1697,6 +1697,7 @@ class Native(e2e.Skink):
         self.restart()
         self.click_ui("Use saved Otari")
         self.accept_dialog()
+        self.wait_for_chat_document(self.url)
         self.wait_for_chat()
         self.click_ui("Session History")
         self.wait(lambda: "Orchid" in self.text(), "reopened history")
@@ -1711,9 +1712,10 @@ class Native(e2e.Skink):
         self.assertNotIn("remove-cobalt", self.text())
 
     def search_history(self, term, titles):
+        # The history list's search opens with Cmd+F on macOS and Ctrl+F elsewhere.
         self.ui("""
-            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", metaKey:true}));
-        """)
+            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", [arguments[0]]:true}));
+        """, "metaKey" if e2e.MAC else "ctrlKey")
         self.wait(lambda: self.ui("""
             const field = document.querySelector('input[placeholder="Search history..."]');
             if (!field) return false;
@@ -2357,6 +2359,7 @@ class Native(e2e.Skink):
         self.restart()
         self.click_ui("Use saved Otari")
         self.accept_dialog()
+        self.wait_for_chat_document(self.url)
         self.wait_for_chat()
         self.watch_announcements()
         self.open_history(1)

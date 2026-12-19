@@ -23,6 +23,12 @@ from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 MAC = sys.platform == "darwin"
+
+
+class ChatReloading(Exception):
+    """The window was replacing its chat (a provider switch reloads it); wait() tries again."""
+
+
 APP = "Skink Gecko.app" if MAC else "skink"
 
 
@@ -396,8 +402,11 @@ class Skink(unittest.TestCase):
         while time.monotonic() < deadline:
             if self.app.poll() is not None:
                 self.fail(f"Skink exited with {self.app.returncode} while waiting for {label}")
-            if condition():
-                return
+            try:
+                if condition():
+                    return
+            except ChatReloading:
+                pass
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
 
@@ -422,10 +431,13 @@ class Skink(unittest.TestCase):
     def ui(self, code, *values):
         result = self.m.execute_async_script("""
           const [code, values, done] = arguments;
-          const g = document.getElementById("chat").browsingContext.currentWindowGlobal;
+          const g = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
+          if (!g) return done({reloading: true});
           g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"skink", newSandbox:true, timeout:5000})
-            .then(value => done({value}), e => done({error: String(e)}));
+            .then(value => done({value}), e => done(/destroyed before query/.test(e) ? {reloading: true} : {error: String(e)}));
         """, script_args=[code, list(values)])
+        if result.get("reloading"):
+            raise ChatReloading("the chat was reloading")
         if "error" in result:
             self.fail(result["error"])
         return result.get("value")
@@ -1733,10 +1745,11 @@ class Skink(unittest.TestCase):
         """,
         )
         self.js("document.querySelector('#contentAreaContextMenu').hidePopup()")
+        # Firefox's accel key: Cmd on macOS, Ctrl elsewhere.
         self.js("""
             const {event} = ChromeUtils.importESModule('chrome://remote/content/shared/webdriver/Event.sys.mjs');
-            event.sendSingleKey({key:'f',code:'KeyF',location:0,printable:true,metaKey:true},window);
-        """)
+            event.sendSingleKey({key:'f',code:'KeyF',location:0,printable:true,[arguments[0]]:true},window);
+        """, "metaKey" if MAC else "ctrlKey")
         self.wait_js(
             "Cmd+F in the active pane",
             AGENT
