@@ -42,6 +42,8 @@ Signing in for chat leaves web search unchanged. To use the same account for sea
 
 **Use saved Otari** appears only for profiles with encrypted Otari records in `skink.otari.providers`. Signing in under **Settings → App → Web search** saves a record and leaves chat unchanged. To use that account for chat, choose **Manage providers…**, select **Use saved Otari** and confirm the server. Only then does Skink request its model list. If the server offers search alone, return to a local model or ChatGPT. Skink prefers Mistral Large 4 and otherwise uses the first eligible chat model on that server. Messages, tool definitions and tool results can include page content. Disconnecting the active account in Web search ends its chat connection and returns you to setup. Each server has separate plaintext history in `native/gateways/<endpoint hash>/chats.json`.
 
+In local chat, ask “Can you go to Wikipedia?” to open a known site’s homepage, including after a conversation about something else. For a simple site name, Skink checks the proposed HTTPS homepage against the name and leaves earlier topics out of its address. If the address differs from the name, give Skink the URL. With a page open, “open” can refer to a link on that page. Use “go to” for another site.
+
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
 Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
@@ -71,23 +73,40 @@ scripts/build.sh        # build the renderer and Firefox in a shared build slot,
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below. CI clones the same public repository and builds the pinned commit.
+Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 
 Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.
 
 `scripts/build.sh` doesn't build in the checkout. It takes one of two shared Firefox trees (build slots) in `~/Code/skink-gecko-builds/slot-<N>`, locks it, sets it to the pinned Firefox release (`firefox.txt`) with this checkout's `src/`, `branding/` and `patches/` applied, and builds there. Syncing rewrites only files that differ, so a build after another checkout used the slot is incremental. However many checkouts or worktrees exist, builds use about 22 GB per slot. `scripts/build.sh --faster` runs `mach build faster` for front-end changes. `scripts/slot.sh run -- <command>` runs any other command in a synced slot, and `scripts/slot.sh status` shows the slots. `SKINK_SLOT_ROOT` and `SKINK_SLOT_COUNT` change where the slots live and how many there are.
 
-To build in the checkout instead, as CI does, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
+To build in the checkout instead, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
 
 A slot's first build needs about 22 GB of free disk and takes about 25 minutes. Firefox's build downloads its own compilers and macOS SDK on the first run.
 
-Signing and notarizing run in CI (`.github/workflows/build.yml`), when the repository has these secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_ID_PASSWORD` and `APPLE_TEAM_ID`. Then `scripts/check.sh "dist/Skink Gecko.app" --signed` also checks that Gatekeeper accepts the app as notarized.
+## Make a release
+
+A release is built, signed and notarized on a Mac, not in CI: GitHub's standard Mac runners can't compile Firefox within their six-hour limit. Anyone with access to the signing credentials can make one:
+
+```sh
+scripts/release.sh            # build, sign, notarize and check; the signed zips are left in dist/
+scripts/release.sh --publish  # the same, then publish them as GitHub pre-release build-<N>
+```
+
+It releases the commit that's checked out, which must be clean and already on `origin/main`. Before the build starts, it checks that it has what it needs:
+
+- an Apple silicon Mac (the memory runtime is arm64-only);
+- a "Developer ID Application" certificate for Skink's Apple team in the keychain (`SKINK_SIGNING_IDENTITY` picks another);
+- notarization credentials, saved once with `xcrun notarytool store-credentials skink-notary`, using an app-specific password (`SKINK_NOTARY_PROFILE` picks another profile name);
+- goose (`scripts/fetch-goose.sh`) and the skink-agent checkout above (`SKINK_AGENT_SOURCE`);
+- for `--publish`, `gh` signed in with permission to create releases on this repository.
+
+It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag.
 
 ### Update or roll back local memory
 
 The signed build packages [skink-memory](https://github.com/samuelcole/skink-memory) from the full commit in `memory.txt`. Goose still supplies the chat UI. The memory build fetches its own source and installs the frozen runtime dependencies without development packages. To use a local clone, set `SKINK_MEMORY_SOURCE` to its absolute path. Only committed files from the pin enter the archive.
 
-To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On Apple silicon, run `RUNNER_TEMP="$(mktemp -d)" scripts/prepare-memory.sh` to check the local build. macOS can quarantine an unsigned interpreter when Gecko installs it. For the installation check, use the matching app and notarized archive from a signed CI build with release publishing disabled. Put both in `dist/` and set MODEL to an absolute GGUF path.
+To update, run the standalone tests and check the contract, licenses and compatibility with a copy of an existing store. Write the reviewed commit to `memory.txt`. On Apple silicon, run `SKINK_WORK_DIR="$(cd "$(mktemp -d)" && pwd -P)" scripts/prepare-memory.sh` to check the local build. macOS can quarantine an unsigned interpreter when Gecko installs it. For the installation check, use the matching app and notarized archive from `scripts/release.sh` without `--publish`. Put both in `dist/` and set MODEL to an absolute GGUF path.
 
 ```sh
 scripts/check.sh "dist/Skink Gecko.app" --signed
@@ -98,6 +117,19 @@ scripts/slot.sh run -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_nativ
 The install test substitutes a local file for the download and checks it against the packaged digest. For development apps without a manifest, the test supplies a temporary digest, which cannot verify release integrity.
 
 To roll back, restore the previous reviewed SHA in `memory.txt` and repeat these checks before rebuilding. For the first extraction, revert the packaging change to restore the previous Goose build path. Keep stores and existing runtime directories intact.
+
+### Verify the memory download separately
+
+In GitHub Actions, choose **Verify offline memory** and run it on `main`. This manual check uses the repository’s Apple signing secrets on a fresh hosted Apple silicon runner. It builds the pinned Python runtime, signs it and submits it for notarization. It skips Firefox and has read-only repository access.
+
+Download the `memory-verification` artifact within seven days. In the extracted directory, run
+
+```sh
+digest=$(plutil -extract sha256 raw skink-memory.json)
+echo "$digest  Skink-Memory.zip" | shasum -a 256 -c -
+```
+
+The manifest uses the workflow run number for testing. The check verifies that the ZIP matches that manifest. Only a signed app binds the digest to the browser. Keep these files out of release builds.
 
 ## Test the packaged app
 

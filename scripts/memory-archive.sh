@@ -3,11 +3,11 @@
 # runtime first so an update can never mix the app and another release's Python.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_ID_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-[[ ${GITHUB_RUN_NUMBER:?} =~ ^[0-9]+$ ]]
+: "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_PROFILE:?}" "${SKINK_WORK_DIR:?}"
+[[ ${SKINK_BUILD_NUMBER:?} =~ ^[0-9]+$ ]]
 test "$(uname -m)" = arm64
 archive="$PWD/dist/Skink-Memory.zip"
-root="${RUNNER_TEMP:?}/skink-memory/runtime"
+root="$SKINK_WORK_DIR/skink-memory/runtime"
 python="$root/python/bin/python3.12"
 # Sign native extension modules as well as the executable and its libraries.
 python3 - "$root" <<'PY'
@@ -33,12 +33,12 @@ for path in root.rglob("*"):
             continue
     if b"Mach-O" in subprocess.check_output(["file", "-b", path]):
         subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
-                        "-s", os.environ["SIGNING_IDENTITY"], path], check=True)
+                        "-s", os.environ["SKINK_SIGNING_IDENTITY"], path], check=True)
 PY
 codesign --verify --strict "$python"
 env -i PATH=/usr/bin:/bin HOME="$HOME" HF_HOME="$root/hf-cache" HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
 ditto -c -k --keepParent "$root" "$archive"
-xcrun notarytool submit "$archive" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 1h --output-format json > "$RUNNER_TEMP/memory-notary.json"
-test "$(plutil -extract status raw "$RUNNER_TEMP/memory-notary.json")" = Accepted
+xcrun notarytool submit "$archive" --keychain-profile "$SKINK_NOTARY_PROFILE" --wait --timeout 1h --output-format json > "$SKINK_WORK_DIR/memory-notary.json"
+test "$(plutil -extract status raw "$SKINK_WORK_DIR/memory-notary.json")" = Accepted
 digest=$(shasum -a 256 "$archive" | awk '{print $1}')
-printf '{"build":"%s","sha256":"%s"}\n' "$GITHUB_RUN_NUMBER" "$digest" > "dist/Skink Gecko.app/Contents/Resources/skink-memory.json"
+printf '{"build":"%s","sha256":"%s"}\n' "$SKINK_BUILD_NUMBER" "$digest" > "dist/Skink Gecko.app/Contents/Resources/skink-memory.json"
