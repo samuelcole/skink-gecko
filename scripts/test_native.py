@@ -726,14 +726,15 @@ class Native(e2e.Skink):
                 const turn = {session, words:"Could you go to Example Books please?"};
                 await owner.prepareRoute(turn, {params:{prompt:[]}});
                 owner.prompt = turn;
+                const {signal} = new AbortController();
                 try {
                     for (const url of ["https://examplebooks.org/", "https://www.examplebooks.org/",
                             "https://amber-731.examplebooks.org/", "https://lighthouse.com/",
                             "https://examplebooks.org/wiki/Lighthouse", "https://examplebooks.org/?q=amber-731",
                             "https://examplebooks.org:731/", "https://examplebooks.org.evil.com/"]) {
-                        await fake.call("webpane_open", {url});
+                        await fake.call("webpane_open", {url}, undefined, signal);
                     }
-                    await fake.call("web_search", {query:"lighthouse"});
+                    await fake.call("web_search", {query:"lighthouse"}, undefined, signal);
                 } finally {
                     owner.prompt = null;
                 }
