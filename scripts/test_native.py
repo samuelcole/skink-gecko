@@ -3080,7 +3080,7 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.e2e.resources(app) / "bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.resources(e2e.args.app) / "bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_native",
                     "Native.test_history",
