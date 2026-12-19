@@ -44,11 +44,21 @@ function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
 }
 
+const MAC = Services.appinfo.OS === "Darwin";
+const DEVICE = MAC ? "this Mac" : "this computer";
+const LOCAL = MAC ? "This Mac" : "This computer";
+
+function serviceDir(home) {
+  if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
+  const data = Services.env.get("XDG_DATA_HOME");
+  return PathUtils.join(data && PathUtils.isAbsolute(data) ? data : PathUtils.join(home, ".local", "share"), "skink");
+}
+
 function paths() {
   const testRoot = Services.prefs.getStringPref("skink.goose.dataRoot", "");
   const home = Services.dirsvc.get("Home", Ci.nsIFile).path;
   const dir = testRoot ? PathUtils.join(testRoot, "service") :
-    Services.env.get("SKINK_AGENT_SERVICE_DIR") || PathUtils.join(home, "Library", "Application Support", "Skink");
+    Services.env.get("SKINK_AGENT_SERVICE_DIR") || serviceDir(home);
   return { testRoot, dir, home, cwd: PathUtils.join(dir, "workspace") };
 }
 
@@ -78,7 +88,7 @@ async function installModel(job, replace) {
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
   directory.initWithPath(folder);
   if (directory.diskSpaceAvailable < BYTES) {
-    return { error: "Free up 5.1 GB on this Mac and try again." };
+    return { error: `Free up 5.1 GB on ${DEVICE} and try again.` };
   }
   const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
   const temp = await IOUtils.createUniqueFile(folder, MODEL + ".part", 0o600);
@@ -934,7 +944,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       return {provider:"Otari", destination:api, account:this.gateway.account, model, name:model};
     }
     check(this.localMemory);
-    return {provider:"Local", destination:"This Mac", model:"local",
+    return {provider:"Local", destination:LOCAL, model:"local",
       name:PathUtils.filename(this.source) === MODEL ? "Nemotron 3.5" : "Local model"};
   }
 
@@ -957,7 +967,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       ({provider:"Otari", destination, account:gatewayIdentity(destination)}));
     const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
     if (account) destinations.push({provider:"ChatGPT", account:account.id, destination:"OpenAI · " + account.label});
-    if (this.localMemory || await cachedModel()) destinations.push({provider:"Local", destination:"This Mac"});
+    if (this.localMemory || await cachedModel()) destinations.push({provider:"Local", destination:LOCAL});
     const providers = destinations.filter(d => !this.sameDestination(d, target))
       .map(d => add(d, d.provider + " · " + d.destination));
     const verify = () => {
@@ -1427,7 +1437,8 @@ export class SkinkUIParent extends JSWindowActorParent {
         } catch { return []; }
       }
       case "machine":
-        return { platform: "darwin", arch: "arm64", totalMemoryBytes: Services.sysinfo.getProperty("memsize"),
+        return { platform: { Darwin: "darwin", Linux: "linux", WINNT: "win32" }[Services.appinfo.OS],
+          arch: Services.sysinfo.getProperty("arch") === "x86-64" ? "x64" : "arm64", totalMemoryBytes: Services.sysinfo.getProperty("memsize"),
           freeDiskBytes: Services.dirsvc.get("ProfD", Ci.nsIFile).diskSpaceAvailable };
       case "fullscreen": return win.fullScreen;
       case "focused": return win.document.hasFocus();

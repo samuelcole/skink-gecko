@@ -457,7 +457,7 @@ class Native(e2e.Skink):
         runtime, = (self.root / "goose/service/runtimes").glob("*/runtime")
 
         def ask(root):
-            binary = self.root / "Skink Gecko.app/Contents/Resources/bin/skink-agent"
+            binary = e2e.resources(self.root / e2e.APP) / "bin/skink-agent"
             question = "What is my preferred bookshelf wood? Reply with the exact name including the number."
             with subprocess.Popen([binary, "acp", e2e.args.gguf, root],
                                   stdin=-1, stdout=-1, text=True,
@@ -1129,7 +1129,7 @@ class Native(e2e.Skink):
 
     def test_native(self):
         self.assertFalse(
-            (self.root / "Skink Gecko.app/Contents/Resources/bin/skink").exists()
+            (e2e.resources(self.root / e2e.APP) / "bin/skink").exists()
         )
         self.assertFalse(
             self.js('return document.getElementById("include-text").checked')
@@ -1410,7 +1410,7 @@ class Native(e2e.Skink):
         self.send_question("Name a flower.")
         self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
         self.open_picker("ChatGPT · GPT Test")
-        self.click_ui("Local · This Mac")
+        self.click_ui("Local · This Mac" if e2e.MAC else "Local · This computer")
         self.click_ui("Nemotron 3.5")
         self.wait(lambda: "Local · Nemotron 3.5" in self.text(), "local selection")
         self.send_question("Reply with only the name of that flower.")
@@ -1697,6 +1697,7 @@ class Native(e2e.Skink):
         self.restart()
         self.click_ui("Use saved Otari")
         self.accept_dialog()
+        self.wait_for_chat_document(self.url)
         self.wait_for_chat()
         self.click_ui("Session History")
         self.wait(lambda: "Orchid" in self.text(), "reopened history")
@@ -1711,9 +1712,10 @@ class Native(e2e.Skink):
         self.assertNotIn("remove-cobalt", self.text())
 
     def search_history(self, term, titles):
+        # The history list's search opens with Cmd+F on macOS and Ctrl+F elsewhere.
         self.ui("""
-            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", metaKey:true}));
-        """)
+            window.dispatchEvent(new KeyboardEvent("keydown", {key:"f", [arguments[0]]:true}));
+        """, "metaKey" if e2e.MAC else "ctrlKey")
         self.wait(lambda: self.ui("""
             const field = document.querySelector('input[placeholder="Search history..."]');
             if (!field) return false;
@@ -2357,6 +2359,7 @@ class Native(e2e.Skink):
         self.restart()
         self.click_ui("Use saved Otari")
         self.accept_dialog()
+        self.wait_for_chat_document(self.url)
         self.wait_for_chat()
         self.watch_announcements()
         self.open_history(1)
@@ -3166,9 +3169,9 @@ class Native(e2e.Skink):
             with self.archive.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
-            app = self.root / "Skink Gecko.app"
-            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
-            manifest = app / "Contents/Resources/skink-memory.json"
+            app = self.root / e2e.APP
+            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            manifest = e2e.resources(app) / "skink-memory.json"
             if manifest.exists():
                 self.assertEqual(json.loads(manifest.read_text())["sha256"], digest.hexdigest())
             else:
@@ -3176,9 +3179,9 @@ class Native(e2e.Skink):
                 manifest.write_text(json.dumps({"build": "1", "sha256": digest.hexdigest()}))
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
-            app = self.root / "Skink Gecko.app"
-            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
-            helper = app / "Contents/Resources/bin/parakeet/meeting-audio"
+            app = self.root / e2e.APP
+            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            helper = e2e.resources(app) / "bin/parakeet/meeting-audio"
             helper.unlink(missing_ok=True)
             for name, words in [("meeting", "We agreed to launch on Tuesday. The launch date is Tuesday."),
                                 ("mac", "Alice will review the budget and send the budget to the team.")]:
@@ -3202,9 +3205,9 @@ sys.stdin.read()
 """)
             helper.chmod(0o700)
         if self._testMethodName == "test_missing":
-            app = self.root / "Skink Gecko.app"
-            subprocess.run(["ditto", e2e.args.app.resolve(), app], check=True)
-            (app / "Contents/Resources/bin/skink-agent").unlink()
+            app = self.root / e2e.APP
+            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            (e2e.resources(app) / "bin/skink-agent").unlink()
         if self._testMethodName in ("test_chatgpt_switch_local", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
@@ -3379,7 +3382,7 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_meeting", "Native.test_voice_preview", "Native.test_named_engine", "Native.test_browser_approvals", "Native.test_voice_click_approval", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.args.app / "Contents/Resources/bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_meeting", "Native.test_voice_preview", "Native.test_named_engine", "Native.test_browser_approvals", "Native.test_voice_click_approval", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.resources(e2e.args.app) / "bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_named_after_writing",
                     "Native.test_named_destination_guard",

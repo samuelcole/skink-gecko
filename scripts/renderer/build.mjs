@@ -53,6 +53,10 @@ await build({
     resolveId(id) { if (id === "virtual:skink") return "\0skink"; },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
+      // The bundle is built on the system it ships for.
+      if (process.platform !== "darwin" && id.endsWith("/src/i18n/compiled/en.json")) {
+        return replace(code, "on this Mac", "on this computer").replaceAll("this Mac", "this computer");
+      }
       if (id.endsWith("/src/components/Hub.tsx") || id.endsWith("/src/components/BaseChat.tsx")) {
         const hub = id.endsWith("/Hub.tsx");
         const place = hub ? "  const handleStartLiveVoice =" : "  const sessionLoaded =";

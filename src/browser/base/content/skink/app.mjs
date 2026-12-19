@@ -9,6 +9,7 @@ import { installDictation } from "./dictation.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
 import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 
 const panes = document.getElementById("panes");
 const strip = document.getElementById("strip");
@@ -380,7 +381,8 @@ Downloads.getList(Downloads.ALL).then(list => list.addView({
   },
 }));
 window.addEventListener("keydown", e => {
-  if (e.metaKey && e.key == "f" && shown) {
+  // Find in the page: Cmd+F on macOS, Ctrl+F elsewhere.
+  if ((AppConstants.platform == "macosx" ? e.metaKey : e.ctrlKey) && e.key == "f" && shown) {
     e.preventDefault();
     findbar.onFindCommand();
   }

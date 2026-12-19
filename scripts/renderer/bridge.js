@@ -123,7 +123,8 @@ window.electron = {
   cancelModel: () => request("cancelModel"),
   setupError: () => request("setupError"),
   AgentSocket, removeDeveloperTools, chats: [], currentChat: null,
-  platform: "darwin", arch: "arm64",
+  platform: /^Mac/.test(navigator.platform) ? "darwin" : /^Win/.test(navigator.platform) ? "win32" : "linux",
+  arch: /x86_64|x64|Win64/.test(navigator.userAgent) ? "x64" : "arm64",
   getConfig: () => config, getVersion: () => config.GOOSE_VERSION,
   getAcpConnectionInfo: async () => ({ isManagedBackend: true }),
   async getSetting(key) {

@@ -26,6 +26,8 @@ class Runtime {
   onStatus = fn => { this.notify = fn; };
   serverBinary = () => join(this.root, "runtime", "python", "bin", "python3.12");
 
+  isMac = Services.appinfo.OS === "Darwin";
+
   constructor(storageDir, env) {
     this.env = env;
     this.storageDir = storageDir;
@@ -37,7 +39,8 @@ class Runtime {
     const {build, sha256} = await IOUtils.readJSON(resource);
     if (!/^[0-9]+$/.test(build) || !/^[0-9a-f]{64}$/.test(sha256)) return;
     this.digest = sha256;
-    this.url = "https://github.com/samuelcole/skink-gecko/releases/download/build-" + build + "/Skink-Memory.zip";
+    const asset = this.isMac ? "Skink-Memory.zip" : "Skink-Memory-linux-x86_64.tar.gz";
+    this.url = "https://github.com/samuelcole/skink-gecko/releases/download/build-" + build + "/" + asset;
     this.root = join(this.storageDir, "runtimes", sha256);
     if (await IOUtils.exists(this.serverBinary()) && await IOUtils.exists(join(this.root, "installed")))
       this.state = {state: "installed"};
@@ -49,7 +52,7 @@ class Runtime {
     const parent = PathUtils.parent(this.root);
     await IOUtils.makeDirectory(parent, {permissions: 0o700});
     const stage = join(parent, crypto.randomUUID());
-    const archive = stage + ".zip";
+    const archive = stage + (this.isMac ? ".zip" : ".tar.gz");
     await IOUtils.makeDirectory(stage, {permissions: 0o700});
     try {
       this.download = await Downloads.createDownload({
@@ -61,9 +64,9 @@ class Runtime {
       if (await IOUtils.computeHexDigest(archive, "sha256") !== this.digest)
         throw new Error("Memory archive does not match this app");
       if (this.cancelled) return;
-      this.proc = await Subprocess.call({
-        command:"/usr/bin/ditto", arguments:["-x", "-k", archive, stage], environment:this.env,
-      });
+      this.proc = await Subprocess.call(this.isMac
+        ? {command:"/usr/bin/ditto", arguments:["-x", "-k", archive, stage], environment:this.env}
+        : {command:"/usr/bin/tar", arguments:["-xzf", archive, "-C", stage], environment:this.env});
       if (this.cancelled) await this.proc.kill();
       const {exitCode} = await this.proc.wait();
       if (this.cancelled) return;

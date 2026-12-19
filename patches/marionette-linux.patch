@@ -1,0 +1,25 @@
+diff --git a/remote/shared/webdriver/Capabilities.sys.mjs b/remote/shared/webdriver/Capabilities.sys.mjs
+--- a/remote/shared/webdriver/Capabilities.sys.mjs
++++ b/remote/shared/webdriver/Capabilities.sys.mjs
+@@ -721,8 +721,8 @@
+             `Expected "${k}" to be a boolean, ` + lazy.pprint`got ${v}`
+           );
+ 
+-          // Only supported on MacOS
+-          if (v && !lazy.AppInfo.isMac) {
++          // Only supported on MacOS, and on Linux for Skink, whose only window isn't a browser window
++          if (v && !lazy.AppInfo.isMac && !lazy.AppInfo.isLinux) {
+             throw new lazy.error.InvalidArgumentError(
+               "moz:windowless only supported on MacOS"
+             );
+@@ -860,8 +860,8 @@
+           `Expected "${name}" to be a boolean, ` + lazy.pprint`got ${value}`
+         );
+ 
+-        // Only supported on MacOS
+-        if (value && !lazy.AppInfo.isMac) {
++        // Only supported on MacOS, and on Linux for Skink, whose only window isn't a browser window
++        if (value && !lazy.AppInfo.isMac && !lazy.AppInfo.isLinux) {
+           throw new lazy.error.InvalidArgumentError(
+             "moz:windowless only supported on MacOS"
+           );

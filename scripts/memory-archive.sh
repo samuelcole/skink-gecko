@@ -3,14 +3,17 @@
 # runtime first so an update can never mix the app and another release's Python.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_PROFILE:?}" "${SKINK_WORK_DIR:?}"
 [[ ${SKINK_BUILD_NUMBER:?} =~ ^[0-9]+$ ]]
-test "$(uname -m)" = arm64
-archive="$PWD/dist/Skink-Memory.zip"
-root="$SKINK_WORK_DIR/skink-memory/runtime"
+root="${SKINK_WORK_DIR:?}/skink-memory/runtime"
 python="$root/python/bin/python3.12"
-# Sign native extension modules as well as the executable and its libraries.
-python3 - "$root" <<'PY'
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  : "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_PROFILE:?}"
+  test "$(uname -m)" = arm64
+  archive="$PWD/dist/Skink-Memory.zip"
+  manifest="dist/Skink Gecko.app/Contents/Resources/skink-memory.json"
+  # Sign native extension modules as well as the executable and its libraries.
+  python3 - "$root" <<'PY'
 import os
 from pathlib import Path
 import subprocess
@@ -35,10 +38,30 @@ for path in root.rglob("*"):
         subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
                         "-s", os.environ["SKINK_SIGNING_IDENTITY"], path], check=True)
 PY
-codesign --verify --strict "$python"
-env -i PATH=/usr/bin:/bin HOME="$HOME" HF_HOME="$root/hf-cache" HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
-ditto -c -k --keepParent "$root" "$archive"
-xcrun notarytool submit "$archive" --keychain-profile "$SKINK_NOTARY_PROFILE" --wait --timeout 1h --output-format json > "$SKINK_WORK_DIR/memory-notary.json"
-test "$(plutil -extract status raw "$SKINK_WORK_DIR/memory-notary.json")" = Accepted
-digest=$(shasum -a 256 "$archive" | awk '{print $1}')
-printf '{"build":"%s","sha256":"%s"}\n' "$SKINK_BUILD_NUMBER" "$digest" > "dist/Skink Gecko.app/Contents/Resources/skink-memory.json"
+  codesign --verify --strict "$python"
+  env -i PATH=/usr/bin:/bin HOME="$HOME" HF_HOME="$root/hf-cache" HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
+  ditto -c -k --keepParent "$root" "$archive"
+  xcrun notarytool submit "$archive" --keychain-profile "$SKINK_NOTARY_PROFILE" --wait --timeout 1h --output-format json > "$SKINK_WORK_DIR/memory-notary.json"
+  test "$(plutil -extract status raw "$SKINK_WORK_DIR/memory-notary.json")" = Accepted
+  digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+else
+  test "$(uname -m)" = x86_64
+  archive="$PWD/dist/Skink-Memory-linux-x86_64.tar.gz"
+  manifest="dist/skink/skink-memory.json"
+  # Same nonportable-link check as the macOS signing pass above; nothing to sign here.
+  python3 - "$root" <<'PY'
+from pathlib import Path
+import os
+import sys
+
+root = Path(sys.argv[1])
+for path in root.rglob("*"):
+    if path.is_symlink():
+        if os.path.isabs(os.readlink(path)) or root not in path.resolve(strict=True).parents:
+            raise ValueError(f"Nonportable runtime link: {path}")
+PY
+  env -i PATH=/usr/bin:/bin HOME="$HOME" HF_HOME="$root/hf-cache" HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
+  tar -czf "$archive" -C "$(dirname "$root")" "$(basename "$root")"
+  digest=$(sha256sum "$archive" | awk '{print $1}')
+fi
+printf '{"build":"%s","sha256":"%s"}\n' "$SKINK_BUILD_NUMBER" "$digest" > "$manifest"

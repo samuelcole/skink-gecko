@@ -1,0 +1,98 @@
+name: Build Skink Gecko for Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Release number (build-<N>) whose memory download the app should use; empty for a test build
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package (Linux x86-64)
+    # The agent builds with the runner's compiler and needs its glibc; the oldest supported Ubuntu sets the floor.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+      # The memory manifest and the package version share it.
+      SKINK_BUILD_NUMBER: ${{ inputs.build || github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Make room for a Firefox build
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
+          df -h /
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          free -h
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build rsync libcurl4-openssl-dev dpkg-dev
+
+      - name: Fetch Firefox
+        run: scripts/fetch.sh
+
+      - name: Apply Skink
+        run: scripts/apply.sh
+
+      - name: Fetch goose
+        run: scripts/fetch-goose.sh
+
+      - name: Fetch standalone agent sources
+        run: |
+          git clone --no-checkout https://github.com/samuelcole/skink-agent.git "$RUNNER_TEMP/skink-agent"
+          echo "SKINK_AGENT_SOURCE=$RUNNER_TEMP/skink-agent" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        run: |
+          start=$(date +%s)
+          # A runner that runs out of memory or disk loses its log; print both as the build goes.
+          (while sleep 120; do echo "resources: $(free -m | awk '/Mem/{print "mem avail " $7 "M"}'), $(df -h / | awk 'NR==2{print "disk avail " $4}')"; done) &
+          scripts/build.sh
+          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" >> "$GITHUB_STEP_SUMMARY"
+          df -h / >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the app
+        run: scripts/check.sh dist/skink
+
+      # The packaged app is in dist/skink; the memory runtime needs the room.
+      - name: Free the Firefox build's disk
+        run: rm -rf firefox && df -h /
+
+      - name: Build the memory runtime
+        env:
+          SKINK_WORK_DIR: ${{ runner.temp }}
+        run: scripts/prepare-memory.sh && scripts/memory-archive.sh
+
+      - name: Make the Debian package
+        run: scripts/package-linux.sh
+
+      - name: Install the package on a clean Ubuntu 24.04
+        run: |
+          docker run --rm -v "$PWD/dist":/dist:ro ubuntu:24.04 bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /dist/*.deb >/dev/null
+            /opt/skink-gecko/bin/skink-agent --version
+            # Firefox loads its own libraries from its folder; everything else must come from the system.
+            if LD_LIBRARY_PATH=/opt/skink-gecko ldd /opt/skink-gecko/bin/skink-agent /opt/skink-gecko/libxul.so | grep "not found"; then exit 1; fi
+            MOZ_HEADLESS=1 skink-gecko --version'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skink-gecko-linux
+          path: |
+            dist/*.deb
+            dist/Skink-Memory-linux-x86_64.tar.gz
+          if-no-files-found: error
