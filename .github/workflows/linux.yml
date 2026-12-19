@@ -6,8 +6,6 @@ on:
       build:
         description: Release number (build-<N>) whose memory download the app should use; empty for a test build
         required: false
-  push:
-    branches: ["sam/skk-357-*"]
 
 permissions:
   contents: read
