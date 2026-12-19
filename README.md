@@ -24,9 +24,10 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 
 ## What you need to run it
 
-- A Mac with Apple silicon.
+- A Mac with Apple silicon, or
+- an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink Gecko** to the applications menu and `skink-gecko` to the path.
 
-On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Manage providers…** restarts the chat window and returns to setup.
+On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. **Manage providers…** restarts the chat window and returns to setup.
 
 Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your Mac. Cancel or decline to return to setup.
 
@@ -44,7 +45,7 @@ Signing in for chat leaves web search unchanged. To use the same account for sea
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
-Browser profiles live in `~/Library/Application Support/Skink Gecko`. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
+Browser profiles live in `~/Library/Application Support/Skink Gecko` on macOS and `~/.skink-gecko` on Linux. On Linux, Skink's service directory below is `$XDG_DATA_HOME/skink`, or `~/.local/share/skink` when that isn't set; read `~/Library/Application Support/Skink` in the rest of this section as that folder. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
 
 The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERVICE_DIR`, default `~/Library/Application Support/Skink`). The native agent keeps consent and memory under `native/`. After closing Gecko, a local client can start `skink-agent acp MODEL.gguf STORE` with that same absolute native directory as `STORE` and `SKINK_MEMORY_RUNTIME` set to the verified `runtimes/<digest>/runtime` directory under the service directory. Give a different Skink its own service directory. An ACP client cannot enable or import memory. After recall the client must obtain explicit approval for each outbound tool call. An unavailable approval prompt denies the call.
 
@@ -58,7 +59,8 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
 | `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
-| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter |
+| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
+| `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
 | `scripts/` | Fetch, apply, build, sign and check |
 
 ## Build it
@@ -80,6 +82,23 @@ Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. Th
 To build in the checkout instead, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
 
 A slot's first build needs about 22 GB of free disk and takes about 25 minutes. Firefox's build downloads its own compilers and macOS SDK on the first run.
+
+### Build for Linux
+
+The **Build Skink Gecko for Linux** workflow builds on a hosted x86-64 Ubuntu 24.04 runner in about two and a half hours. Run it from the Actions tab. It builds Firefox without debug symbols (linking them needs more memory than the runner has), checks the app, builds the memory runtime, makes the `.deb`, installs it in a clean Ubuntu 24.04 container and uploads `skink-gecko-linux`: the package and `Skink-Memory-linux-x86_64.tar.gz`.
+
+To build on your own x86-64 Linux machine, install `build-essential cmake ninja-build rsync libcurl4-openssl-dev dpkg-dev`, then:
+
+```sh
+scripts/fetch.sh && scripts/apply.sh && scripts/fetch-goose.sh
+scripts/build.sh                 # the app in dist/skink
+scripts/check.sh dist/skink
+export SKINK_WORK_DIR="$(mktemp -d)" SKINK_BUILD_NUMBER=1
+scripts/prepare-memory.sh && scripts/memory-archive.sh   # the memory archive and its manifest
+scripts/package-linux.sh         # dist/skink-gecko_<version>+<N>_amd64.deb
+```
+
+Build on the oldest Ubuntu you support: the agent is compiled with the system compiler and needs that system's glibc or newer. Firefox itself builds against its own sysroot. The package's version is Firefox's plus `SKINK_BUILD_NUMBER`, so a later build installs as an upgrade. It installs to `/opt/skink-gecko` and lists the agent's libraries (libcurl among them) as dependencies.
 
 ## Make a release
 
@@ -128,6 +147,16 @@ echo "$digest  Skink-Memory.zip" | shasum -a 256 -c -
 ```
 
 The manifest uses the workflow run number for testing. The check verifies that the ZIP matches that manifest. Only a signed app binds the digest to the browser. Keep these files out of release builds.
+
+### Release for Linux
+
+A Linux app downloads memory from the same `build-<N>` release as the Mac app, so a Linux release goes with a published Mac release:
+
+1. Publish the Mac release with `scripts/release.sh --publish`, and note its number.
+2. Run **Build Skink Gecko for Linux** on that commit with **build** set to the number.
+3. Download `skink-gecko-linux` and add both files to the release: `gh release upload build-<N> skink-gecko_*_amd64.deb Skink-Memory-linux-x86_64.tar.gz`.
+
+The package and the memory archive aren't signed. The app checks the archive against the digest in the package, so the package is what users must trust: they should download it from the release page. A signed apt repository would let Ubuntu verify and update it. That needs a GPG key the maintainer holds and somewhere to host the repository; neither exists yet.
 
 ## Test the packaged app
 
@@ -269,13 +298,13 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ## Limits
 
-- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip. Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
+- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux, an unsigned Skink-Memory-linux-x86_64.tar.gz). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
 - Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control supports local dictation in opt-in builds. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
 - Firefox's own menus can still open a normal Firefox window.
-- Builds for Apple silicon only.
+- Builds for Apple silicon Macs and x86-64 Linux. The Linux build was tested on Ubuntu 24.04 under Rosetta on a Mac, not on a native PC. Windows isn't built yet. Some languages other than English still say "Mac" on Linux.
 
 ### Optional local dictation on macOS
 
