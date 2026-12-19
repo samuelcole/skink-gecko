@@ -250,6 +250,31 @@ const liveTools = [
     { name: toolName, input: { type: "object" } }, ["name"]),
 ];
 
+function requestedHomepage(words, hasPage) {
+  const request = words.trim().toLowerCase().replace(/\s+/g, " ")
+    .replace(/^(?:(?:can|could|would) you )?(?:please )?/, "").replace(/(?: please)?[?.!]?$/, "");
+  const match = /^(go to|navigate to|visit|open) ([\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+){0,3})$/u.exec(request);
+  if (!match) return null;
+  // “Open” can describe a page control or ask about file support.
+  if (match[1] === "open" && (hasPage || !/^\s*(?:please )?open /i.test(words))) return null;
+  const site = match[2];
+  if (hasPage && /\b(?:top|bottom|start|end|next|previous|first|last|section|slide|result|link|menu|tab)\b/.test(site))
+    return null;
+  if (/\b(?:and|then|for|on|with|search|find|chapter|page)\b/.test(site)) return null;
+  if (/^(?:it|there|that|this|(?:the|that|this) (?:web)?site)$/.test(site)) return "";
+  return site.replaceAll(" ", "");
+}
+
+function matchesHomepage(site, address) {
+  const url = URL.parse(address);
+  if (!site || !url || url.protocol !== "https:" || url.port || url.href !== url.origin + "/") return false;
+  const suffix = Services.eTLD.getKnownPublicSuffixFromHost(url.hostname);
+  if (!suffix) return false;
+  const labels = url.hostname.slice(0, -suffix.length - 1).split(".");
+  return labels.pop() === site && (!labels.length ||
+    (labels.length === 1 && /^(?:www|[a-z]{2})$/.test(labels[0])));
+}
+
 class ChatPages {
   live = new Map();
   calls = new Map();
@@ -307,6 +332,15 @@ class ChatPages {
     const { disclosureRefusal } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     const refused = disclosureRefusal(this.sessionId, args, name);
     if (refused) return refused;
+
+    // A bare site request does not authorize sending a topic from an
+    // earlier turn as a search query or article path.
+    if (turn?.session === this.sessionId && turn.homepage != null) {
+      if (name === "web_search")
+        return {text:"Open the requested homepage directly or ask which site.", isError:true};
+      if (name === "webpane_open" && !matchesHomepage(turn.homepage, args.url))
+        return {text:"Use only the named site's HTTPS homepage or ask for its address.", isError:true};
+    }
 
     const speech = turn?.session === this.sessionId && turn.speech;
     if (speech) {
@@ -974,6 +1008,17 @@ export class SkinkUIParent extends JSWindowActorParent {
     if (turn.speech?.action) return;
     const route = turn.route = this.currentRoute(turn.session);
     const original = this.defaultRoute();
+    if (route.provider === "Local") {
+      turn.homepage = requestedHomepage(turn.words, !!this.pages.get(turn.session)?.browser);
+    }
+    if (turn.homepage != null) {
+      msg.params.prompt.unshift({
+        type:"text", annotations:{audience:["assistant"]},
+        text:"[For a known website name, call pages__webpane_open now with its official HTTPS homepage. " +
+          "The homepage is the destination. Do not ask for a topic, search, or use prior conversation details. " +
+          "If the site name is ambiguous, ask for its address.]\n",
+      });
+    }
     if (this.sameDestination(route, original) &&
         (route.provider === "ChatGPT" || route.model === original.model)) return;
     msg.method = "_skink/prompt";
