@@ -391,7 +391,8 @@ class Skink(unittest.TestCase):
         return self.m.execute_script(code, script_args=list(values))
 
     def wait(self, condition, label, timeout=7):
-        deadline = time.monotonic() + timeout
+        # Slow machines (an emulated x86-64 Linux, say) can stretch every wait.
+        deadline = time.monotonic() + timeout * float(os.environ.get("SKINK_TEST_TIMEOUT_SCALE", "1"))
         while time.monotonic() < deadline:
             if self.app.poll() is not None:
                 self.fail(f"Skink exited with {self.app.returncode} while waiting for {label}")
