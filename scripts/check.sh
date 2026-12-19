@@ -14,7 +14,8 @@ if [ -d "$app/Contents" ]; then
   expect "executable" "$(plist CFBundleExecutable)" "skink"
   expect "name" "$(plist CFBundleName)" "Skink Gecko"
 else
-  expect "name" "$(ini Name)" "Skink Gecko"
+  # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
+  expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p')" "Skink Gecko"
 fi
 expect "data folder" "$(ini Profile)" "Skink Gecko"
 expect "single-instance name" "$(ini RemotingName)" "skink-default"
