@@ -128,6 +128,7 @@ export function installDictation(win, host) {
         } catch (error) {
           result = "Chat unavailable. Please try again.";
         } finally {
+          chat.releasePreview?.();
           outstanding--;
         }
         if (signal.aborted) return;
@@ -138,9 +139,14 @@ export function installDictation(win, host) {
         }));
       });
     }
+    const adaptive = Services.prefs.getBoolPref("skink.voice.adaptive", false);
+    const speculate = Services.prefs.getBoolPref("skink.voice.preview", false);
+    let draft;
+    signal.addEventListener("abort", () => draft?.controller.abort(), {once:true});
     let frames = [];
     let voiced = 0;
     let last = 0;
+    let discarding = false;
     let documentAtStart;
     const active = () => host.selected()?.browsingContext.currentWindowGlobal;
     const levels = [];
@@ -163,30 +169,86 @@ export function installDictation(win, host) {
       levels.push(power);
       if (levels.length > 2 * ctx.sampleRate / block.length) levels.shift();
       const loud = power > Math.min(0.015 ** 2, Math.max(0.003 ** 2, 4 * floor));
+      // Never interpret the tail of an overlong utterance as a new command.
+      if (discarding) {
+        if (loud) last = now;
+        if (now - last >= 550) {
+          discarding = false;
+          status.textContent = "Listening · Please repeat a shorter command.";
+        }
+        return;
+      }
       if (loud) {
         if (!voiced) { documentAtStart = active(); context = host.voiceContext(); }
+        if (draft) {
+          draft.controller.abort();
+          draft = null;
+        }
         voiced++;
         last = now;
       }
       frames.push(block.slice());
       if (!voiced && frames.length > 5) frames.shift();
-      if (frames.length * block.length > 18 * ctx.sampleRate) return stop("Command too long. Try again.");
-      if (!voiced || now - last < 550) return;
-      const clip = frames;
-      frames = [];
+      if (frames.length * block.length > 18 * ctx.sampleRate) {
+        draft?.controller.abort();
+        draft = null;
+        frames = [];
+        voiced = 0;
+        discarding = true;
+        status.textContent = "Command too long. Pause, then try again.";
+        return;
+      }
+      if (!voiced) return;
+      const quiet = now - last;
       const speech = voiced * block.length / ctx.sampleRate;
+      if (quiet < 550 && (adaptive || speculate) && !draft && !outstanding &&
+          quiet >= 170 && speech >= 0.12 && frames.length * block.length <= 4 * ctx.sampleRate) {
+        const candidate = draft = {controller:new win.AbortController()};
+        const chat = context, page = documentAtStart, clip = frames.slice();
+        const cancelled = candidate.controller.signal;
+        decoding = decoding.then(async () => {
+          if (cancelled.aborted || signal.aborted) return;
+          const words = await decode(clip, block.length, true);
+          if (!words || cancelled.aborted || signal.aborted || active() !== page || draft !== candidate) return;
+          candidate.words = words;
+          if (speculate) host.previewVoice(words, chat, cancelled).catch(() => {});
+        }).catch(() => {
+          if (!signal.aborted) stop("Voice command failed. Try again.");
+        });
+      }
+      const fast = adaptive && speech < 1.5 && draft?.words && host.isLearned(draft.words);
+      if (quiet < (fast ? 410 : 550)) return;
+      const clip = frames, candidate = draft;
+      draft = null;
+      frames = [];
       voiced = 0;
       if (speech < 0.12) return;
       if (outstanding >= 12) {
+        candidate?.controller.abort();
         status.textContent = "Queue full. Please repeat that later.";
         return;
       }
       outstanding++;
       const page = documentAtStart, chat = context, ended = last, size = block.length;
-      // Parakeet has one stdin/stdout stream. Only decoding needs to wait
-      // for that stream, and only chat submission waits for the prior reply.
+      if (candidate) {
+        const cancel = () => candidate.controller.abort();
+        signal.addEventListener("abort", cancel, {once:true});
+        candidate.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", cancel), {once:true});
+        chat.releasePreview = cancel;
+      }
       decoding = decoding.then(async () => {
         if (signal.aborted) return;
+        const words = await decode(clip, size, false);
+        if (signal.aborted) return;
+        if (!words || candidate?.words !== words || page !== active()) chat.releasePreview?.();
+        if (!words?.trim()) { outstanding--; return; }
+        win.performance.measure("skink-voice-ready", {start:ended});
+        enqueue(words, page, chat, ended);
+      }).catch(() => {
+        if (!signal.aborted) stop("Voice command failed. Try again.");
+      });
+    };
+    async function decode(clip, size, preview) {
         const offline = new win.OfflineAudioContext(1, Math.ceil(clip.length * size * 16000 / ctx.sampleRate), 16000);
         const source = offline.createBufferSource();
         const captured = offline.createBuffer(1, clip.length * size, ctx.sampleRate);
@@ -197,20 +259,13 @@ export function installDictation(win, host) {
         const audio = await offline.startRendering();
         const samples = audio.getChannelData(0);
         if (signal.aborted) return;
-        if (!hasSpeech(samples)) { outstanding--; return; }
+        if (!hasSpeech(samples)) return "";
         const start = win.performance.now();
         await proc.stdin.write(encode(samples));
         const words = await line(proc);
-        const transcribed = win.performance.now();
-        if (signal.aborted) return;
-        if (!words.trim()) { outstanding--; return; }
-        win.performance.measure("skink-transcription", { start, end: transcribed });
-        enqueue(words, page, chat, ended);
-      }).catch(() => {
-        if (signal.aborted) return;
-        stop("Voice command failed. Try again.");
-      });
-    };
+        win.performance.measure(preview ? "skink-early-decode" : "skink-transcription", {start});
+        return words;
+    }
   }
   button.onclick = () => {
     if (current) return stop();

@@ -16,6 +16,64 @@ MODEL_BYTES = 5_060_482_240
 
 
 class Native(e2e.Skink):
+    def test_voice_preview(self):
+        self.wait_for_chat()
+        self.js("""for(const f of ["quick","preview"]) Services.prefs.setBoolPref("skink.voice."+f,true)""")
+        (self.pages / 'test.html').write_text('<title>Zoom test</title><p>Test page</p>')
+        self.assertEqual(self.say(f"Open {self.url}/test.html using webpane_open."), "In chat")
+        self.title('Zoom test')
+
+        def draft():
+            self.assertTrue(self.m.execute_async_script("""
+              const done=arguments[0],w=document.defaultView,h=w.skinkPaneHost;
+              w.performance.clearMarks();
+              w.ctrl=new w.AbortController();
+              w.chat=h.voiceContext();
+              h.previewVoice("Zoom in.",w.chat,w.ctrl.signal).then(()=>done(!!w.chat.preview));
+            """))
+
+        def zoom():
+            return self.js("return window.skinkPaneHost.selected().fullZoom")
+
+        def used():
+            return self.js("return window.performance.getEntriesByName('skink-preview-used').length")
+
+        self.wait(lambda: "Working on it…" not in self.text(), "opening turn settled")
+        prev = self.text()
+        draft()
+        time.sleep(2)
+        self.assertEqual(zoom(), 1)
+        self.assertEqual(self.text(), prev)
+        self.js('document.defaultView.ctrl.abort()')
+        draft()
+        self.assertEqual(self.m.execute_async_script("""
+            const done=arguments[0],w=document.defaultView;
+            w.skinkPaneHost.dictate("Zoom out.",w.chat).then(done)
+        """), "In chat")
+        self.assertEqual(used(), 0)
+        self.assertAlmostEqual(zoom(), 0.9, places=2)
+        draft()
+        self.js("window.skinkPaneHost.selected().skinkChat.locationEpoch++")
+        self.assertEqual(self.m.execute_async_script("""
+            const done=arguments[0],w=document.defaultView;
+            w.skinkPaneHost.dictate("Zoom in.",w.chat).then(done)
+        """), "In chat")
+        self.assertEqual(used(), 0)
+        self.assertAlmostEqual(zoom(), 1, places=2)
+        self.assertEqual(self.say("Zoom in and then tell me what two plus two is."), "In chat")
+        self.assertAlmostEqual(zoom(), 1.1, places=2)
+        store = self.root / "goose/service/native/chats.json"
+        answer = json.loads(store.read_text())["native-1"]["turns"][-1]["assistant"]
+        self.assertRegex(answer.lower(), r"\b(?:4|four)\b")
+
+        draft()
+        self.assertEqual(self.m.execute_async_script("""
+            const done=arguments[0], w=document.defaultView;
+            w.skinkPaneHost.dictate("Zoom in.", w.chat).then(done)
+        """), "In chat")
+        self.assertEqual(used(), 1)
+        self.assertAlmostEqual(zoom(), 1.2, places=2)
+
     def test_voice_peer(self):
         self.server.answer_ready = threading.Event()
         self.addCleanup(self.server.answer_ready.set)
@@ -523,6 +581,19 @@ class Native(e2e.Skink):
         time.sleep(2)
         self.assertEqual(self.js("return document.defaultView.received.length"), 0)
         self.assertEqual(self.js("return document.getElementById('listen').getAttribute('aria-pressed')"), "true")
+        if not cancel and not quiet:
+            self.js("""
+                const { audio, sink } = document.defaultView.testAudio;
+                const tone = audio.createOscillator();
+                tone.connect(sink);
+                tone.start();
+                tone.stop(audio.currentTime + 19);
+            """)
+            self.wait(lambda: self.js(
+                "return document.getElementById('heard').textContent.includes('repeat a shorter command')"),
+                "resumed listening after prolonged sound", 25)
+            self.assertEqual(self.js("return document.defaultView.received.length"), 0)
+            self.assertEqual(self.js("return document.getElementById('listen').getAttribute('aria-pressed')"), "true")
         error = self.m.execute_async_script("""
             const [file, quiet, done] = arguments;
             const { audio, source, sink } = document.defaultView.testAudio;
@@ -556,6 +627,123 @@ class Native(e2e.Skink):
         else:
             self.wait_js("both delivered", "return document.defaultView.received.length === 2")
             self.js("document.getElementById('listen').click()")
+
+    def named_site(self, question, hosts, continued):
+        self.wait_for_chat()
+        (self.pages / "destination.html").write_text("<title>Destination</title><h1>Requested site</h1>")
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const handle = actor.handleRequest.bind(actor);
+            const fixture = arguments[0];
+            window.destinations = [];
+            window.searches = [];
+            actor.handleRequest = request => {
+                const data = request.data;
+                if (data?.action === "pane.open" || data?.action === "pane.go") {
+                    window.destinations.push(data.args[2]);
+                    data.args[2] = fixture;
+                }
+                if (data?.action === "search.web") {
+                    window.searches.push(data.args);
+                    throw new Error("No external search");
+                }
+                return handle(request);
+            };
+        """, self.url + "/destination.html")
+        if continued:
+            self.open_history(1)
+            self.wait(lambda: "amber-731" in self.text(), "prior writing task")
+        self.send_question(question)
+        self.wait(lambda: self.ui("""
+            return document.querySelectorAll(".assistant .agent-message-bubble").length > arguments[0] &&
+                !!document.querySelector('button[aria-label=Send]');
+        """, 4 if continued else 0), "local navigation decision", 60)
+        self.assertEqual(self.js("return window.searches"), [])
+        urls = self.js("return window.destinations")
+        if not hosts:
+            self.assertFalse(urls)
+            return
+        self.assertTrue(urls, self.text()[-350:])
+        for url in urls:
+            self.assertIn(url, ["https://" + h + suffix for h in hosts for suffix in ("", "/")])
+        self.title("Destination")
+        self.wait_js("visible pane", """
+            const b = window.skinkPaneHost.selected();
+            return b?.currentURI.spec === arguments[0] && b.getBoundingClientRect().width > 100 &&
+                b.getBoundingClientRect().height > 100 && b.checkVisibility();
+        """, self.url + "/destination.html")
+
+    def test_named_fresh(self):
+        self.named_site("can you go to wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), False)
+
+    def test_named_after_writing(self):
+        self.named_site("can you go to wikipedia", ("en.wikipedia.org", "www.wikipedia.org", "wikipedia.org"), True)
+
+    def test_named_second_site(self):
+        self.named_site("can you go to github", ("github.com", "www.github.com"), True)
+
+    def test_named_ambiguous(self):
+        self.named_site("can you go to the site", (), False)
+        self.assertIn("?", self.ui('return document.querySelector(".assistant .agent-message-bubble").innerText'))
+
+    def test_named_question(self):
+        self.named_site("In one sentence, what is Wikipedia?", (), False)
+        self.assertIn("encyclopedia", self.text().lower())
+
+    def test_named_destination_guard(self):
+        self.wait_for_chat()
+        self.send_question("Reply only OK.")
+        self.wait(lambda: self.ui("""
+            return !!document.querySelector(".assistant .agent-message-bubble") &&
+                !!document.querySelector('button[aria-label=Send]');
+        """), "completed local turn", 60)
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [session, pages] = actor.pages.entries().next().value;
+            const fake = Object.create(pages);
+            fake.browser = {};
+            const owner = Object.create(actor);
+            owner.window = actor.window.bind(actor);
+            owner.pages = new Map([[session, fake]]);
+            fake.owner = owner;
+            window.allowed = [];
+            fake.invoke = async (name, args) => {
+                window.allowed.push(args.url || name);
+                return {text:"ok"};
+            };
+            (async () => {
+                for (const words of ["Go to the top", "go to section 2", "go to the next slide",
+                                     "go to the first result", "open the menu", "go to chapter 3"]) {
+                    const msg = {params:{prompt:[]}};
+                    await owner.prepareRoute({session, words}, msg);
+                    if (msg.params.prompt.length) throw new Error(words);
+                }
+                fake.browser = null;
+                const question = {params:{prompt:[]}};
+                await owner.prepareRoute({session, words:"Can you open PDFs?"}, question);
+                if (question.params.prompt.length) throw new Error("capability question");
+                fake.browser = {};
+                const turn = {session, words:"Could you go to Example Books please?"};
+                await owner.prepareRoute(turn, {params:{prompt:[]}});
+                owner.prompt = turn;
+                const {signal} = new AbortController();
+                try {
+                    for (const url of ["https://examplebooks.org/", "https://www.examplebooks.org/",
+                            "https://amber-731.examplebooks.org/", "https://lighthouse.com/",
+                            "https://examplebooks.org/wiki/Lighthouse", "https://examplebooks.org/?q=amber-731",
+                            "https://examplebooks.org:731/", "https://examplebooks.org.evil.com/"]) {
+                        await fake.call("webpane_open", {url}, undefined, signal);
+                    }
+                    await fake.call("web_search", {query:"lighthouse"}, undefined, signal);
+                } finally {
+                    owner.prompt = null;
+                }
+                window.checked = true;
+            })().catch(e => window.checked = String(e));
+        """)
+        self.wait_js("destination check", "return !!window.checked")
+        self.assertIs(self.js("return window.checked"), True)
+        self.assertEqual(self.js("return window.allowed"), ["https://examplebooks.org/", "https://www.examplebooks.org/"])
 
     def test_named_engine(self):
         self.wait_for_chat()
@@ -713,7 +901,104 @@ class Native(e2e.Skink):
         self.assertFalse(field("meetingStart", "hidden"))
         self.assertTrue(exited())
 
-    def test_voice_controls(self):
+    def test_browser_approvals(self):
+        self.wait_for_chat()
+        (self.pages / "consent.html").write_text("""
+            <title>Approval fixture</title>
+            <script>
+            for (const [name, annotations] of [
+              ["advance", {destructiveHint:false}], ["publish", {destructiveHint:true}],
+              ["lookup", {readOnlyHint:true}], ["unknown", {}]
+            ]) document.modelContext.registerTool({
+              name, description: "Fixture action " + name, annotations, inputSchema:{type:"object",properties:{}},
+              execute() { document.title = name; return {ok:true}; }
+            });
+            </script>
+        """)
+        self.js("""
+            const w = document.defaultView;
+            w.skinkPaneHost.dictate("Open " + arguments[0] + " using webpane_open.").then(r => w.opened = r);
+        """, self.url + "/consent.html")
+        self.wait(lambda: "This session" in self.text(), "site offer", 30)
+        # Hold the opening turn while exercising the real registry. Once the
+        # turn ends, the agent correctly loses control of the test page.
+        self.js("""
+            const w = document.defaultView, chat = w.skinkPaneHost.selected().skinkChat;
+            const finish = chat.finish.bind(chat);
+            const opening = [...chat.calls.keys()][0];
+            chat.finish = (id, result) => {
+              if (id === opening) w.release = () => finish(id, result);
+              else finish(id, result);
+            };
+        """)
+        self.click_ui("Always")
+        self.wait_js("page tools", """
+            return window.skinkPaneHost.selected().skinkChat.paneTools.some(t=>t.name.endsWith('_page__advance'))
+        """)
+
+        def call(name):
+            self.js("""
+                const w = document.defaultView, chat = w.skinkPaneHost.selected().skinkChat;
+                const tool = chat.paneTools.find(t=>t.name.endsWith('_page__' + arguments[0]));
+                w.reply = null;
+                chat.call(tool.name, {}, tool.binding, new w.AbortController().signal).then(r=>w.reply=r);
+            """, name)
+
+        def complete(name):
+            self.wait_js(name, "return !!document.defaultView.reply && !document.defaultView.reply.isError")
+            self.title(name)
+
+        call("lookup")
+        complete("lookup")
+        call("advance")
+        self.wait(lambda: "Fixture action advance" in self.text(), "tool description")
+        self.click_ui("Yes, don't ask again for this tool")
+        complete("advance")
+        call("advance")
+        complete("advance")
+        self.ui("document.querySelector('[data-testid=acting-level]').click()")
+        self.click_ui("Remove saved approval for advance")
+        call("advance")
+        self.wait(lambda: "advance" in self.ui("return document.querySelector('[data-testid=question-acting-approval]')?.innerText || ''"), "pending approval")
+        self.ui("""
+            const select = document.querySelector('[data-testid=acting-level-strip] select');
+            select.value = '1';
+            select.dispatchEvent(new Event('change',{bubbles:true}));
+        """)
+        self.click_ui("Yes, don't ask again for this tool")
+        self.wait_js("declined", "return document.defaultView.reply?.isError")
+        self.ui("""
+            const select = document.querySelectorAll('[data-testid=acting-level-strip] select')[1];
+            select.value = '4';
+            select.dispatchEvent(new Event('change',{bubbles:true}));
+        """)
+        call("advance")
+        complete("advance")
+        for name in ["publish", "unknown"]:
+            call(name)
+            self.wait(lambda: name in self.ui("return document.querySelector('[data-testid=question-acting-approval]')?.innerText || ''"), name)
+            self.assertNotIn("don't ask again", self.text())
+            self.click_ui("No")
+            self.wait_js("refused", "return document.defaultView.reply?.isError")
+            self.title("advance")
+
+        self.wait_js("open result", "return !!document.defaultView.release")
+        self.js("document.defaultView.release()")
+        self.wait_js("opened", "return document.defaultView.opened === 'In chat'")
+        grants = self.root / "goose/service/native/permissions/grants.json"
+        saved = json.loads(grants.read_text())
+        self.assertIn(self.url, saved["access"])
+        self.assertEqual(saved["acting"]["origins"][self.url]["ceiling"], 4)
+        self.assertNotIn("page:advance", saved["tools"].get(self.url, {}))
+        self.restart()
+        self.wait_for_chat()
+        self.assertEqual(self.say(f"Open {self.url}/consent.html using webpane_open."), "In chat")
+        self.wait(lambda: self.ui("""
+            return document.querySelector('[data-testid=acting-level]')?.innerText === 'Just do it'
+              && !!document.querySelector('[data-testid=web-pane-revoke]');
+        """), "agent-backed site permission restored")
+
+    def test_voice_click_approval(self):
         self.wait_for_chat()
         (self.pages / "books.html").write_text("""
           <title>Books</title><a href="#book" onclick="document.title='opened'">The Time Machine</a>
@@ -727,22 +1012,34 @@ class Native(e2e.Skink):
             """))
             self.assertEqual(self.say(f"Open {self.url}/books.html using webpane_open."),"In chat")
             self.title("Books")
-            self.js("""
-              const w = document.defaultView;
-              w.confirm = () => {
-                w.setTimeout(() => {
-                  w.skinkPaneHost.selected().skinkChat.userActed("mousedown", new w.URL("https://example.org"));
-                  w.tookOver = true;
-                }, 100);
-                return true;
-              };
-            """)
-            self.assertEqual(self.say("Open the time machine."), "In chat")
-            self.assertTrue(self.js("return !!document.defaultView.tookOver"))
-            self.title("Books")
-            self.js("document.defaultView.confirm = msg => msg.includes('The Time Machine')")
-            self.assertEqual(self.say("Open the time machine."),"In chat")
+            for takeover in [True, False]:
+                self.js("""
+                  const w = document.defaultView;
+                  w.answer = null;
+                  w.skinkPaneHost.dictate("Open the time machine.").then(reply => w.answer = reply);
+                """)
+                self.wait(lambda: self.ui("""
+                  return document.querySelector('[data-testid=question-acting-approval]')?.innerText.includes("The Time Machine");
+                """), "browser approval", 30)
+                self.click_ui("Yes")
+                if takeover:
+                    self.js("""
+                      const w = document.defaultView;
+                      w.skinkPaneHost.selected().skinkChat.userActed("mousedown", new w.URL("https://example.org"));
+                    """)
+                self.wait_js("action finished", "return document.defaultView.answer === 'In chat'")
+                if takeover:
+                    self.title("Books")
             self.title("opened")
+        finally:
+            self.screenshot(self.m)
+
+    def test_voice_controls(self):
+        self.wait_for_chat()
+        (self.pages / "zoom.html").write_text("<title>Books</title><p>Books</p>")
+        try:
+            self.assertEqual(self.say(f"Open {self.url}/zoom.html using webpane_open."), "In chat")
+            self.title("Books")
             zoom = lambda: self.js("return window.skinkPaneHost.selected().fullZoom")
             for i in range(4):
                 if i == 3:
@@ -769,10 +1066,10 @@ class Native(e2e.Skink):
             self.assertIn("guiding only", self.say("Zoom in."))
             self.assertAlmostEqual(zoom(), 1.4, places=2)
             level("3")
-            self.ui("localStorage.setItem('skink.acting', JSON.stringify({ceiling:1}))")
+            self.ui("window.wrappedJSObject.electron.permissions.setItem('skink.acting', JSON.stringify({ceiling:1}))")
             self.assertIn("guiding only",self.say("Zoom in."))
             self.assertAlmostEqual(zoom(),1.4,places=2)
-            self.ui("localStorage.removeItem('skink.acting')")
+            self.ui("window.wrappedJSObject.electron.permissions.setItem('skink.acting', JSON.stringify({ceiling:3}))")
             self.js("""
               const actor = document.getElementById('chat').browsingContext.currentWindowGlobal.getActor('SkinkUI');
               // Hold automatic reconnection until the offline assertion finishes.
@@ -2148,13 +2445,6 @@ class Native(e2e.Skink):
                 "site grant",
             )
         self.server.granted.set()
-        if public:
-            self.wait(lambda: "Allow Once" in self.text(), "approval", 20)
-            self.assertEqual(len(self.server.results), 2)
-            (e2e.args.output / "gateway-permission.png").write_bytes(
-                self.m.screenshot(format="binary", full=False)
-            )
-            self.click_ui("Allow Once")
         self.wait(lambda: "The answer is 42" in self.text(), "gateway answer", 30)
         if public:
             self.assertIn("Middlemarch", self.server.results[-1])
@@ -2855,6 +3145,21 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName in ("test_named_after_writing", "test_named_second_site"):
+            folder = self.root / "goose/service/native"
+            folder.mkdir(parents=True, exist_ok=True)
+            turns = [
+                ("hello", "Hello! How can I help?"),
+                ("Write a story about a lighthouse.", "The lighthouse keeper saw a strange light off the coast."),
+                ("Add a secret.", "Behind the lamp was a hidden drawer marked amber-731."),
+                ("Can you check the historical details?",
+                 "I can search the web for lighthouse history. I can’t browse directly. What topic should I search for?"),
+            ]
+            stamp = "2026-01-01T00:00:00Z"
+            chat = dict(title="Native chat 1", cwd=str(folder.parent / "workspace"),
+                        createdAt=stamp, updatedAt=stamp,
+                        turns=[dict(user=q, assistant=a) for q, a in turns])
+            (folder / "chats.json").write_text(json.dumps({"native-1": chat}))
         if self._testMethodName == "test_memory_install":
             self.archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
             digest = hashlib.sha256()
@@ -3013,9 +3318,10 @@ sys.stdin.read()
                 root.setAttribute("data-executed", "true");
               if(r.type !== "message") return;
               const msg = JSON.parse(r.text);
-              if(msg.method === "session/request_permission")
-                root.setAttribute("data-permission", JSON.stringify(msg.params.toolCall));
+              if(msg.method === "session/request_permission") root.setAttribute("data-duplicate", "true");
               const update = msg.params?.update;
+              if(update?.sessionUpdate === "tool_call" && update.title?.endsWith("search_tales"))
+                root.setAttribute("data-permission", JSON.stringify(update));
               if(update?.sessionUpdate === "tool_call_update" && root.hasAttribute("data-permission") &&
                  update.toolCallId === JSON.parse(root.getAttribute("data-permission")).toolCallId) {
                 root.setAttribute("data-status", update.status);
@@ -3036,16 +3342,8 @@ sys.stdin.read()
             "Tale",
             35,
         )
-        self.click_ui("This session")
-        self.wait(lambda: "Allow Once" in self.text(), "approval", 40)
-        tool = json.loads(
-            self.ui("return document.documentElement.getAttribute('data-permission')")
-        )
-        self.assertEqual(tool["title"], "pages__tale_fyi_page__search_tales")
-        self.assertEqual(tool["rawInput"], {"query": "Middlemarch"})
+        self.click_ui("This session" if allow else "No")
         executed = "return document.documentElement.hasAttribute('data-executed')"
-        self.assertFalse(self.ui(executed))
-        self.click_ui("Allow Once" if allow else "Deny")
         self.wait(
             lambda: self.ui(
                 "return document.documentElement.hasAttribute('data-ended')"
@@ -3053,12 +3351,13 @@ sys.stdin.read()
             "turn finished",
             70,
         )
+        self.assertFalse(self.ui("return document.documentElement.hasAttribute('data-duplicate')"))
         self.assertEqual(self.ui(executed), allow)
-        self.assertEqual(
-            self.ui("return document.documentElement.getAttribute('data-status')"),
-            "completed" if allow else "failed",
-        )
         if allow:
+            tool = json.loads(self.ui("return document.documentElement.getAttribute('data-permission')"))
+            self.assertEqual(tool["title"], "pages__tale_fyi_page__search_tales")
+            self.assertEqual(tool["rawInput"], {"query": "Middlemarch"})
+            self.assertEqual(self.ui("return document.documentElement.getAttribute('data-status')"), "completed")
             self.assertEqual(
                 self.ui("return document.documentElement.getAttribute('data-match')"),
                 "true",
@@ -3080,8 +3379,14 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
-                    *(["Native.test_meeting", "Native.test_named_engine", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.resources(e2e.args.app) / "bin/parakeet/recognize").exists() else []),
+                    *(["Native.test_meeting", "Native.test_voice_preview", "Native.test_named_engine", "Native.test_browser_approvals", "Native.test_voice_click_approval", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.resources(e2e.args.app) / "bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
+                    "Native.test_named_after_writing",
+                    "Native.test_named_destination_guard",
+                    "Native.test_named_fresh",
+                    "Native.test_named_ambiguous",
+                    "Native.test_named_question",
+                    "Native.test_named_second_site",
                     "Native.test_native",
                     "Native.test_history",
                     "Native.test_stop",

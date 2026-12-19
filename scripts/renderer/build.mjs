@@ -131,7 +131,7 @@ await build({
       }
       if (id.endsWith("/src/acp/webPane.ts")) {
         const run = "    return await runSiteToolTool(sessionId, args, callId, siteToolsHost);";
-        return replace(code, run,
+        return replace(readFileSync(overrides.get(id), "utf8"), run,
           '    if (!(await learnedMapsOn(sessionId))) return {text:"Saved tools unavailable.", isError:true};\n' + run);
       }
       if (id.endsWith("/src/skink/memory/turnMemory.ts")) {
@@ -157,6 +157,11 @@ await build({
           "{/* Right: extension selector */}", "{liveVoice && (", "</>)}")
           .replace('data-testid="chat-input"', 'data-testid="chat-input" aria-label={intl.formatMessage(i18n.consumerPlaceholder)}')
           .replace("disabled={isTranscribing}", 'data-testid="voice-dictation" aria-pressed={isRecording} disabled={isTranscribing}');
+      if (/\/src\/acp\/(pageGrants|siteLevels|toolGrants)\.ts$/.test(id)) {
+        const source = overrides.has(id) ? readFileSync(overrides.get(id), "utf8") : code;
+        return source.replaceAll("localStorage.getItem(", "window.electron.permissions.getItem(")
+          .replaceAll("localStorage.setItem(", "window.electron.permissions.setItem(");
+      }
       if (id.endsWith("/settings/models/bottom_bar/ModelsBottomBar.tsx")) {
         const picker = readFileSync(new URL("ChatModel.tsx", import.meta.url), "utf8");
         return replace(readFileSync(overrides.get(id), "utf8"), "export default function ModelsBottomBar({",
