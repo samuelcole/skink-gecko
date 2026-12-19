@@ -2,6 +2,10 @@ name: Build Skink Gecko for Linux
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: Release number (build-<N>) whose memory download the app should use; empty for a test build
+        required: false
   push:
     branches: ["sam/skk-357-*"]
 
@@ -16,6 +20,8 @@ jobs:
     timeout-minutes: 360
     env:
       MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+      # The memory manifest and the package version share it.
+      SKINK_BUILD_NUMBER: ${{ inputs.build || github.run_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +75,6 @@ jobs:
       - name: Build the memory runtime
         env:
           SKINK_WORK_DIR: ${{ runner.temp }}
-          SKINK_BUILD_NUMBER: ${{ github.run_number }}
         run: scripts/prepare-memory.sh && scripts/memory-archive.sh
 
       - name: Make the Debian package
