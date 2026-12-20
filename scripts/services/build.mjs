@@ -14,7 +14,8 @@ await build({
   bundle: true,
   format: "esm",
   nodePaths: [resolve("../node_modules")],
-  alias: {desktop: resolve("src"), "@modelcontextprotocol/sdk/client/stdio.js": local("stdio.js"), skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
+  loader: {".html": "text"},
+  alias: {desktop: resolve("src"), "goose-acp": resolve("../../crates/goose/src/acp"), "@modelcontextprotocol/sdk/client/stdio.js": local("stdio.js"), skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
   define: {"AbortSignal.timeout": "timeoutSignal"},
   inject: [local("gecko.js")],
   plugins: [{

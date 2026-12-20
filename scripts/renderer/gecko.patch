@@ -280,9 +280,11 @@
  async function closePane(sessionId: string): Promise<void> {
 +  pendingRestores.delete(sessionId);
    forgetWebPane(sessionId);
-@@ -348,29 +348,7 @@
+@@ -348,29 +348,9 @@
    // mid-flight still finds it and queues its removal after this add.
    siteServers.set(sessionId, { origin: parsed.origin, key: extensionKeyFor(name), url, tools });
++  // A site's frames show only while its server is attached (siteFrames.ts).
++  notify();
    await queueSiteServerChange(sessionId, async () => {
 -    const relay = tools
 -      ? await window.electron.siteRelay.open(sessionId, url, tools)
@@ -311,9 +313,10 @@
    });
  }
 
-@@ -394,12 +372,7 @@
+@@ -394,12 +374,8 @@
    if (!current) return;
    siteServers.delete(sessionId);
++  notify();
    await queueSiteServerChange(sessionId, async () => {
 -    try {
 -      const client = await getAcpClient();

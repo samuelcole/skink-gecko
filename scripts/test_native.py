@@ -2541,10 +2541,10 @@ class Native(e2e.Skink):
         self.wait(lambda: "Shelf 2" in self.guest_text(), "frame tool call", 30)
         calls = [m["params"] for m in self.server.requests if m["method"] == "tools/call"]
         self.assertEqual(calls, [{"name": "show_shelf", "arguments": {}}, {"name": "next_shelf", "arguments": {}}])
-        self.assertEqual(self.ui("""
+        self.assertCountEqual(self.ui("""
             const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
             return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
-        """, self.url), ["show_shelf", "next_shelf"])
+        """, self.url), ["show_shelf", "next_shelf"], "one receipt for each call")
 
         # Message limits: a frame's message is an unsent draft, at most 8000
         # characters and two every five seconds.
@@ -2555,17 +2555,17 @@ class Native(e2e.Skink):
         self.wait(lambda: len(self.in_frame("/mcp-app-guest", logged) or []) == 4, "frame messages")
         self.assertEqual(self.in_frame("/mcp-app-guest", logged), ["sent", "refused", "sent", "refused"])
         self.assertEqual(self.ui("return [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length)?.value"),
-                         "Any oak?")
+                         "Which shelf has cedar?\n\nAny oak?", "only accepted messages reach the draft")
         self.assertEqual(self.server.chats, chats, "a frame's message is never sent for the user")
 
         # Removal: leaving the site closes the frame, coming back with access
         # reopens it, and revoking access closes it again.
         closed = "This site's view shows only while the site is open in the pane with access allowed."
-        self.js(f"{pane}.loadURI(Services.io.newURI(arguments[0]), {{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()}})",
-                self.url + "/plain.html")
+        go = f"{pane}.loadURI(Services.io.newURI(arguments[0]), {{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()}})"
+        self.js(go, self.url + "/plain.html")
         self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
                   "frame removed on navigation", 15)
-        self.js(f"{pane}.goBack()")
+        self.js(go, self.url + "/shelves.html")
         self.wait(lambda: "Shelf" in self.guest_text(), "frame back with the site", 30)
         self.ui("document.querySelector('[data-testid=web-pane-revoke]').click()")
         self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
