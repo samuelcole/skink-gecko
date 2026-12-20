@@ -21,7 +21,7 @@ List this session's resources from its ledger: claimed SKK issues, workers, bran
    - do it now, if it's small and inside the claimed scope;
    - record it in the open issue's ledger, with what's left and how to resume;
    - file an issue for remaining work no issue covers, in its project, as the workflow's [filing rules](../../../docs/agent-workflow.md#work-streams-and-filing-issues) say. Recording known work doesn't need separate authorization; starting it does;
-   - write a lesson into `AGENTS.md`, `docs/agent-workflow.md` or the relevant skill, or into the ledger if that change can't land yet.
+   - write a lesson into checked-in docs: `AGENTS.md` (Gecko pitfalls), `docs/agent-workflow.md` (process) or the relevant skill. A lesson in a Linear ledger or comment, or in a harness's memory, is stranded: other agents, harnesses and machines can't see your memories, and nobody rereads a closed issue. If the docs change can't merge yet, it's unmerged work: open its PR and handle it under step 7.
 
    An item counts as recorded only when you've written it there yourself, not when you've listed it in your report. If any item can't be recorded yet, for example because Linear is down or it needs an answer only the maintainer can give, the session isn't closed: ask, or report it as the open gap.
 5. **Processes.** Stop the app instances, test servers and builds you started, by a PID you've confirmed from its command, working directory and port. Check the listeners afterwards.

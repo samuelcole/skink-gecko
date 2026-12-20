@@ -137,7 +137,7 @@ These areas are deep at minimum, whatever the diff size: what pages can reach (p
 
 **Size.** Estimate the unit before coding. At the first full review, record `git diff --shortstat <base>...HEAD` over the paths you own. If those changes grow past twice the estimate, or 1.5 times that first-review figure, pause and audit: check acceptance, group causes, then keep, defer or discard. Neither baseline moves.
 
-**Durable knowledge.** Finalize updates `README.md` and the area docs for changed behavior, and records verified lessons in `AGENTS.md` (Gecko pitfalls), this document (process) or the relevant skill, or says none is needed. Chat and PR comments are not the record.
+**Durable knowledge.** Finalize updates `README.md` and the area docs for changed behavior, and records verified lessons in `AGENTS.md` (Gecko pitfalls), this document (process) or the relevant skill, or says none is needed. Chat, PR comments, Linear ledgers and comments, and a harness's own memory are not the record of a lesson: only checked-in docs reach every agent, harness and machine.
 
 ## Shared local resources
 
