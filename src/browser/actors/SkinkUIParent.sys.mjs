@@ -194,12 +194,24 @@ async function gatewayModels(win, api) {
   }
 }
 
+// The agent refuses below its estimate plus 1 GiB of headroom, and reports only the estimate.
+function memoryMessage({ required, available }) {
+  const gb = bytes => (bytes / 2 ** 30).toFixed(1);
+  return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
+    `${gb(required + 2 ** 30)} GB and ${gb(available)} GB is free. Close some apps and try again, or use Otari.`;
+}
+
 async function startAgent(model, gateway) {
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const environment = { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  if (testRoot) {
+    for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS"]) {
+      if (Services.env.exists(name)) environment[name] = Services.env.get(name);
+    }
+  }
   if (PathUtils.isAbsolute(model)) {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {
@@ -216,8 +228,17 @@ async function startAgent(model, gateway) {
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
     const ready = "skink-agent 0.2.0\n";
-    check((await proc.stdout.readString(ready.length)) === ready);
-    return proc;
+    let line = await proc.stdout.readString(ready.length);
+    if (line === ready) return proc;
+    while (line.startsWith("skink-agent memory") && !line.includes("\n") && line.length < 80) {
+      const more = await proc.stdout.readString();
+      if (!more) break;
+      line += more;
+    }
+    const refused = /^skink-agent memory (\d+) (\d+)\n$/.exec(line);
+    check(refused);
+    throw Object.assign(new Error("Not enough free memory"),
+      { name: "SkinkNotEnoughMemory", required: Number(refused[1]), available: Number(refused[2]) });
   } catch (error) {
     await proc.kill();
     throw error;
@@ -1168,18 +1189,55 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   memoryRequests = new Map();
   memoryQueue = Promise.resolve();
+
+  heldRetains = new Set();
+
+  // Retains run the local model, so they wait until the user steps away, or until a forget
+  // must follow them. The memory host times a retain out at 5 minutes, so stop before then.
+  async holdRetain(held) {
+    const idle = Cc["@mozilla.org/widget/useridleservice;1"].getService(Ci.nsIUserIdleService);
+    const win = this.window();
+    const deadline = Date.now() + 4 * 60 * 1000;
+    this.heldRetains.add(held);
+    try {
+      while (!held.released && Date.now() < deadline &&
+             idle.idleTime < Services.prefs.getIntPref("skink.memory.backgroundIdleSeconds", 60) * 1000)
+        await new Promise(resolve => { held.wake = resolve; win.setTimeout(resolve, 2000); });
+    } finally {
+      this.heldRetains.delete(held);
+    }
+  }
+
   async memoryRequest(params) {
     if (params.action === "disable") return this.sendMemory(params);
     const proc = this.proc;
+    let held;
     // Defer sampling outside the queue. The running prompt can itself
     // be waiting for a map or site tool from that queue.
-    if (params.action === "call" && params.name === "retain" && this.prompt)
-      await this.prompt.finished;
+    if (params.action === "call" && params.name === "retain") {
+      if (this.prompt) await this.prompt.finished;
+      held = { released: false };
+      held.queued = new Promise(resolve => { held.queue = resolve; });
+      try {
+        await this.holdRetain(held);
+      } catch (error) {
+        held.queue();
+        throw error;
+      }
+    } else if (params.action === "call" && params.name === "delete") {
+      const waiting = [...this.heldRetains];
+      for (const retain of waiting) {
+        retain.released = true;
+        retain.wake?.();
+      }
+      await Promise.all(waiting.map(retain => retain.queued));
+    }
     const run = this.memoryQueue.then(async () => {
       check(proc && proc === this.proc);
       return this.sendMemory(params);
     });
     this.memoryQueue = run.catch(() => {});
+    held?.queue();
     return run;
   }
 
@@ -1587,13 +1645,14 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = error.name === "ChatGPTPortBusy"
+          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
+            : error.name === "ChatGPTPortBusy"
             ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
             : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"
             ? "Could not open ChatGPT. Try signing in again or choose another provider."
-            : "Could not open the saved model. Try Nemotron or use ChatGPT.";
+            : "Could not open the saved model. Try Nemotron or use Otari.";
           return startAgent("--setup");
         });
         this.starting = pending;
@@ -1636,6 +1695,11 @@ export class SkinkUIParent extends JSWindowActorParent {
               return;
             }
             if (!reply.method && this.prompt && reply.id === this.prompt.id) {
+              const data = reply.error?.data;
+              if (data?.reason === "memory" && Number.isSafeInteger(data.required) && Number.isSafeInteger(data.available)) {
+                reply.error.message = memoryMessage(data);
+                text = JSON.stringify(reply);
+              }
               if (this.prompt.speech && reply.result?._meta?.skinkPreviewUsed)
                 win.performance.mark("skink-preview-used");
               this.finishRoute(this.prompt, reply.result?.stopReason === "end_turn");
