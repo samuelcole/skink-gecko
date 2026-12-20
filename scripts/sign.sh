@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.."
 : "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_KEY:?}" "${SKINK_NOTARY_KEY_ID:?}" "${SKINK_NOTARY_ISSUER:?}"
 app="$PWD/dist/Skink Gecko.app"
 # mach's signing command runs in a Firefox tree: SKINK_FIREFOX_DIR, ./firefox, or a build slot.
-sign=(./mach macos-sign -v -a "$app" -s "$SKINK_SIGNING_IDENTITY" -e production-without-restricted -c release)
+# mach logs its whole environment, and only notarytool below needs the notary credentials.
+sign=(env -u SKINK_NOTARY_KEY -u SKINK_NOTARY_KEY_ID -u SKINK_NOTARY_ISSUER ./mach macos-sign -v -a "$app" -s "$SKINK_SIGNING_IDENTITY" -e production-without-restricted -c release)
 if [ -n "${SKINK_FIREFOX_DIR:-}" ]; then
   (cd "$SKINK_FIREFOX_DIR" && "${sign[@]}")
 elif [ -d firefox/.git ]; then

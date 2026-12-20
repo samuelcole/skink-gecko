@@ -64,7 +64,8 @@ export SKINK_WORK_DIR
 trap 'rm -rf "$SKINK_WORK_DIR"' EXIT
 echo "release.sh: build $SKINK_BUILD_NUMBER from $head"
 
-scripts/build.sh
+# mach logs its whole environment; the build has no use for the notary credentials.
+env -u SKINK_NOTARY_KEY -u SKINK_NOTARY_KEY_ID -u SKINK_NOTARY_ISSUER scripts/build.sh
 scripts/check.sh "dist/Skink Gecko.app"
 # The app records the memory archive's digest, so the archive comes before signing.
 scripts/prepare-memory.sh
