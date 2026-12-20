@@ -2563,6 +2563,8 @@ class Native(e2e.Skink):
         reached = self.in_frame("/mcp-app-guest", "return fetch(arguments[0], {mode: 'no-cors'}).then(() => true, () => false)",
                                 local_url + "/probe")
         self.assertEqual((reached, local_hits), (False, []), "the guest reaches no loopback service by name")
+        self.assertTrue(self.in_frame("/mcp-app-guest", "return fetch(location.origin + '/mcp-app-guest').then(() => true, () => false)"),
+                        "the guest still reaches its own origin")
         self.assertIsNone(self.in_frame("/mcp-app-proxy", "return document.querySelector('iframe').getAttribute('allow')"))
 
         # Interaction: the frame calls only its own site's tool, through the
@@ -2607,7 +2609,7 @@ class Native(e2e.Skink):
         framed = frame("tools/list", {}, True)["result"]["tools"]
         self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
         read = frame("resources/read", {"uri": "ui://books/shelf"})["result"]["contents"]
-        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False}})],
+        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False, "csp": self.server.app_csp}})],
                          "only the asked resource, without device permissions")
         before = len(self.server.requests)
         for method, params, extension in [

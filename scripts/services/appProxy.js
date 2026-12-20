@@ -29,7 +29,7 @@ function isDnsLabel(label) {
 
 // goose's is_valid_csp_host_source, narrowed: a site's app names hosts by
 // DNS name only, never `localhost` or an IP literal. A DNS name can still
-// resolve to loopback, so Skink's own loopback services keep their tokens.
+// resolve to loopback; publicGuest() stops requests that reach it.
 function isHostSource(source) {
   if (!source || source === "*" || source.includes("@")) return false;
   const colon = source.lastIndexOf(":");
@@ -221,6 +221,30 @@ function listen(route) {
 
 const noBody = (length, res) => length ? response(400) : res;
 
+// Firefox's local-network access checks a request against the address of
+// the page that makes it. A guest page is served from loopback, so on its own
+// its requests to loopback or the local network are never checked. Marking
+// its address public subjects them to the check, and the denied permissions
+// refuse them without a prompt. The default branch keeps the list out of
+// prefs.js, so a port from an earlier run is never marked public.
+const PUBLIC_OVERRIDE = "network.lna.address_space.public.override";
+const LOCAL_PERMISSIONS = ["loopback-network", "local-network"];
+
+function publicGuest(principal, address, add) {
+  const prefs = Services.prefs.getDefaultBranch("");
+  const list = prefs.getStringPref(PUBLIC_OVERRIDE, "").split(",").map(a => a.trim()).filter(a => a && a !== address);
+  if (add) list.push(address);
+  prefs.setStringPref(PUBLIC_OVERRIDE, list.join(","));
+  for (const type of LOCAL_PERMISSIONS) {
+    if (add) {
+      Services.perms.addFromPrincipal(principal, type, Ci.nsIPermissionManager.DENY_ACTION,
+        Ci.nsIPermissionManager.EXPIRE_SESSION);
+    } else {
+      Services.perms.removeFromPrincipal(principal, type);
+    }
+  }
+}
+
 let proxy = null;
 
 function startProxy() {
@@ -291,6 +315,7 @@ function startProxy() {
       byId.delete(old.id);
       old.server.close();
       Services.perms.removeFromPrincipal(old.principal, "cookie");
+      publicGuest(old.principal, old.address, false);
     }
     const guests = new Map();
     const server = listen((method, url, _headers, length) => {
@@ -308,7 +333,9 @@ function startProxy() {
     const principal = Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
     Services.perms.addFromPrincipal(principal, "cookie", Ci.nsICookiePermission.ACCESS_DENY,
       Ci.nsIPermissionManager.EXPIRE_SESSION);
-    site = {id: crypto.randomUUID(), server, origin, principal, guests};
+    const address = `127.0.0.1:${server.port}`;
+    publicGuest(principal, address, true);
+    site = {id: crypto.randomUUID(), server, origin, principal, address, guests};
     sites.set(key, site);
     byId.set(site.id, site);
     return site;
