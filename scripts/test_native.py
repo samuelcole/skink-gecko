@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -8,6 +9,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import e2e
 
@@ -2545,6 +2547,90 @@ class Native(e2e.Skink):
             const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
             return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
         """, self.url), ["show_shelf", "next_shelf"], "one receipt for each call")
+
+        # The agent's link: frame requests answer only for the linked site,
+        # its own linked tools and the resources they declare.
+        url, token = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            return [page.server.url, page.server.token];
+        """)
+        site = "site_127_0_0_1_" + str(self.server.server_port)
+
+        def rpc(method, params):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=30)
+            try:
+                conn.request("POST", "/mcp", json.dumps(dict(jsonrpc="2.0", id=7, method=method, params=params)),
+                             {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                return json.loads(conn.getresponse().read())
+            finally:
+                conn.close()
+
+        def frame(method, params, extension=site):
+            return rpc(method, {**params, "_meta": {"skink/frame": extension}})
+
+        listed = {t["name"]: t.get("_meta") for t in rpc("tools/list", {})["result"]["tools"]}
+        self.assertEqual(listed["linked__show_shelf"], {"skink/frame": {"extension": site, "resourceUri": "ui://books/shelf"}})
+        self.assertEqual(listed["linked__next_shelf"], {"skink/frame": {"extension": site}})
+        self.assertFalse([n for n, meta in listed.items() if meta and not n.startswith("linked__")])
+        framed = frame("tools/list", {})["result"]["tools"]
+        self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
+        read = frame("resources/read", {"uri": "ui://books/shelf"})["result"]["contents"]
+        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False}})],
+                         "only the asked resource, without device permissions")
+        before = len(self.server.requests)
+        for method, params, extension in [
+            ("resources/read", {"uri": "ui://books/shelf"}, "site_127_0_0_1_1"),
+            ("resources/read", {"uri": "ui://books/other"}, site),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": {}}, "site_127_0_0_1_1"),
+            ("tools/call", {"name": "webpane_read", "arguments": {}}, site),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": []}, site),
+            ("tools/list", {}, {"extension": site}),
+        ]:
+            self.assertIn("error", frame(method, params, extension), (method, params, extension))
+        self.assertEqual(len(self.server.requests), before, "a refused frame request never reaches the site")
+        # A frame tag in the renderer's own tool list never reaches the agent.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            page.paneTools = [...page.paneTools, {name:"webpane_extra", description:"x", inputSchema:{type:"object"},
+              frame:{extension:arguments[0], resourceUri:"ui://books/other"}}];
+            page.publishTools();
+        """, site)
+        listed = {t["name"]: t.get("_meta") for t in rpc("tools/list", {})["result"]["tools"]}
+        self.assertIsNone(listed["webpane_extra"])
+
+        # The sandbox proxy: only the secret's holder gets the proxy page,
+        # and only the proxy page stores a guest page.
+        proxy = self.ui("return Promise.all([window.wrappedJSObject.electron.getAcpUrl(), window.wrappedJSObject.electron.getSecretKey()])")
+        base = proxy[0].replace("ws://", "http://")
+        statuses = self.m.execute_async_script("""
+            const [base, secret, done] = arguments;
+            const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+            const send = (method, path, body, origin) => new Promise(resolve => {
+              const chan = NetUtil.newChannel({uri: base + path, loadUsingSystemPrincipal: true}).QueryInterface(Ci.nsIHttpChannel);
+              if (origin) chan.setRequestHeader("Origin", origin, false);
+              if (body) {
+                const stream = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+                stream.setUTF8Data(JSON.stringify(body));
+                chan.QueryInterface(Ci.nsIUploadChannel2).explicitSetUploadStream(stream, "application/json", -1, method, false);
+              }
+              chan.asyncOpen({onStartRequest() {}, onDataAvailable(r, s, o, n) { NetUtil.readInputStreamToString(s, n); },
+                onStopRequest(r) { try { resolve(r.QueryInterface(Ci.nsIHttpChannel).responseStatus); } catch { resolve(0); } }});
+            });
+            const guest = {secret, html: "<p>x</p>", csp: "default-src 'none'"};
+            (async () => done({
+              page: await send("GET", "/mcp-app-proxy?secret=" + secret),
+              wrongSecret: await send("GET", "/mcp-app-proxy?secret=" + secret.slice(1) + "x"),
+              stored: await send("POST", "/mcp-app-guest", guest, base),
+              noOrigin: await send("POST", "/mcp-app-guest", guest),
+              otherOrigin: await send("POST", "/mcp-app-guest", guest, "http://127.0.0.1:1"),
+              guestWrongSecret: await send("POST", "/mcp-app-guest", {...guest, secret: "x"}, base),
+              headerInjection: await send("POST", "/mcp-app-guest", {...guest, csp: "a\\r\\nSet-Cookie: x=1"}, base),
+            }))();
+        """, script_args=[base, proxy[1]])
+        self.assertEqual(statuses, {"page": 200, "wrongSecret": 401, "stored": 200, "noOrigin": 403,
+                                    "otherOrigin": 403, "guestWrongSecret": 401, "headerInjection": 400})
 
         # Message limits: a frame's message is an unsent draft, at most 8000
         # characters and two every five seconds.
