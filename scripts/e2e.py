@@ -39,6 +39,41 @@ def resources(app):
 def executable(app):
     return app / "Contents/MacOS/skink" if MAC else app / "skink"
 
+# A linked site's MCP App (Native.test_gateway_site_app): plain postMessage JSON-RPC,
+# so the check depends on no app SDK. It shows the shelf from its tool
+# result, asks the site for the next one, and logs each ui/message answer.
+APP_HTML = """<!doctype html><meta charset=utf-8><title>Shelf view</title>
+<p id=shelf>loading</p><button id=next>Next shelf</button><ol id=log></ol>
+<script>
+let last = 0;
+const waiting = new Map();
+const shelf = r => document.getElementById("shelf").textContent =
+  r?.structuredContent?.shelf ? "Shelf " + r.structuredContent.shelf : "no shelf";
+const log = text => document.getElementById("log").appendChild(document.createElement("li")).textContent = text;
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++last;
+  waiting.set(id, {resolve, reject});
+  parent.postMessage({jsonrpc:"2.0", id, method, params}, "*");
+});
+addEventListener("message", ({source, data}) => {
+  if (source !== parent || !data || typeof data !== "object") return;
+  if (data.id != null && !data.method && waiting.has(data.id)) {
+    const call = waiting.get(data.id);
+    waiting.delete(data.id);
+    return data.error ? call.reject(data.error) : call.resolve(data.result);
+  }
+  if (data.method === "ui/notifications/tool-result") shelf(data.params);
+  else if (data.id != null && data.method) parent.postMessage({jsonrpc:"2.0", id:data.id, result:{}}, "*");
+});
+request("ui/initialize", {appInfo:{name:"shelf", version:"1"}, appCapabilities:{}, protocolVersion:"2026-01-26"})
+  .then(() => parent.postMessage({jsonrpc:"2.0", method:"ui/notifications/initialized", params:{}}, "*"));
+document.getElementById("next").onclick = () =>
+  request("tools/call", {name:"next_shelf", arguments:{}}).then(shelf, () => log("call refused"));
+window.say = text => request("ui/message", {role:"user", content:[{type:"text", text}]})
+  .then(() => log("sent"), () => log("refused"));
+</script>"""
+APP_MARKER = "Only the frame reads this resource"
+
 AGENT = 'const { SkinkAgent: agent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");'
 QUESTION = "What is six times seven?"
 
@@ -142,6 +177,45 @@ class Site(SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
                                          "result": results[message["method"]]}).encode())
             return
+        if self.path == "/app-mcp":
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.requests.append(message)
+            if "id" not in message:
+                self.send_response(202)
+                self.end_headers()
+                return
+            uri = "ui://books/shelf"
+            shelf = {"type": "object", "properties": {}}
+            results = {
+                "initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}},
+                               "serverInfo": {"name": "shelves", "version": "1"}},
+                "tools/list": {"tools": [
+                    {"name": "show_shelf", "description": "Show a shelf", "inputSchema": shelf,
+                     "annotations": {"readOnlyHint": True}, "_meta": {"ui": {"resourceUri": uri}}},
+                    {"name": "next_shelf", "description": "Show the next shelf", "inputSchema": shelf,
+                     "annotations": {"readOnlyHint": True}},
+                ]},
+                "resources/read": {"contents": [
+                    {"uri": "ui://books/other", "mimeType": "text/html;profile=mcp-app", "text": "other"},
+                    {"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": APP_HTML,
+                     "_meta": {"ui": {"prefersBorder": False, "permissions": {"camera": {}}}}},
+                ]},
+            }
+            if message["method"] == "tools/call":
+                number = 2 if message["params"]["name"] == "next_shelf" else 1
+                results["tools/call"] = {
+                    "content": [{"type": "text", "text": f"Shelf {number}"},
+                                {"type": "resource", "resource": {"uri": uri, "text": APP_MARKER}}],
+                    "structuredContent": {"shelf": number},
+                    # A result can't choose the frame; only the tool list can.
+                    "_meta": {"goose": {"mcpApp": {"resourceUri": "ui://books/other"}}},
+                }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                                         "result": results[message["method"]]}).encode())
+            return
         if self.path in ("/v1/oauth/apps/token", "/v1/oauth/apps/revoke", "/v1/search"):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path.endswith("/token"):
@@ -176,6 +250,7 @@ class Site(SimpleHTTPRequestHandler):
         if getattr(self.server, "chat_login", False) and self.headers.get("Authorization") != "Bearer fixture":
             return self.send_error(401)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.chats = getattr(self.server, "chats", 0) + 1
         if not any(m["role"] == "user" and QUESTION in str(m["content"]) for m in body["messages"]):
             return self.send_error(400)
         if hasattr(self.server, "hold_reply") and not self.server.hold_reply(body):

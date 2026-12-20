@@ -2470,6 +2470,107 @@ class Native(e2e.Skink):
         self.welcome()
         self.assertNotIn("Use saved Otari", self.text())
 
+    def in_frame(self, part, code, *values):
+        """Runs code in the chat's subframe whose address contains part; None when there is none."""
+        result = self.m.execute_async_script("""
+            const [part, code, values, done] = arguments;
+            const chat = document.getElementById("chat").browsingContext;
+            const frame = chat.getAllBrowsingContextsInSubtree().find(bc => bc.currentURI?.spec.includes(part));
+            const g = frame?.currentWindowGlobal;
+            if (!g) return done({missing: true});
+            g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"frame", newSandbox:true, timeout:5000})
+              .then(value => done({value}), e => done({error: String(e)}));
+        """, script_args=[part, code, list(values)])
+        if result.get("missing"):
+            return None
+        if "error" in result:
+            self.fail(result["error"])
+        return result.get("value")
+
+    def guest_text(self):
+        return self.in_frame("/mcp-app-guest", "return document.body.innerText") or ""
+
+    def test_gateway_site_app(self):
+        # A linked site's MCP App: discovered from the site's own tool list,
+        # rendered in the sandbox, interactive through the site's gate, kept
+        # apart from the chat and the model, and removed when the pane leaves
+        # the site or the user revokes access.
+        self.choose_gateway()
+        (self.pages / "shelves.html").write_text(
+            '<title>Shelves</title><link rel="mcp-server" href="/app-mcp"><p>Shelves</p>')
+        (self.pages / "plain.html").write_text("<title>Plain</title><p>No server here</p>")
+        self.server.granted = threading.Event()
+        self.server.requests = []
+        self.server.steps = [("webpane_open", {"url": self.url + "/shelves.html"}), ("show_shelf", {})]
+        e2e.QUESTION = "Show me the shelves."
+        self.send_question()
+        pane = 'document.querySelector("#panes browser")'
+        self.wait(lambda: self.js(f"return {pane}?.contentTitle === 'Shelves'"), "open shelves", 20)
+        self.click_ui("This session")
+        self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
+        self.server.granted.set()
+
+        # Discovery and rendering: the site's own tool list names the frame,
+        # and the frame shows the call's structured result.
+        self.wait(lambda: "Shelf 1" in self.guest_text(), "site app frame", 30)
+        reads = [m["params"] for m in self.server.requests if m["method"] == "resources/read"]
+        self.assertEqual(reads, [{"uri": "ui://books/shelf"}], "the frame reads only the tool's own resource")
+        self.assertIn("Shelf 1", self.server.results[1])
+        self.assertNotIn(e2e.APP_MARKER, "".join(self.server.results), "the model never reads the app's resource")
+        (e2e.args.output / "site-app.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # Isolation: the guest has its own loopback origin, can't reach the
+        # chat or the site, and gets no device permissions.
+        guest = self.in_frame("/mcp-app-guest", """
+            const reach = f => { try { return !!f(); } catch { return false; } };
+            return fetch(arguments[0]).then(() => true, () => false).then(fetched => ({
+              origin: location.origin, top: reach(() => window.top.document), parent: reach(() => parent.document),
+              proxy: reach(() => parent.location.href), referrer: document.referrer, fetched,
+            }));
+        """, self.url + "/shelves.html")
+        self.assertRegex(guest["origin"], r"^http://127\.0\.0\.1:\d+$")
+        self.assertNotEqual(guest["origin"], self.url)
+        self.assertFalse(guest["top"] or guest["parent"] or guest["proxy"], guest)
+        self.assertEqual(guest["referrer"], "", "the proxy's secret never reaches the guest")
+        self.assertFalse(guest["fetched"], "the guest's CSP keeps it off the site")
+        self.assertIsNone(self.in_frame("/mcp-app-proxy", "return document.querySelector('iframe').getAttribute('allow')"))
+
+        # Interaction: the frame calls only its own site's tool, through the
+        # gate, and the renderer records the receipt.
+        self.in_frame("/mcp-app-guest", "document.getElementById('next').click()")
+        self.wait(lambda: "Shelf 2" in self.guest_text(), "frame tool call", 30)
+        calls = [m["params"] for m in self.server.requests if m["method"] == "tools/call"]
+        self.assertEqual(calls, [{"name": "show_shelf", "arguments": {}}, {"name": "next_shelf", "arguments": {}}])
+        self.assertEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
+        """, self.url), ["show_shelf", "next_shelf"])
+
+        # Message limits: a frame's message is an unsent draft, at most 8000
+        # characters and two every five seconds.
+        chats = self.server.chats
+        for text in ("Which shelf has cedar?", "x" * 8001, "Any oak?", "Too many"):
+            self.in_frame("/mcp-app-guest", "window.wrappedJSObject.say(arguments[0])", text)
+        logged = "return [...document.querySelectorAll('#log li')].map(li => li.textContent)"
+        self.wait(lambda: len(self.in_frame("/mcp-app-guest", logged) or []) == 4, "frame messages")
+        self.assertEqual(self.in_frame("/mcp-app-guest", logged), ["sent", "refused", "sent", "refused"])
+        self.assertEqual(self.ui("return [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length)?.value"),
+                         "Any oak?")
+        self.assertEqual(self.server.chats, chats, "a frame's message is never sent for the user")
+
+        # Removal: leaving the site closes the frame, coming back with access
+        # reopens it, and revoking access closes it again.
+        closed = "This site's view shows only while the site is open in the pane with access allowed."
+        self.js(f"{pane}.loadURI(Services.io.newURI(arguments[0]), {{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()}})",
+                self.url + "/plain.html")
+        self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
+                  "frame removed on navigation", 15)
+        self.js(f"{pane}.goBack()")
+        self.wait(lambda: "Shelf" in self.guest_text(), "frame back with the site", 30)
+        self.ui("document.querySelector('[data-testid=web-pane-revoke]').click()")
+        self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
+                  "frame removed on revocation", 15)
+
     def check_page_tools(self, url):
         completed = len(self.server.results)
         offered = set(self.server.tools)
@@ -3520,6 +3621,7 @@ if __name__ == "__main__":
                     "Native.test_otari_oauth",
                     "Native.test_live_chat",
                     "Native.test_site_relay",
+                    "Native.test_gateway_site_app",
                     "Native.test_voice_settings",
                     "Native.test_voice_bridge",
                     "Native.test_chat_microphone",
