@@ -226,22 +226,19 @@ const noBody = (length, res) => length ? response(400) : res;
 // its requests to loopback or the local network are never checked. Marking
 // its address public subjects them to the check, and the denied permissions
 // refuse them without a prompt. The default branch keeps the list out of
-// prefs.js, so a port from an earlier run is never marked public.
+// prefs.js, so a port from an earlier run is never marked public. An evicted
+// guest keeps its denials: a page still open keeps its public address.
 const PUBLIC_OVERRIDE = "network.lna.address_space.public.override";
-const LOCAL_PERMISSIONS = ["loopback-network", "local-network"];
 
 function publicGuest(principal, address, add) {
   const prefs = Services.prefs.getDefaultBranch("");
   const list = prefs.getStringPref(PUBLIC_OVERRIDE, "").split(",").map(a => a.trim()).filter(a => a && a !== address);
   if (add) list.push(address);
   prefs.setStringPref(PUBLIC_OVERRIDE, list.join(","));
-  for (const type of LOCAL_PERMISSIONS) {
-    if (add) {
-      Services.perms.addFromPrincipal(principal, type, Ci.nsIPermissionManager.DENY_ACTION,
-        Ci.nsIPermissionManager.EXPIRE_SESSION);
-    } else {
-      Services.perms.removeFromPrincipal(principal, type);
-    }
+  if (!add) return;
+  for (const type of ["loopback-network", "local-network"]) {
+    Services.perms.addFromPrincipal(principal, type, Ci.nsIPermissionManager.DENY_ACTION,
+      Ci.nsIPermissionManager.EXPIRE_SESSION);
   }
 }
 
