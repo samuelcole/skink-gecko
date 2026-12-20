@@ -10,6 +10,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -2506,6 +2507,24 @@ class Native(e2e.Skink):
         self.server.granted = threading.Event()
         self.server.requests = []
         self.server.steps = [("webpane_open", {"url": self.url + "/shelves.html"}), ("show_shelf", {})]
+        # A local service, and an app that names it by a DNS name pointing at loopback.
+        local_hits = []
+
+        class LocalService(BaseHTTPRequestHandler):
+            def do_GET(self):
+                local_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        local = ThreadingHTTPServer(("127.0.0.1", 0), LocalService)
+        threading.Thread(target=local.serve_forever, daemon=True).start()
+        self.addCleanup(local.server_close)
+        self.addCleanup(local.shutdown)
+        local_url = f"http://{e2e.LOOPBACK_NAME}:{local.server_port}"
+        self.server.app_csp = {"connectDomains": [local_url]}
         e2e.QUESTION = "Show me the shelves."
         self.send_question()
         pane = 'document.querySelector("#panes browser")'
@@ -2540,6 +2559,12 @@ class Native(e2e.Skink):
         self.assertEqual(guest["referrer"], "", "the proxy's secret never reaches the guest")
         self.assertFalse(guest["fetched"], "the guest's CSP keeps it off the site")
         self.assertEqual(guest["cookie"], "", "loopback cookies match by host, so guests get none")
+        # A declared name that resolves to loopback still can't reach a local service.
+        reached = self.in_frame("/mcp-app-guest", "return fetch(arguments[0], {mode: 'no-cors'}).then(() => true, () => false)",
+                                local_url + "/probe")
+        self.assertEqual((reached, local_hits), (False, []), "the guest reaches no loopback service by name")
+        self.assertTrue(self.in_frame("/mcp-app-guest", "return fetch(location.origin + '/mcp-app-guest').then(() => true, () => false)"),
+                        "the guest still reaches its own origin")
         self.assertIsNone(self.in_frame("/mcp-app-proxy", "return document.querySelector('iframe').getAttribute('allow')"))
 
         # Interaction: the frame calls only its own site's tool, through the
@@ -2584,7 +2609,7 @@ class Native(e2e.Skink):
         framed = frame("tools/list", {}, True)["result"]["tools"]
         self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
         read = frame("resources/read", {"uri": "ui://books/shelf"})["result"]["contents"]
-        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False}})],
+        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False, "csp": self.server.app_csp}})],
                          "only the asked resource, without device permissions")
         before = len(self.server.requests)
         for method, params, extension in [
