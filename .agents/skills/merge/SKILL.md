@@ -24,6 +24,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). Approval is the maintain
    - If `main` moved during the squash, compare the landed change with the gated one (`git diff <landed>^ <landed>` against `git diff <gated-base> <gated-commit>`), and rerun the gates on the landed commit in a clean worktree. Until they pass, the PR is merged but not verified. A failure there is a fix on `main`, which you report to the maintainer straight away.
 6. **Reconcile.**
    - Comment on the SKK issue with the approved head, the landed commit, the checks run, and remaining work.
+   - Make the Linear changes below with the inputs and state IDs in the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls).
    - Move the issue to Done only when its required outcome is delivered. Partial work stays partial, with next actions recorded.
    - **Follow the project.** The issue's Linear project is its work stream (see the workflow's [Work streams and filing issues](../../../docs/agent-workflow.md#work-streams-and-filing-issues)). The next session starts fresh from `/start`, so settle what comes next in Linear, not in the chat:
      - **Next:** move the project's next issue to **Todo**, with a comment saying which issue it continues and why. If it needs a decision only the maintainer can make, ask now, while they're here, and record the answer on it. If the obvious next step has no issue, file it in the project, in Todo.

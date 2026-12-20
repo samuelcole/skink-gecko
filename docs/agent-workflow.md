@@ -22,6 +22,21 @@ Use a skill by name if your harness discovers it. Otherwise read its `SKILL.md`.
 
 Linear is team **Skink / SKK** in Mozilla's internal workspace (`linear.app/mozillaorg`), reached through the MCP server `linear-server-mozilla` defined in [`.mcp.json`](../.mcp.json). Check that you're in that workspace before reading or writing anything; an empty result from another workspace says nothing about Skink's queue. Read summaries first, and read full issues only for the few you might take. Page through results before claiming you saw a whole queue. If Linear is down, prepare locally and say that no remote claim exists.
 
+### Linear calls
+
+The server's tools take exact field names, and every guess costs a failed call and a retry. Use these as given:
+
+- **Load the tools once.** In Claude Code, load every Linear tool the skill will use in one `ToolSearch` (`select:` with a comma-separated list), not one at a time.
+- **Workspace check, once per session:** `GetCurrentUser` with `select: {organization: {select: {name: true, slug: true}}}`. The organization's slug must be `mozillaorg`. It's `slug`, not `urlKey`.
+- **Team SKK** is `6149ecb0-d7f7-4921-b089-98729b6b3743`. Don't look it up. If a call with it fails, `ListTeams` with `query: "SKK"` once.
+- **Issues by status:** `ListIssues` with `view: {type: "Team", teamId: <SKK>, facet: "all"}` and `filter: {status: {$is: ["Todo", "In Progress"]}}`. Use facet `all`: the `backlog` facet leaves out Todo and returns nothing for it. The field is `status`, never `state`, and it takes `$is` or `$not` with a name or a list of names, never `$eq` or `{name: …}`.
+- **Projects:** `ListProjects` with `view: {type: "Team", teamId: <SKK>}`, `limit: 50`, and `select: {id: true, name: true, status: true}`. A project's field is `status`, not `state`.
+- **Paging.** Each list result has `totalCount`. If you've seen fewer items than that, call again with `skip` set to the number seen so far before drawing conclusions from the list, such as that a project is stalled.
+- **Several issues at once:** one `RetrieveEntities` with every identifier in `entities` (`{type: "Issue", id: "SKK-<n>"}`), selecting only what you need, such as `relations: true` and `comments: {select: {createdAt: true, body: {limit: 3}}}`. That gives every comment, cut to its first three lines. Comments come **oldest first**, so `comments: {limit: 3}` returns the three oldest, not the newest: read the newest from the end of the list. A claim is a one-line comment, so three lines is enough. If the comment list shows `hasMore`, read again with `offset` at `totalCount` minus three.
+- **Moving an issue:** `UpdateIssue` with `state: {id: …}`, from SKK's states: Backlog `ebc0f813-6a69-4a54-90ad-c8ef93e02597`, Todo `761b314f-b1e5-4aa2-89a8-8a2c16e2cf20`, In Progress `91bd213a-0701-4508-9cf1-e0f6077ad636`, In Review `63ad9176-acd8-4b38-b7e7-f046302086d1`, Done `52085f44-b46f-4921-af08-f4c4a93a81d9`. Don't look them up. One `UpdateIssue` can set the state, the description and links together, and takes the issue's UUID (`id` from any read), not `SKK-<n>`.
+- **Commenting:** `PostComment` with `target: {type: "Issue", id: <issue UUID>}` and `body`.
+- **A project's status:** `UpdateProject` with `project: {id: …}` and `status: {id: …}`: Planned `120075ff-a478-4c9e-bc9a-6baf45a66d49`, In Progress `6cc50430-b9ee-41d6-8d01-f14cb3f165f6`, Completed `645b5208-2213-4dc5-bd35-f32444cc8253`, Canceled `070928f3-da1c-498d-8897-89bac6e92ad1`.
+
 ## Repositories and branches
 
 | Remote | Repo | Use |
