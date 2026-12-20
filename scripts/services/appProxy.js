@@ -28,8 +28,8 @@ function isDnsLabel(label) {
 }
 
 // goose's is_valid_csp_host_source, narrowed: a site's app names hosts by
-// DNS name only. `localhost` and IP literals would open Skink's own loopback
-// services (and the local network) to the app.
+// DNS name only, never `localhost` or an IP literal. A DNS name can still
+// resolve to loopback, so Skink's own loopback services keep their tokens.
 function isHostSource(source) {
   if (!source || source === "*" || source.includes("@")) return false;
   const colon = source.lastIndexOf(":");
@@ -290,6 +290,7 @@ function startProxy() {
       sites.delete(oldKey);
       byId.delete(old.id);
       old.server.close();
+      Services.perms.removeFromPrincipal(old.principal, "cookie");
     }
     const guests = new Map();
     const server = listen((method, url, _headers, length) => {
@@ -301,7 +302,13 @@ function startProxy() {
       return noBody(length, response(200, entry.html, {"Content-Type": "text/html; charset=utf-8",
         "Referrer-Policy": "strict-origin", ...(entry.csp && {"Content-Security-Policy": entry.csp})}));
     });
-    site = {id: crypto.randomUUID(), server, origin: `http://127.0.0.1:${server.port}`, guests};
+    const origin = `http://127.0.0.1:${server.port}`;
+    // Cookies match by host, not port: without this, every site's guest
+    // would share cookies with the others and with other loopback servers.
+    const principal = Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
+    Services.perms.addFromPrincipal(principal, "cookie", Ci.nsICookiePermission.ACCESS_DENY,
+      Ci.nsIPermissionManager.EXPIRE_SESSION);
+    site = {id: crypto.randomUUID(), server, origin, principal, guests};
     sites.set(key, site);
     byId.set(site.id, site);
     return site;

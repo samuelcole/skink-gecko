@@ -2530,6 +2530,7 @@ class Native(e2e.Skink):
             return fetch(arguments[0]).then(() => true, () => false).then(fetched => ({
               origin: location.origin, top: reach(() => window.top.document), parent: reach(() => parent.document),
               proxy: reach(() => parent.location.href), referrer: document.referrer, fetched,
+              cookie: (() => { document.cookie = "shared=1"; return document.cookie; })(),
             }));
         """, self.url + "/shelves.html")
         self.assertRegex(guest["origin"], r"^http://127\.0\.0\.1:\d+$")
@@ -2538,6 +2539,7 @@ class Native(e2e.Skink):
         self.assertFalse(guest["top"] or guest["parent"] or guest["proxy"], guest)
         self.assertEqual(guest["referrer"], "", "the proxy's secret never reaches the guest")
         self.assertFalse(guest["fetched"], "the guest's CSP keeps it off the site")
+        self.assertEqual(guest["cookie"], "", "loopback cookies match by host, so guests get none")
         self.assertIsNone(self.in_frame("/mcp-app-proxy", "return document.querySelector('iframe').getAttribute('allow')"))
 
         # Interaction: the frame calls only its own site's tool, through the
@@ -2664,7 +2666,7 @@ class Native(e2e.Skink):
         self.assertEqual(request("GET", "/site/00000000-0000-0000-0000-000000000000/mcp-app-proxy?secret=" + proxy[1])[0], 404)
         # An app names other hosts by DNS name only: never Skink's loopback services.
         page = request("GET", urlsplit(base).path + "/mcp-app-proxy?secret=" + proxy[1] +
-                    "&connect_domains=127.0.0.1,localhost:8080,10.0.0.1,api.example.com")[1]
+                    "&connect_domains=127.0.0.1,localhost:8080,app.localhost,10.0.0.1,api.example.com")[1]
         self.assertEqual(re.search(r"connect-src ([^;]*)", page).group(1), "'self' api.example.com", page[:400])
         # Each site's apps get their own guest origin: no shared storage.
         guests = []
