@@ -85,7 +85,8 @@ locked() {
   fi
   # Every command runs as AGENTS.md asks of builds: low priority, capped jobs,
   # and a stripped environment, because mach's logs record the whole
-  # environment. Skink's own settings (SKINK_*, SHERPA_ONNX_*) pass through;
+  # environment. Skink's own settings (SKINK_*, SHERPA_ONNX_*) pass through,
+  # except the notarization credentials, which mach never needs;
   # pass anything else inside the command with `env NAME=value`.
   local keep=(HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}"
     MOZ_PARALLEL_BUILD="${MOZ_PARALLEL_BUILD:-6}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
@@ -93,7 +94,7 @@ locked() {
   [ -n "${MOZBUILD_STATE_PATH:-}" ] && keep+=(MOZBUILD_STATE_PATH="$MOZBUILD_STATE_PATH")
   local name
   while IFS= read -r name; do
-    case "$name" in SKINK_SLOT | SKINK_FIREFOX_DIR) continue ;; esac
+    case "$name" in SKINK_SLOT | SKINK_FIREFOX_DIR | SKINK_NOTARY_*) continue ;; esac
     keep+=("$name=${!name}")
   done < <(compgen -e | grep -E '^(SKINK_|SHERPA_ONNX_)' || true)
   local rc=0

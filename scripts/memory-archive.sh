@@ -8,7 +8,7 @@ root="${SKINK_WORK_DIR:?}/skink-memory/runtime"
 python="$root/python/bin/python3.12"
 
 if [[ "$(uname -s)" == Darwin ]]; then
-  : "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_PROFILE:?}"
+  : "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_KEY:?}" "${SKINK_NOTARY_KEY_ID:?}" "${SKINK_NOTARY_ISSUER:?}"
   test "$(uname -m)" = arm64
   archive="$PWD/dist/Skink-Memory.zip"
   manifest="dist/Skink Gecko.app/Contents/Resources/skink-memory.json"
@@ -41,7 +41,7 @@ PY
   codesign --verify --strict "$python"
   env -i PATH=/usr/bin:/bin HOME="$HOME" HF_HOME="$root/hf-cache" HF_HUB_OFFLINE=1 "$python" -I -B -c 'from skink_memory.cli import main; from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)'
   ditto -c -k --keepParent "$root" "$archive"
-  xcrun notarytool submit "$archive" --keychain-profile "$SKINK_NOTARY_PROFILE" --wait --timeout 1h --output-format json > "$SKINK_WORK_DIR/memory-notary.json"
+  xcrun notarytool submit "$archive" --key "$SKINK_NOTARY_KEY" --key-id "$SKINK_NOTARY_KEY_ID" --issuer "$SKINK_NOTARY_ISSUER" --wait --timeout 1h --output-format json > "$SKINK_WORK_DIR/memory-notary.json"
   test "$(plutil -extract status raw "$SKINK_WORK_DIR/memory-notary.json")" = Accepted
   digest=$(shasum -a 256 "$archive" | awk '{print $1}')
 else

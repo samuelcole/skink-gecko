@@ -117,7 +117,7 @@ It releases the commit that's checked out, which must be clean and already on `o
 
 - an Apple silicon Mac (the memory runtime is arm64-only);
 - a "Developer ID Application" certificate for Skink's Apple team in the keychain (`SKINK_SIGNING_IDENTITY` picks another);
-- notarization credentials, saved once with `xcrun notarytool store-credentials skink-notary`, using an app-specific password (`SKINK_NOTARY_PROFILE` picks another profile name);
+- an App Store Connect API key for notarization: `SKINK_NOTARY_KEY` is the path to its `.p8` file, and `SKINK_NOTARY_KEY_ID` and `SKINK_NOTARY_ISSUER` are its key ID and issuer ID. Create the key under App Store Connect → Users and Access → Integrations with the Developer role; Apple lets you download the `.p8` once. Keep it outside the repo with `chmod 600`;
 - goose (`scripts/fetch-goose.sh`) and the skink-agent checkout above (`SKINK_AGENT_SOURCE`);
 - for `--publish`, `gh` signed in with permission to create releases on this repository.
 
