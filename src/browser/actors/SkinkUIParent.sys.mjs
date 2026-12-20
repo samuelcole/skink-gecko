@@ -198,7 +198,7 @@ async function gatewayModels(win, api) {
 function memoryMessage({ required, available }) {
   const gb = bytes => (bytes / 2 ** 30).toFixed(1);
   return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
-    `${gb(required + 2 ** 30)} GB and ${gb(available)} GB is free. Close some apps and try again, or use ChatGPT.`;
+    `${gb(required + 2 ** 30)} GB and ${gb(available)} GB is free. Close some apps and try again, or use Otari.`;
 }
 
 async function startAgent(model, gateway) {

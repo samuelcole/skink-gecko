@@ -3000,7 +3000,7 @@ class Native(e2e.Skink):
 
     def test_memory_refusal(self):
         self.wait(lambda: "enough free memory" in self.text(), "memory refusal", 60)
-        self.assertIn("1.0 GB is free", self.text())
+        self.assertIn("1.0 GB is free. Close some apps and try again, or use Otari.", self.text())
         self.assertNotIn("Could not open the saved model", self.text())
 
     def test_memory_reload_refusal(self):
