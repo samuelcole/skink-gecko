@@ -45,8 +45,10 @@ await build({
     transformIndexHtml: {
       order: "pre",
       handler(html) {
+        // MCP App frames load from the sandbox proxy (scripts/services/appProxy.js),
+        // a loopback port chosen at startup.
         html = html.replace(/<script>[\s\S]*?<\/script>/, "")
-          .replace(/content="default-src[^"]+"/, `content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; form-action 'none'; base-uri 'none';"`);
+          .replace(/content="default-src[^"]+"/, `content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; frame-src http://127.0.0.1:*; form-action 'none'; base-uri 'none';"`);
         return replace(html, 'src="./src/renderer.tsx">', '>import "virtual:skink";');
       },
     },
@@ -75,6 +77,13 @@ await build({
     return () => window.removeEventListener("SkinkSpeech", receive);
   });
 ` + place);
+      }
+      if (id.endsWith("/src/components/McpApps/McpAppRenderer.tsx")) {
+        // Each site's frames get their own sandbox origin (scripts/services/appProxy.js).
+        const source = replace(code, "async function fetchMcpAppProxyUrl(csp: McpUiResourceCsp | null): Promise<string | null> {",
+          "async function fetchMcpAppProxyUrl(csp: McpUiResourceCsp | null, site?: string): Promise<string | null> {");
+        return replace(replace(source, "window.electron.getAcpUrl()", "window.electron.getAcpUrl(site)"),
+          "fetchMcpAppProxyUrl(pendingCsp).then(", "fetchMcpAppProxyUrl(pendingCsp, siteOrigin).then(");
       }
       if (id.endsWith("/src/hooks/useChatSession.ts")) {
         const place = "      const messagesForStore = clearsConversation";

@@ -36,7 +36,7 @@ const METHODS = new Set([
     "providers/custom/read", "providers/custom/update", "providers/custom/delete",
     "local-inference/models/list", "local-inference/models/download",
     "local-inference/models/download/progress", "local-inference/models/download/cancel",
-    "tools/list", "slash-commands/list", "agent-mentions/list",
+    "tools/list", "tools/call", "resources/read", "slash-commands/list", "agent-mentions/list",
   ].map(name => "_goose/unstable/" + name),
 ]);
 
@@ -335,7 +335,8 @@ class ChatPages {
   constructor(owner, sessionId) {
     this.owner = owner;
     this.sessionId = sessionId;
-    this.server = SkinkPagesServer.bindRegistry((...args) => this.call(...args));
+    this.server = SkinkPagesServer.bindRegistry((...args) => this.call(...args),
+      (...args) => this.frame(...args));
   }
 
   get includeText() {
@@ -344,17 +345,47 @@ class ChatPages {
 
   // skink-agent accepts one browser-owned pages binding per chat. Fold
   // granted site tools into it without exposing their endpoint to the agent.
+  // Only the relay sets `frame`: the agent shows a linked tool's MCP App
+  // from it, so the renderer's own tool list can't carry one.
   publishTools() {
-    const tools = [...(this.paneTools ?? [])];
+    const tools = (this.paneTools ?? []).map(({ frame, ...tool }) => tool);
     const relay = this.relay;
     if (relay?.current()) {
       for (const tool of relay.tools.values()) {
         if (/^[A-Za-z0-9_-]{1,48}$/.test(tool.name)) {
-          tools.push({ ...tool, name: "linked__" + tool.name, binding: relay.revision });
+          tools.push({ ...tool, name: "linked__" + tool.name, binding: relay.revision,
+            frame: relay.frameMeta(tool) });
         }
       }
     }
     this.publish(tools);
+  }
+
+  // A linked site's MCP App frame, through skink-agent: it lists, calls and
+  // reads only the site the chat is linked to now, named by the extension
+  // the frame was opened for. Its calls take the model's gate but not its
+  // turn.
+  async frame(method, extension, params, signal) {
+    const relay = this.relay;
+    if (method === "tools/list" && extension === true && !relay?.current()) return { tools: [] };
+    if (!relay?.current() || (extension !== relay.extension && !(method === "tools/list" && extension === true)) ||
+        !await this.owner.permissionsCurrent() || signal.aborted || this.relay !== relay) {
+      throw new Error("Site unavailable");
+    }
+    if (method === "tools/list") {
+      return { tools: [...relay.tools.values()].filter(tool => /^[A-Za-z0-9_-]{1,48}$/.test(tool.name))
+        .map(tool => ({ name: "linked__" + tool.name, description: tool.description,
+          inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
+          _meta: { "skink/frame": relay.frameMeta(tool) } })) };
+    }
+    if (method === "resources/read") return relay.read(params?.uri, signal);
+    const name = params?.name;
+    const args = params?.arguments ?? {};
+    if (method !== "tools/call" || typeof name !== "string" || !name.startsWith("linked__") ||
+        !args || typeof args !== "object" || Array.isArray(args)) {
+      throw new Error("Site unavailable");
+    }
+    return relay.call(name.slice(8), args, relay.revision, signal, true);
   }
 
   async call(name, args, binding, signal) {
@@ -1327,6 +1358,15 @@ export class SkinkUIParent extends JSWindowActorParent {
       )) return false;
     }
     if (method.endsWith("/extensions/add")) return bundled(params.extension);
+    // A linked site's MCP App frame calls its own site's tools and reads its
+    // `ui://` resource. The chat's pages server checks them against the site
+    // the chat is linked to now.
+    if (method === "_goose/unstable/tools/call" || method === "_goose/unstable/resources/read") {
+      const ext = params.extensionName;
+      if (typeof ext !== "string" || !/^site_[a-z0-9_-]{1,200}$/.test(ext)) return false;
+      return method.endsWith("/call") ? typeof params.name === "string" && params.name.startsWith(ext + "__") :
+        typeof params.uri === "string" && params.uri.startsWith("ui://");
+    }
     if (method.endsWith("/extensions/set-enabled")) return ["developer", "analyze"].includes(params.configKey);
     if (method === "_goose/unstable/config/read") {
       return !params.isSecret && ["voice_dictation_provider", "voice_dictation_preferred_mic",
@@ -1482,6 +1522,12 @@ export class SkinkUIParent extends JSWindowActorParent {
         return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd,
           isNemotron: this.localMemory && PathUtils.filename(this.source) === MODEL,
           localMemory: this.localMemory, liveTools: PageActions.liveEnabled() ? liveTools : [] };
+      case "appProxy": {
+        // The sandbox MCP App frames load in (scripts/services/appProxy.js).
+        const { appProxy } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+        check(typeof key === "string" && key.length <= 2048);
+        return appProxy(key);
+      }
       case "ollama": {
         const get = async path => {
           const res = await win.fetch("http://127.0.0.1:11434/api/" + path, {

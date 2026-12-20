@@ -1,6 +1,9 @@
 import hashlib
+import http.client
 import json
 import os
+import re
+import socket
 import time
 import subprocess
 import sys
@@ -8,6 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import e2e
 
@@ -2470,6 +2474,236 @@ class Native(e2e.Skink):
         self.welcome()
         self.assertNotIn("Use saved Otari", self.text())
 
+    def in_frame(self, part, code, *values):
+        """Runs code in the chat's subframe whose address contains part; None when there is none."""
+        result = self.m.execute_async_script("""
+            const [part, code, values, done] = arguments;
+            const chat = document.getElementById("chat").browsingContext;
+            const frame = chat.getAllBrowsingContextsInSubtree().find(bc => bc.currentURI?.spec.includes(part));
+            const g = frame?.currentWindowGlobal;
+            if (!g) return done({missing: true});
+            g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"frame", newSandbox:true, timeout:5000})
+              .then(value => done({value}), e => done({error: String(e)}));
+        """, script_args=[part, code, list(values)])
+        if result.get("missing"):
+            return None
+        if "error" in result:
+            self.fail(result["error"])
+        return result.get("value")
+
+    def guest_text(self):
+        return self.in_frame("/mcp-app-guest", "return document.body.innerText") or ""
+
+    def test_gateway_site_app(self):
+        # A linked site's MCP App: discovered from the site's own tool list,
+        # rendered in the sandbox, interactive through the site's gate, kept
+        # apart from the chat and the model, and removed when the pane leaves
+        # the site or the user revokes access.
+        self.choose_gateway()
+        (self.pages / "shelves.html").write_text(
+            '<title>Shelves</title><link rel="mcp-server" href="/app-mcp"><p>Shelves</p>')
+        (self.pages / "plain.html").write_text("<title>Plain</title><p>No server here</p>")
+        self.server.granted = threading.Event()
+        self.server.requests = []
+        self.server.steps = [("webpane_open", {"url": self.url + "/shelves.html"}), ("show_shelf", {})]
+        e2e.QUESTION = "Show me the shelves."
+        self.send_question()
+        pane = 'document.querySelector("#panes browser")'
+        self.wait(lambda: self.js(f"return {pane}?.contentTitle === 'Shelves'"), "open shelves", 20)
+        self.click_ui("This session")
+        self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
+        self.server.granted.set()
+
+        # Discovery and rendering: the site's own tool list names the frame,
+        # and the frame shows the call's structured result.
+        self.wait(lambda: "Shelf 1" in self.guest_text(), "site app frame", 30)
+        reads = [m["params"] for m in self.server.requests if m["method"] == "resources/read"]
+        self.assertEqual(reads, [{"uri": "ui://books/shelf"}], "the frame reads only the tool's own resource")
+        self.assertIn("Shelf 1", self.server.results[1])
+        self.assertNotIn(e2e.APP_MARKER, "".join(self.server.results), "the model never reads the app's resource")
+        (e2e.args.output / "site-app.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # Isolation: the guest has its own loopback origin, can't reach the
+        # chat or the site, and gets no device permissions.
+        guest = self.in_frame("/mcp-app-guest", """
+            const reach = f => { try { return !!f(); } catch { return false; } };
+            return fetch(arguments[0]).then(() => true, () => false).then(fetched => ({
+              origin: location.origin, top: reach(() => window.top.document), parent: reach(() => parent.document),
+              proxy: reach(() => parent.location.href), referrer: document.referrer, fetched,
+              cookie: (() => { document.cookie = "shared=1"; return document.cookie; })(),
+            }));
+        """, self.url + "/shelves.html")
+        self.assertRegex(guest["origin"], r"^http://127\.0\.0\.1:\d+$")
+        self.frame_origin = guest["origin"]
+        self.assertNotEqual(guest["origin"], self.url)
+        self.assertFalse(guest["top"] or guest["parent"] or guest["proxy"], guest)
+        self.assertEqual(guest["referrer"], "", "the proxy's secret never reaches the guest")
+        self.assertFalse(guest["fetched"], "the guest's CSP keeps it off the site")
+        self.assertEqual(guest["cookie"], "", "loopback cookies match by host, so guests get none")
+        self.assertIsNone(self.in_frame("/mcp-app-proxy", "return document.querySelector('iframe').getAttribute('allow')"))
+
+        # Interaction: the frame calls only its own site's tool, through the
+        # gate, and the renderer records the receipt.
+        self.in_frame("/mcp-app-guest", "document.getElementById('next').click()")
+        self.wait(lambda: "Shelf 2" in self.guest_text(), "frame tool call", 30)
+        calls = [m["params"] for m in self.server.requests if m["method"] == "tools/call"]
+        self.assertEqual(calls, [{"name": "show_shelf", "arguments": {}}, {"name": "next_shelf", "arguments": {}}])
+        self.assertCountEqual(self.ui("""
+            const receipts = JSON.parse(window.localStorage.getItem("goose.pages.receipts") || "{}");
+            return (receipts[arguments[0]] || []).filter(r => r.kind === "site_server").map(r => r.tool);
+        """, self.url), ["show_shelf", "next_shelf"], "one receipt for each call")
+
+        # The agent's link: frame requests answer only for the linked site,
+        # its own linked tools and the resources they declare.
+        url, token = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            return [page.server.url, page.server.token];
+        """)
+        site = "site_127_0_0_1_" + str(self.server.server_port)
+
+        def rpc(method, params):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=30)
+            try:
+                conn.request("POST", "/mcp", json.dumps(dict(jsonrpc="2.0", id=7, method=method, params=params)),
+                             {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                return json.loads(conn.getresponse().read())
+            finally:
+                conn.close()
+
+        def frame(method, params, extension=site):
+            return rpc(method, {**params, "_meta": {"skink/frame": extension}})
+
+        listed = {t["name"]: t.get("_meta") for t in rpc("tools/list", {})["result"]["tools"]}
+        self.assertEqual(listed["linked__show_shelf"], {"skink/frame": {"extension": site, "resourceUri": "ui://books/shelf"}})
+        self.assertEqual(listed["linked__next_shelf"], {"skink/frame": {"extension": site}})
+        self.assertFalse([n for n, meta in listed.items() if meta and not n.startswith("linked__")])
+        framed = frame("tools/list", {})["result"]["tools"]
+        self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
+        # A frame's tool list names no extension; it still reads only linked tools.
+        framed = frame("tools/list", {}, True)["result"]["tools"]
+        self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
+        read = frame("resources/read", {"uri": "ui://books/shelf"})["result"]["contents"]
+        self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False}})],
+                         "only the asked resource, without device permissions")
+        before = len(self.server.requests)
+        for method, params, extension in [
+            ("resources/read", {"uri": "ui://books/shelf"}, "site_127_0_0_1_1"),
+            ("resources/read", {"uri": "ui://books/other"}, site),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": {}}, "site_127_0_0_1_1"),
+            ("tools/call", {"name": "webpane_read", "arguments": {}}, site),
+            ("tools/call", {"name": "notlink_next_shelf", "arguments": {}}, site),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": {}}, True),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": []}, site),
+            ("tools/list", {}, {"extension": site}),
+        ]:
+            self.assertIn("error", frame(method, params, extension), (method, params, extension))
+        self.assertEqual(len(self.server.requests), before, "a refused frame request never reaches the site")
+        # A frame tag in the renderer's own tool list never reaches the agent.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const [page] = actor.pages.values();
+            page.paneTools = [...page.paneTools, {name:"webpane_extra", description:"x", inputSchema:{type:"object"},
+              frame:{extension:arguments[0], resourceUri:"ui://books/other"}}];
+            page.publishTools();
+        """, site)
+        listed = {t["name"]: t.get("_meta") for t in rpc("tools/list", {})["result"]["tools"]}
+        self.assertIsNone(listed["webpane_extra"])
+
+        # The sandbox proxy: only the secret's holder gets the proxy page,
+        # and only the proxy page stores a guest page.
+        electron = "window.wrappedJSObject.electron"
+        proxy = self.ui(f"return Promise.all([{electron}.getAcpUrl(arguments[0]), {electron}.getSecretKey(), "
+                        f"{electron}.getAcpUrl('https://other.example')])", self.url)
+        base = proxy[0].replace("ws://", "http://")
+        origin = "http://" + urlsplit(base).netloc
+        statuses = self.m.execute_async_script("""
+            const [base, secret, origin, done] = arguments;
+            const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+            const send = (method, path, body, origin) => new Promise(resolve => {
+              const chan = NetUtil.newChannel({uri: base + path, loadUsingSystemPrincipal: true}).QueryInterface(Ci.nsIHttpChannel);
+              if (origin) chan.setRequestHeader("Origin", origin, false);
+              if (body) {
+                const stream = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+                stream.setUTF8Data(JSON.stringify(body));
+                chan.QueryInterface(Ci.nsIUploadChannel2).explicitSetUploadStream(stream, "application/json", -1, method, false);
+              }
+              chan.asyncOpen({onStartRequest() {}, onDataAvailable(r, s, o, n) { NetUtil.readInputStreamToString(s, n); },
+                onStopRequest(r) { try { resolve(r.QueryInterface(Ci.nsIHttpChannel).responseStatus); } catch { resolve(0); } }});
+            });
+            const guest = {secret, html: "<p>x</p>", csp: "default-src 'none'"};
+            (async () => done({
+              page: await send("GET", "/mcp-app-proxy?secret=" + secret),
+              wrongSecret: await send("GET", "/mcp-app-proxy?secret=" + secret.slice(1) + "x"),
+              stored: await send("POST", "/mcp-app-guest", guest, origin),
+              noOrigin: await send("POST", "/mcp-app-guest", guest),
+              otherOrigin: await send("POST", "/mcp-app-guest", guest, "http://127.0.0.1:1"),
+              guestWrongSecret: await send("POST", "/mcp-app-guest", {...guest, secret: "x"}, origin),
+              headerInjection: await send("POST", "/mcp-app-guest", {...guest, csp: "a\\r\\nSet-Cookie: x=1"}, origin),
+            }))();
+        """, script_args=[base, proxy[1], origin])
+        self.assertEqual(statuses, {"page": 200, "wrongSecret": 401, "stored": 200, "noOrigin": 403,
+                                    "otherOrigin": 403, "guestWrongSecret": 401, "headerInjection": 400})
+
+        def raw(path, head, timeout=5):
+            # The proxy answers from the request head alone, before a body arrives.
+            with socket.create_connection(("127.0.0.1", urlsplit(base).port), timeout=timeout) as sock:
+                sock.sendall((f"POST {urlsplit(base).path}{path} HTTP/1.1\r\nHost: x\r\n{head}\r\n").encode())
+                return sock.recv(64).decode().split(" ")[1]
+        self.assertEqual(raw("/mcp-app-guest", "Origin: http://evil.example\r\nContent-Type: application/json\r\n"
+                             "Content-Length: 16000000\r\n"), "403")
+        self.assertEqual(raw("/mcp-app-guest", f"Origin: {origin}\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n"), "415")
+        self.assertEqual(raw("/mcp-app-guest", f"Origin: {origin}\r\nContent-Type: application/json\r\n"
+                             "Content-Length: 99000000\r\n"), "413")
+        def request(method, path, body=None, headers={}):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(base).port, timeout=10)
+            try:
+                conn.request(method, path, body, headers)
+                res = conn.getresponse()
+                return res.status, res.read().decode()
+            finally:
+                conn.close()
+        self.assertEqual(request("GET", "/site/00000000-0000-0000-0000-000000000000/mcp-app-proxy?secret=" + proxy[1])[0], 404)
+        # An app names other hosts by DNS name only: never Skink's loopback services.
+        page = request("GET", urlsplit(base).path + "/mcp-app-proxy?secret=" + proxy[1] +
+                    "&connect_domains=127.0.0.1,localhost:8080,app.localhost,10.0.0.1,api.example.com")[1]
+        self.assertEqual(re.search(r"connect-src ([^;]*)", page).group(1), "'self' api.example.com", page[:400])
+        # Each site's apps get their own guest origin: no shared storage.
+        guests = []
+        for url in (proxy[0], proxy[2]):
+            status, body = request("POST", urlsplit(url).path + "/mcp-app-guest",
+                                json.dumps({"secret": proxy[1], "html": "<p>x</p>", "csp": ""}),
+                                {"Origin": origin, "Content-Type": "application/json"})
+            self.assertEqual(status, 200, body)
+            guests.append("http://" + urlsplit(json.loads(body)["guestUrl"]).netloc)
+        self.assertEqual(guests[0], self.frame_origin, guests)
+        self.assertNotEqual(guests[0], guests[1], guests)
+
+        # Message limits: a frame's message is an unsent draft, at most 8000
+        # characters and two every five seconds.
+        chats = self.server.chats
+        for text in ("Which shelf has cedar?", "x" * 8001, "Any oak?", "Too many"):
+            self.in_frame("/mcp-app-guest", "window.wrappedJSObject.say(arguments[0])", text)
+        logged = "return [...document.querySelectorAll('#log li')].map(li => li.textContent)"
+        self.wait(lambda: len(self.in_frame("/mcp-app-guest", logged) or []) == 4, "frame messages")
+        self.assertEqual(self.in_frame("/mcp-app-guest", logged), ["sent", "refused", "sent", "refused"])
+        self.assertEqual(self.ui("return [...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length)?.value"),
+                         "Which shelf has cedar?\n\nAny oak?", "only accepted messages reach the draft")
+        self.assertEqual(self.server.chats, chats, "a frame's message is never sent for the user")
+
+        # Removal: leaving the site closes the frame, coming back with access
+        # reopens it, and revoking access closes it again.
+        closed = "This site's view shows only while the site is open in the pane with access allowed."
+        go = f"{pane}.loadURI(Services.io.newURI(arguments[0]), {{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()}})"
+        self.js(go, self.url + "/plain.html")
+        self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
+                  "frame removed on navigation", 15)
+        self.js(go, self.url + "/shelves.html")
+        self.wait(lambda: "Shelf" in self.guest_text(), "frame back with the site", 30)
+        self.ui("document.querySelector('[data-testid=web-pane-revoke]').click()")
+        self.wait(lambda: self.in_frame("/mcp-app-guest", "return 1") is None and closed in self.text(),
+                  "frame removed on revocation", 15)
+
     def check_page_tools(self, url):
         completed = len(self.server.results)
         offered = set(self.server.tools)
@@ -3520,6 +3754,7 @@ if __name__ == "__main__":
                     "Native.test_otari_oauth",
                     "Native.test_live_chat",
                     "Native.test_site_relay",
+                    "Native.test_gateway_site_app",
                     "Native.test_voice_settings",
                     "Native.test_voice_bridge",
                     "Native.test_chat_microphone",
