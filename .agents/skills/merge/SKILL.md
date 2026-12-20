@@ -1,6 +1,6 @@
 ---
 name: merge
-description: Land a Skink Gecko PR the maintainer has explicitly approved. Recheck the head, rerun the gates, squash into main with a head guard, reconcile Linear and resources, and bring the root checkout up to date. Only the maintainer's approval starts this.
+description: Land a Skink Gecko PR the maintainer has explicitly approved. Check that the PR is exactly what finalize gated, squash into main with a head guard, reconcile Linear and resources, and bring the root checkout up to date. Only the maintainer's approval starts this.
 ---
 
 # Merge
@@ -8,12 +8,18 @@ description: Land a Skink Gecko PR the maintainer has explicitly approved. Reche
 Rules: [the workflow](../../../docs/agent-workflow.md). Approval is the maintainer's GitHub review, the maintainer's Linear comment naming the PR, or the maintainer's words in this session; the maintainer typing `/merge` is that consent. Nothing else counts. If the target or the consent is unclear, ask first.
 
 1. **Identify the approved work.** Find the PR number and its current head on `samuelcole/skink-gecko`. Read the finalize ledger and the maintainer's actual instruction. Approval of one PR doesn't cover others. If there's no finalize record, run finalize first.
-2. **Recheck the head.** Fetch without touching the shared root. Confirm that the PR is open, targets `main`, and is mergeable; that it has no unresolved required findings and its dependencies are merged; and that the evidence describes this exact head. A changed head needs fresh evidence and the maintainer's approval again.
-3. **Rerun the gates** in `AGENTS.md` on the tree that will land, in a clean worktree. A squash doesn't land the approved head. It lands `main` plus the PR's diff. If `main` hasn't moved past the PR's merge base (`git merge-base --is-ancestor origin/main <head>` succeeds), gate the head. Otherwise add a detached worktree at `origin/main`, merge the approved head into it with `git merge --no-edit <head>`, and gate that merge. Read the files both sides changed, even when git merged them cleanly. Gating needs a package built from that tree: run `scripts/build.sh` there (`--faster` when the change allows it), which builds in a shared build slot. Record the base you gated on and the commit you gated. The approved head hasn't changed, so this needs no new approval. A failure or a conflict stops the merge, whatever the ledger says. A repair returns to finalize.
+2. **Check the guards.** Fetch without touching the shared root. Every one must hold:
+   - The PR is open, targets `main`, and GitHub reports it mergeable.
+   - Its head is the head finalize recorded as READY, and `origin/main` is the `main` finalize gated on.
+   - Every PR it depends on is merged, or open at the head finalize recorded with its CI passed.
+   - The ledger has no unresolved required finding.
+
+   Merge repairs nothing before the merge. If a guard fails, say which, hand the PR back to finalize, and stop. A head finalize hasn't gated needs finalize again and then the maintainer's approval again; a moved `main` needs finalize's gates on the merged tree, but not new approval, since the approved head hasn't changed.
+3. **Land dependencies first.** A dependency in another repo (a skink-agent PR behind `agent.txt`) is merged first, with the same guards, when the maintainer's approval covers it. Its squash is a new commit, and `agent.txt` must name a commit on that repo's `main`. This is the one change merge makes itself: if `git diff --stat <gated-agent-head> <landed-agent-commit>` is empty, the agent source is unchanged, so set `agent.txt` to the landed commit, commit and push it, and merge that head. The approval covers it and nothing needs rebuilding. If the trees differ, `main` moved under the dependency: hand back to finalize.
 4. **Say what else it needs.** Nothing deploys or releases on merge. Name anything that needs a separate act, such as a signed release (`scripts/release.sh`), or offering a change upstream. A merge authorizes none of those.
 5. **Merge the named head.** Squash by default. Write the subject and body from `git diff <base>...<approved-head>`, not from the commit list. Keep `Fixes SKK-<n>` in the body, and name each **Also fixed** item. Run `gh pr merge <n> --repo samuelcole/skink-gecko --squash --match-head-commit <head> --subject ... --body ...`. No admin override, force-push, or fallback when a guard fails. Verify the landed commit and its message.
-   - `--match-head-commit` guards the head, not the base: another PR can land on `main` between the gate run and the squash. Fetch, and compare the landed commit's parent with the base you gated on.
-   - If they match, confirm the landed tree is the one you gated: `git diff --stat <gated-commit> <landed>` is empty.
+   - `--match-head-commit` guards the head, not the base: another PR can land on `main` between the guard check and the squash. Fetch, and compare the landed commit's parent with the `main` finalize gated on.
+   - If they match, confirm the landed tree is the one finalize gated: `git diff --stat <gated-commit> <landed>` is empty (apart from an `agent.txt` moved in step 3).
    - If `main` moved, compare the landed change with the gated one (`git diff <landed>^ <landed>` against `git diff <gated-base> <gated-commit>`), and rerun the gates on the landed commit in a clean worktree. Until they pass, the PR is merged but not verified. A failure there is a fix on `main`, which you report to the maintainer straight away.
 6. **Reconcile.**
    - Comment on the SKK issue with the approved head, the landed commit, the checks run, and remaining work.
