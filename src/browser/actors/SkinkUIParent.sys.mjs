@@ -367,7 +367,8 @@ class ChatPages {
   // turn.
   async frame(method, extension, params, signal) {
     const relay = this.relay;
-    if (!relay?.current() || extension !== relay.extension ||
+    if (method === "tools/list" && extension === true && !relay?.current()) return { tools: [] };
+    if (!relay?.current() || (extension !== relay.extension && !(method === "tools/list" && extension === true)) ||
         !await this.owner.permissionsCurrent() || signal.aborted || this.relay !== relay) {
       throw new Error("Site unavailable");
     }
@@ -1524,7 +1525,8 @@ export class SkinkUIParent extends JSWindowActorParent {
       case "appProxy": {
         // The sandbox MCP App frames load in (scripts/services/appProxy.js).
         const { appProxy } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-        return appProxy();
+        check(typeof key === "string" && key.length <= 2048);
+        return appProxy(key);
       }
       case "ollama": {
         const get = async path => {

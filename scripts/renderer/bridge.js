@@ -35,7 +35,6 @@ window.addEventListener("SkinkResponse", event => {
 });
 
 let chatModel;
-let appProxy;
 class AgentSocket extends EventTarget {
   readyState = 0;
   channel = ++next;
@@ -128,10 +127,10 @@ window.electron = {
   arch: /x86_64|x64|Win64/.test(navigator.userAgent) ? "x64" : "arm64",
   getConfig: () => config, getVersion: () => config.GOOSE_VERSION,
   getAcpConnectionInfo: async () => ({ isManagedBackend: true }),
-  // Only the MCP App renderer reads these: the sandbox proxy's address and
-  // secret, not an ACP server.
-  getAcpUrl: async () => (await (appProxy ??= request("appProxy"))).url,
-  getSecretKey: async () => (await (appProxy ??= request("appProxy"))).secret,
+  // Only the MCP App renderer reads these: the sandbox proxy's address for
+  // a site's frames, and its secret, not an ACP server.
+  getAcpUrl: site => request("appProxy", typeof site === "string" ? site : "").then(proxy => proxy.url),
+  getSecretKey: () => request("appProxy", "").then(proxy => proxy.secret),
   async getSetting(key) {
     const value = await request("get", key);
     if (key === "useSystemTheme" || key === "responseStyle") return value ?? defaultSettings[key];

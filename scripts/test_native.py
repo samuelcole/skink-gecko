@@ -2,6 +2,8 @@ import hashlib
 import http.client
 import json
 import os
+import re
+import socket
 import time
 import subprocess
 import sys
@@ -2531,6 +2533,7 @@ class Native(e2e.Skink):
             }));
         """, self.url + "/shelves.html")
         self.assertRegex(guest["origin"], r"^http://127\.0\.0\.1:\d+$")
+        self.frame_origin = guest["origin"]
         self.assertNotEqual(guest["origin"], self.url)
         self.assertFalse(guest["top"] or guest["parent"] or guest["proxy"], guest)
         self.assertEqual(guest["referrer"], "", "the proxy's secret never reaches the guest")
@@ -2575,6 +2578,9 @@ class Native(e2e.Skink):
         self.assertFalse([n for n, meta in listed.items() if meta and not n.startswith("linked__")])
         framed = frame("tools/list", {})["result"]["tools"]
         self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
+        # A frame's tool list names no extension; it still reads only linked tools.
+        framed = frame("tools/list", {}, True)["result"]["tools"]
+        self.assertEqual([t["name"] for t in framed], ["linked__show_shelf", "linked__next_shelf"])
         read = frame("resources/read", {"uri": "ui://books/shelf"})["result"]["contents"]
         self.assertEqual([(c["uri"], c["_meta"]) for c in read], [("ui://books/shelf", {"ui": {"prefersBorder": False}})],
                          "only the asked resource, without device permissions")
@@ -2584,6 +2590,8 @@ class Native(e2e.Skink):
             ("resources/read", {"uri": "ui://books/other"}, site),
             ("tools/call", {"name": "linked__next_shelf", "arguments": {}}, "site_127_0_0_1_1"),
             ("tools/call", {"name": "webpane_read", "arguments": {}}, site),
+            ("tools/call", {"name": "notlink_next_shelf", "arguments": {}}, site),
+            ("tools/call", {"name": "linked__next_shelf", "arguments": {}}, True),
             ("tools/call", {"name": "linked__next_shelf", "arguments": []}, site),
             ("tools/list", {}, {"extension": site}),
         ]:
@@ -2602,10 +2610,13 @@ class Native(e2e.Skink):
 
         # The sandbox proxy: only the secret's holder gets the proxy page,
         # and only the proxy page stores a guest page.
-        proxy = self.ui("return Promise.all([window.wrappedJSObject.electron.getAcpUrl(), window.wrappedJSObject.electron.getSecretKey()])")
+        electron = "window.wrappedJSObject.electron"
+        proxy = self.ui(f"return Promise.all([{electron}.getAcpUrl(arguments[0]), {electron}.getSecretKey(), "
+                        f"{electron}.getAcpUrl('https://other.example')])", self.url)
         base = proxy[0].replace("ws://", "http://")
+        origin = "http://" + urlsplit(base).netloc
         statuses = self.m.execute_async_script("""
-            const [base, secret, done] = arguments;
+            const [base, secret, origin, done] = arguments;
             const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
             const send = (method, path, body, origin) => new Promise(resolve => {
               const chan = NetUtil.newChannel({uri: base + path, loadUsingSystemPrincipal: true}).QueryInterface(Ci.nsIHttpChannel);
@@ -2622,15 +2633,49 @@ class Native(e2e.Skink):
             (async () => done({
               page: await send("GET", "/mcp-app-proxy?secret=" + secret),
               wrongSecret: await send("GET", "/mcp-app-proxy?secret=" + secret.slice(1) + "x"),
-              stored: await send("POST", "/mcp-app-guest", guest, base),
+              stored: await send("POST", "/mcp-app-guest", guest, origin),
               noOrigin: await send("POST", "/mcp-app-guest", guest),
               otherOrigin: await send("POST", "/mcp-app-guest", guest, "http://127.0.0.1:1"),
-              guestWrongSecret: await send("POST", "/mcp-app-guest", {...guest, secret: "x"}, base),
-              headerInjection: await send("POST", "/mcp-app-guest", {...guest, csp: "a\\r\\nSet-Cookie: x=1"}, base),
+              guestWrongSecret: await send("POST", "/mcp-app-guest", {...guest, secret: "x"}, origin),
+              headerInjection: await send("POST", "/mcp-app-guest", {...guest, csp: "a\\r\\nSet-Cookie: x=1"}, origin),
             }))();
-        """, script_args=[base, proxy[1]])
+        """, script_args=[base, proxy[1], origin])
         self.assertEqual(statuses, {"page": 200, "wrongSecret": 401, "stored": 200, "noOrigin": 403,
                                     "otherOrigin": 403, "guestWrongSecret": 401, "headerInjection": 400})
+
+        def raw(path, head, timeout=5):
+            # The proxy answers from the request head alone, before a body arrives.
+            with socket.create_connection(("127.0.0.1", urlsplit(base).port), timeout=timeout) as sock:
+                sock.sendall((f"POST {urlsplit(base).path}{path} HTTP/1.1\r\nHost: x\r\n{head}\r\n").encode())
+                return sock.recv(64).decode().split(" ")[1]
+        self.assertEqual(raw("/mcp-app-guest", "Origin: http://evil.example\r\nContent-Type: application/json\r\n"
+                             "Content-Length: 16000000\r\n"), "403")
+        self.assertEqual(raw("/mcp-app-guest", f"Origin: {origin}\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n"), "415")
+        self.assertEqual(raw("/mcp-app-guest", f"Origin: {origin}\r\nContent-Type: application/json\r\n"
+                             "Content-Length: 99000000\r\n"), "413")
+        def request(method, path, body=None, headers={}):
+            conn = http.client.HTTPConnection("127.0.0.1", urlsplit(base).port, timeout=10)
+            try:
+                conn.request(method, path, body, headers)
+                res = conn.getresponse()
+                return res.status, res.read().decode()
+            finally:
+                conn.close()
+        self.assertEqual(request("GET", "/site/00000000-0000-0000-0000-000000000000/mcp-app-proxy?secret=" + proxy[1])[0], 404)
+        # An app names other hosts by DNS name only: never Skink's loopback services.
+        page = request("GET", urlsplit(base).path + "/mcp-app-proxy?secret=" + proxy[1] +
+                    "&connect_domains=127.0.0.1,localhost:8080,10.0.0.1,api.example.com")[1]
+        self.assertEqual(re.search(r"connect-src ([^;]*)", page).group(1), "'self' api.example.com", page[:400])
+        # Each site's apps get their own guest origin: no shared storage.
+        guests = []
+        for url in (proxy[0], proxy[2]):
+            status, body = request("POST", urlsplit(url).path + "/mcp-app-guest",
+                                json.dumps({"secret": proxy[1], "html": "<p>x</p>", "csp": ""}),
+                                {"Origin": origin, "Content-Type": "application/json"})
+            self.assertEqual(status, 200, body)
+            guests.append("http://" + urlsplit(json.loads(body)["guestUrl"]).netloc)
+        self.assertEqual(guests[0], self.frame_origin, guests)
+        self.assertNotEqual(guests[0], guests[1], guests)
 
         # Message limits: a frame's message is an unsent draft, at most 8000
         # characters and two every five seconds.

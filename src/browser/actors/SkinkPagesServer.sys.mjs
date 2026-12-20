@@ -201,7 +201,10 @@ async function handle(method, path, headers, body) {
     const controller = new AbortController();
     inflight.set(key, controller);
     try {
-      if (typeof frame !== "string") throw new Error("Site unavailable");
+      // A frame's tools/list names no extension (`true`); the rest name one.
+      if (typeof frame !== "string" && !(frame === true && msg.method === "tools/list")) {
+        throw new Error("Site unavailable");
+      }
       return reply(await binding.frame(msg.method, frame, msg.params, controller.signal));
     } catch {
       return json(200, { jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Site unavailable" } });

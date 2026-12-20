@@ -133,12 +133,13 @@ export class SiteRelay {
     const kept = structured && typeof structured === "object" && !Array.isArray(structured) ?
       {structuredContent:structured} : {};
     if (frame) return {content, isError:!!result.isError, ...kept};
-    // The model reads the site's text. A resource or image block is for a
-    // frame, not the model's context.
-    const text = content.filter(item => item?.type === "text" && typeof item.text === "string")
-      .map(item => item.text).join("\n");
-    return {text:text || (kept.structuredContent ? JSON.stringify(kept.structuredContent) : ""),
-      isError:!!result.isError, ...kept};
+    // The model reads the site's text, including an embedded text resource.
+    // A `ui://` resource is a frame's, and images aren't text.
+    const text = content.map(item => item?.type === "text" ? item.text :
+      item?.type === "resource" && !String(item.resource?.uri).startsWith("ui://") ? item.resource?.text : null)
+      .filter(part => typeof part === "string").join("\n");
+    return {text:text || (kept.structuredContent ? JSON.stringify(kept.structuredContent) :
+      result.isError ? "" : "The site's tool returned no text."), isError:!!result.isError, ...kept};
   }
 
   // Reads a frame's HTML: only a `ui://` resource one of the site's current

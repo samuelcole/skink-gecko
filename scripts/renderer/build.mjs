@@ -78,6 +78,13 @@ await build({
   });
 ` + place);
       }
+      if (id.endsWith("/src/components/McpApps/McpAppRenderer.tsx")) {
+        // Each site's frames get their own sandbox origin (scripts/services/appProxy.js).
+        const source = replace(code, "async function fetchMcpAppProxyUrl(csp: McpUiResourceCsp | null): Promise<string | null> {",
+          "async function fetchMcpAppProxyUrl(csp: McpUiResourceCsp | null, site?: string): Promise<string | null> {");
+        return replace(replace(source, "window.electron.getAcpUrl()", "window.electron.getAcpUrl(site)"),
+          "fetchMcpAppProxyUrl(pendingCsp).then(", "fetchMcpAppProxyUrl(pendingCsp, siteOrigin).then(");
+      }
       if (id.endsWith("/src/hooks/useChatSession.ts")) {
         const place = "      const messagesForStore = clearsConversation";
         return replace(code, place, `      if (input.skinkSpeech) newMessage.skinkSpeech = input.skinkSpeech;
