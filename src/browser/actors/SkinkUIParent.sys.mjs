@@ -1652,7 +1652,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"
             ? "Could not open ChatGPT. Try signing in again or choose another provider."
-            : "Could not open the saved model. Try Nemotron or use ChatGPT.";
+            : "Could not open the saved model. Try Nemotron or use Otari.";
           return startAgent("--setup");
         });
         this.starting = pending;

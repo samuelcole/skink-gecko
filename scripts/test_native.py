@@ -3058,6 +3058,7 @@ class Native(e2e.Skink):
         self.wait(
             lambda: "Could not open the saved model" in self.text(), "saved model error"
         )
+        self.assertIn("Could not open the saved model. Try Nemotron or use Otari.", self.text())
         self.click_ui("Use Nemotron")
         self.local_answer()
 
