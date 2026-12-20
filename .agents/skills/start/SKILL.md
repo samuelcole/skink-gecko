@@ -11,16 +11,16 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a ta
 1. **Resolve the request.** Skink's tracker is team `SKK` in Mozilla's Linear workspace (`linear.app/mozillaorg`), through the `linear-server-mozilla` MCP server.
    - Check the workspace once per session (`whoami`), not once per task: it must be Mozilla, and team `SKK` must be reachable. Never use another Linear connection for Skink work, even if one is available. If `SKK` can't be reached, say so and prepare locally with no remote claim.
    - With an SKK number, read the issue, its comments and its relations. For a plain-English request, search and explain the match.
-   - With no task, list **Todo** yourself: one `list_issues` call (team `SKK`, state Todo), summaries only. SKK also holds work for other Skink repos, so mark which issues are Gecko work. Offer them grouped by project, at most two lines per issue. Read the chosen issue in full, with its comments and relations, only after the maintainer picks.
-   - If Todo is empty, or the maintainer asks for the backlog, hand Backlog to one read-only scout (Claude Code: `skink-scout`). Brief it to read Linear only and return at most eight candidates. For each, it reports the project, labels, blockers and their states, the newest claim comment, and what the issue blocks. Rank them yourself against step 2, offer a short list, and wait.
+   - With no task, list **Todo** yourself: one `list_issues` call (team `SKK`, state Todo), summaries only. SKK also holds work for other Skink repos, so mark which issues are Gecko work. Offer them grouped by project, at most two lines per issue, with a recommendation (below), and wait. Read the chosen issue in full, with its comments and relations, only after the maintainer picks.
+   - If Todo is empty, or the maintainer asks for the backlog, hand Backlog to one read-only scout (Claude Code: `skink-scout`). Brief it to read Linear only and return at most eight candidates. For each, it reports the project, labels, blockers and their states, the newest claim comment, and what the issue blocks. Rank them yourself against step 2 and the recommendation order below, offer a short list with one recommended, and wait.
    - With the Todo list, also list projects **In Progress** and In Progress issues. A project with neither a Todo nor an In Progress issue is stalled (Upkeep and Offer upstream excepted): name it, with what would restart it.
-   - **Recommend one.** After the lists, name the issue you'd take and its project, in one or two sentences on why. Choose by, in order:
-     1. It's ready: no **Needs human** label, no live claim, and no open blocker.
-     2. It continues a stream: the next issue of a project that just merged work, or one a recent merge comment points to.
+   - **Recommend one.** After the lists, pick up to three likely candidates from the summaries and read only their relations and newest few comments. Then recommend one issue, naming its project and the repo it changes, in one or two sentences on why. Prefer, in order:
+     1. It's ready: no **Needs human** label, no live claim, no open blocker.
+     2. It continues a stream: its project merged work in the last week, or a comment says it continues a merged issue.
      3. It unblocks the most: what it blocks, and whether a stalled project restarts with it.
      4. Its priority.
 
-     Name the repo it changes: a session started here can work in any Skink repo. If a decision only the maintainer can make is recorded as open on it, say so. If nothing in Todo qualifies, say which stalled project you'd restart, and with what. The recommendation is a suggestion: wait for the maintainer to pick.
+     Work in any Skink repo is eligible: a session started here may also work in skink-agent, goose or skink-memory. If a decision only the maintainer can make is recorded as open on it, say so. If no Todo issue qualifies, name the stalled project you'd restart and its likeliest Backlog issue, which still gets step 2's full check once picked. A recommendation is not permission: file nothing and claim nothing until the maintainer picks.
    - Create an issue only for work the maintainer has authorized. A suggestion is not permission. File it as the workflow's [filing rules](../../../docs/agent-workflow.md#work-streams-and-filing-issues) say.
    - In Codex, once one issue is selected and confirmed in Linear, name the current thread `SKK-<n> — <short issue title>` with the Codex app tool `set_thread_title`, using `CODEX_THREAD_ID`, and verify it with `read_thread` (`includeTurns: false`). If the app tools or thread ID are unavailable, continue without guessing a thread.
 2. **Check readiness.** A Todo issue was judged ready when it was put there. Check only that it has no **Needs human** label; step 4 rereads the claim. A Backlog issue, or one named by number, needs the full check: prerequisites delivered (Canceled or Duplicate blockers don't count), no live claim, and no **Needs human** label or unanswered human question. Say what would make blocked work ready.
@@ -48,6 +48,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a ta
      ```
 
    - A worktree has no Firefox tree of its own and shouldn't get one. Check `df -h ~` (keep 15 GiB free), run `scripts/fetch-goose.sh`, then `scripts/build.sh`, which builds in a shared build slot as `AGENTS.md` says. Record the slot it used in the ledger. If the work needs tests, plan the test objdir in the slot now.
+   - Work in another Skink repo gets a worktree in that repo the same way, at `~/Code/<repo>-wt/skk-<n>-<slug>` on the same branch name, off its `origin/main`. Its PR lands before the Gecko PR that depends on it.
    - Don't silence a failing step, and don't skip parts of it to get past a failure. If it still fails, stop and record the error in the ledger.
    - To compare against the base, add a detached worktree at the base SHA. Never use `git stash`.
    - Record in the ledger the ports, the temporary profiles and the `skink.goose.dataRoot` folders you'll use.
