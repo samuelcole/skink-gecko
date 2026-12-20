@@ -2998,6 +2998,48 @@ class Native(e2e.Skink):
             self.js("return document.getElementById('model-file').checkVisibility()")
         )
 
+    def test_memory_refusal(self):
+        self.wait(lambda: "enough free memory" in self.text(), "memory refusal", 60)
+        self.assertIn("1.0 GB is free. Close some apps and try again, or use Otari.", self.text())
+        self.assertNotIn("Could not open the saved model", self.text())
+
+    def test_memory_reload_refusal(self):
+        self.wait_for_chat()
+        time.sleep(6)
+        (self.root / "memory-state").write_text(f"{1 << 30} 0")
+        self.send_question()
+        self.wait(lambda: "enough free memory" in self.text(), "reload refusal", 60)
+        time.sleep(3)
+        self.assertIn("1.0 GB is free", self.text())
+
+    def test_memory_retain_waits(self):
+        self.wait_for_chat()
+        self.js("""
+            Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 100000);
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = params => { window.sentRetain = params.name; return Promise.resolve({}); };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"x"}}).then(() => window.retainDone = true);
+        """)
+        time.sleep(5)
+        self.assertFalse(self.js("return !!window.sentRetain"))
+        self.js('Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 0)')
+        self.wait_js("retain sent once the user is idle", "return window.sentRetain === 'retain' && window.retainDone")
+        self.js("""
+            Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 100000);
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            window.sent = [];
+            actor.sendMemory = params => { window.sent.push(params.name); return Promise.resolve({}); };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"y"}});
+        """)
+        time.sleep(3)
+        self.assertEqual(self.js("return window.sent"), [])
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"y"}});
+        """)
+        self.wait_js("held retain sent before the forget", "return window.sent.length === 2")
+        self.assertEqual(self.js("return window.sent"), ["retain", "delete"])
+
     def model_file(self):
         return (
             self.root
@@ -3016,6 +3058,7 @@ class Native(e2e.Skink):
         self.wait(
             lambda: "Could not open the saved model" in self.text(), "saved model error"
         )
+        self.assertIn("Could not open the saved model. Try Nemotron or use Otari.", self.text())
         self.click_ui("Use Nemotron")
         self.local_answer()
 
@@ -3148,6 +3191,14 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
+        if self._testMethodName in ("test_memory_refusal", "test_memory_reload_refusal"):
+            state = self.root / "memory-state"
+            self.extra_env = {"SKINK_TEST_MEMORY_STATE": str(state)}
+            if self._testMethodName == "test_memory_refusal":
+                state.write_text(f"{1 << 30} 0")
+            else:
+                state.write_text(f"{1 << 40} 0")
+                self.extra_env["SKINK_TEST_IDLE_SECONDS"] = "3"
         if self._testMethodName in ("test_named_after_writing", "test_named_second_site"):
             folder = self.root / "goose/service/native"
             folder.mkdir(parents=True, exist_ok=True)

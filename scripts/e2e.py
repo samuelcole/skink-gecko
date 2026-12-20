@@ -308,6 +308,7 @@ class Skink(unittest.TestCase):
             "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
             "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
             "skink.goose.dataRoot": str(data),
+            "skink.memory.backgroundIdleSeconds": 0,
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
             "browser.crashReports.cleanupCheck.enabled": False,
@@ -351,6 +352,7 @@ class Skink(unittest.TestCase):
             "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1",
             "MOZ_CRASHREPORTER_DISABLE": "1",
             "MOZ_HEADLESS": "1",
+            **getattr(self, "extra_env", {}),
         }
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
