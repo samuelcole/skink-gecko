@@ -200,7 +200,7 @@ Everything else inside the claimed scope proceeds without re-asking, across skil
 
 Approval is one of: the maintainer's GitHub review on the PR, the maintainer's Linear comment naming the PR, or the maintainer's words in the same session that runs merge. The maintainer typing `/merge` is that consent, for the PR it names or the one PR the session has open. Nothing else counts, and approval of one PR doesn't cover others. A merge moves its issue to Done when the issue's outcome is delivered.
 
-Finalize hands over a PR that is ready to land: gated at its exact head against the current `main`, with its dependencies' CI green. Merge then only checks that nothing has changed since (head, `main`, dependencies, CI) and merges. If anything has, it hands the PR back to finalize instead of repairing it. A push after READY goes back through finalize, and a new head needs the maintainer's approval again. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
+Finalize hands over a PR that is ready to land: gated at its exact head against the current `main`, with its dependencies' CI green. Merge then only checks that nothing has changed since (head, `main`, dependencies, CI) and merges. If anything has, it hands the PR back to finalize instead of repairing it. A push after READY goes back through finalize, and a new head needs the maintainer's approval again. The one commit merge makes itself is moving `agent.txt` to a dependency's squash-merged commit when that commit's tree equals the gated one; it's a new head too, so merge asks for approval before landing it. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
 
 ## Human-only work
 
