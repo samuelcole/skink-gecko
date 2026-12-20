@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Sign dist/Skink Gecko.app with a Developer ID, notarize it, staple it, and zip it.
 # Needs SKINK_SIGNING_IDENTITY (a Developer ID Application certificate in the
-# keychain) and SKINK_NOTARY_PROFILE (credentials saved with
-# `xcrun notarytool store-credentials`). scripts/release.sh sets both.
+# keychain) and an App Store Connect API key for notarization: SKINK_NOTARY_KEY
+# (the .p8 file's path), SKINK_NOTARY_KEY_ID and SKINK_NOTARY_ISSUER.
+# scripts/release.sh checks them.
 # The restricted entitlements (passkeys) are left out until Apple grants them to this app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_PROFILE:?}"
+: "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_KEY:?}" "${SKINK_NOTARY_KEY_ID:?}" "${SKINK_NOTARY_ISSUER:?}"
 app="$PWD/dist/Skink Gecko.app"
 # mach's signing command runs in a Firefox tree: SKINK_FIREFOX_DIR, ./firefox, or a build slot.
-sign=(./mach macos-sign -v -a "$app" -s "$SKINK_SIGNING_IDENTITY" -e production-without-restricted -c release)
+# mach logs its whole environment, and only notarytool below needs the notary credentials.
+sign=(env -u SKINK_NOTARY_KEY -u SKINK_NOTARY_KEY_ID -u SKINK_NOTARY_ISSUER ./mach macos-sign -v -a "$app" -s "$SKINK_SIGNING_IDENTITY" -e production-without-restricted -c release)
 if [ -n "${SKINK_FIREFOX_DIR:-}" ]; then
   (cd "$SKINK_FIREFOX_DIR" && "${sign[@]}")
 elif [ -d firefox/.git ]; then
@@ -19,7 +21,7 @@ else
 fi
 codesign --verify --strict "$app/Contents/Resources/bin/skink-agent"
 ditto -c -k --keepParent "$app" dist/notarize.zip
-xcrun notarytool submit dist/notarize.zip --keychain-profile "$SKINK_NOTARY_PROFILE" --wait --timeout 1h
+xcrun notarytool submit dist/notarize.zip --key "$SKINK_NOTARY_KEY" --key-id "$SKINK_NOTARY_KEY_ID" --issuer "$SKINK_NOTARY_ISSUER" --wait --timeout 1h
 rm dist/notarize.zip
 xcrun stapler staple "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "dist/Skink-Gecko.zip"
