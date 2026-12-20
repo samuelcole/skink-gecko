@@ -3010,7 +3010,7 @@ class Native(e2e.Skink):
         self.send_question()
         self.wait(lambda: "enough free memory" in self.text(), "reload refusal", 60)
         time.sleep(3)
-        self.assertIn("enough free memory", self.text())
+        self.assertIn("1.0 GB is free", self.text())
 
     def test_memory_retain_waits(self):
         self.wait_for_chat()
@@ -3024,6 +3024,21 @@ class Native(e2e.Skink):
         self.assertFalse(self.js("return !!window.sentRetain"))
         self.js('Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 0)')
         self.wait_js("retain sent once the user is idle", "return window.sentRetain === 'retain' && window.retainDone")
+        self.js("""
+            Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 100000);
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            window.sent = [];
+            actor.sendMemory = params => { window.sent.push(params.name); return Promise.resolve({}); };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"y"}});
+        """)
+        time.sleep(3)
+        self.assertEqual(self.js("return window.sent"), [])
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"y"}});
+        """)
+        self.wait_js("held retain sent before the forget", "return window.sent.length === 2")
+        self.assertEqual(self.js("return window.sent"), ["retain", "delete"])
 
     def model_file(self):
         return (

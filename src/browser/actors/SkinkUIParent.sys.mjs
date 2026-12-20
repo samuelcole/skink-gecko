@@ -1190,30 +1190,54 @@ export class SkinkUIParent extends JSWindowActorParent {
   memoryRequests = new Map();
   memoryQueue = Promise.resolve();
 
-  // Background memory writes run the local model, so they wait until the user steps away.
-  // The memory host times a retain out at 5 minutes, so give up waiting before then.
-  async userAway() {
+  heldRetains = new Set();
+
+  // Retains run the local model, so they wait until the user steps away, or until a forget
+  // must follow them. The memory host times a retain out at 5 minutes, so stop before then.
+  async holdRetain(held) {
     const idle = Cc["@mozilla.org/widget/useridleservice;1"].getService(Ci.nsIUserIdleService);
     const win = this.window();
     const deadline = Date.now() + 4 * 60 * 1000;
-    while (Date.now() < deadline &&
-           idle.idleTime < Services.prefs.getIntPref("skink.memory.backgroundIdleSeconds", 60) * 1000)
-      await new Promise(resolve => win.setTimeout(resolve, 2000));
+    this.heldRetains.add(held);
+    try {
+      while (!held.released && Date.now() < deadline &&
+             idle.idleTime < Services.prefs.getIntPref("skink.memory.backgroundIdleSeconds", 60) * 1000)
+        await new Promise(resolve => { held.wake = resolve; win.setTimeout(resolve, 2000); });
+    } finally {
+      this.heldRetains.delete(held);
+    }
   }
+
   async memoryRequest(params) {
     if (params.action === "disable") return this.sendMemory(params);
     const proc = this.proc;
+    let held;
     // Defer sampling outside the queue. The running prompt can itself
     // be waiting for a map or site tool from that queue.
     if (params.action === "call" && params.name === "retain") {
       if (this.prompt) await this.prompt.finished;
-      await this.userAway();
+      held = { released: false };
+      held.queued = new Promise(resolve => { held.queue = resolve; });
+      try {
+        await this.holdRetain(held);
+      } catch (error) {
+        held.queue();
+        throw error;
+      }
+    } else if (params.action === "call" && params.name === "delete") {
+      const waiting = [...this.heldRetains];
+      for (const retain of waiting) {
+        retain.released = true;
+        retain.wake?.();
+      }
+      await Promise.all(waiting.map(retain => retain.queued));
     }
     const run = this.memoryQueue.then(async () => {
       check(proc && proc === this.proc);
       return this.sendMemory(params);
     });
     this.memoryQueue = run.catch(() => {});
+    held?.queue();
     return run;
   }
 
