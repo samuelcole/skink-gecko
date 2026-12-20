@@ -73,6 +73,8 @@ window.say = text => request("ui/message", {role:"user", content:[{type:"text", 
   .then(() => log("sent"), () => log("refused"));
 </script>"""
 APP_MARKER = "Only the frame reads this resource"
+# A public-looking name the profile resolves to 127.0.0.1.
+LOOPBACK_NAME = "loopback.skink.test"
 
 AGENT = 'const { SkinkAgent: agent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");'
 QUESTION = "What is six times seven?"
@@ -198,7 +200,8 @@ class Site(SimpleHTTPRequestHandler):
                 "resources/read": {"contents": [
                     {"uri": "ui://books/other", "mimeType": "text/html;profile=mcp-app", "text": "other"},
                     {"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": APP_HTML,
-                     "_meta": {"ui": {"prefersBorder": False, "permissions": {"camera": {}}}}},
+                     "_meta": {"ui": {"prefersBorder": False, "permissions": {"camera": {}},
+                                      **({"csp": self.server.app_csp} if getattr(self.server, "app_csp", None) else {})}}},
                 ]},
             }
             if message["method"] == "tools/call":
@@ -406,6 +409,8 @@ class Skink(unittest.TestCase):
             "print.printer_Mozilla_Save_to_PDF.print_to_filename": str(self.downloads / "printed.pdf"),
             "devtools.console.stdout.chrome": True,
         }
+        if self._testMethodName == "test_gateway_site_app":
+            prefs["network.dns.localDomains"] = LOOPBACK_NAME
         if self._testMethodName.startswith("test_gateway"):
             prefs["skink.agent.model"] = ""
         elif self._testMethodName in ("test_choose_local", "test_recovery"):
