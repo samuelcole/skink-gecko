@@ -32,18 +32,19 @@ jobs:
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -eu
-          : "${APPLE_CERTIFICATE_BASE64:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_ID_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          : "${APPLE_CERTIFICATE_BASE64:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_NOTARY_KEY_BASE64:?}" "${APPLE_NOTARY_KEY_ID:?}" "${APPLE_NOTARY_ISSUER_ID:?}"
           umask 077
           cert="$RUNNER_TEMP/memory.p12"
+          key="$RUNNER_TEMP/notary.p8"
           keychain="$RUNNER_TEMP/memory.keychain-db"
           password=$(openssl rand -hex 16)
           security create-keychain -p "$password" "$keychain"
-          trap 'rm -f "$cert"; security delete-keychain "$keychain"' EXIT
+          trap 'rm -f "$cert" "$key"; security delete-keychain "$keychain"' EXIT
           security set-keychain-settings -lut 7200 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$cert"
@@ -54,14 +55,12 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
 
           export SKINK_SIGNING_IDENTITY="Developer ID Application"
-          if grep -q 'SKINK_NOTARY_PROFILE' scripts/memory-archive.sh; then
-            export SKINK_NOTARY_PROFILE="memory-check-$GITHUB_RUN_NUMBER"
-            xcrun notarytool store-credentials "$SKINK_NOTARY_PROFILE" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID"
-            unset APPLE_ID APPLE_ID_PASSWORD APPLE_TEAM_ID
-          else
-            # Compatibility with the previous archive script until local releases land.
-            export SIGNING_IDENTITY="$SKINK_SIGNING_IDENTITY"
-          fi
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$key"
+          chmod 600 "$key"
+          export SKINK_NOTARY_KEY="$key"
+          export SKINK_NOTARY_KEY_ID="$APPLE_NOTARY_KEY_ID"
+          export SKINK_NOTARY_ISSUER="$APPLE_NOTARY_ISSUER_ID"
+          unset APPLE_NOTARY_KEY_BASE64
           scripts/memory-archive.sh
 
       - name: Verify archive
