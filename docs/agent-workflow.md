@@ -227,6 +227,7 @@ review: tier and why / independent or self / findings and dispositions:
 docs updated / lessons recorded / none needed:
 Firefox files patched, and why:
 PR / state (In Review, Backlog) / approval source:
+ready: READY head / gated origin/main / each dependency PR's head and CI result:
 shared resources used: ports, PIDs, data roots, Firefox trees:
 remaining work / next action / owner:
 project: the next issue moved to Todo, or the project completed, or canceled by the maintainer (date, why):

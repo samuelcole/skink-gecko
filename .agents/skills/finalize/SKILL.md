@@ -28,4 +28,4 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This is the gate between
 10. **Wait for CI.** skink-gecko has no PR CI; repos that do (skink-agent) must pass on the PR and on every PR it depends on, at their pushed heads. A failure is repaired here, at the fix's scope, and every gate it touches reruns. Don't give READY while CI is pending or red.
 11. **Present.** Update the ledger with the PR, the head, the gated `main`, each dependency's head and CI result, and the evidence. Attach the PR link to the issue, and move it to **In Review**. Give a verdict, **READY FOR REVIEW** or **BLOCKED: <reason>**, and stop.
 
-Any push after READY, including one the maintainer asks for, comes back through steps 5–11 for what it touches before the PR is ready again.
+Any push after READY, including one the maintainer asks for, comes back through finalize from step 1, at the scope of what it touches, before the PR is ready again.

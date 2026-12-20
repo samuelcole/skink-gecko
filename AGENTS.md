@@ -7,7 +7,7 @@ The workflow's skills (`start`, `orchestrate`, `finalize`, `merge`, `pre-close`)
 ## Every change goes through a PR
 
 - Work on a `sam/skk-<n>-<slug>` branch off `main`, and open a PR to `main` with `gh pr create --repo samuelcole/skink-gecko --base main`. Never push to `main`.
-- Only the maintainer approves a merge. Their `/merge` is that consent. A merge moves its issue to Done.
+- Only the maintainer approves a merge. Their `/merge` is that consent. A merge moves its issue to Done when its outcome is delivered.
 - The repo is public and the tracker is internal. PR titles carry no ticket ID; the body says `Fixes SKK-<n>`. No partner material, internal strategy, tokens or personal data in code, commits or PRs.
 
 ## Build
