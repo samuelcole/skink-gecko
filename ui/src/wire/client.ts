@@ -220,6 +220,7 @@ function isRawMessage(value: unknown): value is RawMessage {
 
 class EventBus {
   #listeners = new Map<string, Set<(args: unknown) => void>>();
+  #wildcard = new Set<(name: string, args: unknown) => void>();
 
   on(name: string, handler: (args: unknown) => void): Unsubscribe {
     let set = this.#listeners.get(name);
@@ -233,9 +234,19 @@ class EventBus {
     };
   }
 
+  onAny(handler: (name: string, args: unknown) => void): Unsubscribe {
+    this.#wildcard.add(handler);
+    return () => {
+      this.#wildcard.delete(handler);
+    };
+  }
+
   emit(name: string, args: unknown) {
     for (const handler of this.#listeners.get(name) ?? []) {
       handler(args);
+    }
+    for (const handler of this.#wildcard) {
+      handler(name, args);
     }
   }
 }
@@ -292,6 +303,14 @@ export class SkinkWireClient {
    * wrapper for; the grouped `on*` methods below are built on it. */
   on(name: string, handler: (args: unknown) => void): Unsubscribe {
     return this.#events.on(name, handler);
+  }
+
+  /** Every pushed `{pane, args}` event, whatever its name. Named so a
+   * caller that must stay as generic as the original DOM-event wire was
+   * (bridge.js's own `window.electron.on`/`emit`, which never limited
+   * itself to known pane names) can still be built on this client. */
+  onAny(handler: (name: string, args: unknown) => void): Unsubscribe {
+    return this.#events.onAny(handler);
   }
 
   #handleResponse(detail: string) {
@@ -552,7 +571,13 @@ export class SkinkWireClient {
   } {
     const id = this.nextId();
     let handler: ((type: "open" | "message" | "close" | "error", text: unknown) => void) | null = null;
-    this.#channels.set(id, (type, text) => handler?.(type, text));
+    this.#channels.set(id, (type, text) => {
+      // A channel that has closed or errored, whether the caller asked for
+      // that or the agent went away on its own, never delivers again: a
+      // duplicate push for it is a no-op, not a second event.
+      if (type === "close" || type === "error") this.#channels.delete(id);
+      handler?.(type, text);
+    });
     return {
       id,
       open: () => this.request("open", id),

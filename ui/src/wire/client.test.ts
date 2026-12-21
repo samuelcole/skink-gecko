@@ -114,6 +114,22 @@ test("a pushed pane event reaches every subscriber until it unsubscribes", () =>
   offB();
 });
 
+test("onAny delivers every pushed pane event regardless of name", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: Array<[string, unknown]> = [];
+  const off = client.onAny((name, args) => seen.push([name, args]));
+  fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  fake.respond({ pane: "incomingLink", args: "https://example.com/" });
+  assert.deepEqual(seen, [
+    ["pane.event", [{ sessionId: "s1", type: "closed" }]],
+    ["incomingLink", "https://example.com/"],
+  ]);
+  off();
+  fake.respond({ pane: "modelProgress", args: ["50%"] });
+  assert.equal(seen.length, 2, "unsubscribed wildcard handler must not be called again");
+});
+
 test("incomingLink delivers its bare string argument", () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);
@@ -215,6 +231,28 @@ test("an agent channel delivers open, message, close and error pushes only to it
 
   fake.respond({ channel: other.id, type: "error" });
   assert.deepEqual(otherEvents.at(-1), ["error", undefined]);
+});
+
+test("an agent channel never delivers twice after it closes or errors, even if the push duplicates", async () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const channel = client.openAgentChannel();
+  const events: Array<[string, unknown]> = [];
+  channel.onMessage((type, text) => events.push([type, text]));
+
+  // The agent goes away on its own: Gecko pushes "close" without the
+  // caller ever having called close().
+  fake.respond({ channel: channel.id, type: "close" });
+  assert.deepEqual(events, [["close", undefined]]);
+  fake.respond({ channel: channel.id, type: "close" });
+  assert.equal(events.length, 1, "a duplicate close push must not be delivered again");
+
+  const other = client.openAgentChannel();
+  const otherEvents: Array<[string, unknown]> = [];
+  other.onMessage((type, text) => otherEvents.push([type, text]));
+  fake.respond({ channel: other.id, type: "error" });
+  fake.respond({ channel: other.id, type: "error" });
+  assert.equal(otherEvents.length, 1, "a duplicate error push must not be delivered again");
 });
 
 test("openAgentChannel allocates ids from the same counter as ordinary requests, never colliding", () => {
