@@ -13,9 +13,36 @@ if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
   expect "name" "$(plist CFBundleName)" "Skink Gecko"
+  # A default-link-handler candidate declares http and https; Launch Services
+  # infers "web browser" from exactly this (no separate category key).
+  urltypes=$(plist "CFBundleURLTypes" 2>/dev/null)
+  if echo "$urltypes" | grep -qx '[[:space:]]*http' && echo "$urltypes" | grep -qx '[[:space:]]*https'; then
+    echo "ok   Info.plist declares http and https URL types"
+  else
+    echo "FAIL Info.plist is missing a http or https CFBundleURLTypes entry"; fail=1
+  fi
 else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
   expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p')" "Skink Gecko"
+fi
+# The Linux .desktop entry (scripts/package-linux.sh builds it into the .deb,
+# a separate artifact from the app this script otherwise checks) needs its
+# own MimeType to be offered as a browser (xdg-settings, "Open With").
+desktop=$(sed -n '/cat > "\$root\/usr\/share\/applications\/skink-gecko.desktop" <<.EOF./,/^EOF$/p' "$(dirname "${BASH_SOURCE[0]}")/package-linux.sh")
+if echo "$desktop" | grep -q "^Exec=skink-gecko %u$"; then
+  echo "ok   package-linux.sh's skink-gecko.desktop Exec takes one URL (%u)"
+else
+  echo "FAIL package-linux.sh's skink-gecko.desktop Exec doesn't take a URL (%u)"; fail=1
+fi
+mimetype=$(echo "$desktop" | sed -n 's/^MimeType=//p')
+missing=
+for scheme in "x-scheme-handler/http" "x-scheme-handler/https" "text/html"; do
+  case ";$mimetype" in *";$scheme;"*) ;; *) missing="$missing $scheme";; esac
+done
+if [ -z "$missing" ]; then
+  echo "ok   package-linux.sh's skink-gecko.desktop MimeType covers http, https and text/html"
+else
+  echo "FAIL package-linux.sh's skink-gecko.desktop MimeType is missing:$missing"; fail=1
 fi
 if [ -d "$app/Contents" ]; then profile="Skink Gecko"; else profile=".skink-gecko"; fi
 expect "data folder" "$(ini Profile)" "$profile"
