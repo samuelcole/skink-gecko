@@ -5,15 +5,38 @@
 <!-- The new UI's own chrome shell, behind skink.ui.next. A
      system-principal chrome document, like ../skink.xhtml: SkinkUIHost
      (src/browser/actors/SkinkUIHost.sys.mjs) checks this exact documentURI
-     and refuses other documents. No page <browser>s or layout yet
-     (those come later); #root is an empty React mount, nothing else. -->
+     and refuses other documents. #root is the React mount; #panes hosts
+     web pages as remote <browser>s beside it, as skink.xhtml's own
+     #panes does for the old UI, but in a layout with no tab strip (that
+     host's own logic is shell.mjs, a smaller, independent adaptation of
+     ../app.mjs's — see its own top comment). This file is NOT
+     preprocessed (no "*" marker in the content/skink/next/** jar.mn
+     glob), unlike skink.xhtml: a line here may start with "#". -->
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
         windowtype="skink:app" title="Skink" width="1280" height="820"
         persist="screenX screenY width height sizemode">
-  <html:div id="root"/>
-  <!-- External module script: browser.xhtml's chrome CSP blocks both an
+  <html:style>
+    #shell-body { flex: 1; min-height: 0; }
+    #root { flex: 1; min-width: 0; }
+    /* The chat (#root) fills the window until a page opens; then it
+       keeps a fixed width and the pages take the rest, same idea as
+       skink.xhtml's :root[pages] #chat. */
+    :root[pages] #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
+    #panes { flex: 1; min-width: 0; background: Canvas; }
+  </html:style>
+  <hbox id="shell-body" flex="1">
+    <html:div id="root"/>
+    <stack id="panes" flex="1" hidden="true"/>
+  </hbox>
+  <popupset id="mainPopupSet">
+    <tooltip id="aHTMLTooltip" page="true"/>
+  </popupset>
+  <!-- External module scripts: browser.xhtml's chrome CSP blocks both an
        inline <script> and window.eval, so the bundle (ui/vite.config.ts)
-       is loaded only from its own chrome:// URL, never inlined here. -->
+       is loaded only from its own chrome:// URL, never inlined here.
+       shell.mjs is this window's own chrome script (the pane host and
+       overlay demo), independent of the bundle. -->
   <html:script type="module" src="chrome://browser/content/skink/next/bundle/shell.js"/>
+  <html:script type="module" src="chrome://browser/content/skink/next/shell.mjs"/>
 </window>

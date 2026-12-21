@@ -1,0 +1,286 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// The new UI's own pane host, behind skink.ui.next. Loaded by
+// ../next/shell.xhtml as its own module script, alongside the React
+// bundle (ui/next/shell.tsx). This file deliberately duplicates
+// ../app.mjs's pane-hosting logic (PANE_ATTRS, create(), show(), the
+// host object SkinkAgent.useHost() takes, oop-browser-crashed recovery)
+// rather than importing from or editing it: app.mjs is the old UI's
+// heavily-tested, already-shipping pane host, with its own rendered-check
+// suite, and this change must not touch it or its behavior. This shell
+// has no tab strip, so its own render() is much simpler than app.mjs's:
+// it only toggles visibility/activeness among #panes's children and a
+// "pages" attribute on the root element, with no strip to rebuild.
+// Unifying the two pane hosts, once the new UI's layout is settled, is a
+// follow-up, not required here.
+
+const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+
+const panes = document.getElementById("panes");
+let shown = null;
+
+// Attributes Firefox's tabs carry, so Firefox's own page features (actor
+// matching by messageManagerGroups, process selection, the default
+// content tooltip) find their way back here exactly as they do for
+// app.mjs's panes. "tooltip" pairs with the <tooltip id="aHTMLTooltip">
+// this file's shell.xhtml adds to #mainPopupSet.
+const PANE_ATTRS = {
+  type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers",
+  manualactiveness: "true", tooltip: "aHTMLTooltip", flex: "1",
+};
+
+function create({ openWindowInfo, name, remoteType } = {}) {
+  const b = document.createXULElement("browser");
+  for (const [k, v] of Object.entries(PANE_ATTRS)) {
+    b.setAttribute(k, v);
+  }
+  if (openWindowInfo) {
+    // A page opened this one: it joins the opener's process and keeps window.opener.
+    b.openWindowInfo = openWindowInfo;
+    b.setAttribute("remoteType", remoteType);
+    if (name) {
+      b.setAttribute("name", name);
+    }
+  } else {
+    b.setAttribute("nodefaultsrc", "true");
+  }
+  // A new pane stays hidden until show() picks it.
+  b.style.visibility = "hidden";
+  panes.append(b);
+  return b;
+}
+
+// No strip to rebuild: just toggle visibility/activeness among the panes,
+// and whether #panes and the root's "pages" attribute say a page exists.
+function render() {
+  for (const b of panes.children) {
+    const on = b === shown;
+    b.style.visibility = on ? "visible" : "hidden";
+    // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
+    b.docShellIsActive = on;
+    b.renderLayers = on;
+  }
+  const any = panes.children.length > 0;
+  panes.hidden = !any;
+  document.documentElement.toggleAttribute("pages", any);
+}
+
+function show(browser) {
+  shown = browser;
+  if (browser) {
+    browser.focus();
+  }
+  render();
+}
+
+const host = {
+  detached(session) {
+    return [...panes.children].find(b => b.offlineSession === session);
+  },
+  detach(browser, session) {
+    browser.offlineSession = session;
+    render();
+  },
+  createPane(chat) {
+    const b = create();
+    b.skinkChat = chat;
+    const progress = {
+      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+      onStateChange(webProgress, request, flags) {
+        if (!webProgress.isTopLevel) return;
+        const listener = Ci.nsIWebProgressListener;
+        if (flags & listener.STATE_START) b.skinkChat?.event("loading", { loading: true });
+        if (flags & listener.STATE_STOP) {
+          b.skinkChat?.event("loading", { loading: false });
+          b.skinkChat?.report();
+        }
+      },
+      onLocationChange(webProgress) {
+        if (webProgress.isTopLevel) b.skinkChat?.report();
+      },
+    };
+    b.skinkProgress = progress;
+    b.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
+    b.addEventListener("pagetitlechanged", () => b.skinkChat?.report());
+    return b;
+  },
+  place(b, slot) {
+    if (slot && b !== shown) show(b);
+    else if (b === shown) render();
+  },
+  list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
+  find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
+  selected: () => shown,
+  async open(url, { window: newWindow } = {}) {
+    const b = create();
+    b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+    if (newWindow || !shown) {
+      show(b);
+    } else {
+      render();
+    }
+    return b;
+  },
+  focus(id) {
+    const b = host.find(id);
+    show(b);
+    window.focus();
+    return b;
+  },
+  // The agent's page comes to the front of the panes, without raising the window.
+  reveal(b) {
+    if (b?.isConnected && shown !== b) {
+      show(b);
+    }
+  },
+  close(id) {
+    const b = host.find(id);
+    if (b.skinkChat) {
+      b.skinkChat.stop();
+      b.skinkChat.browser = null;
+      b.skinkChat.event("closed");
+      b.skinkChat = null;
+    }
+    b.remove();
+    if (shown === b) {
+      show(panes.lastElementChild);
+    }
+    render();
+  },
+};
+window.skinkPaneHost = host;
+SkinkAgent.useHost(host);
+
+// A page's process died: put a fresh pane in its place, reload the page
+// once, and say so. Unlike app.mjs, the new shell's chat is the React
+// root (#root), not a <browser>, so there is no chat special case here.
+window.addEventListener("oop-browser-crashed", e => {
+  const old = e.target;
+  if (!panes.contains(old)) {
+    return;
+  }
+  const url = old.currentURI?.spec;
+  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create();
+  if (old.skinkChat) {
+    old.skinkChat.stop();
+    old.skinkChat.browser = fresh;
+    old.skinkChat = null;
+  }
+  panes.insertBefore(fresh, old);
+  const wasShown = shown === old;
+  old.remove();
+  if (SkinkAgent.current === old) {
+    SkinkAgent.current = fresh;
+  }
+  if (!old.skinkReloadedAfterCrash) {
+    fresh.skinkReloadedAfterCrash = true;
+    fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  }
+  wasShown ? show(fresh) : render();
+  SkinkAgent.emit({ type: "error", text: `The page ${url} stopped working${fresh.skinkReloadedAfterCrash ? ", so Skink reloaded it" : ""}.` });
+}, true);
+
+// --- The overlay-stacking demonstration ---------------------------------
+// Proof-of-architecture scaffolding for this issue's rendered check, not
+// the final design: nothing in the real UI calls this, and it's reachable
+// only from chrome JS (which is exactly what the Marionette check uses).
+// It proves two different ways a chrome-level UI surface stacks over a
+// sibling page <browser> in this layout: the browser's native top layer
+// (dialog, popover) and ordinary paint-order stacking with a z-index
+// above #panes (dropdown, toast). Each call shows one instance, replacing
+// whichever overlay (of any kind) was shown before.
+const OVERLAY_IDS = {
+  dialog: "shell-overlay-dialog",
+  dropdown: "shell-overlay-dropdown",
+  popover: "shell-overlay-popover",
+  toast: "shell-overlay-toast",
+};
+let overlayShown = null;
+
+// Anchored over wherever a page pane currently is, offset from its
+// center so the overlay overlaps the pane without sitting exactly on top
+// of it (the overlap-but-not-identical case the rendered check exercises).
+function overlayAnchor() {
+  const r = panes.getBoundingClientRect();
+  return { left: r.left + r.width * 0.3, top: r.top + r.height * 0.3 };
+}
+
+function hideOverlay() {
+  if (!overlayShown) {
+    return;
+  }
+  const el = document.getElementById(overlayShown);
+  overlayShown = null;
+  if (!el) {
+    return;
+  }
+  if (el.localName === "dialog" && el.open) {
+    el.close();
+  }
+  if (el.hasAttribute("popover") && el.matches(":popover-open")) {
+    el.hidePopover();
+  }
+  el.remove();
+}
+
+function html(name) {
+  return document.createElementNS("http://www.w3.org/1999/xhtml", name);
+}
+
+window.skinkShellOverlayDemo = {
+  // The browser's native top layer: always above every other box in the
+  // window, whatever its DOM position or z-index.
+  dialog() {
+    hideOverlay();
+    const d = html("dialog");
+    d.id = OVERLAY_IDS.dialog;
+    d.style.cssText = "width:260px;height:160px;font:16px system-ui;";
+    d.textContent = "Shell overlay: dialog";
+    document.documentElement.append(d);
+    d.showModal();
+    overlayShown = OVERLAY_IDS.dialog;
+  },
+  // Also the native top layer, but anchored near (not exactly on) a
+  // point over the panes area, rather than centered by the UA.
+  popover() {
+    hideOverlay();
+    const { left, top } = overlayAnchor();
+    const d = html("div");
+    d.id = OVERLAY_IDS.popover;
+    d.setAttribute("popover", "auto");
+    d.style.cssText = `position:fixed;left:${left + 40}px;top:${top + 40}px;margin:0;width:220px;height:140px;font:16px system-ui;background:Canvas;color:CanvasText;border:1px solid currentColor;`;
+    d.textContent = "Shell overlay: popover";
+    document.documentElement.append(d);
+    d.showPopover();
+    overlayShown = OVERLAY_IDS.popover;
+  },
+  // Ordinary stacking order, no top layer: proves a plain z-index above
+  // #panes wins over a sibling remote <browser>, which the old UI's
+  // syncPageArea() (app.mjs) could never do from inside the chat's own
+  // content document.
+  dropdown() {
+    hideOverlay();
+    const { left, top } = overlayAnchor();
+    const d = html("div");
+    d.id = OVERLAY_IDS.dropdown;
+    d.style.cssText = `position:fixed;left:${left}px;top:${top}px;z-index:1000;width:220px;height:140px;font:16px system-ui;background:#ffeb3b;color:#000;border:1px solid #000;`;
+    d.textContent = "Shell overlay: dropdown";
+    document.documentElement.append(d);
+    overlayShown = OVERLAY_IDS.dropdown;
+  },
+  toast() {
+    hideOverlay();
+    const { left, top } = overlayAnchor();
+    const d = html("div");
+    d.id = OVERLAY_IDS.toast;
+    d.style.cssText = `position:fixed;left:${left}px;top:${top}px;z-index:1000;width:220px;height:100px;font:16px system-ui;background:#4caf50;color:#000;border:1px solid #000;`;
+    d.textContent = "Shell overlay: toast";
+    document.documentElement.append(d);
+    overlayShown = OVERLAY_IDS.toast;
+  },
+  hide: hideOverlay,
+};
+
+window.addEventListener("unload", hideOverlay, { once: true });

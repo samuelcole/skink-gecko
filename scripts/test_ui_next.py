@@ -22,8 +22,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from marionette_driver.marionette import Marionette
@@ -204,6 +207,127 @@ class UINext(unittest.TestCase):
             try { connect(window); return "connected"; } catch (e) { return "refused: " + e.message; }
         """)
         self.assertTrue(outcome.startswith("refused"), f"with skink.ui.next off, the host must refuse: {outcome}")
+
+    def test_pref_on_page_pane_and_overlays_stack_over_it(self):
+        """SKK-438: the new shell hosts a web page as a remote pane beside the
+        chat, and a chrome-level overlay (native top layer or plain z-index)
+        stacks over that pane — unlike the old UI, where nothing drawn inside
+        the chat's own <browser> content can paint over a sibling pane
+        (AGENTS.md's "page beside the chat" pitfall)."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+
+        page_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (page_dir / "index.html").write_text(
+            "<!doctype html><html><head><meta charset='utf-8'><title>pane page</title>"
+            "<style>html,body{margin:0;height:100%;background:#ff3399}</style></head>"
+            "<body><h1 style='font:48px system-ui;color:#fff'>SKK-438 pane page</h1></body></html>"
+        )
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(page_dir)))
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/index.html"
+
+        self.assertTrue(
+            m.execute_script("return !!window.skinkPaneHost"),
+            "shell.mjs must install window.skinkPaneHost",
+        )
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[url])
+        self.wait(
+            lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") == url,
+            "the pane to finish loading the test page",
+        )
+
+        remote = m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            return {isRemoteBrowser: b.isRemoteBrowser, hasRemoteAttr: b.hasAttribute("remote"), remoteType: b.remoteType};
+        """)
+        # Gecko rewrites the "remote" attribute's own value to "" once a real
+        # navigation changes remoteness (maychangeremoteness="true"), while
+        # keeping the attribute present — isRemoteBrowser reads hasAttribute,
+        # not the value (browser-custom-element.mjs). Reproduced identically
+        # on the OLD UI's own app.mjs pane with the same PANE_ATTRS, so this
+        # is a general Gecko behavior, not something to work around here.
+        self.assertTrue(remote["isRemoteBrowser"], f"the page pane must be a real content process: {remote}")
+        self.assertTrue(remote["hasRemoteAttr"], f"the page pane must keep a remote attribute: {remote}")
+        self.assertTrue(remote["remoteType"], f"the page pane must have a real content-process remoteType: {remote}")
+
+        state = m.execute_script("""
+            const panes = document.getElementById("panes");
+            return {
+              panesHidden: panes.hidden,
+              count: panes.children.length,
+              pages: document.documentElement.hasAttribute("pages"),
+            };
+        """)
+        self.assertFalse(state["panesHidden"], f"#panes must become visible once a pane is open: {state}")
+        self.assertEqual(state["count"], 1, f"#panes must hold the one opened pane: {state}")
+        self.assertTrue(state["pages"], f"the root element must carry the pages attribute: {state}")
+
+        self.screenshot(m, f"{self._testMethodName}-page")
+
+        for kind, element_id in (
+            ("dialog", "shell-overlay-dialog"),
+            ("dropdown", "shell-overlay-dropdown"),
+            ("popover", "shell-overlay-popover"),
+            ("toast", "shell-overlay-toast"),
+        ):
+            m.execute_script("window.skinkShellOverlayDemo[arguments[0]]()", script_args=[kind])
+            self.wait(
+                lambda element_id=element_id: m.execute_script("""
+                    const el = document.getElementById(arguments[0]);
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                """, script_args=[element_id]),
+                f"the {kind} overlay to appear with a non-empty rect",
+            )
+            result = m.execute_script("""
+                const [id] = arguments;
+                const overlay = document.getElementById(id);
+                const oRect = overlay.getBoundingClientRect();
+                const pane = window.skinkPaneHost.selected();
+                const pRect = pane.getBoundingClientRect();
+                const overlapLeft = Math.max(oRect.left, pRect.left);
+                const overlapTop = Math.max(oRect.top, pRect.top);
+                const overlapRight = Math.min(oRect.right, pRect.right);
+                const overlapBottom = Math.min(oRect.bottom, pRect.bottom);
+                const overlaps = overlapRight > overlapLeft && overlapBottom > overlapTop;
+                const px = overlaps ? (overlapLeft + overlapRight) / 2 : oRect.left + oRect.width / 2;
+                const py = overlaps ? (overlapTop + overlapBottom) / 2 : oRect.top + oRect.height / 2;
+                const atPoint = document.elementFromPoint(px, py);
+                return {
+                  overlayRect: {left: oRect.left, top: oRect.top, width: oRect.width, height: oRect.height},
+                  paneRect: {left: pRect.left, top: pRect.top, width: pRect.width, height: pRect.height},
+                  overlaps,
+                  atPointId: atPoint ? atPoint.id : null,
+                  atPointInOverlay: !!(atPoint && atPoint.closest("#" + id)),
+                  docShellIsActive: pane.docShellIsActive,
+                  renderLayers: pane.renderLayers,
+                };
+            """, script_args=[element_id])
+            self.assertTrue(result["overlaps"], f"{kind} overlay must overlap the page pane: {result}")
+            self.assertTrue(
+                result["atPointInOverlay"],
+                f"elementFromPoint inside the overlap must resolve inside the {kind} overlay, not the page: {result}",
+            )
+            self.assertTrue(result["docShellIsActive"], f"the pane must stay active while the {kind} overlay is shown: {result}")
+            self.assertTrue(result["renderLayers"], f"the pane must keep rendering while the {kind} overlay is shown: {result}")
+            self.screenshot(m, f"{self._testMethodName}-{kind}")
+
+            m.execute_script("window.skinkShellOverlayDemo.hide()")
+            self.wait(
+                lambda element_id=element_id: not m.execute_script("""
+                    const el = document.getElementById(arguments[0]);
+                    if (!el) return false;
+                    if (el.tagName === "DIALOG") return el.open;
+                    if (el.hasAttribute("popover")) return el.matches(":popover-open");
+                    return el.isConnected;
+                """, script_args=[element_id]),
+                f"the {kind} overlay to be hidden after hide()",
+            )
 
 
 if __name__ == "__main__":
