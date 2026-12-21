@@ -1,10 +1,6 @@
 name: Build Skink Gecko for Linux
 
 on:
-  # Development-only trigger for SKK-405; remove before the PR.
-  push:
-    branches:
-      - 'sam/skk-405-*'
   workflow_dispatch:
     inputs:
       build:
