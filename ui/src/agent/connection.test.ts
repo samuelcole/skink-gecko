@@ -345,7 +345,7 @@ test("dispose is idempotent", () => {
 
 test("an agent request with an unknown method gets a -32601 reply", () => {
   const fake = createFakeTransport();
-  const client = new AcpClient(fake.transport);
+  new AcpClient(fake.transport); // constructing it attaches it to the transport
   fake.deliverRaw(
     JSON.stringify({ jsonrpc: "2.0", id: 9, method: "session/no_such_method", params: {} }),
   );

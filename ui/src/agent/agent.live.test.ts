@@ -96,6 +96,9 @@ async function connect(storeDir: string, sessionId: string): Promise<Connected> 
   const client = new AcpClient(createStdioTransport(child));
   await client.initialize();
   const taskStore = createTaskStore(sessionId, client);
+  // Subscribe as useSyncExternalStore would: the store follows the
+  // connection only while someone is watching.
+  taskStore.subscribe(() => {});
   return {
     child,
     client,
@@ -124,6 +127,7 @@ test(
       await bootstrapClient.initialize();
       const { sessionId } = await bootstrapClient.newSession({ cwd: storeDir, mcpServers: [] });
       const taskStore = createTaskStore(sessionId, bootstrapClient);
+      taskStore.subscribe(() => {});
       first = {
         child: bootstrap,
         client: bootstrapClient,
@@ -152,7 +156,7 @@ test(
 
       // --- reconnect: session/load must replay to an equal view ----------
       second = await connect(storeDir, sessionId);
-      await second.client.loadSession({ sessionId, cwd: storeDir, mcpServers: [] });
+      await second.store.load({ cwd: storeDir, mcpServers: [] });
       assert.deepEqual(second.store.getSnapshot(), liveView, "a reconnect's replay must rebuild the same TaskView");
 
       // --- preferences round-trip -----------------------------------------
