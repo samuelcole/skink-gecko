@@ -23,6 +23,17 @@
 //    neither one of those exact literals nor under a prefix SkinkUIParent
 //    tests with `action.startsWith("x.")` (its own namespacing, e.g.
 //    "memory.", "otari.", "pane.", "pages.", "relay.");
+//  - under the "memory." or "otari." prefix specifically (the only two
+//    whose individual names mostly aren't literal `case` labels already
+//    covered by the first bullet), the doc or the client names one that
+//    isn't a real handler: checked against scripts/services/memory.js's
+//    and otari.js's own `action === "x"` checks, and, when this worktree
+//    has run scripts/fetch-goose.sh, against goose's own registration
+//    (memoryHost.ts's `ipcMain.handle("skink-memory:…")`, otariMain.ts's
+//    `OTARI_IPC`). Without goose fetched this direction is skipped with a
+//    warning, not a failure, so a fresh worktree still passes; it is not
+//    checked the other way (every goose handler named here), since
+//    goose's memory host in particular has channels this wire never uses;
 //  - the client subscribes with `this.on("x", ...)` to an event name that
 //    isn't one of the exact pushed names above. Pushed events have no
 //    prefix-namespacing to allow for, unlike actions.
@@ -70,6 +81,81 @@ function isKnownAction(name) {
   return exactActions.has(name) || actionPrefixes.some(prefix => name.startsWith(prefix));
 }
 
+// --- the "pane.", "pages." and "relay." prefixes need no separate check: ---
+// every action under them (other than "relay.active", already an exact
+// `action === "relay.active"` literal) appears above as a literal
+// `case "x":` label too, so exactActions already requires the doc and the
+// client to name each one and rejects an invented one. Only "memory." and
+// "otari." route most of their names purely by prefix, to a handler this
+// file can't see directly: verify those against where they really are.
+
+const memorySource = read("scripts/services/memory.js");
+const memoryLocalActions = new Set(matchAll(memorySource, /\baction\s*===\s*"(memory\.[A-Za-z]+)"/g));
+
+const otariSource = read("scripts/services/otari.js");
+const otariDirectActions = new Set(matchAll(otariSource, /\baction\s*===\s*"(otari\.[A-Za-z]+)"/g));
+// otari.js's own text names only the few OTARI_IPC keys it dot-accesses
+// directly (in signIn()); the rest reach it only by iterating
+// `Object.entries(OTARI_IPC)` generically, so this file can't enumerate
+// them without goose/otariMain.ts's own definition of OTARI_IPC.
+
+// Nothing here is special about this one being in `memory.` rather than
+// another prefix: it is the one name every layer (this check included)
+// agrees is a documented gap, not a real handler. See the "memory.model"/
+// "memory.modelResult" note in the doc.
+const MEMORY_KNOWN_GAPS = new Set(["memory.modelResult"]);
+
+// goose (../skink-gecko-wt's separate goose/ checkout, fetched by
+// scripts/fetch-goose.sh) is where "memory."/"otari." are actually
+// registered (memoryHost.ts's `ipcMain.handle("skink-memory:…")`,
+// otariMain.ts's `OTARI_IPC`). Read it for a real second direction when
+// it's there; skip that direction (with a warning, not a failure) when
+// it isn't, so this still runs in a fresh worktree before the first fetch.
+function readGoose(relative) {
+  try {
+    return readFileSync(join(repoRoot, "goose/ui/desktop/src/skink", relative), "utf8");
+  } catch {
+    return null;
+  }
+}
+const gooseMemoryHost = readGoose("memory/memoryHost.ts");
+const gooseOtariMain = readGoose("otari/otariMain.ts");
+const memoryGooseChannels = gooseMemoryHost
+  ? new Set(matchAll(gooseMemoryHost, /ipcMain\.handle\(\s*'skink-memory:([a-z-]+)'/g))
+  : null;
+const otariGooseIpcKeys = gooseOtariMain
+  ? new Set(matchAll(gooseOtariMain, /^\s{2}([a-zA-Z]+):\s*'skink-otari:/gm))
+  : null;
+const gooseAvailable = Boolean(gooseMemoryHost && gooseOtariMain);
+
+function kebabToCamel(name) {
+  return name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+}
+
+/** `true`/`false` once verifiable; `null` while goose/ isn't fetched and
+ * the name isn't one this file can already confirm locally. */
+function isRealMemoryAction(name) {
+  if (exactActions.has(name) || memoryLocalActions.has(name) || MEMORY_KNOWN_GAPS.has(name)) return true;
+  if (!memoryGooseChannels) return null;
+  const wanted = name.slice("memory.".length);
+  for (const channelName of memoryGooseChannels) {
+    if (kebabToCamel(channelName) === wanted) return true;
+  }
+  return false;
+}
+
+function isRealOtariAction(name) {
+  if (otariDirectActions.has(name)) return true;
+  if (!otariGooseIpcKeys) return null;
+  return otariGooseIpcKeys.has(name.slice("otari.".length));
+}
+
+function isVerifiablyReal(name) {
+  if (name.startsWith("memory.")) return isRealMemoryAction(name);
+  if (name.startsWith("otari.")) return isRealOtariAction(name);
+  return true; // not one of the two purely-prefixed namespaces
+}
+
 // --- what the doc and the client each name ---
 
 function codeSpans(text) {
@@ -111,12 +197,33 @@ for (const pane of pushedEvents) {
 for (const action of clientActions) {
   if (!isKnownAction(action)) {
     problems.push(`client (${clientPath}) requests action "${action}", which SkinkUIParent does not handle`);
+    continue;
+  }
+  if (isVerifiablyReal(action) === false) {
+    problems.push(`client (${clientPath}) requests action "${action}", under a known prefix but not a ` +
+      `real handler (checked against scripts/services/ and, when fetched, goose)`);
+  }
+}
+// "memory.model" is a pushed event, not an action; the Actions section's
+// `memory.modelResult` row mentions it only in prose (it answers that
+// push), as a plain code span `codeSpans()` can't tell from an action name.
+const DOC_ACTION_SECTION_MENTIONS_NOT_ACTIONS = new Set(["memory.model"]);
+for (const action of docActions) {
+  if (DOC_ACTION_SECTION_MENTIONS_NOT_ACTIONS.has(action)) continue;
+  if ((action.startsWith("memory.") || action.startsWith("otari.")) && isVerifiablyReal(action) === false) {
+    problems.push(`doc (${docPath}) names action "${action}", which is not a real handler`);
   }
 }
 for (const pane of clientEvents) {
   if (!pushedEvents.has(pane)) {
     problems.push(`client (${clientPath}) subscribes to event "${pane}", which nothing pushes`);
   }
+}
+
+const warnings = [];
+if (!gooseAvailable) {
+  warnings.push("goose/ isn't fetched (run scripts/fetch-goose.sh): \"memory.\"/\"otari.\" actions not " +
+    "confirmed real beyond what scripts/services/ checks by itself, only that none was proven unreal.");
 }
 
 if (problems.length) {
@@ -127,5 +234,6 @@ if (problems.length) {
   process.exit(1);
 }
 
+for (const warning of warnings) console.error("warning: " + warning);
 console.log(`OK: ${exactActions.size} exact action(s) (plus prefixes: ${actionPrefixes.join(", ")}) and ` +
   `${pushedEvents.size} pushed event(s) all match between ${parentPath} (and scripts/services/), ${docPath} and ${clientPath}.`);

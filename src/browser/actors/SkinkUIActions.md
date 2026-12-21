@@ -13,7 +13,22 @@ This document and the client must each name every action
 `SkinkUIParent.sys.mjs` handles and every event it pushes.
 `scripts/check-ui-actions.mjs` extracts both from the source and fails if
 either this document or the client is missing one, or names one the
-source doesn't handle.
+source doesn't handle. That is exact for every action besides the
+`memory.` and `otari.` ones below: those two route by prefix
+(`action.startsWith("memory.")`/`"otari."`) to a handler this file can't
+see directly, most of whose individual names never appear as a literal
+`case` label in `SkinkUIParent.sys.mjs` itself (unlike `pane.`, `pages.`
+and `relay.`, where every name does, so the exact check already covers
+them). For those two, the check instead confirms each one named here or
+in the client is real — checked against `scripts/services/memory.js` and
+`otari.js`'s own `action === "…"` checks, and, when this worktree has run
+`scripts/fetch-goose.sh`, against where goose actually registers the
+rest (`memoryHost.ts`'s `ipcMain.handle("skink-memory:…")`,
+`otariMain.ts`'s `OTARI_IPC`) — not that this document or the client
+names every handler goose happens to have; goose's memory host, in
+particular, has channels (`retain-conversation`) this wire has never
+used. `memory.modelResult` is a known exception to "real": see the note
+below the pushed-events table.
 
 `relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`
 (built into `SkinkServices.sys.mjs`, which `SkinkUIParent` loads), through
@@ -134,13 +149,13 @@ treated as `unknown`.
 | `memory.retainInferred` | memory host's own | memory host's own (off: no-op) | |
 | `memory.containsRecalled` | memory host's own | memory host's own (off: `false`) | |
 | `memory.noteTyped` | memory host's own | memory host's own (off: no-op) | |
-| `memory.listMaps` | memory host's own | memory host's own (off: `false`) | |
+| `memory.listMaps` | memory host's own | memory host's own (off: `null`) | |
 | `memory.putMap` | memory host's own | memory host's own (off: `false`) | |
 | `memory.deleteMap` | memory host's own | memory host's own (off: `false`) | |
 | `memory.getSiteTool` | memory host's own | memory host's own (off: `null`) | |
 | `memory.putSiteTool` | memory host's own | memory host's own (off: `false`) | |
 | `memory.deleteSiteTool` | memory host's own | memory host's own (off: `false`) | |
-| `memory.modelResult` | `id`, `text \| null` | — | The reply to a pushed `memory.model` (see below). |
+| `memory.modelResult` | `id`, `text \| null` | throws `"Invalid memory request"` today | The reply to a pushed `memory.model` (see below); see the note below the pushed-events table. |
 
 ### Otari and search
 
@@ -193,6 +208,15 @@ unchanged, through the client's untyped escape hatch
 wiring on the goose side (the memory host's on-device model sampling), not
 a Gecko bug; flagged here rather than fixed, since adding the push would be
 new behavior outside this change.
+
+The other side of that same gap: `memory.modelResult` (the reply
+`onModelRequest` would send back) has no handler either. goose's
+`registerMemoryIpc` (`goose/ui/desktop/src/skink/memory/memoryHost.ts`)
+registers `ipcMain.handle('skink-memory:<channel>', …)` for every memory
+channel `scripts/services/memory.js` forwards to by name
+(`action.slice(7)`, kebab-cased), but never for `'skink-memory:model-result'`
+— `memory.js:211-215`'s generic lookup then throws `"Invalid memory
+request"` for it. Also pre-existing and on the goose side; not fixed here.
 
 ### The agent socket
 
