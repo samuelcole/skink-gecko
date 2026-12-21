@@ -87,39 +87,28 @@ done
 # its module, and that the module list it ships (scripts/build-renderer.sh
 # writes it from ui/vite.config.ts's own plugin) names no module from goose.
 nextDir="chrome/browser/content/browser/skink/next"
-if has "$res/browser/omni.ja" "$nextDir/shell.xhtml"; then
-  echo "ok   packaged $nextDir/shell.xhtml"
-else
-  echo "FAIL missing $nextDir/shell.xhtml"; fail=1
-fi
-if has "$res/browser/omni.ja" "$nextDir/shell.js"; then
-  echo "ok   packaged $nextDir/shell.js"
-else
-  echo "FAIL missing $nextDir/shell.js"; fail=1
-fi
-modules=$(unzip -p "$res/browser/omni.ja" "$nextDir/modules.json" 2>/dev/null)
-if [ -z "$modules" ]; then
-  echo "FAIL $nextDir/modules.json is missing or empty"; fail=1
-else
-  count=$(echo "$modules" | python3 -c "import json,sys; data=json.load(sys.stdin); print(len(data) if isinstance(data, list) else 0)" 2>/dev/null)
-  if [ -z "$count" ] || [ "$count" -eq 0 ]; then
-    echo "FAIL $nextDir/modules.json lists no modules"; fail=1
+for f in shell.xhtml bundle/shell.js; do
+  if has "$res/browser/omni.ja" "$nextDir/$f"; then
+    echo "ok   packaged $nextDir/$f"
   else
-    echo "ok   $nextDir/modules.json lists $count module(s)"
+    echo "FAIL missing $nextDir/$f"; fail=1
   fi
-  goose_hits=$(echo "$modules" | python3 -c "
+done
+if ! unzip -p "$res/browser/omni.ja" "$nextDir/bundle/modules.json" 2>/dev/null | python3 -c '
 import json, sys
-for m in json.load(sys.stdin):
-    if not isinstance(m, str): continue
-    if '/goose/' in m or '/ui/desktop/' in m: print(m)
-" 2>/dev/null)
-  if [ -n "$goose_hits" ]; then
-    echo "FAIL $nextDir/modules.json names a module under goose/ or the fork's ui/desktop:"
-    echo "$goose_hits" | sed 's/^/     /'
-    fail=1
-  else
-    echo "ok   $nextDir/modules.json names no module from goose"
-  fi
+try:
+    modules = json.load(sys.stdin)
+except ValueError:
+    sys.exit("FAIL bundle/modules.json is missing or not JSON")
+if not isinstance(modules, list) or not modules:
+    sys.exit("FAIL bundle/modules.json lists no modules")
+hits = [m for m in modules if not isinstance(m, str) or "/goose/" in m or "/ui/desktop/" in m]
+if hits:
+    sys.exit("FAIL bundle/modules.json names a module under goose/ or the fork\x27s ui/desktop:\n" +
+             "\n".join("     " + str(m) for m in hits))
+print(f"ok   bundle/modules.json lists {len(modules)} module(s), none from goose")
+'; then
+  fail=1
 fi
 if [ "$signed" = "--signed" ]; then
   if ! python3 - "$res/skink-memory.json" "$(dirname "$app")/Skink-Memory.zip" <<'PY'

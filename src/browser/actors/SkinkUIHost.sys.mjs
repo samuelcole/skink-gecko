@@ -9,13 +9,20 @@
 // process boundary and a JSON-stringified detail in between), the shell is
 // itself a system-principal chrome document: it reaches this module
 // directly with ChromeUtils.importESModule, and connect() hands it a plain
-// object, not an event target. connect() refuses any caller that isn't
-// that document's own window, so nothing else can get a host from it.
+// object, not an event target.
+//
+// connect() checks the window it is given: the pref is on, and the window is
+// a top-level chrome window showing the shell document with the system
+// principal. That shuts out every other document and the shell loaded in a
+// frame (from content or chrome). It is a check on the argument, so it
+// guards against mistakes rather than against other chrome code, which is
+// already fully privileged; content can't import this module.
 //
 // `config` is computed by computeSkinkConfig() (SkinkUIParent.sys.mjs),
-// the exact function SkinkUIParent's own "config" case calls, so the two
-// can never drift. Every other action rejects: this host does not yet
-// serve anything the chat or a pane needs (SKK-430, SKK-438, ...).
+// the function SkinkUIParent's own "config" case calls. The shell has no
+// memory service yet, so it reports localMemory off. Every other action
+// rejects: this host doesn't yet serve anything the chat or a pane needs
+// (SKK-430, SKK-438).
 
 import { computeSkinkConfig } from "resource:///actors/SkinkUIParent.sys.mjs";
 
@@ -35,6 +42,10 @@ export function connect(window) {
   if (document?.documentURI !== SHELL_DOCUMENT_URI) {
     throw new Error("SkinkUIHost refuses a caller that isn't the new UI's own shell document");
   }
+  const bc = window.browsingContext;
+  if (!bc || bc.isContent || bc.top !== bc) {
+    throw new Error("SkinkUIHost refuses a shell that isn't a top-level chrome window");
+  }
   if (!document.nodePrincipal?.isSystemPrincipal) {
     throw new Error("SkinkUIHost refuses a caller without the system principal");
   }
@@ -47,7 +58,7 @@ export function connect(window) {
 
   return {
     async request(action) {
-      if (action === "config") return computeSkinkConfig();
+      if (action === "config") return computeSkinkConfig(undefined, false);
       throw new Error(`"${action}" is not available in the new UI yet`);
     },
     subscribe(deliver) {

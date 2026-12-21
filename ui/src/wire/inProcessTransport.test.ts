@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { createInProcessTransport, type InProcessHost } from "./inProcessTransport.ts";
 import { SkinkWireClient, SkinkWireError } from "./client.ts";
 
@@ -138,4 +139,55 @@ test("wired into a real SkinkWireClient, a request resolves and a pushed event i
     assert.equal((error as Error).message, '"not.available" is not available in the new UI yet');
     return true;
   });
+});
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test("a throwing response handler doesn't stop delivery to the others", async () => {
+  const fake = createFakeHost();
+  const transport = createInProcessTransport(fake.host);
+  const reported: unknown[] = [];
+  const saved = (globalThis as { reportError?: unknown }).reportError;
+  (globalThis as { reportError?: unknown }).reportError = (error: unknown) => reported.push(error);
+  try {
+    const seen: string[] = [];
+    transport.onResponse(() => {
+      throw new Error("boom");
+    });
+    transport.onResponse(detail => seen.push(detail));
+    transport.dispatchRequest(JSON.stringify({ id: 1, action: "config", args: [] }));
+    fake.resolveNext("ok");
+    await settle();
+    assert.equal(seen.length, 1);
+    assert.equal(reported.length, 1);
+  } finally {
+    (globalThis as { reportError?: unknown }).reportError = saved;
+  }
+});
+
+test("a result that can't be serialized settles the request as an error", async () => {
+  const fake = createFakeHost();
+  const transport = createInProcessTransport(fake.host);
+  const seen: string[] = [];
+  transport.onResponse(detail => seen.push(detail));
+  transport.dispatchRequest(JSON.stringify({ id: 4, action: "config", args: [] }));
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  fake.resolveNext(cyclic);
+  await settle();
+  assert.equal(seen.length, 1);
+  const response = JSON.parse(seen[0]);
+  assert.equal(response.id, 4);
+  assert.equal(typeof response.error, "string");
+});
+
+test("an Error from another realm keeps its bare message", async () => {
+  const fake = createFakeHost();
+  const transport = createInProcessTransport(fake.host);
+  const seen: string[] = [];
+  transport.onResponse(detail => seen.push(detail));
+  transport.dispatchRequest(JSON.stringify({ id: 5, action: "x", args: [] }));
+  fake.rejectNext(runInNewContext('new Error("not here")'));
+  await settle();
+  assert.deepEqual(JSON.parse(seen[0]), { id: 5, error: "not here" });
 });

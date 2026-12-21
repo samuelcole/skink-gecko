@@ -63,7 +63,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `goose.txt` | Goose checkout used to build the React renderer |
 | `agent.txt` | Exact skink-agent source commit |
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
-| `ui/` | Skink's own files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout |
+| `ui/` | Skink's own UI code. `ui/src/` holds Skink's files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout. `ui/next/` is the new UI, behind the `skink.ui.next` pref: its own Vite build (`ui/vite.config.ts`, with its own `package.json` and lockfile) that takes nothing from goose |
 | `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the goose fork's skink; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page) |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
 | `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
@@ -80,7 +80,13 @@ scripts/build.sh        # build the renderer and Firefox in a shared build slot,
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-`cd ui && npm test` runs the client and bridge tests and the drift check.
+`cd ui && npm test` type-checks the new UI, runs the client, in-process transport and bridge tests, and runs the drift check. `scripts/check.sh` also fails if the packaged new-UI bundle's module list (`skink/next/bundle/modules.json`) names a file from goose.
+
+To check the new UI's shell on a packaged app (both pref states, and that its in-process host refuses other callers):
+
+```sh
+scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_ui_next.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
+```
 
 Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 
@@ -310,6 +316,7 @@ The default asks for approval of the whole batch. Guide mode blocks actions. If 
 ## How it works
 
 - At startup, Firefox's command-line handler opens Skink's window (`chrome://browser/content/skink/skink.xhtml`) instead of a tabbed browser window. Pass `--browser` to get a normal window.
+- With `skink.ui.next` on (off by default), it opens the new UI's shell instead (`chrome://browser/content/skink/next/shell.xhtml`): a chrome document whose bundle reaches Gecko in-process through `SkinkUIHost.sys.mjs`. So far it only loads and reads `config`; it doesn't yet open links passed on the command line, which are dropped while the pref is on.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`. Both it and `scripts/services/build.mjs` treat `ui/` as an overlay on goose's own `src/`; `node scripts/check-module-moves.mjs` checks that invariant against the current working tree (`ui/moved-from-goose.txt` lists the paths this repo has taken over from goose so far) and that a brand-new overlay file still resolves when imported from an overlay sibling, a goose file, a services `"skink/"` alias, a plain relative import from outside both trees, or a bare package found only in goose/ui/desktop's own `node_modules`.
 - Only the chat browser in the Skink window can use the parent actor. It validates the requesting document, settings, links and allowed ACP operations. The renderer runs without chrome privileges. The parent launches skink-agent, checks its readiness line, then exchanges ACP over private standard streams. Disconnect closes stdin and ends the model worker.
 - React positions the web pane and manages its tools and approvals. Gecko loads the site in a separate remote browser. A chat can open and read HTTP(S) pages, highlight text or controls, act on a snapshot under the site’s approval rules and close its pane. The native agent can request Tale’s publisher search with approval. Stop cancels the running call in the document that offered the tool.

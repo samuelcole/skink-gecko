@@ -41,15 +41,44 @@ function isRawRequest(value: unknown): value is RawRequest {
   );
 }
 
+declare const reportError: ((error: unknown) => void) | undefined;
+
+function report(error: unknown): void {
+  if (typeof reportError === "function") reportError(error);
+}
+
+/** The host's Errors come from the system-module realm, where the shell's
+ * `instanceof Error` is false; read the message structurally instead. */
+function messageOf(error: unknown): string {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : String(error);
+}
+
 export function createInProcessTransport(host: InProcessHost): WireTransport {
   const responseHandlers = new Set<(detail: string) => void>();
 
   function deliver(message: unknown): void {
     const detail = JSON.stringify(message);
-    // Iterate a copy: a handler added or removed while this delivery is
-    // running (the same guarantee createDomTransport gets for free from a
-    // real EventTarget's own dispatch) must not see a stale listener set.
-    for (const handler of [...responseHandlers]) handler(detail);
+    // Iterate a copy, and isolate each handler, as a real EventTarget's
+    // dispatch does for createDomTransport: one throwing handler is
+    // reported and the rest still get the message.
+    for (const handler of [...responseHandlers]) {
+      try {
+        handler(detail);
+      } catch (error) {
+        report(error);
+      }
+    }
+  }
+
+  function respond(id: number, outcome: { result: unknown } | { error: string }): void {
+    try {
+      deliver({ id, ...outcome });
+    } catch (error) {
+      // A result JSON can't carry (a cycle, a BigInt) still settles the call.
+      if ("error" in outcome) throw error;
+      deliver({ id, error: messageOf(error) });
+    }
   }
 
   host.subscribe(deliver);
@@ -65,8 +94,8 @@ export function createInProcessTransport(host: InProcessHost): WireTransport {
       if (!isRawRequest(request)) return;
       const { id, action, args } = request;
       host.request(action, args).then(
-        result => deliver({ id, result }),
-        error => deliver({ id, error: error instanceof Error ? error.message : String(error) }),
+        result => respond(id, { result }),
+        error => respond(id, { error: messageOf(error) }),
       );
     },
     onResponse(handler) {

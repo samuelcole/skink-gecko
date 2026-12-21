@@ -22,10 +22,13 @@ node ../../../scripts/renderer/build.mjs "$out"
 # from the goose-derived build above: ui/vite.config.ts resolves nothing
 # from ./goose, so this never touches it.
 cd "$repo/ui"
-if [ ! -d node_modules ] || [ package-lock.json -nt node_modules ]; then
+# Reinstall when package.json or the lockfile changed since the last
+# successful install (a content stamp, not file times: a failed npm ci
+# leaves a partial node_modules newer than the lockfile).
+stamp=$(cat package.json package-lock.json | shasum -a 256 | cut -d' ' -f1)
+if [ "$(cat node_modules/.skink-install 2>/dev/null)" != "$stamp" ]; then
   npm ci
+  echo "$stamp" > node_modules/.skink-install
 fi
-# Not emptied: $next_out already has shell.xhtml, copied there from src/ by
-# scripts/apply.sh/slot.sh, like every other Skink chrome file (see
-# ui/vite.config.ts's own comment on emptyOutDir).
-npm run build -- --outDir "$next_out"
+# Its own folder, emptied by each build; shell.xhtml sits beside it.
+npm run build -- --outDir "$next_out/bundle"

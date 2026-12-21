@@ -28,9 +28,10 @@ async function main() {
   // A Marionette check reads these, rather than guessing from the DOM
   // whether the in-process config round trip actually completed.
   document.documentElement.dataset.gooseVersion = config.GOOSE_VERSION;
+  document.documentElement.dataset.localMemory = String(config.localMemory);
   document.documentElement.dataset.ready = "true";
 }
 
 main().catch(error => {
-  document.documentElement.dataset.readyError = error instanceof Error ? error.message : String(error);
+  document.documentElement.dataset.readyError = typeof error?.message === "string" ? error.message : String(error);
 });

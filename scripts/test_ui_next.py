@@ -170,6 +170,26 @@ class UINext(unittest.TestCase):
         """)
         self.assertTrue(probe["other"].startswith("refused"), f"another chrome window got a host: {probe}")
         self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action beyond config: {probe}")
+        self.assertFalse(
+            m.execute_script("return document.documentElement.dataset.localMemory === 'true'"),
+            "the shell has no memory service, so config must report localMemory off",
+        )
+        # The shell loaded in a frame isn't a top-level window: refused.
+        m.execute_script("""
+            const frame = document.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+            frame.id = "nested-shell";
+            frame.src = "chrome://browser/content/skink/next/shell.xhtml";
+            document.documentElement.append(frame);
+        """)
+        def nested():
+            return m.execute_script("""
+                const d = document.getElementById("nested-shell").contentDocument?.documentElement;
+                return d ? {ready: d.dataset.ready || null, error: d.dataset.readyError || null} : null;
+            """)
+        self.wait(lambda: (state := nested()) and (state["ready"] or state["error"]), "the framed shell to settle")
+        state = nested()
+        self.assertNotEqual(state["ready"], "true", f"the shell in a frame got a host: {state}")
+        self.assertIn("top-level", state["error"] or "")
 
     def test_pref_off_loads_the_old_skink_xhtml(self):
         m = self.run_app(ui_next=False)

@@ -3,12 +3,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Keeps four things honest against each other: SkinkUIParent.sys.mjs (and
+// Keeps five things honest against each other: SkinkUIParent.sys.mjs (and
 // the scripts/services/ modules it loads as SkinkServices.sys.mjs), the
 // actions doc (src/browser/actors/SkinkUIActions.md), the wire client
-// (ui/src/wire/client.ts) and, for pushed events only, bridge.js
-// (scripts/renderer/bridge.js). Run with no arguments from anywhere;
-// paths are resolved from this file's own location.
+// (ui/src/wire/client.ts), bridge.js for pushed events only
+// (scripts/renderer/bridge.js), and the actions the new UI's in-process
+// host serves (src/browser/actors/SkinkUIHost.sys.mjs). Run with no
+// arguments from anywhere; paths are resolved from this file's location.
 //
 //   node scripts/check-ui-actions.mjs
 //
@@ -250,10 +251,15 @@ for (const pane of bridgeEvents) {
 }
 
 // SkinkUIHost.sys.mjs (the new UI's in-process host, behind skink.ui.next)
-// only ever serves an action by an exact `action === "x"` literal; any name
-// it answers that way must be one SkinkUIParent genuinely handles too, so
-// the new UI's host can't silently grow an action the old wire never had.
-const hostActions = new Set(matchAll(hostSource, /\baction\s*===\s*"([^"]+)"/g));
+// serves an action only by an exact `action === "x"` literal; any name it
+// answers must be one SkinkUIParent handles too, so the new UI's host can't
+// grow an action the old wire never had. Other dispatch forms would hide
+// actions from this check, so they fail it.
+const hostActions = new Set(matchAll(hostSource, /(?<![.\w])action\s*===\s*"([^"]+)"/g));
+if (!hostActions.size) problems.push(`host (${hostPath}) serves no action this check can see`);
+if (/\bcase\s*["'`]|\.includes\(\s*action\b|\bswitch\s*\(\s*action\b/.test(hostSource)) {
+  problems.push(`host (${hostPath}) dispatches actions some way other than \`action === "x"\``);
+}
 for (const action of hostActions) {
   if (!isKnownAction(action)) {
     problems.push(`host (${hostPath}) serves action "${action}", which SkinkUIParent does not handle`);
@@ -276,4 +282,4 @@ if (problems.length) {
 
 for (const warning of warnings) console.error("warning: " + warning);
 console.log(`OK: ${exactActions.size} exact action(s) (plus prefixes: ${actionPrefixes.join(", ")}) and ` +
-  `${pushedEvents.size} pushed event(s) all match between ${parentPath} (and scripts/services/), ${docPath} and ${clientPath}.`);
+  `${pushedEvents.size} pushed event(s), and the host's ${hostActions.size} served action(s), all match between ${parentPath} (and scripts/services/), ${docPath} and ${clientPath}.`);

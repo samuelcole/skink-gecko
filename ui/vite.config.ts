@@ -56,12 +56,10 @@ export default defineConfig({
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   build: {
     outDir: here + "dist",
-    // Not true: in the real build (scripts/build-renderer.sh), outDir is the
-    // slot's browser/base/content/skink/next/, which already holds
-    // shell.xhtml (copied there by scripts/apply.sh/slot.sh from src/, like
-    // every other Skink chrome file) before this runs. Emptying it would
-    // delete that file along with any stale shell.js/modules.json.
-    emptyOutDir: false,
+    // The real build (scripts/build-renderer.sh) writes into the slot's
+    // content/skink/next/bundle/, which holds only this build's output, so
+    // emptying it each time leaves no stale chunk for jar.mn's ** to package.
+    emptyOutDir: true,
     target: "esnext",
     modulePreload: false,
     lib: {
