@@ -13,14 +13,14 @@ const choices = [
     id: 'local',
     icon: Laptop,
     title: 'Local',
-    description: `Run Nemotron 3.5 on your ${mac ? 'Mac' : 'computer'}. Messages and page content stay here for inference. Recommended for ${mac ? 'Macs' : 'computers'} with 16 GB of memory or more.`,
+    description: `Run Nemotron 3.5 on your ${mac ? 'Mac' : 'device'}. Messages and page content stay here for inference. Needs 16 GB of memory or more.`,
     action: 'Download Nemotron · 5.1 GB',
   },
   {
     id: 'chatgpt',
     icon: Cloud,
     title: 'ChatGPT',
-    description: `Sign in through your browser to use your ChatGPT plan. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your ${mac ? 'Mac' : 'computer'}.`,
+    description: `Sign in through your browser to use your ChatGPT plan. OpenAI receives messages, tool definitions and any page content the agent reads. Saved memories stay on your ${mac ? 'Mac' : 'device'}.`,
     action: 'Continue with ChatGPT',
   },
 ];

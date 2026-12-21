@@ -2,7 +2,7 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEVICE_WORDING, FALLBACK_FILES, neutralFallbacks, swapDeviceWording } from './deviceWording.mjs';
+import { DEVICE_WORDING, FALLBACK_FILES, neutralFallbacks, swapDeviceWording, COMPUTER_WORDING, swapComputerWording, onThisComputerSource, localModelsDescriptionSource } from './deviceWording.mjs';
 
 const compiledDir = fileURLToPath(new URL('../../goose/ui/desktop/src/i18n/compiled/', import.meta.url));
 const locales = readdirSync(compiledDir).filter(f => f.endsWith('.json'));
@@ -58,6 +58,39 @@ it('leaves content unchanged for a file outside the device-wording map', () => {
   assert.equal(swapDeviceWording(code, 'unknown.json'), code);
 });
 
+it('has a computer-wording rule for every compiled locale catalog', () => {
+  assert.deepEqual(locales.toSorted(), Object.keys(COMPUTER_WORDING).toSorted());
+});
+
+for (const filename of locales) {
+  for (const isMac of [false, true]) {
+    it(`${filename}: swaps every "this computer" key to ${isMac ? 'Mac' : 'device'} wording, leaving unrelated text untouched (isMac=${isMac})`, () => {
+      const code = readFileSync(compiledDir + filename, 'utf8');
+      const before = JSON.parse(code);
+      const swapped = swapComputerWording(code, filename, isMac);
+      const after = JSON.parse(swapped);
+      for (const [key, original, device, mac] of COMPUTER_WORDING[filename]) {
+        assert.equal(before[key], original, `fixture for ${key} drifted from ${JSON.stringify(original)}`);
+        assert.equal(after[key], isMac ? mac : device, `${key} did not get its ${isMac ? 'Mac' : 'device'} wording`);
+      }
+      // SKK-448 explicitly excludes goose's own "Keep your computer awake"
+      // setting (which Skink hides): a key-scoped swap must leave it, and
+      // every other key, byte-for-byte unchanged.
+      const changed = new Set(COMPUTER_WORDING[filename].map(row => row[0]));
+      for (const key of Object.keys(before)) {
+        if (changed.has(key)) continue;
+        assert.equal(after[key], before[key], `unrelated key ${key} changed`);
+      }
+    });
+  }
+}
+
+it('leaves content unchanged for a computer-wording file outside the map', () => {
+  const code = '{"some.key":"no mention of the computer here"}';
+  assert.equal(swapComputerWording(code, 'unknown.json', false), code);
+  assert.equal(swapComputerWording(code, 'unknown.json', true), code);
+});
+
 const desktopDir = fileURLToPath(new URL('../../goose/ui/desktop', import.meta.url));
 // build.mjs builds ui/src/<path> in place of goose's src/<path> when it exists.
 const overlayDir = fileURLToPath(new URL('../../ui', import.meta.url));
@@ -87,4 +120,60 @@ it('every goose component that falls back to "this Mac" is covered', () => {
 it('leaves other components alone', () => {
   const code = "defaultMessage: 'on this Mac'";
   assert.equal(neutralFallbacks(code, '/src/components/Other.tsx'), code);
+});
+
+// goose's own loadMessages("en") returns {} (English renders straight from
+// defaultMessage, never the compiled catalog), so these three components'
+// "{modelName} on this computer" and SwitchModelModal's "...to your computer
+// first..." need a direct source-level swap, not just the catalog fix above.
+const ON_THIS_COMPUTER_FILES = [
+  '/src/components/MessageList.tsx',
+  '/src/components/settings/models/bottom_bar/ModelsBottomBar.tsx',
+  '/src/components/onboarding/OnboardingSuccess.tsx',
+];
+const LOCAL_MODELS_DESCRIPTION_FILE = '/src/components/settings/models/subcomponents/SwitchModelModal.tsx';
+
+for (const file of ON_THIS_COMPUTER_FILES) {
+  for (const isMac of [false, true]) {
+    it(`${file}: defaultMessage swaps "on this computer" to ${isMac ? 'Mac' : 'device'} wording`, () => {
+      const code = readFileSync(desktopDir + file, 'utf8');
+      assert.match(code, /defaultMessage: '\{modelName\} on this computer'/);
+      const swapped = onThisComputerSource(code, isMac);
+      assert.doesNotMatch(swapped, /on this computer/);
+      assert.match(swapped, new RegExp(`on this ${isMac ? 'Mac' : 'device'}`));
+      assert.equal(swapped.replace(`on this ${isMac ? 'Mac' : 'device'}`, 'on this computer'), code);
+    });
+  }
+}
+
+it(`${LOCAL_MODELS_DESCRIPTION_FILE}: defaultMessage swaps "to your computer first" on both platforms`, () => {
+  const code = readFileSync(desktopDir + LOCAL_MODELS_DESCRIPTION_FILE, 'utf8');
+  assert.match(code, /download a model to your computer first/);
+  for (const isMac of [false, true]) {
+    const swapped = localModelsDescriptionSource(code, isMac);
+    assert.doesNotMatch(swapped, /to your computer first/);
+    assert.match(swapped, new RegExp(`to your ${isMac ? 'Mac' : 'device'} first`));
+    assert.equal(swapped.replace(`to your ${isMac ? 'Mac' : 'device'} first`, 'to your computer first'), code);
+  }
+});
+
+for (const file of ['/src/skink/otari/OtariConnect.tsx', '/src/skink/otari/OtariSettingsCard.tsx']) {
+  it(`${file}: the shipped overlay's English fallbacks never say "this computer"`, () => {
+    const code = readFileSync(overlayDir + file, 'utf8');
+    const messages = [...code.matchAll(/defaultMessage:\s*(`[^`]*`|'[^']*'|"[^"]*")/g)].map(m => m[1]);
+    assert.ok(messages.length > 0);
+    for (const message of messages) assert.doesNotMatch(message, /computer/, message);
+    assert.match(code, /\$\{mac \? 'Mac' : 'device'\}/);
+  });
+}
+
+it('every goose/overlay file still saying "{modelName} on this computer" or "to your computer first" is covered', () => {
+  const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+    e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) && !/\.test\./.test(e.name) ? [`${dir}/${e.name}`] : []);
+  const files = new Set([desktopDir, overlayDir].flatMap(root => walk(root + '/src').map(f => f.slice(root.length))));
+  const found = [...files].filter(f => {
+    const code = readFileSync(built(f), 'utf8');
+    return code.includes("{modelName} on this computer") || code.includes("download a model to your computer first");
+  });
+  assert.deepEqual(found.toSorted(), [...ON_THIS_COMPUTER_FILES, LOCAL_MODELS_DESCRIPTION_FILE].toSorted());
 });
