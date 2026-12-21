@@ -11,6 +11,9 @@
 #   branding/default*.png    window icons; Linux packages default128.png
 #   branding/content/about-logo*  the logo Firefox's own windows and pages show
 #                            (the About window, about:privatebrowsing)
+#   branding/*.ico, wiz*.bmp, VisualElements_*.png, PrivateBrowsing_*.png
+#                            Windows: the app, its documents, the taskbar menu,
+#                            the installer's pages and the Start menu tile
 # Needs Xcode (actool, swift) on a Mac.
 #   scripts/make-icon.sh
 set -euo pipefail
@@ -107,3 +110,4 @@ done
 swift "$work/render.swift" branding/icon.svg "${args[@]}"
 cp branding/icon.svg branding/content/about-logo.svg
 iconutil -c icns -o branding/document.icns "$work/document.iconset"
+swift scripts/windows-icons.swift branding/icon.svg "$work/document.iconset/icon_512x512@2x.png" branding

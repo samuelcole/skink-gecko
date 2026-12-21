@@ -1,0 +1,79 @@
+diff --git a/browser/installer/windows/nsis/installer.nsi b/browser/installer/windows/nsis/installer.nsi
+index bdae08d..d74d1f1 100644
+--- a/browser/installer/windows/nsis/installer.nsi
++++ b/browser/installer/windows/nsis/installer.nsi
+@@ -1032,6 +1032,8 @@ FunctionEnd
+ ; since we'd be double-counting the number of installations. The stub installer
+ ; is repsonsible for sending the ping in that case.
+ Function SendPingIfApplicable
++  ; Skink reports nothing to Mozilla.
++  Return
+   ClearErrors
+   ${GetParameters} $0
+   ${GetOptions} $0 "/LaunchedFromStub" $0
+diff --git a/browser/installer/windows/nsis/shared.nsh b/browser/installer/windows/nsis/shared.nsh
+index 8cd458b..d1f721f 100644
+--- a/browser/installer/windows/nsis/shared.nsh
++++ b/browser/installer/windows/nsis/shared.nsh
+@@ -701,7 +701,7 @@ FunctionEnd
+     ${WriteRegStr2} $RegHive "$0" "DisplayName" "${BrandFullNameInternal}$3 (${ARCH} ${AB_CD})" 0
+     ${WriteRegStr2} $RegHive "$0" "HelpLink" "${HelpLink}" 0
+     ${WriteRegStr2} $RegHive "$0" "InstallLocation" "$8" 0
+-    ${WriteRegStr2} $RegHive "$0" "Publisher" "Mozilla" 0
++    ${WriteRegStr2} $RegHive "$0" "Publisher" "${CompanyName}" 0
+     ${WriteRegStr2} $RegHive "$0" "UninstallString" "$\"$8\uninstall\helper.exe$\"" 0
+     DeleteRegValue SHCTX "$0" "URLInfoAbout"
+ ; Don't add URLUpdateInfo which is the release notes url except for the release
+diff --git a/browser/installer/windows/nsis/uninstaller.nsi b/browser/installer/windows/nsis/uninstaller.nsi
+index 7a39e2f..6ee88bc 100644
+--- a/browser/installer/windows/nsis/uninstaller.nsi
++++ b/browser/installer/windows/nsis/uninstaller.nsi
+@@ -199,10 +199,6 @@ UninstPage custom un.preConfirm
+ !insertmacro MUI_UNPAGE_INSTFILES
+ 
+ ; Finish Page
+-!define MUI_FINISHPAGE_SHOWREADME
+-!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+-!define MUI_FINISHPAGE_SHOWREADME_TEXT $(UN_SURVEY_CHECKBOX_LABEL)
+-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION un.Survey
+ !define MUI_PAGE_CUSTOMFUNCTION_PRE un.preFinish
+ !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.showFinish
+ !insertmacro MUI_UNPAGE_FINISH
+@@ -213,15 +209,6 @@ ChangeUI IDD_VERIFY "${NSISDIR}\Contrib\UIs\default.exe"
+ ################################################################################
+ # Helper Functions
+ 
+-Function un.Survey
+-  ; We can't actually call ExecInExplorer here because it's going to have to
+-  ; make some marshalled COM calls and those are not allowed from within a
+-  ; synchronous message handler (where we currently are); we'll be thrown
+-  ; RPC_E_CANTCALLOUT_ININPUTSYNCCALL if we try. So all we can do is record
+-  ; that we need to make the call later, which we'll do from un.onGUIEnd.
+-  StrCpy $ShouldOpenSurvey "1"
+-FunctionEnd
+-
+ ; This function is used to uninstall the maintenance service if the
+ ; application currently being uninstalled is the last application to use the
+ ; maintenance service.
+@@ -328,6 +315,8 @@ Function un.OpenRefreshHelpURL
+ FunctionEnd
+ 
+ Function un.SendUninstallPing
++  ; Skink reports nothing to Mozilla.
++  Return
+   ; Notably, we only check the non-private AUMID here. There's no good reason
+   ; to send the uninstall ping twice.
+   ${If} $AppUserModelID == ""
+@@ -1079,12 +1068,8 @@ Function un.onInit
+   Pop $1
+   GetFullPathName $1 $1
+ 
+-  ; If there is an existing default profile, offer profile refresh.
+   StrCpy $ShouldPromptForRefresh "0"
+   StrCpy $RefreshRequested "0"
+-  ${If} $1 != ""
+-    StrCpy $ShouldPromptForRefresh "1"
+-  ${EndIf}
+ 
+   ; Load version info for uninstall ping (sent after uninstall is complete)
+   ReadINIStr $InstalledVersion "$INSTDIR\application.ini" "App" "Version"
