@@ -488,9 +488,9 @@
  const pendingAttaches = new Map<string, Promise<void>>();
 --- a/src/components/WebPane/WebPaneHost.tsx
 +++ b/src/components/WebPane/WebPaneHost.tsx
-@@ -73,47 +73,28 @@
+@@ -73,51 +73,41 @@
  }
-
+ 
  function PanePage({ sessionId }: { sessionId: string }) {
 -  const ref = useRef<HTMLElement>(null);
    const { placement, visible } = usePlacement(sessionId);
@@ -512,7 +512,22 @@
 +      window.electron.webPane.place(sessionId, null);
      };
    }, [sessionId]);
--
++  useEffect(() => {
++    let hidden: boolean | undefined;
++    const update = () => {
++      const covered = document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]');
++      if (hidden === !!covered) return;
++      hidden = !!covered;
++      window.electron.webPane.place(sessionId, visible && !hidden ? placement : null);
++    };
++    update();
++    const observer = new MutationObserver(update);
++    observer.observe(document.body, {childList: true, subtree: true});
++    return () => observer.disconnect();
++  }, [sessionId, placement, visible]);
++  return null;
++}
+ 
 -  // Hidden pages stay attached, so they keep their state and keep running.
 -  // The host comes before the routes, so without a z-index the panel (later in
 -  // the document, with its own background) paints over the page. 1 lifts it
@@ -535,23 +550,22 @@
 -      data-session-id={sessionId}
 -    />
 -  );
-+  useEffect(() => {
-+    let hidden: boolean | undefined;
-+    const update = () => {
-+      const covered = document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]');
-+      if (hidden === !!covered) return;
-+      hidden = !!covered;
-+      window.electron.webPane.place(sessionId, visible && !hidden ? placement : null);
-+    };
-+    update();
-+    const observer = new MutationObserver(update);
-+    observer.observe(document.body, {childList: true, subtree: true});
-+    return () => observer.disconnect();
-+  }, [sessionId, placement, visible]);
++// The page is drawn over this document, not in it, so nothing here can stack
++// above it: dialogs and menus hide it while open, and tooltips keep out of its
++// slot (paneSlotRect).
++export function paneSlotRect(): ReturnType<HTMLElement['getBoundingClientRect']> | null {
++  for (const slot of slots.values()) {
++    const rect = slot.getBoundingClientRect();
++    if (rect.width > 0 && rect.height > 0) return rect;
++  }
 +  return null;
  }
-
- // Sits in the document like the chat does, so dialogs, menus, tooltips and
+ 
+-// Sits in the document like the chat does, so dialogs, menus, tooltips and
+-// toasts stack over the page with no special handling.
+ export default function WebPaneHost() {
+   const sessionIds = useSyncExternalStore(subscribeToWebPanes, getOpenWebPaneIds);
+   return (
 --- a/src/acp/siteServerGate.ts
 +++ b/src/acp/siteServerGate.ts
 @@ -3,16 +3,13 @@
@@ -1022,3 +1036,90 @@
 +
  export function revokeSiteTools(origin: string): void {
    const current = load();
+--- a/src/components/ui/Tooltip.tsx
++++ b/src/components/ui/Tooltip.tsx
+@@ -2,7 +2,36 @@
+ import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+ 
+ import { cn } from '../../utils';
++import { paneSlotRect } from '../WebPane/WebPaneHost';
+ 
++type Side = 'top' | 'right' | 'bottom' | 'left';
++type Padding = number | Partial<Record<Side, number>>;
++
++const TriggerContext = React.createContext<React.RefObject<HTMLElement | null> | null>(null);
++
++// The page beside the chat is drawn over this document, so a tooltip that
++// reaches into its slot is hidden under it. Treat the slot's edge, on the
++// trigger's side, as the edge of the screen.
++function clearOfPane(trigger: HTMLElement | null | undefined, padding: Padding = 0): Padding {
++  const slot = paneSlotRect();
++  if (!slot || !trigger) return padding;
++  const t = trigger.getBoundingClientRect();
++  const gap = 4;
++  let side: Side;
++  let edge: number;
++  if (t.right <= slot.left) [side, edge] = ['right', window.innerWidth - slot.left + gap];
++  else if (t.left >= slot.right) [side, edge] = ['left', slot.right + gap];
++  else if (t.bottom <= slot.top) [side, edge] = ['bottom', window.innerHeight - slot.top + gap];
++  else if (t.top >= slot.bottom) [side, edge] = ['top', slot.bottom + gap];
++  else return padding;
++  const sides =
++    typeof padding === 'number'
++      ? { top: padding, right: padding, bottom: padding, left: padding }
++      : { ...padding };
++  sides[side] = Math.max(sides[side] ?? 0, edge);
++  return sides;
++}
++
+ function TooltipProvider({
+   delayDuration = 0,
+   ...props
+@@ -17,29 +46,44 @@
+ }
+ 
+ function Tooltip({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
++  const trigger = React.useRef<HTMLElement | null>(null);
+   return (
+     <TooltipProvider>
+-      <TooltipPrimitive.Root data-slot="tooltip" {...props} />
++      <TriggerContext.Provider value={trigger}>
++        <TooltipPrimitive.Root data-slot="tooltip" {...props} />
++      </TriggerContext.Provider>
+     </TooltipProvider>
+   );
+ }
+ 
+-function TooltipTrigger({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
+-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
++function TooltipTrigger({ ref, ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
++  const trigger = React.useContext(TriggerContext);
++  const setRef = React.useCallback(
++    (element: HTMLButtonElement | null) => {
++      if (trigger) trigger.current = element;
++      if (typeof ref === 'function') ref(element);
++      else if (ref) ref.current = element;
++    },
++    [trigger, ref]
++  );
++  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" ref={setRef} {...props} />;
+ }
+ 
+ function TooltipContent({
+   className,
+   arrowClassName,
+   sideOffset = 0,
++  collisionPadding,
+   children,
+   ...props
+ }: React.ComponentProps<typeof TooltipPrimitive.Content> & { arrowClassName?: string }) {
++  const trigger = React.useContext(TriggerContext);
+   return (
+     <TooltipPrimitive.Portal>
+       <TooltipPrimitive.Content
+         data-slot="tooltip-content"
+         sideOffset={sideOffset}
++        collisionPadding={clearOfPane(trigger?.current, collisionPadding)}
+         className={cn(
+           'bg-background-inverse text-text-inverse animate-in fade-in-0 zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-[200] w-fit origin-(--radix-tooltip-content-transform-origin) rounded-md px-3 py-1.5 text-xs text-balance',
+           className
