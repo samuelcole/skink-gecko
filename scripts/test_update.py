@@ -51,6 +51,7 @@ class Update(unittest.TestCase):
     stop = harness.UINext.stop
     wait = harness.UINext.wait
     screenshot = harness.UINext.screenshot
+    shot_pixels = harness.UINext.shot_pixels
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -354,7 +355,22 @@ class Update(unittest.TestCase):
         """)
         self.assertTrue(shown["bar"] > 0 and shown["inside"] and shown["clear"], shown)
         self.assertEqual(shown["label"], "Restart to update")
-        self.screenshot(m, "update-ready")
+        self.wait(lambda: m.execute_script("return document.documentElement.dataset.ready") == "true", "the shell")
+        text = m.execute_script("""
+            const r = document.querySelector("#skink-update span").getBoundingClientRect();
+            return [r.left, r.right, r.top, r.bottom].map(v => v * devicePixelRatio);
+        """)
+        for scheme, dark in (("light", 0), ("dark", 1)):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), scheme)
+
+            def contrast():
+                shot = self.shot_pixels(m, f"update-ready-{scheme}")
+                left, right, top, bottom = map(int, text)
+                shades = [sum(harness.pixel_at(shot, x, y)) / 3 for y in range(top, bottom) for x in range(left, right)]
+                return max(shades) - min(shades)
+
+            self.wait(lambda: contrast() > 120, f"readable text in {scheme} mode", 5)
         clicked = m.execute_script(f"""
             const {{ SkinkUpdate }} = {MODULE};
             let restarts = 0;
