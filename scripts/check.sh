@@ -83,6 +83,33 @@ for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/bro
     fail=1
   fi
 done
+# The new UI's own bundle (behind skink.ui.next): the shell and
+# its module, and that the module list it ships (scripts/build-renderer.sh
+# writes it from ui/vite.config.ts's own plugin) names no module from goose.
+nextDir="chrome/browser/content/browser/skink/next"
+for f in shell.xhtml bundle/shell.js; do
+  if has "$res/browser/omni.ja" "$nextDir/$f"; then
+    echo "ok   packaged $nextDir/$f"
+  else
+    echo "FAIL missing $nextDir/$f"; fail=1
+  fi
+done
+if ! unzip -p "$res/browser/omni.ja" "$nextDir/bundle/modules.json" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    modules = json.load(sys.stdin)
+except ValueError:
+    sys.exit("FAIL bundle/modules.json is missing or not JSON")
+if not isinstance(modules, list) or not modules:
+    sys.exit("FAIL bundle/modules.json lists no modules")
+hits = [m for m in modules if not isinstance(m, str) or "/goose/" in m or "/ui/desktop/" in m]
+if hits:
+    sys.exit("FAIL bundle/modules.json names a module under goose/ or the fork\x27s ui/desktop:\n" +
+             "\n".join("     " + str(m) for m in hits))
+print(f"ok   bundle/modules.json lists {len(modules)} module(s), none from goose")
+'; then
+  fail=1
+fi
 if [ "$signed" = "--signed" ]; then
   if ! python3 - "$res/skink-memory.json" "$(dirname "$app")/Skink-Memory.zip" <<'PY'
 import hashlib, json, sys

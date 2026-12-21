@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<!-- The new UI's own chrome shell, behind skink.ui.next. A
+     system-principal chrome document, like ../skink.xhtml: SkinkUIHost
+     (src/browser/actors/SkinkUIHost.sys.mjs) checks this exact documentURI
+     and refuses other documents. No page <browser>s or layout yet
+     (those come later); #root is an empty React mount, nothing else. -->
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        windowtype="skink:app" title="Skink" width="1280" height="820"
+        persist="screenX screenY width height sizemode">
+  <html:div id="root"/>
+  <!-- External module script: browser.xhtml's chrome CSP blocks both an
+       inline <script> and window.eval, so the bundle (ui/vite.config.ts)
+       is loaded only from its own chrome:// URL, never inlined here. -->
+  <html:script type="module" src="chrome://browser/content/skink/next/bundle/shell.js"/>
+</window>

@@ -30,6 +30,28 @@ particular, has channels (`retain-conversation`) this wire has never
 used. `memory.modelResult` is a known exception to "real": see the note
 below the pushed-events table.
 
+### The new UI's in-process host (behind `skink.ui.next`)
+
+`SkinkUIHost.sys.mjs`'s `connect(window)` is a second way to reach this
+wire, in-process, for the new UI's shell
+(`src/browser/base/content/skink/next/shell.xhtml`). The shell is a
+system-principal chrome document and imports the host with
+`ChromeUtils.importESModule`. `ui/src/wire/inProcessTransport.ts` gives the
+same typed client the same request and response shapes as the DOM transport.
+
+`connect` refuses unless `skink.ui.next` is on and the window it's given is
+a top-level chrome window showing the shell document with the system
+principal. That keeps out other documents and the shell loaded in a frame.
+It checks its argument, so it guards against mistakes, not against other
+chrome code; content can't import the module.
+
+It serves only `config`, computed by `computeSkinkConfig()`, the function
+`SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
+service, so it reports `localMemory: false`. Every other action rejects with
+`"<action>" is not available in the new UI yet`. `scripts/check-ui-actions.mjs`
+checks that each action the host serves (by an `action === "x"` literal, the
+only form it allows) is one `SkinkUIParent` handles.
+
 `relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`
 (built into `SkinkServices.sys.mjs`, which `SkinkUIParent` loads), through
 the same `owner.sendAsyncMessage("Event", …)` call every other pushed event

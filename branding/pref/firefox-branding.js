@@ -31,6 +31,10 @@ pref("devtools.selfxss.count", 5);
 
 // Skink: open Skink's own window, and keep Firefox's first-run and default-browser prompts out of it.
 pref("skink.app.enabled", true);
+// The new UI's own bundle: off by default. openSkinkWindow
+// (browser/components/BrowserContentHandler.sys.mjs, patches/skink.patch)
+// reads this to choose skink.xhtml (the old UI) or next/shell.xhtml.
+pref("skink.ui.next", false);
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");

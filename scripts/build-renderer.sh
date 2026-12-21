@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
 source goose.txt
 test "$(git -C goose rev-parse HEAD)" = "$GOOSE_COMMIT"
 ff=${SKINK_FIREFOX_DIR:-$PWD/firefox}
 out="$ff/browser/base/content/skink/ui"
+next_out="$ff/browser/base/content/skink/next"
 cd goose
 source bin/activate-hermit >/dev/null
 node ../scripts/voice/compile.mjs "$ff/browser/base/content/skink/directCommand.mjs"
@@ -15,3 +17,18 @@ cd desktop
 pnpm run i18n:compile
 node ../../../scripts/services/build.mjs "$ff/browser/actors/SkinkServices.sys.mjs"
 node ../../../scripts/renderer/build.mjs "$out"
+
+# The new UI's own bundle (behind skink.ui.next), entirely separate
+# from the goose-derived build above: ui/vite.config.ts resolves nothing
+# from ./goose, so this never touches it.
+cd "$repo/ui"
+# Reinstall when package.json or the lockfile changed since the last
+# successful install (a content stamp, not file times: a failed npm ci
+# leaves a partial node_modules newer than the lockfile).
+stamp=$(cat package.json package-lock.json | shasum -a 256 | cut -d' ' -f1)
+if [ "$(cat node_modules/.skink-install 2>/dev/null)" != "$stamp" ]; then
+  npm ci
+  echo "$stamp" > node_modules/.skink-install
+fi
+# Its own folder, emptied by each build; shell.xhtml sits beside it.
+npm run build -- --outDir "$next_out/bundle"
