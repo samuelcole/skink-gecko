@@ -123,7 +123,7 @@ All but `relay.active` (see below) take `session` as their first argument.
 
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
-| `relay.open` | `session`, `url` | relay-defined | `url` must match the pane's current MCP server offer. |
+| `relay.open` | `session`, `url`, `tools` (must be `null`/absent) | relay-defined | `url` must match the pane's current MCP server offer. The parent refuses the request outright if `tools` is anything but `null`/absent; goose always sends it (`undefined` when it has none), so the wire always carries this third argument even though nothing may use it yet. |
 | `relay.close` | `session` | — | |
 | `relay.info` | `session`, `name` | relay-defined | |
 | `relay.answer` | `session`, `requestId`, `answer` | relay-defined | Answers a pushed `relay.gate`. |
@@ -155,7 +155,7 @@ treated as `unknown`.
 | `memory.getSiteTool` | memory host's own | memory host's own (off: `null`) | |
 | `memory.putSiteTool` | memory host's own | memory host's own (off: `false`) | |
 | `memory.deleteSiteTool` | memory host's own | memory host's own (off: `false`) | |
-| `memory.modelResult` | `id`, `text \| null` | throws `"Invalid memory request"` today | The reply to a pushed `memory.model` (see below); see the note below the pushed-events table. |
+| `memory.modelResult` | `id`, `text \| null` | throws today, `"Memory requires local chat"` while off or `"Invalid memory request"` while on | The reply to a pushed `memory.model` (see below); see the note below the pushed-events table. |
 
 ### Otari and search
 
@@ -210,13 +210,19 @@ a Gecko bug; flagged here rather than fixed, since adding the push would be
 new behavior outside this change.
 
 The other side of that same gap: `memory.modelResult` (the reply
-`onModelRequest` would send back) has no handler either. goose's
-`registerMemoryIpc` (`goose/ui/desktop/src/skink/memory/memoryHost.ts`)
-registers `ipcMain.handle('skink-memory:<channel>', …)` for every memory
-channel `scripts/services/memory.js` forwards to by name
-(`action.slice(7)`, kebab-cased), but never for `'skink-memory:model-result'`
-— `memory.js:211-215`'s generic lookup then throws `"Invalid memory
-request"` for it. Also pre-existing and on the goose side; not fixed here.
+`onModelRequest` would send back) has no handler either, and throws
+either of two ways depending on state. While local chat is off,
+`SkinkUIParent.sys.mjs`'s own "disabled" fallback switch (~line 1443)
+never reaches `scripts/services/memory.js` at all: `memory.modelResult`
+isn't one of its `case`s, so the `default` throws `"Memory requires
+local chat"`. While it's on, the request does reach `memory.js`, but
+goose's `registerMemoryIpc` (`goose/ui/desktop/src/skink/memory/
+memoryHost.ts`) registers `ipcMain.handle('skink-memory:<channel>', …)`
+for every memory channel `memory.js` forwards to by name
+(`action.slice(7)`, kebab-cased), but never for
+`'skink-memory:model-result'` — `memory.js:213-215`'s generic lookup
+then throws `"Invalid memory request"` for it. Also pre-existing and on
+the goose side; not fixed here.
 
 ### The agent socket
 

@@ -3,11 +3,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Keeps three things honest against each other: SkinkUIParent.sys.mjs (and
+// Keeps four things honest against each other: SkinkUIParent.sys.mjs (and
 // the scripts/services/ modules it loads as SkinkServices.sys.mjs), the
-// actions doc (src/browser/actors/SkinkUIActions.md) and the wire client
-// (ui/src/wire/client.ts). Run with no arguments from anywhere; paths are
-// resolved from this file's own location.
+// actions doc (src/browser/actors/SkinkUIActions.md), the wire client
+// (ui/src/wire/client.ts) and, for pushed events only, bridge.js
+// (scripts/renderer/bridge.js). Run with no arguments from anywhere;
+// paths are resolved from this file's own location.
 //
 //   node scripts/check-ui-actions.mjs
 //
@@ -20,9 +21,13 @@
 //    "x", ...)` shorthand for the same) is named in neither the doc nor
 //    the client;
 //  - the client calls `this.request("x", ...)` for an action that is
-//    neither one of those exact literals nor under a prefix SkinkUIParent
-//    tests with `action.startsWith("x.")` (its own namespacing, e.g.
-//    "memory.", "otari.", "pane.", "pages.", "relay.");
+//    neither one of those exact literals nor under the "memory."/"otari."
+//    prefix (the only two SkinkUIParent routes by `action.startsWith(…)`
+//    to a handler that itself accepts any name under it; "pane."/"pages."/
+//    "relay." are also tested with `action.startsWith(…)`, but only to
+//    route to a switch with its own fixed set of cases, already covered
+//    by the first bullet, so a name under one of those three that isn't
+//    an exact literal too is rejected, not given the benefit of the doubt);
 //  - under the "memory." or "otari." prefix specifically (the only two
 //    whose individual names mostly aren't literal `case` labels already
 //    covered by the first bullet), the doc or the client names one that
@@ -36,7 +41,13 @@
 //    goose's memory host in particular has channels this wire never uses;
 //  - the client subscribes with `this.on("x", ...)` to an event name that
 //    isn't one of the exact pushed names above. Pushed events have no
-//    prefix-namespacing to allow for, unlike actions.
+//    prefix-namespacing to allow for, unlike actions;
+//  - scripts/renderer/bridge.js subscribes with `….on("x", ...)` or emits
+//    with `….emit("x", ...)` an event name that isn't in the doc (bridge.js
+//    is a thin layer over the client, not the client itself, so it isn't
+//    held to naming every pushed event, only to not naming one that was
+//    never documented — e.g. a typo, or one only it uses locally and
+//    forgot to add to the doc).
 
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -68,7 +79,14 @@ const exactActions = new Set([
   ...matchAll(parentSource, /(?<!\.)\baction\s*===\s*"([^"]+)"/g),
 ]);
 
-const actionPrefixes = matchAll(parentSource, /(?<!\.)\baction\.startsWith\("([^"]+)"\)/g);
+// Only "memory." and "otari." actually let any name through once routed:
+// a "pane."/"pages."/"relay." `action.startsWith(…)` (line ~1498) is a
+// routing gate to ChatPages.request's own switch, not an "any name here
+// is valid" check — an unmatched one falls through that switch with no
+// case and isn't handled at all. Every real pane./pages./relay. action
+// already appears as a literal above, so only these two prefixes get the
+// benefit of the doubt below.
+const actionPrefixes = matchAll(parentSource, /(?<!\.)\baction\.startsWith\("(memory\.|otari\.)"\)/g);
 
 const pushedEventPattern = /sendAsyncMessage\(\s*"Event"\s*,\s*\{\s*pane\s*:\s*"([^"]+)"/g;
 const pushedEvents = new Set([
@@ -182,6 +200,10 @@ const clientSource = read(clientPath);
 const clientActions = new Set(matchAll(clientSource, /\bthis\.request(?:<[^>(]*>)?\(\s*"([^"]+)"/g));
 const clientEvents = new Set(matchAll(clientSource, /\bthis\.on\(\s*"([^"]+)"/g));
 
+const bridgePath = "scripts/renderer/bridge.js";
+const bridgeSource = read(bridgePath);
+const bridgeEvents = new Set(matchAll(bridgeSource, /\.(?:on|emit)\(\s*"([^"]+)"/g));
+
 // --- compare ---
 
 const problems = [];
@@ -217,6 +239,11 @@ for (const action of docActions) {
 for (const pane of clientEvents) {
   if (!pushedEvents.has(pane)) {
     problems.push(`client (${clientPath}) subscribes to event "${pane}", which nothing pushes`);
+  }
+}
+for (const pane of bridgeEvents) {
+  if (!docEvents.has(pane)) {
+    problems.push(`bridge (${bridgePath}) subscribes to or emits event "${pane}", which isn't in the doc`);
   }
 }
 
