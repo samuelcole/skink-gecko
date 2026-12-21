@@ -27,7 +27,7 @@ export const CHANGED = "skink-update-changed";
 export const INSTALL_SCRIPT = `
 pid=$1 app=$2 staged=$3 requirement=$4 relaunch=$5 log=$6 tries=$7
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-# Logging out quits the app and then signals what's left: don't stop between the two renames.
+# Logging out quits the app and then signals what's left: finish anyway.
 trap '' HUP INT TERM
 exec > "$log" 2>&1
 new="$app/.skink-update.app"
@@ -36,17 +36,26 @@ running() {
   kill -0 "$pid" 2>/dev/null || ps -Axo comm= | grep -qF "$app/Contents/MacOS/"
 }
 
+# Exchange two folders in one step (RENAME_SWAP, APFS only), so that even a
+# power cut leaves a whole app. No shell command can, but osascript can call it.
+swap() {
+  /usr/bin/osascript -l JavaScript -e '
+    ObjC.import("stdlib");
+    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    function run(paths) { if ($.renamex_np(paths[0], paths[1], 2) !== 0) $.exit(1); }
+  ' "$1" "$2"
+}
+
 install() {
   rm -rf "$new"
-  # The slow copy happens beside the app's Contents, so the swap is two renames on one volume.
+  # The slow copy happens inside the app's folder, because a swap needs both on one volume.
   ditto "$staged" "$new" || return 1
   codesign --verify --deep --strict -R "$requirement" "$new" || return 1
   xattr -dr com.apple.quarantine "$new"
   if running; then echo "the app is running again"; return 1; fi
-  mv "$app/Contents" "$new/previous" || return 1
-  mv "$new/Contents" "$app/Contents" && return 0
-  mv "$new/previous" "$app/Contents"
-  return 1
+  # The new files must be on disk before anything points at them.
+  sync
+  swap "$new/Contents" "$app/Contents"
 }
 
 while running; do
@@ -57,8 +66,7 @@ done
 install
 result=$?
 echo "install result: $result"
-# If neither rename back worked, .skink-update.app holds the only copy.
-[ -d "$app/Contents" ] && rm -rf "$new"
+rm -rf "$new"
 touch "$app"
 "$relaunch" "$app"
 exit "$result"
@@ -174,6 +182,8 @@ export class Updater {
       return;
     }
     this.watchQuit();
+    // Left behind if an install was cut short.
+    await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
     await this.#restore();
     Cc["@mozilla.org/updates/timer-manager;1"]
       .getService(Ci.nsIUpdateTimerManager)

@@ -270,7 +270,25 @@ class Update(unittest.TestCase):
         self.assertEqual([p.name for p in app.iterdir()], ["Contents"])
         self.assertTrue(intact(app))
 
-        self.assertEqual(self.helper(app, self.newer, m=m, relaunch=str(opener)), 0)
+        # Someone losing power at any moment must still have a whole app. A gap
+        # can slip between two looks: this caught a two-rename swap 2 times in 3.
+        gaps, finished = [], threading.Event()
+
+        def watch():
+            while not finished.is_set():
+                try:
+                    os.stat(app / "Contents/MacOS/skink")
+                except FileNotFoundError:
+                    gaps.append(1)
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            self.assertEqual(self.helper(app, self.newer, m=m, relaunch=str(opener)), 0)
+        finally:
+            finished.set()
+            watcher.join()
+        self.assertEqual(len(gaps), 0, "the app was missing its contents during the swap")
         self.assertEqual(build_of(app), build_of(self.newer))
         self.assertEqual(opened.read_text(), str(app))
 
@@ -283,6 +301,7 @@ class Update(unittest.TestCase):
                              (f"build-{build_of(self.older)}", self.older), ("part", self.older)):
             (folder / name).mkdir(parents=True)
             clone(source, folder / name / "Skink Gecko.app")
+        clone(self.older, app / ".skink-update.app")
         result = m.execute_async_script(f"""
             const [app, done] = arguments;
             const updater = new ({MODULE}.Updater)(app);
@@ -292,6 +311,7 @@ class Update(unittest.TestCase):
         """, script_args=[str(app)])
         self.assertEqual(result, {"state": "ready", "build": good, "scheduled": True})
         self.assertEqual([p.name for p in folder.iterdir()], [f"build-{good}"])
+        self.assertEqual([p.name for p in app.iterdir()], ["Contents"], "an interrupted install's leftovers go")
 
     def test_the_daily_timer_runs_the_check(self):
         app = self.installed(self.older)
