@@ -18,11 +18,16 @@ import type { OtariDisconnect } from './otariMain';
 import type { SavedOtari } from './useSavedOtari';
 import { otariOperator, otariProviderName, parseOtariAddress } from './otariAddress';
 
+// English never loads a catalog (goose's src/i18n/index.ts), so this
+// defaultMessage literal is what English actually renders; every other
+// language is covered by the compiled catalog (scripts/renderer/deviceWording.mjs).
+const mac = window.electron.platform === 'darwin';
+
 const i18n = defineMessages({
   title: { id: 'otariSettings.title', defaultMessage: 'Otari' },
   description: {
     id: 'otariSettings.description',
-    defaultMessage: 'Sign in to otari.ai, or use Otari on this computer.',
+    defaultMessage: `Sign in to otari.ai, or use Otari on this ${mac ? 'Mac' : 'device'}.`,
   },
   connect: { id: 'otariSettings.connect', defaultMessage: 'Connect Otari' },
   connectAgain: { id: 'otariSettings.connectAgain', defaultMessage: 'Connect again' },

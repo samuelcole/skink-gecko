@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { neutralFallbacks, swapDeviceWording } from "./deviceWording.mjs";
+import { neutralFallbacks, swapDeviceWording, swapComputerWording, onThisComputerSource, localModelsDescriptionSource } from "./deviceWording.mjs";
 const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
 const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
 
@@ -120,8 +120,14 @@ await build({
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
       // The bundle is built on the system it ships for.
-      if (process.platform !== "darwin" && id.includes("/src/i18n/compiled/")) {
-        return swapDeviceWording(code, id.slice(id.lastIndexOf("/") + 1));
+      const mac = process.platform === "darwin";
+      if (id.includes("/src/i18n/compiled/")) {
+        const filename = id.slice(id.lastIndexOf("/") + 1);
+        // "this Mac" (SKK-405) already says the right thing on macOS, so
+        // this only runs off it. "this computer" (SKK-448) never said the
+        // right thing anywhere, so it runs on every platform.
+        if (!mac) code = swapDeviceWording(code, filename);
+        return swapComputerWording(code, filename, mac);
       }
       // English fallbacks behind the catalogs' device wording, on every system.
       const fallback = neutralFallbacks(code, id);
@@ -241,7 +247,8 @@ await build({
       }
       if (id.endsWith("/settings/models/bottom_bar/ModelsBottomBar.tsx")) {
         const picker = readFileSync(new URL("ChatModel.tsx", import.meta.url), "utf8");
-        return replace(readFileSync(overrides.get(id), "utf8"), "export default function ModelsBottomBar({",
+        const source = onThisComputerSource(readFileSync(overrides.get(id), "utf8"), mac);
+        return replace(source, "export default function ModelsBottomBar({",
           picker + `
 export default function ModelsBottomBar(props: ModelsBottomBarProps) {
   return props.sessionId ? <ChatModel key={props.sessionId} {...props} /> : <DefaultModel {...props} />;
@@ -256,8 +263,15 @@ function DefaultModel({`);
       }
       if (id.endsWith("/SuggestedLocalModel.tsx"))
         return code.replaceAll("onClick={onChooseOtari}", "hidden");
+      // Pure upstream components with no other override: English's
+      // defaultMessage literal (see deviceWording.mjs) is the only thing
+      // naming "this computer" here, on every platform.
+      if (id.endsWith("/src/components/MessageList.tsx"))
+        return onThisComputerSource(code, mac);
+      if (id.endsWith("/src/components/settings/models/subcomponents/SwitchModelModal.tsx"))
+        return localModelsDescriptionSource(code, mac);
       if (id.endsWith("/src/components/onboarding/OnboardingSuccess.tsx"))
-        return replace(code, "<CeilingQuestion />", "");
+        return onThisComputerSource(replace(code, "<CeilingQuestion />", ""), mac);
       if (id.endsWith("/src/components/Layout/NavigationPanel.tsx"))
         return replace(replace(code, "return appsExtensionEnabled;", "return false;"),
           "return developerModeEnabled;", "return false;");
