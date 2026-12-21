@@ -77,6 +77,10 @@ await build({
     },
     async resolveId(source, importer, options) {
       if (source === "virtual:skink") return "\0skink";
+      // ui/src/wire/client.ts: the one typed implementation of the
+      // SkinkRequest/SkinkResponse wire, which bridge.js (loaded as the
+      // "\0skink" virtual module below) is a thin layer over.
+      if (source === "skink-wire") return resolve("../../../ui/src/wire/client.ts");
       const redirectIfOverlaid = (resolved) => {
         if (!resolved) return resolved;
         const [path, query = ""] = resolved.id.split("?");

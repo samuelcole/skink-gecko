@@ -1,0 +1,8 @@
+{
+  "name": "skink-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/wire/client.test.ts ../scripts/renderer/bridge.test.ts && node ../scripts/check-ui-actions.mjs"
+  }
+}
