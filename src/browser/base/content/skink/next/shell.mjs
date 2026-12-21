@@ -52,6 +52,61 @@ function create({ openWindowInfo, name, remoteType } = {}) {
   return b;
 }
 
+// window.open and target=_blank: open a pane in this window, never a
+// Firefox window. Without window.browserDOMWindow, Gecko falls back to
+// OPEN_NEWWINDOW for a page's popup (ContentParent.cpp), leaving an
+// unmanaged top-level window outside this shell's layout entirely.
+Services.prefs.getDefaultBranch("").setIntPref("browser.link.open_newwindow.restriction", 0);
+Services.prefs.getDefaultBranch("").setBoolPref("print.prefer_system_dialog", true);
+window.browserDOMWindow = {
+  QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+  openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
+    const b = create();
+    b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
+    show(b);
+    return b.browsingContext;
+  },
+  createContentWindow(uri, openWindowInfo, where, flags, triggeringPrincipal) {
+    return this.openURI(uri ?? Services.io.newURI("about:blank"), openWindowInfo, where, flags, triggeringPrincipal);
+  },
+  createContentWindowInFrame(uri, params, where, flags, name) {
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      // window.print(): Firefox's PrintUtils makes the print copy; Skink uses the system print dialog.
+      if (!window.PrintUtils) {
+        Services.scriptloader.loadSubScript("chrome://global/content/printUtils.js", window);
+      }
+      return window.PrintUtils.handleStaticCloneCreatedForPrint(params.openWindowInfo);
+    }
+    const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType });
+    if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
+      show(b);
+    } else {
+      render();
+    }
+    return b;
+  },
+  openURIInFrame(uri, params, where, flags, name) {
+    const b = this.createContentWindowInFrame(uri, params, where, flags, name);
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      return b;
+    }
+    b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal: params.triggeringPrincipal, policyContainer: params.policyContainer, referrerInfo: params.referrerInfo });
+    return b;
+  },
+  canClose: () => true,
+  get tabCount() {
+    return panes.children.length;
+  },
+};
+// A page's window.close() (a popup finishing, say) closes its pane.
+window.addEventListener("DOMWindowClose", e => {
+  const b = [...panes.children].find(p => p == e.target || p.browsingContext == e.target?.browsingContext);
+  if (b) {
+    e.preventDefault();
+    host.close(String(b.browserId));
+  }
+}, true);
+
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
 function render() {
@@ -196,6 +251,7 @@ const OVERLAY_IDS = {
   dropdown: "shell-overlay-dropdown",
   popover: "shell-overlay-popover",
   toast: "shell-overlay-toast",
+  tooltip: "shell-overlay-tooltip",
 };
 let overlayShown = null;
 
@@ -205,6 +261,24 @@ let overlayShown = null;
 function overlayAnchor() {
   const r = panes.getBoundingClientRect();
   return { left: r.left + r.width * 0.3, top: r.top + r.height * 0.3 };
+}
+
+// A small marker inside #root (the chat column), created here (chrome JS)
+// rather than from the React bundle, so the tooltip demo below has a real
+// "anchor element inside #root" to sit near, the way a real tooltip would
+// anchor to a chat button. Appended once, lazily: by the time anything
+// calls tooltip() the bundle's one-shot render into #root has long
+// settled, so adding a sibling child here doesn't race React's own commit.
+const root = document.getElementById("root");
+function rootAnchor() {
+  let anchor = document.getElementById("shell-tooltip-anchor");
+  if (!anchor) {
+    anchor = html("div");
+    anchor.id = "shell-tooltip-anchor";
+    anchor.style.cssText = "position:absolute;right:0;top:50%;width:1px;height:1px;";
+    root.append(anchor);
+  }
+  return anchor;
 }
 
 function hideOverlay() {
@@ -236,7 +310,7 @@ window.skinkShellOverlayDemo = {
     hideOverlay();
     const d = html("dialog");
     d.id = OVERLAY_IDS.dialog;
-    d.style.cssText = "width:260px;height:160px;font:16px system-ui;";
+    d.style.cssText = "width:260px;height:160px;font:16px system-ui;background:#1976d2;color:#fff;";
     d.textContent = "Shell overlay: dialog";
     document.documentElement.append(d);
     d.showModal();
@@ -250,7 +324,7 @@ window.skinkShellOverlayDemo = {
     const d = html("div");
     d.id = OVERLAY_IDS.popover;
     d.setAttribute("popover", "auto");
-    d.style.cssText = `position:fixed;left:${left + 40}px;top:${top + 40}px;margin:0;width:220px;height:140px;font:16px system-ui;background:Canvas;color:CanvasText;border:1px solid currentColor;`;
+    d.style.cssText = `position:fixed;left:${left + 40}px;top:${top + 40}px;margin:0;width:220px;height:140px;font:16px system-ui;background:#9c27b0;color:#fff;border:1px solid #000;`;
     d.textContent = "Shell overlay: popover";
     document.documentElement.append(d);
     d.showPopover();
@@ -279,6 +353,24 @@ window.skinkShellOverlayDemo = {
     d.textContent = "Shell overlay: toast";
     document.documentElement.append(d);
     overlayShown = OVERLAY_IDS.toast;
+  },
+  // Ordinary stacking order, no top layer, like dropdown/toast, but
+  // anchored to an element inside #root near its own right edge so the
+  // tooltip extends out of the chat column into the page beside it. This
+  // is the exact shape of SKK-434's bug (a chat tooltip drawn under the
+  // page beside it, because nothing inside the chat's own content could
+  // ever paint over a sibling <browser>); this shell's chrome-level
+  // z-index fixes it architecturally.
+  tooltip() {
+    hideOverlay();
+    const r = rootAnchor().getBoundingClientRect();
+    const d = html("div");
+    d.id = OVERLAY_IDS.tooltip;
+    d.setAttribute("role", "tooltip");
+    d.style.cssText = `position:fixed;left:${r.left - 160}px;top:${r.top - 20}px;z-index:1000;width:220px;height:60px;font:14px system-ui;background:#ff5722;color:#fff;border:1px solid #000;`;
+    d.textContent = "Shell overlay: tooltip";
+    document.documentElement.append(d);
+    overlayShown = OVERLAY_IDS.tooltip;
   },
   hide: hideOverlay,
 };
