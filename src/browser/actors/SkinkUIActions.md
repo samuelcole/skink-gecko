@@ -30,6 +30,23 @@ particular, has channels (`retain-conversation`) this wire has never
 used. `memory.modelResult` is a known exception to "real": see the note
 below the pushed-events table.
 
+### The new UI's in-process host (behind `skink.ui.next`)
+
+`SkinkUIHost.sys.mjs`'s `connect(window)` is a second, in-process way to
+reach this wire, for the new UI's shell
+(`src/browser/base/content/skink/next/shell.xhtml`) — a system-principal
+chrome document that imports it directly with `ChromeUtils.importESModule`,
+with no JSWindowActor, no message manager and no JSON on the wire until
+`ui/src/wire/inProcessTransport.ts`'s `createInProcessTransport` puts one
+there. It refuses to connect at all unless `skink.ui.next` is on and the
+caller's window is that shell document itself, with the system principal.
+Once connected, it serves only `config` — computed by `computeSkinkConfig()`,
+the exact function `SkinkUIParent`'s own `"config"` case below calls, so the
+two can't drift. Every other action rejects with `"<action>" is not
+available in the new UI yet`; `scripts/check-ui-actions.mjs` also checks
+that any action `SkinkUIHost.sys.mjs` serves by a literal `action === "x"`
+is one `SkinkUIParent` actually handles.
+
 `relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`
 (built into `SkinkServices.sys.mjs`, which `SkinkUIParent` loads), through
 the same `owner.sendAsyncMessage("Event", …)` call every other pushed event

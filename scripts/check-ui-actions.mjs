@@ -59,7 +59,9 @@ const read = relative => readFileSync(join(repoRoot, relative), "utf8");
 const parentPath = "src/browser/actors/SkinkUIParent.sys.mjs";
 const docPath = "src/browser/actors/SkinkUIActions.md";
 const clientPath = "ui/src/wire/client.ts";
+const hostPath = "src/browser/actors/SkinkUIHost.sys.mjs";
 const parentSource = read(parentPath);
+const hostSource = read(hostPath);
 
 const servicesDir = join(repoRoot, "scripts/services");
 const serviceSources = readdirSync(servicesDir)
@@ -244,6 +246,17 @@ for (const pane of clientEvents) {
 for (const pane of bridgeEvents) {
   if (!docEvents.has(pane)) {
     problems.push(`bridge (${bridgePath}) subscribes to or emits event "${pane}", which isn't in the doc`);
+  }
+}
+
+// SkinkUIHost.sys.mjs (the new UI's in-process host, behind skink.ui.next)
+// only ever serves an action by an exact `action === "x"` literal; any name
+// it answers that way must be one SkinkUIParent genuinely handles too, so
+// the new UI's host can't silently grow an action the old wire never had.
+const hostActions = new Set(matchAll(hostSource, /\baction\s*===\s*"([^"]+)"/g));
+for (const action of hostActions) {
+  if (!isKnownAction(action)) {
+    problems.push(`host (${hostPath}) serves action "${action}", which SkinkUIParent does not handle`);
   }
 }
 

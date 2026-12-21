@@ -2,7 +2,7 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,14 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,15 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
@@ -13,6 +13,7 @@ index 04f4e98640..4e04228047 100644
 +    "SkinkPagesServer.sys.mjs",
 +    "SkinkServices.sys.mjs",
 +    "SkinkUIChild.sys.mjs",
++    "SkinkUIHost.sys.mjs",
 +    "SkinkUIParent.sys.mjs",
      "SpeechDispatcherChild.sys.mjs",
      "SpeechDispatcherParent.sys.mjs",
@@ -21,7 +22,7 @@ diff --git a/browser/base/jar.mn b/browser/base/jar.mn
 index 769a943bea..b04b5979b8 100644
 --- a/browser/base/jar.mn
 +++ b/browser/base/jar.mn
-@@ -36,6 +36,16 @@ browser.jar:
+@@ -36,6 +36,17 @@ browser.jar:
          content/browser/blanktab.html                 (content/blanktab.html)
          content/browser/browser.js                    (content/browser.js)
  *       content/browser/browser.xhtml                 (content/browser.xhtml)
@@ -35,13 +36,14 @@ index 769a943bea..b04b5979b8 100644
 +        content/browser/skink/dictation.mjs (content/skink/dictation.mjs)
 +        content/browser/skink/directCommand.mjs (content/skink/directCommand.mjs)
 +        content/browser/skink/app.mjs                           (content/skink/app.mjs)
++        content/browser/skink/next/                             (content/skink/next/**)
          content/browser/browser-a11yUtils.js          (content/browser-a11yUtils.js)
          content/browser/browser-addons.js             (content/browser-addons.js)
          content/browser/browser-captivePortal.js      (content/browser-captivePortal.js)
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
-@@ -409,6 +409,36 @@
+@@ -409,6 +409,40 @@
    });
  }
 
@@ -66,9 +68,13 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
++  // skink.ui.next (SKK-428): the new UI's own bundle, off by default.
++  const url = Services.prefs.getBoolPref("skink.ui.next", false)
++    ? "chrome://browser/content/skink/next/shell.xhtml"
++    : "chrome://browser/content/skink/skink.xhtml";
 +  return Services.ww.openWindow(
 +    null,
-+    "chrome://browser/content/skink/skink.xhtml",
++    url,
 +    "_blank",
 +    "chrome,all,dialog=no,resizable,remote,fission",
 +    args
@@ -78,7 +84,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
  function openPreferences(cmdLine) {
    openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:preferences");
  }
-@@ -580,6 +610,21 @@
+@@ -580,6 +614,21 @@
        }
      } catch (e) {
        console.error(e);
@@ -100,7 +106,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1848,21 @@
+@@ -1803,6 +1852,21 @@
        }
      }
 

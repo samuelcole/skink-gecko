@@ -299,6 +299,26 @@ const liveTools = [
     { name: toolName, input: { type: "object" } }, ["name"]),
 ];
 
+/**
+ * The "config" action's result. SkinkUIParent's own "config" case passes its
+ * document-bound state: the source it was created with and its localMemory,
+ * which turns false after a failed start. SkinkUIHost (the new UI's
+ * in-process host) has no agent yet, so it uses the defaults, read from the
+ * pref. Both call this, so the shape can't drift.
+ */
+export function computeSkinkConfig(
+  source = Services.prefs.getStringPref("skink.agent.model", "") || "--setup",
+  localMemory = source !== "--setup" && PathUtils.isAbsolute(source),
+) {
+  return {
+    GOOSE_VERSION: Services.appinfo.version,
+    GOOSE_WORKING_DIR: paths().cwd,
+    isNemotron: localMemory && PathUtils.filename(source) === MODEL,
+    localMemory,
+    liveTools: PageActions.liveEnabled() ? liveTools : [],
+  };
+}
+
 function requestedHomepage(words, hasPage) {
   const request = words.trim().toLowerCase().replace(/\s+/g, " ")
     .replace(/^(?:(?:can|could|would) you )?(?:please )?/, "").replace(/(?: please)?[?.!]?$/, "");
@@ -1519,9 +1539,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         return write;
       }
       case "config":
-        return { GOOSE_VERSION: Services.appinfo.version, GOOSE_WORKING_DIR: paths().cwd,
-          isNemotron: this.localMemory && PathUtils.filename(this.source) === MODEL,
-          localMemory: this.localMemory, liveTools: PageActions.liveEnabled() ? liveTools : [] };
+        return computeSkinkConfig(this.source, this.localMemory);
       case "appProxy": {
         // The sandbox MCP App frames load in (scripts/services/appProxy.js).
         const { appProxy } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
