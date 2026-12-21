@@ -159,3 +159,113 @@ test("AgentSocket does not revive after a late open push once its own open rejec
   await Promise.resolve();
   assert.equal(socket.readyState, 3);
 });
+
+test("AgentSocket.close() after a failed send does not throw and still sends a close request (R2)", async () => {
+  const rig = await loadBridge();
+  const socket = new rig.electron.AgentSocket();
+  const events: string[] = [];
+  socket.addEventListener("error", () => events.push("error"));
+  socket.addEventListener("close", () => events.push("close"));
+  socket.send("hello");
+  const sendRequest = rig.sent.find(s => s.action === "send" && s.args[0] === socket.channel)!;
+  rig.respondError(sendRequest.id, "socket gone");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(events, ["error"]);
+  assert.equal(socket.readyState, 3);
+  // The channel was already torn down client-side by the failed send; a
+  // caller that still calls close() afterward (goose's own teardown path)
+  // must not throw, and still asks Gecko to close it.
+  assert.doesNotThrow(() => socket.close());
+  assert.deepEqual(events, ["error", "close"]);
+  assert.equal(socket.readyState, 3);
+  assert.ok(rig.sent.some(s => s.action === "close" && s.args[0] === socket.channel));
+});
+
+test("pages.onCancel is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[] = [];
+  rig.electron.pages.onCancel((session: string, id: string) => calls.push([session, id]));
+  rig.push("pages.cancel", ["s1", "call-1"]);
+  await Promise.resolve();
+  rig.electron.emit("pages.cancel", ["s1", "call-2"]);
+  await Promise.resolve();
+  assert.deepEqual(calls, [
+    ["s1", "call-1"],
+    ["s1", "call-2"],
+  ]);
+});
+
+test("siteRelay.onGate is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[] = [];
+  rig.electron.siteRelay.onGate((gate: unknown) => {
+    calls.push(gate);
+    return { allow: false };
+  });
+  rig.push("relay.gate", [{ sessionId: "s1", requestId: "r1" }]);
+  await Promise.resolve();
+  rig.electron.emit("relay.gate", [{ sessionId: "s1", requestId: "r2" }]);
+  await Promise.resolve();
+  assert.deepEqual(calls, [
+    { sessionId: "s1", requestId: "r1" },
+    { sessionId: "s1", requestId: "r2" },
+  ]);
+});
+
+test("siteRelay.onGateWithdraw is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[] = [];
+  rig.electron.siteRelay.onGateWithdraw((requestId: string) => calls.push(requestId));
+  rig.push("relay.withdraw", ["r1"]);
+  await Promise.resolve();
+  rig.electron.emit("relay.withdraw", ["r2"]);
+  await Promise.resolve();
+  assert.deepEqual(calls, ["r1", "r2"]);
+});
+
+test("webPane.onEvent is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[] = [];
+  rig.electron.webPane.onEvent((event: unknown) => calls.push(event));
+  rig.push("pane.event", [{ sessionId: "s1", type: "closed" }]);
+  await Promise.resolve();
+  rig.electron.emit("pane.event", [{ sessionId: "s1", type: "navigated" }]);
+  await Promise.resolve();
+  assert.deepEqual(calls, [
+    { sessionId: "s1", type: "closed" },
+    { sessionId: "s1", type: "navigated" },
+  ]);
+});
+
+test("memory.onModelRequest is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[] = [];
+  rig.electron.memory.onModelRequest(async (input: unknown) => {
+    calls.push(input);
+    return "a reply";
+  });
+  rig.push("memory.model", ["req-1", { prompt: "first" }]);
+  await Promise.resolve();
+  await Promise.resolve();
+  rig.electron.emit("memory.model", ["req-2", { prompt: "second" }]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ prompt: "first" }, { prompt: "second" }]);
+});
+
+test("onOpenWebLink is reached by both a push and a local emit, exactly once each", async () => {
+  const rig = await loadBridge();
+  const calls: string[] = [];
+  rig.electron.onOpenWebLink(async (url: string) => {
+    calls.push(url);
+  });
+  // onOpenWebLink's incomingLink push carries a bare string, not an array.
+  rig.push("incomingLink", "https://example.com/first");
+  await Promise.resolve();
+  await Promise.resolve();
+  rig.electron.emit("incomingLink", "https://example.com/second");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["https://example.com/first", "https://example.com/second"]);
+});
