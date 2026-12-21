@@ -61,7 +61,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `goose.txt` | Goose checkout used to build the React renderer |
 | `agent.txt` | Exact skink-agent source commit |
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
-| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding |
+| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the goose fork's skink; `scripts/make-icon.sh` (needs Xcode) rebuilds `Assets.car` and the `default*.png` window icons from it |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
 | `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
