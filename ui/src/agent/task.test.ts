@@ -140,28 +140,22 @@ test("a second question starts a new turn once the first has agent text", () => 
   assert.equal(view.turns[1]!.text, "");
 });
 
-test("a tool_call_update that arrives before its own tool_call is held, and applied once the tool_call arrives", () => {
-  const afterUpdate = reduceTask(initialTaskView(), {
+test("a tool_call_update for an id this view never saw opened is dropped and counted, not invented as a blank tool call", () => {
+  const view = reduceTask(initialTaskView(), {
     kind: "update",
-    update: { sessionUpdate: "tool_call_update", toolCallId: "early", status: "completed", _meta: { skink: { permission: "allowed" } } },
+    update: { sessionUpdate: "tool_call_update", toolCallId: "never-opened", status: "completed", _meta: { skink: { permission: "allowed" } } },
   });
-  // Held as a placeholder: a real entry, with the update's own status and
-  // permission already recorded, even though its title/kind aren't known
-  // yet.
-  assert.equal(afterUpdate.turns.length, 1);
-  assert.deepEqual(afterUpdate.turns[0]!.toolCalls, [{ id: "early", title: "", kind: "", status: "completed", permission: "allowed" }]);
+  assert.deepEqual(view.turns, []);
+  assert.equal(view.dropped, 1);
 
-  const afterOpen = reduceTask(afterUpdate, {
+  // A later, real tool_call for a different id must still work — one
+  // dropped push doesn't poison the rest of the view.
+  const afterOpen = reduceTask(view, {
     kind: "update",
-    update: { sessionUpdate: "tool_call", toolCallId: "early", title: "search", kind: "other", status: "pending" },
+    update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "search", kind: "other", status: "pending" },
   });
-  // The late-arriving open fills in title/kind, but must not regress the
-  // status (or permission) the earlier update already recorded — the
-  // open's own "pending" status loses.
-  assert.equal(afterOpen.turns.length, 1, "the late tool_call must not create a second entry");
-  assert.deepEqual(afterOpen.turns[0]!.toolCalls, [
-    { id: "early", title: "search", kind: "other", status: "completed", permission: "allowed" },
-  ]);
+  assert.equal(afterOpen.turns[0]!.toolCalls.length, 1);
+  assert.equal(afterOpen.dropped, 1, "the earlier drop must still be counted");
 });
 
 test("a tool_call_update with no status merges, leaving the tool call's existing status alone", () => {
@@ -182,6 +176,24 @@ test("a message chunk with a non-text content type is ignored, not folded as tex
     update: { sessionUpdate: "agent_message_chunk", content: { type: "image", text: "should not render" } },
   });
   assert.deepEqual(view, initialTaskView());
+});
+
+test("a text chunk with no actual text is dropped and counted, not folded as an empty string", () => {
+  const view = reduceTask(initialTaskView(), {
+    kind: "update",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text" } },
+  });
+  assert.deepEqual(view.turns, []);
+  assert.equal(view.dropped, 1);
+});
+
+test("a _skink/task push carries the dropped count forward, not just the update pushes", () => {
+  const afterDrop = reduceTask(initialTaskView(), {
+    kind: "update",
+    update: { sessionUpdate: "tool_call_update", toolCallId: "never-opened", status: "completed" },
+  });
+  const afterTask = reduceTask(afterDrop, { kind: "task", task: { identifier: "t1", status: "running" } });
+  assert.equal(afterTask.dropped, 1);
 });
 
 test("a _skink/task push with no waiting field leaves the view with no waiting key at all", () => {

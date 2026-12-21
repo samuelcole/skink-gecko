@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -35,6 +35,16 @@ export interface TaskView {
   status: TaskStatus;
   turns: TurnView[];
   waiting?: TaskWaiting;
+  /** How many pushes this view couldn't fold in — a well-formed push the
+   * connection dispatched, but this reducer had nothing to attach to a
+   * turn's own tool call (see applyToolCallUpdate) or no text to render
+   * (a "text" chunk with no `text`). Absent, not zero, when nothing's
+   * been dropped, so a view nothing ever went wrong for still compares
+   * equal to a plain `{identifier, status, turns}` literal. A UI can
+   * watch this (together with AcpClient's own `droppedMessageCount`, for
+   * pushes malformed enough never to reach a reducer at all) to show a
+   * "this view may be incomplete" state. */
+  dropped?: number;
 }
 
 /** The two kinds of agent message the reducer folds, already unwrapped to
@@ -62,7 +72,12 @@ function applyTask(view: TaskView, task: TaskNotification): TaskView {
     status: task.status,
     turns,
     ...(task.waiting !== undefined ? { waiting: task.waiting } : {}),
+    ...(view.dropped !== undefined ? { dropped: view.dropped } : {}),
   };
+}
+
+function withDrop(view: TaskView): TaskView {
+  return { ...view, dropped: (view.dropped ?? 0) + 1 };
 }
 
 function withLastTurnStopReason(turns: TurnView[], stopReason: string): TurnView[] {
@@ -77,27 +92,40 @@ function withLastTurnStopReason(turns: TurnView[], stopReason: string): TurnView
 function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
   switch (update.sessionUpdate) {
     case "user_message_chunk":
-      // Only a text chunk is folded into the question/answer text this
-      // view renders; some other content kind the agent may ever add is
-      // accepted on the wire (see ChunkContent) but has nothing here to
-      // render it as, so it's ignored rather than guessed at.
-      return update.content.type === "text" && typeof update.content.text === "string"
-        ? { ...view, turns: appendUserChunk(view.turns, update.content.text) }
-        : view;
+      return applyChunk(view, update.content, appendUserChunk);
     case "agent_message_chunk":
-      return update.content.type === "text" && typeof update.content.text === "string"
-        ? { ...view, turns: appendAgentChunk(view.turns, update.content.text) }
-        : view;
+      return applyChunk(view, update.content, appendAgentChunk);
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status) };
-    case "tool_call_update":
+    case "tool_call_update": {
+      if (!findToolCall(view.turns, update.toolCallId)) {
+        // The agent always opens a tool call (tool_call) before it ever
+        // updates one. An update for an id this view never saw opened
+        // means an earlier push — most likely that very tool_call — was
+        // missed or dropped, so there's nothing to safely attach this
+        // one to either: dropped and counted, not folded in as a tool
+        // call row that was never really announced.
+        return withDrop(view);
+      }
       return {
         ...view,
         turns: applyToolCallUpdate(view.turns, update.toolCallId, update.status, update._meta?.skink?.permission),
       };
+    }
     default:
       return view;
   }
+}
+
+/** A message chunk's own `content`: only `type === "text"` is folded into
+ * the question/answer text a turn renders — some other content kind the
+ * agent may ever add is accepted on the wire (see ChunkContent) but has
+ * nothing here to render it as, so it's ignored, not an error. A "text"
+ * chunk with no actual `text`, though, is malformed: dropped and counted. */
+function applyChunk(view: TaskView, content: ChunkContent, append: (turns: TurnView[], text: string) => TurnView[]): TaskView {
+  if (content.type !== "text") return view;
+  if (typeof content.text !== "string") return withDrop(view);
+  return { ...view, turns: append(view.turns, content.text) };
 }
 
 function emptyTurn(): TurnView {
@@ -149,12 +177,10 @@ function updateToolCallFields(turns: TurnView[], id: string, updater: (current: 
 function appendToolCall(turns: TurnView[], id: string, title: string, kind: string, status: string): TurnView[] {
   const base = turns.length === 0 ? [emptyTurn()] : turns;
   // A duplicate `tool_call` open for an id already recorded — a replay
-  // burst re-sending the same push, or this being the (possibly late)
-  // open for an id a tool_call_update already created a placeholder for
-  // (see applyToolCallUpdate) — only ever needs title/kind applied:
+  // burst re-sending the same push — only ever needs title/kind applied:
   // tool_call is the one push that carries those, but status only ever
-  // moves forward through a tool_call_update, including one that's
-  // already recorded here because it arrived first.
+  // moves forward through a tool_call_update, so a repeat of the open
+  // itself must not regress it.
   if (findToolCall(base, id)) return updateToolCallFields(base, id, current => ({ ...current, title, kind }));
   const last = base[base.length - 1]!;
   const copy = base.slice();
@@ -170,42 +196,17 @@ function findToolCall(turns: TurnView[], id: string): ToolCallView | undefined {
   return undefined;
 }
 
+/** Applies a tool_call_update to a tool call the caller has already
+ * confirmed exists (see applyUpdate's own check, above) — a partial
+ * update, one that carries only `content` or `_meta` with no `status` of
+ * its own, leaves the tool call's existing status alone instead of
+ * overwriting it with `undefined`. */
 function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
   permission?: PermissionOutcome,
 ): TurnView[] {
-  if (!findToolCall(turns, toolCallId)) {
-    // An update for a toolCallId this view never saw opened: rather than
-    // dropping it (there's a real status, maybe a real permission, that
-    // would otherwise be lost), hold it as a placeholder — title/kind
-    // stay blank, since tool_call is the only push that ever carries
-    // those — so a tool_call_update that arrives before its own
-    // tool_call still wins; appendToolCall, above, fills the metadata in
-    // without disturbing the status or permission recorded here once the
-    // open push does arrive.
-    const base = turns.length === 0 ? [emptyTurn()] : turns;
-    const last = base[base.length - 1]!;
-    const copy = base.slice();
-    copy[copy.length - 1] = {
-      ...last,
-      toolCalls: [
-        ...last.toolCalls,
-        {
-          id: toolCallId,
-          title: "",
-          kind: "",
-          status: status ?? "",
-          ...(permission !== undefined ? { permission } : {}),
-        },
-      ],
-    };
-    return copy;
-  }
-  // A partial update — one that carries only `content` or `_meta`, with
-  // no `status` of its own — leaves the tool call's existing status
-  // alone instead of overwriting it with `undefined`.
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
     ...(status !== undefined ? { status } : {}),
