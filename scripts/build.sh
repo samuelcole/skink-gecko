@@ -30,11 +30,14 @@ export MOZCONFIG="$PWD/mozconfig"
 # In a slot, scripts/slot.sh already runs this script at low priority, with
 # capped jobs and a stripped environment.
 mach() { (cd "$ff" && ./mach "$@"); }
+# mach ignores MOZ_PARALLEL_BUILD in the environment (it reads that name only
+# from a mozconfig), so pass slot.sh's cap as -j. 0 is mach's own default.
+jobs=${MOZ_PARALLEL_BUILD:-0}
 
 if [ -n "$faster" ] && [ -f "$ff/obj-skink/config.status" ]; then
-  mach build faster
+  mach build -j "$jobs" faster
 else
-  mach build
+  mach build -j "$jobs"
 fi
 mach package
 rm -rf dist && mkdir dist
