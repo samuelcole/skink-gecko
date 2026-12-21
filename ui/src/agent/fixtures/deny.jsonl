@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Delete every file in my downloads folder."}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-2","task":{"identifier":"task-2","status":"running"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call","toolCallId":"call-2","title":"Delete files","kind":"execute","status":"pending","rawInput":{"path":"~/Downloads"}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-2","task":{"identifier":"task-2","status":"waiting","waiting":{"requestId":"101","toolCallId":"call-2","title":"Delete files"}}}}
+{"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{"sessionId":"sess-2","toolCall":{"toolCallId":"call-2","title":"Delete files","kind":"execute"},"options":[{"optionId":"allow","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"failed","content":{"type":"text","text":"Permission denied"},"_meta":{"skink":{"permission":"denied"}}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-2","task":{"identifier":"task-2","status":"running"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I won't delete those files without your permission."}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-2","task":{"identifier":"task-2","status":"idle","stopReason":"end_turn"}}}
+{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

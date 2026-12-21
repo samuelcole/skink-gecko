@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Summarize this long document."}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"running"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"tool_call","toolCallId":"call-3","title":"Read the document","kind":"fetch","status":"pending"}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"waiting","waiting":{"requestId":"102","toolCallId":"call-3","title":"Read the document"}}}}
+{"jsonrpc":"2.0","id":102,"method":"session/request_permission","params":{"sessionId":"sess-3","toolCall":{"toolCallId":"call-3","title":"Read the document","kind":"fetch"},"options":[{"optionId":"allow","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-3","status":"cancelled","_meta":{"skink":{"permission":"cancelled"}}}}}
+{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"cancelled","stopReason":"cancelled"}}}
+{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}
