@@ -9,8 +9,8 @@ const locales = readdirSync(compiledDir).filter(f => f.endsWith('.json'));
 const DEVICE_KEYS = ['listening.disclaimer.what', 'onboarding.memory.note',
   'settings.listening.description', 'settings.memory.description'];
 // Keys that legitimately name the Mac for reasons other than device wording:
-// ms abbreviates March as "Mac"; every locale's macInstructions is genuinely
-// macOS-only. A new key naming the Mac outside this list and DEVICE_KEYS is
+// ms abbreviates March as "Mac"; macInstructions (only tr's matches, with
+// "MacOS'ta") is about macOS itself. A new key naming the Mac outside this list and DEVICE_KEYS is
 // a future device reference the rules above don't know about yet.
 const KNOWN_EXCEPTIONS = ['cronPicker.march', 'settings.notifications.modal.macInstructions'];
 
