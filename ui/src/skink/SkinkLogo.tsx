@@ -1,5 +1,6 @@
-// The skink from the app icon (images/icon.svg), without its green tile, in
-// the current text color, so it reads in light and dark themes alike.
+// A one-color skink in the current text color, so it reads in light and dark
+// themes alike. It's the goose fork's drawing, not the app icon's
+// (branding/icon.svg).
 export function SkinkLogo({ className = '' }: { className?: string }) {
   return (
     <svg
