@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Git's bash on Windows has sha256sum but not shasum.
+command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 source goose.txt

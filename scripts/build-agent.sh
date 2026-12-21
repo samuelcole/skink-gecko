@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Git's bash on Windows has sha256sum but not shasum.
+command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 source_dir=${SKINK_AGENT_SOURCE:-../skink-agent}
 revision=$(cat agent.txt)
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
