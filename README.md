@@ -77,6 +77,8 @@ scripts/build.sh        # build the renderer and Firefox in a shared build slot,
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
+`cd ui && npm test` runs the client and bridge tests and the drift check.
+
 Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 
 Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.

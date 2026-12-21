@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --experimental-strip-types src/wire/client.test.ts"
+    "test": "node --experimental-strip-types --test src/wire/client.test.ts ../scripts/renderer/bridge.test.ts && node ../scripts/check-ui-actions.mjs"
   }
 }
