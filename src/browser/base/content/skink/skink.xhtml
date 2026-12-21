@@ -55,8 +55,10 @@
     <html:div>
       <html:select id="meetingSource" aria-label="Meeting audio">
         <html:option value="mic">Microphone</html:option>
+#ifdef XP_MACOSX
         <html:option value="mac">Mac audio</html:option>
         <html:option value="both">Microphone and Mac audio</html:option>
+#endif
       </html:select>
       <html:div style="display:inline-block;vertical-align:top">
         <html:button id="meetingStart" aria-describedby="meetingReminder">Start recording</html:button>
@@ -67,7 +69,7 @@
 #ifdef XP_MACOSX
     <html:div>Mac audio includes other apps. Transcription and summaries stay on this Mac. Closing this panel or starting again clears the notes.</html:div>
 #else
-    <html:div>Mac audio includes other apps. Transcription and summaries stay on this device. Closing this panel or starting again clears the notes.</html:div>
+    <html:div>Transcription and summaries stay on this device. Closing this panel or starting again clears the notes.</html:div>
 #endif
     <html:div style="max-height:25vh;overflow:auto;white-space:pre-wrap">
       <html:div id="meetingNotes" style="font-size:15px"/>
