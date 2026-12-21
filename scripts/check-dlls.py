@@ -1,6 +1,8 @@
 """Check that every DLL a folder's programs import is in that folder or part of Windows itself.
 
     python3 scripts/check-dlls.py <folder>
+    python3 scripts/check-dlls.py --tree <folder>    for Python, whose packages load their own
+                                                     DLLs from anywhere in the folder
 
 A build machine has Visual C++'s runtime in System32 and a clean Windows doesn't,
 so this goes by name, never by what the current machine happens to have.
@@ -47,8 +49,10 @@ def imports(path):
     return names
 
 
-folder = Path(sys.argv[1])
-files = [p for p in folder.iterdir() if p.suffix.lower() in (".exe", ".dll")]
+tree = sys.argv[1] == "--tree"
+folder = Path(sys.argv[-1])
+files = [p for p in (folder.rglob("*") if tree else folder.iterdir())
+         if p.suffix.lower() in (".exe", ".dll", ".pyd")]
 if not files:
     sys.exit(f"No programs in {folder}")
 present = {p.name.lower() for p in files}

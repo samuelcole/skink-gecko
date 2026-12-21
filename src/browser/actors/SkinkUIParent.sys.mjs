@@ -212,6 +212,9 @@ function agentEnvironment(testRoot, home) {
     PATH: PathUtils.join(SystemRoot, "System32") };
 }
 
+// The memory runtime's folder. Windows limits a whole path to 260 characters, and the runtime's are long.
+const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
+
 async function startAgent(model, gateway) {
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
@@ -228,7 +231,7 @@ async function startAgent(model, gateway) {
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
       if (/^[a-f0-9]{64}$/.test(sha256))
-        environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", sha256, "runtime");
+        environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", runtimeFolder(sha256), "runtime");
     }
   }
   const proc = await Subprocess.call({
@@ -1477,7 +1480,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       const { memoryServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
       if (!this.proc && this.starting) await this.starting;
       check(this.proc && this.localMemory);
-      this.memory ??= memoryServices(this, paths().dir).catch(error => {
+      this.memory ??= memoryServices(this, paths().dir, agentEnvironment(paths().dir), runtimeFolder).catch(error => {
         this.memory = null;
         throw error;
       });
