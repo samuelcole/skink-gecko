@@ -2091,7 +2091,8 @@ class Native(e2e.Skink):
             const p = document.getElementById("pagearea");
             return window.skinkPaneHost.selected()?.contentTitle === "Wide" && p.checkVisibility();
         """)
-        self.type_question("a draft long enough to send")
+        # With nothing typed, the send button's tooltip is its longest.
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "chat input")
         send = self.ui("""
             const r = document.querySelector('button[aria-label="Send"]').getBoundingClientRect();
             return {x: r.left + r.width / 2, y: r.top + r.height / 2};
@@ -2104,8 +2105,8 @@ class Native(e2e.Skink):
         self.wait(lambda: self.ui("return !!document.querySelector('[data-slot=tooltip-content]')"), "send tooltip")
         time.sleep(0.5)
         tip = self.ui("""
-            const r = document.querySelector('[data-slot=tooltip-content]').getBoundingClientRect();
-            return {left: r.left, top: r.top, right: r.right, bottom: r.bottom};
+            const t = document.querySelector('[data-slot=tooltip-content]'), r = t.getBoundingClientRect();
+            return {left: r.left, top: r.top, right: r.right, bottom: r.bottom, text: t.innerText};
         """)
         pane = self.js("""
             const c = document.getElementById("chat").getBoundingClientRect();
@@ -2116,6 +2117,7 @@ class Native(e2e.Skink):
         """)
         (e2e.args.output / "tooltip.png").write_bytes(self.m.screenshot(format="binary", full=False))
         print("tooltip", tip, "page", pane, file=sys.stderr)
+        self.assertEqual(tip["text"], "Type a message to send")
         self.assertTrue(pane["visible"], "the page stays shown while the tooltip is open")
         overlaps = (tip["left"] < pane["right"] and pane["left"] < tip["right"]
                     and tip["top"] < pane["bottom"] and pane["top"] < tip["bottom"])
