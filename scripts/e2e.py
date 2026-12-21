@@ -7,6 +7,7 @@ import http.client
 
 import json
 import os
+import re
 import signal
 import sys
 import subprocess
@@ -27,6 +28,98 @@ MAC = sys.platform == "darwin"
 
 class ChatReloading(Exception):
     """The window was replacing its chat (a provider switch reloads it); wait() tries again."""
+
+
+class StalledProgress(AssertionError):
+    """wait_for_slow_native_turn gave up: the native log stopped advancing, or never
+    started, within its bounded ceiling."""
+
+
+# The native llama.cpp server's own progress line, e.g.:
+#   0.43.730.902 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =
+#   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second
+# Captured verbatim in each test's own stdout/stderr log (Skink.launch). Carries only
+# token counts, a 0-1 progress fraction, elapsed seconds and a rate -- never prompt or
+# answer text -- so it's safe to read and to quote in a failure message.
+NATIVE_PROGRESS_RE = re.compile(
+    r"n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second"
+)
+
+
+def latest_native_progress(log_path):
+    """The last progress line in a test's own captured native-agent log, as
+    {"tokens", "progress", "elapsed", "rate"}, or None if the log has none yet
+    (missing file, model not yet in a long prompt-processing step, or a
+    stalled/failed turn that never logged one)."""
+    try:
+        text = Path(log_path).read_text(errors="replace")
+    except FileNotFoundError:
+        return None
+    last = None
+    for last in NATIVE_PROGRESS_RE.finditer(text):
+        pass
+    if last is None:
+        return None
+    tokens, progress, elapsed, rate = last.groups()
+    return {"tokens": int(tokens), "progress": float(progress), "elapsed": float(elapsed), "rate": float(rate)}
+
+
+def wait_for_slow_native_turn(check, label, log_path, *, base_timeout=60, stall_timeout=20,
+                               ceiling=240, poll=None, sleep=time.sleep, now=time.monotonic):
+    """Like Skink.wait, but tolerant of a genuinely slow (not stalled) native-model
+    turn: a busy machine can make real, correct progress take far longer than any
+    flat deadline, and SKK-396 found a flat deadline calling that a regression.
+
+    Within `base_timeout` seconds this behaves exactly like `wait`: poll `check()`
+    until it's true. Past that, keep waiting only while `log_path` (the test's own
+    captured native-agent log) shows forward progress -- never more than
+    `stall_timeout` seconds since the last advance -- and never past the hard
+    `ceiling` on total elapsed time, so a truly stalled or failed turn still fails
+    in bounded time instead of hanging or false-timing-out. `poll`, if given, is
+    called each iteration and treated as an immediate failure when truthy (the app
+    process exiting). Raises StalledProgress on failure; never returns a value.
+
+    The failure message may cite the log's own tokens/progress/rate numbers (safe:
+    no prompt or answer text), but nothing else from the log or from `check`.
+    """
+    start = now()
+    deadline = start + base_timeout
+    ceiling_deadline = start + ceiling
+    seen = None  # last (tokens, progress) pair observed to advance
+    stall_deadline = None
+    while True:
+        if poll is not None and poll():
+            raise StalledProgress(f"the app process exited while waiting for {label}")
+        try:
+            if check():
+                return
+        except ChatReloading:
+            pass
+        current = now()
+        if current >= ceiling_deadline:
+            raise StalledProgress(
+                f"Timed out waiting for {label} after the {ceiling:.0f}s ceiling. "
+                f"Last native progress: {seen}. See {log_path}"
+            )
+        if current >= deadline:
+            progress = latest_native_progress(log_path)
+            if progress is None:
+                raise StalledProgress(
+                    f"Timed out waiting for {label} after {base_timeout:.0f}s, and the "
+                    f"native log shows no progress yet. See {log_path}"
+                )
+            key = (progress["tokens"], progress["progress"])
+            if seen is None or key > seen:
+                seen = key
+                stall_deadline = current + stall_timeout
+            elif current >= stall_deadline:
+                raise StalledProgress(
+                    f"Timed out waiting for {label}: no forward progress in the native "
+                    f"log for {stall_timeout:.0f}s (tokens={progress['tokens']}, "
+                    f"progress={progress['progress']:.2f}, rate={progress['rate']:.1f} tok/s). "
+                    f"See {log_path}"
+                )
+        sleep(0.1)
 
 
 APP = "Skink Gecko.app" if MAC else "skink"
@@ -491,6 +584,20 @@ class Skink(unittest.TestCase):
                 pass
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
+
+    def wait_slow(self, condition, label, base_timeout=60, stall_timeout=20, ceiling=240):
+        # Past base_timeout, tolerate a genuinely slow (not stalled) native-model
+        # turn: keep waiting while this test's own captured native log shows
+        # forward progress. See wait_for_slow_native_turn for the bounded rules.
+        scale = float(os.environ.get("SKINK_TEST_TIMEOUT_SCALE", "1"))
+        try:
+            wait_for_slow_native_turn(
+                condition, label, args.output / f"{self._testMethodName}.log",
+                base_timeout=base_timeout * scale, stall_timeout=stall_timeout * scale,
+                ceiling=ceiling * scale, poll=lambda: self.app.poll() is not None,
+            )
+        except StalledProgress as error:
+            self.fail(str(error))
 
     def wait_js(self, label, code, *values):
         self.wait(lambda: self.js(code, *values), label)
