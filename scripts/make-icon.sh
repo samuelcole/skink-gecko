@@ -9,7 +9,8 @@
 #   branding/document.icns   files and links that open in Skink Gecko: a page
 #                            with the skink on it
 #   branding/default*.png    window icons; Linux packages default128.png
-#   branding/content/about-logo*  the About window's logo
+#   branding/content/about-logo*  the logo Firefox's own windows and pages show
+#                            (the About window, about:privatebrowsing)
 # Needs Xcode (actool, swift) on a Mac.
 #   scripts/make-icon.sh
 set -euo pipefail
@@ -42,20 +43,24 @@ xcrun actool "$work/AppIcon.icon" --compile "$work/out" --platform macosx \
 cp "$work/out/Assets.car" branding/Assets.car
 
 # Renders the SVG as PNGs: each argument after the SVG is <size>:<path>. With
-# "page" as the third field, it draws the document icon instead: a white page
-# with a folded corner and the skink in the middle.
+# ":page" at the end, it draws the document icon instead: a white page with a
+# folded corner and the skink in the middle.
 cat > "$work/render.swift" <<'EOF'
 import AppKit
 let svg = NSImage(contentsOfFile: CommandLine.arguments[1])!
 for arg in CommandLine.arguments.dropFirst(2) {
-  let parts = arg.split(separator: ":").map(String.init)
-  let size = Int(parts[0])!, s = CGFloat(size)
+  // The size is up to the first colon; a path may contain colons itself.
+  let colon = arg.firstIndex(of: ":")!
+  let size = Int(arg[..<colon])!, s = CGFloat(size)
+  var path = String(arg[arg.index(after: colon)...])
+  let isPage = path.hasSuffix(":page")
+  if isPage { path.removeLast(":page".count) }
   let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
   NSGraphicsContext.saveGraphicsState()
   NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-  if parts.count > 2 && parts[2] == "page" {
+  if isPage {
     let w = s * 0.75, h = s * 0.94, x = (s - w) / 2, y = (s - h) / 2, fold = s * 0.2
     let line = max(1, s / 128)
     let page = NSBezierPath()
@@ -82,7 +87,7 @@ for arg in CommandLine.arguments.dropFirst(2) {
   }
   NSGraphicsContext.restoreGraphicsState()
   try! rep.representation(using: .png, properties: [:])!
-    .write(to: URL(fileURLWithPath: parts[1]))
+    .write(to: URL(fileURLWithPath: path))
 }
 EOF
 
