@@ -1,26 +1,26 @@
 >{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
 <{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
->{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/tmp/fixture-store/expire", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:50515/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/tmp/fixture-store/expire", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:59914/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
 <{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/expire"},"sessionId":"native-1"}}
 >{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "native-1", "prompt": [{"type": "text", "text": "search-please"}]}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
-<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-4ad5-76e3-919d-12cc80c8be1b","status":"running"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a299fe-7357-738f-86b0-9aff0357df54","status":"running"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
-<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-4ad5-76e3-919d-12cc80c8be1b","status":"waiting","waiting":{"requestId":"approval-3","title":"pages__test_page__search","toolCallId":"tool-2"}}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a299fe-7357-738f-86b0-9aff0357df54","status":"waiting","waiting":{"requestId":"approval-3","title":"pages__test_page__search","toolCallId":"tool-2"}}}}
 <{"id":"approval-3","jsonrpc":"2.0","method":"session/request_permission","params":{"options":[{"kind":"allow_once","name":"Allow once","optionId":"allow"},{"kind":"reject_once","name":"Deny","optionId":"deny"}],"sessionId":"native-1","toolCall":{"kind":"other","rawInput":{"q":"x"},"status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
-<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-4ad5-76e3-919d-12cc80c8be1b","status":"running"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a299fe-7357-738f-86b0-9aff0357df54","status":"running"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"_meta":{"skink":{"permission":"expired"}},"content":[{"content":{"text":"Denied. Do not retry.","type":"text"},"type":"content"}],"sessionUpdate":"tool_call_update","status":"failed","toolCallId":"tool-2"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Can't search.","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
-<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-4ad5-76e3-919d-12cc80c8be1b","status":"idle","stopReason":"end_turn"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a299fe-7357-738f-86b0-9aff0357df54","status":"idle","stopReason":"end_turn"}}}
 <{"id":3,"jsonrpc":"2.0","result":{"stopReason":"end_turn"}}
 >{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
 <{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
->{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"sessionId": "native-1", "cwd": "/tmp/fixture-store/expire", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:50518/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"sessionId": "native-1", "cwd": "/tmp/fixture-store/expire", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:59917/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
-<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"failed","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","sessionUpdate":"tool_call","status":"failed","title":"pages__test_page__search","toolCallId":"tool-2"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"_meta":{"skink":{"permission":"expired"}},"sessionUpdate":"tool_call_update","status":"failed","toolCallId":"tool-2"}}}
 <{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Can't search.","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
-<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-4ad5-76e3-919d-12cc80c8be1b","status":"idle","stopReason":"end_turn"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a299fe-7357-738f-86b0-9aff0357df54","status":"idle","stopReason":"end_turn"}}}
 <{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/expire"}}}
