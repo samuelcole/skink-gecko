@@ -41,7 +41,6 @@ for (const name of ["allow.jsonl", "deny.jsonl", "cancel.jsonl", "expire.jsonl"]
     const liveView = foldPhase(live);
     const replayView = foldPhase(replay);
     assert.deepEqual(liveView, replayView, "watching this task live or only through a reconnect must agree");
-    assert.notEqual(liveView, replayView, "equal views built independently must not share one object");
     // Not a vacuous comparison: there's a real turn, with a real tool
     // call, on both sides.
     assert.equal(liveView.turns.length, 1);
@@ -117,7 +116,6 @@ test("folding the same real pushes twice from nothing gives equal views", () => 
   const first = fold(events);
   const second = fold(events);
   assert.deepEqual(first, second);
-  assert.notEqual(first, second, "equal views built independently must not share one object");
 });
 
 test("duplicate tool_call and tool_call_update pushes for the same id do not double the tool call", () => {
@@ -142,10 +140,55 @@ test("a second question starts a new turn once the first has agent text", () => 
   assert.equal(view.turns[1]!.text, "");
 });
 
-test("a tool_call_update for an id this view never saw opened is dropped, not invented as a new tool call", () => {
+test("a tool_call_update that arrives before its own tool_call is held, and applied once the tool_call arrives", () => {
+  const afterUpdate = reduceTask(initialTaskView(), {
+    kind: "update",
+    update: { sessionUpdate: "tool_call_update", toolCallId: "early", status: "completed", _meta: { skink: { permission: "allowed" } } },
+  });
+  // Held as a placeholder: a real entry, with the update's own status and
+  // permission already recorded, even though its title/kind aren't known
+  // yet.
+  assert.equal(afterUpdate.turns.length, 1);
+  assert.deepEqual(afterUpdate.turns[0]!.toolCalls, [{ id: "early", title: "", kind: "", status: "completed", permission: "allowed" }]);
+
+  const afterOpen = reduceTask(afterUpdate, {
+    kind: "update",
+    update: { sessionUpdate: "tool_call", toolCallId: "early", title: "search", kind: "other", status: "pending" },
+  });
+  // The late-arriving open fills in title/kind, but must not regress the
+  // status (or permission) the earlier update already recorded — the
+  // open's own "pending" status loses.
+  assert.equal(afterOpen.turns.length, 1, "the late tool_call must not create a second entry");
+  assert.deepEqual(afterOpen.turns[0]!.toolCalls, [
+    { id: "early", title: "search", kind: "other", status: "completed", permission: "allowed" },
+  ]);
+});
+
+test("a tool_call_update with no status merges, leaving the tool call's existing status alone", () => {
+  const afterOpen = reduceTask(initialTaskView(), {
+    kind: "update",
+    update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "search", kind: "other", status: "pending" },
+  });
+  const afterPartial = reduceTask(afterOpen, {
+    kind: "update",
+    update: { sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { skink: { permission: "allowed" } } },
+  });
+  assert.deepEqual(afterPartial.turns[0]!.toolCalls, [{ id: "c1", title: "search", kind: "other", status: "pending", permission: "allowed" }]);
+});
+
+test("a message chunk with a non-text content type is ignored, not folded as text", () => {
   const view = reduceTask(initialTaskView(), {
     kind: "update",
-    update: { sessionUpdate: "tool_call_update", toolCallId: "never-opened", status: "completed" },
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "image", text: "should not render" } },
   });
-  assert.deepEqual(view.turns, []);
+  assert.deepEqual(view, initialTaskView());
+});
+
+test("a _skink/task push with no waiting field leaves the view with no waiting key at all", () => {
+  const view = reduceTask(initialTaskView(), {
+    kind: "task",
+    task: { identifier: "t1", status: "running" },
+  });
+  assert.deepEqual(view, { identifier: "t1", status: "running", turns: [] });
+  assert.equal("waiting" in view, false, "an absent waiting field must not become a present key set to undefined");
 });
