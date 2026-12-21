@@ -36,8 +36,8 @@ running() {
   kill -0 "$pid" 2>/dev/null || ps -Axo comm= | grep -qF "$app/Contents/MacOS/"
 }
 
-# Exchange two folders in one step (RENAME_SWAP, APFS only), so that even a
-# power cut leaves a whole app. No shell command can, but osascript can call it.
+# Exchange two folders in one step (RENAME_SWAP, APFS only), so there is
+# never a moment without a whole app. No shell command can, but osascript can call it.
 swap() {
   /usr/bin/osascript -l JavaScript -e '
     ObjC.import("stdlib");
@@ -53,7 +53,7 @@ install() {
   codesign --verify --deep --strict -R "$requirement" "$new" || return 1
   xattr -dr com.apple.quarantine "$new"
   if running; then echo "the app is running again"; return 1; fi
-  # The new files must be on disk before anything points at them.
+  # Ask for the new files to be written out before anything points at them.
   sync
   swap "$new/Contents" "$app/Contents"
 }

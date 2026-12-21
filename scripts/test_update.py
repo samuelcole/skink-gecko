@@ -271,7 +271,7 @@ class Update(unittest.TestCase):
         self.assertEqual([p.name for p in app.iterdir()], ["Contents"])
         self.assertTrue(intact(app))
 
-        # Someone losing power at any moment must still have a whole app. A gap
+        # The app must be whole at every moment of the install. A gap
         # can slip between two looks: this caught a two-rename swap 2 times in 3.
         gaps, finished = [], threading.Event()
 
