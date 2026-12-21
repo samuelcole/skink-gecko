@@ -26,6 +26,7 @@ Exec=skink-gecko %u
 Icon=skink-gecko
 Terminal=false
 Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
 EOF
 # The agent links system libraries (libcurl among them); let dpkg name the packages and versions.
 shlibs=$(mktemp -d)
