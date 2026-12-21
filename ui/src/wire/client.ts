@@ -17,6 +17,17 @@
 
 export type Unsubscribe = () => void;
 
+declare const reportError: ((error: unknown) => void) | undefined;
+
+/** `reportError` is the DOM's own "report, don't throw, and don't stop
+ * whoever's dispatching" primitive (what an uncaught listener exception
+ * does inside a real `EventTarget`); it isn't defined running under
+ * Node's test runner, so fall back to `console.error` there. */
+function reportOrLog(error: unknown): void {
+  if (typeof reportError === "function") reportError(error);
+  else console.error(error);
+}
+
 /** The minimum a transport must do: send a request's JSON detail, and
  * deliver each response's JSON detail to a handler. */
 export interface WireTransport {
@@ -242,11 +253,27 @@ class EventBus {
   }
 
   emit(name: string, args: unknown) {
-    for (const handler of this.#listeners.get(name) ?? []) {
-      handler(args);
+    // Copy each set before iterating: a handler that subscribes or
+    // unsubscribes while running (including a dynamic `onEvent`/`onAny`
+    // call from inside another handler for the same push) must not change
+    // who this particular emit visits, only the next one. One throwing
+    // handler must not stop the push from reaching the rest, the way an
+    // exception from one `EventTarget` listener never stopped another's
+    // (the DOM wire this client replaced never limited itself to a single
+    // listener either).
+    for (const handler of [...(this.#listeners.get(name) ?? [])]) {
+      try {
+        handler(args);
+      } catch (error) {
+        reportOrLog(error);
+      }
     }
-    for (const handler of this.#wildcard) {
-      handler(name, args);
+    for (const handler of [...this.#wildcard]) {
+      try {
+        handler(name, args);
+      } catch (error) {
+        reportOrLog(error);
+      }
     }
   }
 }
@@ -429,8 +456,14 @@ export class SkinkWireClient {
       this.request("pane.go", session, guestId, url),
     navigate: (session: string, direction: "back" | "forward" | "reload"): Promise<void> =>
       this.request("pane.navigate", session, direction),
-    read: (session: string): Promise<unknown> => this.request("pane.read", session),
-    snapshot: (session: string): Promise<PaneSnapshot> => this.request("pane.snapshot", session),
+    // Gecko's "pane.read"/"pane.snapshot" cases ignore this today (neither
+    // reads `value`/`extra` at all), but goose always calls
+    // `webPane.read(sessionId, MAX_PAGE_READ_CHARS)` and
+    // `webPane.snapshot(sessionId, MAX_PAGE_READ_CHARS)`: keep sending it,
+    // for parity with the original passthrough and in case that changes.
+    read: (session: string, maxChars?: number): Promise<unknown> => this.request("pane.read", session, maxChars),
+    snapshot: (session: string, maxChars?: number): Promise<PaneSnapshot> =>
+      this.request("pane.snapshot", session, maxChars),
     targets: (session: string, refs: string[], batchId: string): Promise<(PaneTarget | null)[]> =>
       this.request("pane.targets", session, refs, batchId),
     prepare: (session: string, origin: string, ref: string, batchId: string): Promise<boolean> =>
@@ -479,7 +512,14 @@ export class SkinkWireClient {
   // --- relay (a linked site's own MCP App, through skink-agent) -----------
 
   readonly relay = {
-    open: (session: string, url: string): Promise<unknown> => this.request("relay.open", session, url),
+    // scripts/renderer/gecko.patch always calls
+    // `window.electron.siteRelay.open(sessionId, url, tools ?? undefined)`.
+    // SkinkUIParent's "relay.open" case requires `!extra`: a real tools
+    // list must still reach it and be refused there (fail closed, as the
+    // original passthrough left it), not be dropped here so the open
+    // always "succeeds" instead.
+    open: (session: string, url: string, tools?: unknown): Promise<unknown> =>
+      this.request("relay.open", session, url, tools),
     close: (session: string): Promise<void> => this.request("relay.close", session),
     info: (session: string, name: string): Promise<unknown> => this.request("relay.info", session, name),
     answer: (session: string, requestId: string, answer: unknown): Promise<unknown> =>
@@ -584,10 +624,21 @@ export class SkinkWireClient {
       if (type === "close" || type === "error") this.#channels.delete(id);
       handler?.(type, text);
     });
+    // A rejected `open`/`send` means Gecko never delivered (or will never
+    // deliver) a matching push for this id, exactly like `close`/`error`;
+    // the original bridge turned that rejection into a synthetic "error"
+    // itself, after `sockets.delete`ing the channel first, so by the time
+    // its caller saw the error the channel was already gone. Tear it down
+    // here too, so it can't be revived by a late, unrelated push for the
+    // same (by-then-reused) id.
+    const localFailureTearsDown = <T>(promise: Promise<T>): Promise<T> => {
+      promise.catch(() => this.#channels.delete(id));
+      return promise;
+    };
     return {
       id,
-      open: () => this.request("open", id),
-      send: (text: string) => this.request("send", id, text),
+      open: () => localFailureTearsDown(this.request("open", id)),
+      send: (text: string) => localFailureTearsDown(this.request("send", id, text)),
       close: () => {
         this.#channels.delete(id);
         return this.request("close", id);

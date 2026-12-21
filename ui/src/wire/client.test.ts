@@ -306,7 +306,10 @@ test("relay.open forwards goose's tools argument instead of dropping it", () => 
   const client = new SkinkWireClient(fake.transport);
   void client.relay.open("s1", "https://example.com/", undefined);
   void client.relay.open("s1", "https://example.com/", ["tool-a"]);
-  assert.deepEqual(fake.sent[0]?.args, ["s1", "https://example.com/", undefined]);
+  // The fake transport round-trips through JSON, as the real one does:
+  // an omitted/undefined array element becomes `null`, which is just as
+  // falsy as `undefined` for Gecko's `!extra` check.
+  assert.deepEqual(fake.sent[0]?.args, ["s1", "https://example.com/", null]);
   assert.deepEqual(fake.sent[1]?.args, ["s1", "https://example.com/", ["tool-a"]]);
 });
 
