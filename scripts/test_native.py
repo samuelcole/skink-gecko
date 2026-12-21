@@ -2095,7 +2095,7 @@ class Native(e2e.Skink):
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "chat input")
         send = self.ui("""
             const r = document.querySelector('button[aria-label="Send"]').getBoundingClientRect();
-            return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+            return {x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top};
         """)
         self.js("""
             const c = document.getElementById("chat").getBoundingClientRect();
@@ -2122,6 +2122,9 @@ class Native(e2e.Skink):
         overlaps = (tip["left"] < pane["right"] and pane["left"] < tip["right"]
                     and tip["top"] < pane["bottom"] and pane["top"] < tip["bottom"])
         self.assertFalse(overlaps, f"tooltip {tip} reaches under the page {pane}")
+        # Still just above the button, not pushed somewhere else.
+        self.assertTrue(tip["left"] < send["x"] < tip["right"], f"tooltip {tip} beside the button at {send}")
+        self.assertTrue(0 <= send["top"] - tip["bottom"] <= 20, f"tooltip {tip} above the button at {send}")
 
     def test_gateway_composer(self):
         self.choose_gateway()
