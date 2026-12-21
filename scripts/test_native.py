@@ -1257,6 +1257,19 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_environment(self):
+        import psutil
+
+        self.choose_gateway()
+        agents = [p for p in psutil.Process(self.app.pid).children(recursive=True)
+                  if p.name() in ("skink-agent", "skink-agent.exe")]
+        self.assertTrue(agents, "the agent runs under the app")
+        home, system = ("USERPROFILE", {"SYSTEMROOT"}) if e2e.WINDOWS else ("HOME", set())
+        for agent in agents:
+            env = {name.upper(): value for name, value in agent.environ().items()}
+            self.assertEqual(set(env), {home, "PATH", "SKINK_BROWSER_APPROVALS"} | system)
+            self.assertEqual(Path(env[home]).resolve(), (self.root / "goose").resolve())
+
     def test_gateway_restore(self):
         self.choose_gateway()
         self.server.granted = threading.Event()
@@ -3480,7 +3493,7 @@ class Native(e2e.Skink):
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             manifest = e2e.resources(app) / "skink-memory.json"
             if manifest.exists():
                 self.assertEqual(json.loads(manifest.read_text())["sha256"], digest.hexdigest())
@@ -3490,7 +3503,7 @@ class Native(e2e.Skink):
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             helper = e2e.resources(app) / "bin/parakeet/meeting-audio"
             helper.unlink(missing_ok=True)
             for name, words in [("meeting", "We agreed to launch on Tuesday. The launch date is Tuesday."),
@@ -3516,7 +3529,7 @@ sys.stdin.read()
             helper.chmod(0o700)
         if self._testMethodName == "test_missing":
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             (e2e.resources(app) / "bin/skink-agent").unlink()
         if self._testMethodName in ("test_chatgpt_switch_local", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()

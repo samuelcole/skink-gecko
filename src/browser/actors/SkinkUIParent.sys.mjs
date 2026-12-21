@@ -45,11 +45,13 @@ function check(ok) {
 }
 
 const MAC = Services.appinfo.OS === "Darwin";
+const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
 const LOCAL = MAC ? "This Mac" : "This device";
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
+  if (WINDOWS) return PathUtils.join(Services.dirsvc.get("LocalAppData", Ci.nsIFile).path, "Skink");
   const data = Services.env.get("XDG_DATA_HOME");
   return PathUtils.join(data && PathUtils.isAbsolute(data) ? data : PathUtils.join(home, ".local", "share"), "skink");
 }
@@ -201,12 +203,21 @@ function memoryMessage({ required, available }) {
     `${gb(required + 2 ** 30)} GB and ${gb(available)} GB is free. Close some apps and try again, or use Otari.`;
 }
 
+// Subprocess passes exactly these and nothing of the app's own environment.
+function agentEnvironment(testRoot, home) {
+  if (!WINDOWS) return { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  // Windows can't open a socket without SystemRoot, and finds the home folder by USERPROFILE, not HOME.
+  const SystemRoot = Services.env.get("SystemRoot");
+  return { SystemRoot, USERPROFILE: testRoot || Services.env.get("USERPROFILE") || home,
+    PATH: PathUtils.join(SystemRoot, "System32") };
+}
+
 async function startAgent(model, gateway) {
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
-  const environment = { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  const environment = agentEnvironment(testRoot, home);
   if (testRoot) {
     for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS"]) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
@@ -221,7 +232,7 @@ async function startAgent(model, gateway) {
     }
   }
   const proc = await Subprocess.call({
-    command: PathUtils.join(bin, "skink-agent"),
+    command: PathUtils.join(bin, WINDOWS ? "skink-agent.exe" : "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: { ...environment, SKINK_BROWSER_APPROVALS: "1" },
   });

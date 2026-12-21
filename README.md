@@ -194,7 +194,7 @@ python3 -m venv ~/mn && ~/mn/bin/pip install marionette_driver
 MOZ_HEADLESS=1 ~/mn/bin/python scripts/test_native.py /opt/skink-gecko "$MODEL" "$(mktemp -d)" Native.test_first_run Native.test_gateway
 ```
 
-On a slow machine, such as an x86-64 one emulated on Apple silicon, set `SKINK_TEST_TIMEOUT_SCALE` (for example `4`) to stretch every wait. Marionette lets a session skip waiting for a browser window only on macOS; `patches/marionette-linux.patch` allows it on Linux too, since Skink's only window isn't one.
+On a slow machine, such as an x86-64 one emulated on Apple silicon, set `SKINK_TEST_TIMEOUT_SCALE` (for example `4`) to stretch every wait. Marionette lets a session skip waiting for a browser window only on macOS; `patches/marionette-windowless.patch` allows it on Linux and Windows too, since Skink's only window isn't one.
 
 ### Check a candidate package
 
