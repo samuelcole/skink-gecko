@@ -5,10 +5,31 @@
 import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
 const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
+
+// Skink's own files live in this repo's ui/src/, not in the pinned goose
+// fork. moved-from-goose.txt lists them (paths relative to ui/src/, which
+// mirror goose's own src/ layout). A resolved id under the goose checkout's
+// src/ that names one of these is redirected to this repo's copy instead;
+// a relative import from one of these repo files that names a goose file is
+// resolved as if it still lived at its old place in the goose tree, since
+// that tree is never edited and still has every file goose itself added.
+const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
+const movedList = readFileSync(fileURLToPath(new URL("../../ui/moved-from-goose.txt", import.meta.url)), "utf8")
+  .trim().split("\n");
+const moved = new Set(movedList);
+const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
+function movedRelFromGooseSrc(absPath) {
+  const rel = relative(gooseSrc, absPath);
+  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
+}
+function movedRelFromRepoUiSrc(absPath) {
+  const rel = relative(repoUiSrc, absPath);
+  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
+}
 
 // Patch only the Gecko build. Keep the pinned Electron checkout pristine.
 const stage = mkdtempSync(join(tmpdir(), "skink-renderer-"));
@@ -16,10 +37,12 @@ process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
 const patch = fileURLToPath(new URL("gecko.patch", import.meta.url));
 const overrides = new Map();
 for (const [, name] of readFileSync(patch, "utf8").matchAll(/^--- a\/(src\/.*)$/gm)) {
+  const movedRel = movedRelFromGooseSrc(resolve(name));
+  const source = movedRel ? join(repoUiSrc, movedRel) : name;
   const target = join(stage, name);
   mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(name, target);
-  overrides.set(resolve(name), target);
+  copyFileSync(source, target);
+  overrides.set(movedRel ? resolve(source) : resolve(name), target);
 }
 execFileSync("git", ["apply", patch], { cwd: stage });
 
@@ -52,7 +75,25 @@ await build({
         return replace(html, 'src="./src/renderer.tsx">', '>import "virtual:skink";');
       },
     },
-    resolveId(id) { if (id === "virtual:skink") return "\0skink"; },
+    async resolveId(source, importer, options) {
+      if (source === "virtual:skink") return "\0skink";
+      // A moved file's imports are resolved as if it still sat at its old
+      // place in the goose tree: a relative import still finds a sibling
+      // goose file there, and a bare import still finds node_modules by
+      // walking up from that tree instead of from this repo's ui/src/,
+      // which has none of its own.
+      let effectiveImporter = importer;
+      if (importer) {
+        const movedRel = movedRelFromRepoUiSrc(resolve(importer));
+        if (movedRel) effectiveImporter = join(gooseSrc, movedRel);
+      }
+      const resolved = await this.resolve(source, effectiveImporter, { ...options, skipSelf: true });
+      if (!resolved) return null;
+      const [path, query = ""] = resolved.id.split("?");
+      const movedRel = movedRelFromGooseSrc(path);
+      if (!movedRel) return resolved;
+      return { ...resolved, id: join(repoUiSrc, movedRel) + (query ? "?" + query : "") };
+    },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
       // The bundle is built on the system it ships for.
