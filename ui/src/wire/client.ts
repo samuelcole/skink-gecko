@@ -253,15 +253,19 @@ class EventBus {
   }
 
   emit(name: string, args: unknown) {
-    // Copy each set before iterating: a handler that subscribes or
-    // unsubscribes while running (including a dynamic `onEvent`/`onAny`
-    // call from inside another handler for the same push) must not change
-    // who this particular emit visits, only the next one. One throwing
-    // handler must not stop the push from reaching the rest, the way an
-    // exception from one `EventTarget` listener never stopped another's
-    // (the DOM wire this client replaced never limited itself to a single
-    // listener either).
-    for (const handler of [...(this.#listeners.get(name) ?? [])]) {
+    // Like a real EventTarget's dispatch: iterate a copy, so a handler
+    // added while this emit is running (including a dynamic
+    // `onEvent`/`onAny` call from inside another handler for the same
+    // push) doesn't get visited until the next one, but still check the
+    // live set before each call, so a handler another one unsubscribes
+    // before its own turn is skipped, not run anyway because it was
+    // already in the copy. One throwing handler must not stop the push
+    // from reaching the rest, the way an exception from one EventTarget
+    // listener never stopped another's (the DOM wire this client
+    // replaced never limited itself to a single listener either).
+    const listeners = this.#listeners.get(name);
+    for (const handler of listeners ? [...listeners] : []) {
+      if (!listeners!.has(handler)) continue;
       try {
         handler(args);
       } catch (error) {
@@ -269,6 +273,7 @@ class EventBus {
       }
     }
     for (const handler of [...this.#wildcard]) {
+      if (!this.#wildcard.has(handler)) continue;
       try {
         handler(name, args);
       } catch (error) {
