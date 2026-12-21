@@ -20,20 +20,27 @@ const local = name => fileURLToPath(new URL(name, import.meta.url));
 // directory. An ordinary bare import (anything not relative and not one
 // of those two aliases) never reaches this plugin at all; it's left to
 // esbuild's own resolver and found via the `nodePaths` option below, the
-// same for an overlay file as for a goose one. Any resolution that lands
+// same for an overlay file as for a goose one: that option lists both
+// goose/ui/desktop/node_modules (where a pnpm workspace package such as
+// @aaif/goose-acp-client is only a symlink, closer, so listed first) and
+// goose/ui/node_modules (the hoisted store). Any resolution that lands
 // under goose's src/ is redirected to the ui/src/ copy whenever one exists
-// there. (esbuild's own `build.resolve()` re-enters this same onResolve
-// hook, so this stays on plain filesystem lookups.)
+// there, even for a relative import from outside both trees (one of this
+// repo's own scripts/services/*.js files, say) reaching straight into
+// goose's src/. (esbuild's own `build.resolve()` re-enters this same
+// onResolve hook, so this stays on plain filesystem lookups. probe()
+// below doesn't read a package.json "main"/"exports" field, and doesn't
+// resolve a "./x.js" specifier to an "x.ts" file the way the TypeScript
+// compiler's own bundler resolution would: neither case arises among the
+// relative and aliased specifiers this plugin actually handles.)
 const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
 const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
 function relFromDir(baseDir, absPath) {
   const rel = relative(baseDir, absPath);
   return rel.startsWith("..") ? null : rel;
 }
-// esbuild's own default order (tsx before ts, jsx before js): verified by
-// building a fixture with both extensions present and checking which one
-// it picked, since this isn't spelled out in its type definitions.
-const RESOLVE_EXTS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".json"];
+// esbuild's own default resolveExtensions list and order.
+const RESOLVE_EXTS = [".tsx", ".ts", ".jsx", ".js", ".css", ".json"];
 function isFile(p) {
   try { return statSync(p).isFile(); } catch { return false; }
 }
@@ -68,7 +75,17 @@ const skinkMove = {
       if (args.path.startsWith(".")) {
         const underUiSrc = relFromDir(repoUiSrc, args.resolveDir) !== null;
         const underGoose = relFromDir(gooseSrc, args.resolveDir) !== null;
-        if (!underUiSrc && !underGoose) return undefined;
+        if (!underUiSrc && !underGoose) {
+          // An importer outside both trees (one of this repo's own
+          // scripts/services/*.js files, say) reaching relatively into
+          // goose's src/: redirect only if the plain resolution actually
+          // lands there and an overlay copy exists; otherwise defer
+          // (undefined), so a package's own internal relative imports
+          // (zod's locale files, say) stay untouched, same as ever.
+          const plain = probe(resolve(args.resolveDir, args.path));
+          if (!plain || relFromDir(gooseSrc, plain) === null) return undefined;
+          return { path: redirectIfOverlaid(plain) };
+        }
         // The overlay wins when the sibling exists there for real.
         resolved = probe(resolve(args.resolveDir, args.path));
         if (!resolved) {
@@ -98,7 +115,7 @@ await build({
   outfile: process.argv[2],
   bundle: true,
   format: "esm",
-  nodePaths: [resolve("../node_modules")],
+  nodePaths: [resolve("node_modules"), resolve("../node_modules")],
   loader: {".html": "text"},
   alias: {desktop: resolve("src"), "goose-acp": resolve("../../crates/goose/src/acp"), "@modelcontextprotocol/sdk/client/stdio.js": local("stdio.js"), skink: resolve("src/skink"), "node:crypto": local("gecko.js"), "node:http": local("gecko.js")},
   define: {"AbortSignal.timeout": "timeoutSignal"},
