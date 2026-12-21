@@ -402,3 +402,15 @@ test("a listener added while an event is being emitted is not visited for that e
   fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
   assert.equal(seen.length, 1);
 });
+
+test("a listener that unsubscribes another mid-dispatch skips it, like a real EventTarget", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: string[] = [];
+  let stopLate: () => void;
+  client.panes.onEvent(() => stopLate());
+  stopLate = client.panes.onEvent(() => seen.push("late"));
+  client.panes.onEvent(() => seen.push("after"));
+  fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  assert.deepEqual(seen, ["after"], "a listener removed mid-dispatch, before its own turn, must not run");
+});
