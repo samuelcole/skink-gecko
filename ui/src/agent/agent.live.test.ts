@@ -31,6 +31,7 @@ type AgentProcess = ChildProcessByStdio<Writable, Readable, null>;
 
 function createStdioTransport(child: AgentProcess): LineTransport {
   const handlers = new Set<(line: string) => void>();
+  const closeHandlers = new Set<() => void>();
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -43,6 +44,13 @@ function createStdioTransport(child: AgentProcess): LineTransport {
       newline = buffer.indexOf("\n");
     }
   });
+  // The agent process exiting — on its own, or because this test killed
+  // it — is this transport's own close: wire it straight to the child's
+  // real exit, not to this side calling close() (which only asks the
+  // process to go away; it may still be exiting when close() returns).
+  child.once("exit", () => {
+    for (const handler of [...closeHandlers]) handler();
+  });
   return {
     send(line) {
       child.stdin.write(line + "\n");
@@ -51,6 +59,12 @@ function createStdioTransport(child: AgentProcess): LineTransport {
       handlers.add(handler);
       return () => {
         handlers.delete(handler);
+      };
+    },
+    onClose(handler) {
+      closeHandlers.add(handler);
+      return () => {
+        closeHandlers.delete(handler);
       };
     },
     close() {
