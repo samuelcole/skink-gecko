@@ -53,6 +53,8 @@ export function hasSpeech(samples) {
   return false;
 }
 
+const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this computer";
+
 export function installDictation(win, host) {
   const button = win.document.getElementById("listen");
   const status = win.document.getElementById("heard");
@@ -162,7 +164,7 @@ export function installDictation(win, host) {
           if (!levels.length) status.textContent = "Waiting for microphone signal. Check your input device.";
         } else {
           started = true;
-          status.textContent = "Listening on this Mac";
+          status.textContent = "Listening on " + DEVICE;
         }
       }
       const floor = levels.length < 8 ? 0 : levels.toSorted((a, b) => a - b)[Math.floor(levels.length / 5)];

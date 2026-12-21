@@ -2,6 +2,7 @@ import { encode, hasSpeech, line } from "./dictation.mjs";
 
 const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 const dir = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin", "parakeet");
+const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this computer";
 
 async function launch(name, args, signal) {
   signal.throwIfAborted();
@@ -97,7 +98,7 @@ export function installMeeting(win) {
 
   retry.onclick = async () => {
     retry.hidden = start.hidden = reminder.hidden = source.disabled = toggle.disabled = true;
-    status.textContent = "Summarizing on this Mac…";
+    status.textContent = "Summarizing on " + DEVICE + "…";
     try {
       notes.textContent = await summarize(win, transcript.textContent);
       status.textContent = "Meeting summary";
