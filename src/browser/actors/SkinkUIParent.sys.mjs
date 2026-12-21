@@ -1255,15 +1255,16 @@ export class SkinkUIParent extends JSWindowActorParent {
   memoryQueue = Promise.resolve();
 
   heldRetains = new Set();
-  refusedRetains = new Set();
+  unsentRetains = new Set();
 
   // Retains run the local model, so they wait until the user steps away, or until a forget
-  // must follow them. The memory host times a retain out at 5 minutes, so stop before then.
+  // must follow them. The memory host stops waiting for a retain at 5 minutes, so try before
+  // then. A refused one goes on after that: the host only logs the timeout.
   async holdRetain(held) {
     const idle = Cc["@mozilla.org/widget/useridleservice;1"].getService(Ci.nsIUserIdleService);
     const win = this.window();
     const deadline = Date.now() + 4 * 60 * 1000;
-    const retryAt = this.refusedRetains.has(held)
+    const retryAt = held.refused
       ? Date.now() + Services.prefs.getIntPref("skink.memory.retrySeconds", 30) * 1000 : 0;
     this.heldRetains.add(held);
     try {
@@ -1277,33 +1278,31 @@ export class SkinkUIParent extends JSWindowActorParent {
 
   async memoryRequest(params) {
     if (params.action === "disable") {
-      this.dropRefusedRetains();
+      this.dropRetains(this.unsentRetains);
       return this.sendMemory(params);
     }
     const proc = this.proc;
     if (params.action === "call" && params.name === "retain") return this.retain(params, proc);
     if (params.action === "call" && params.name === "delete") {
+      const older = [...this.unsentRetains];
       const waiting = [...this.heldRetains];
       for (const retain of waiting) {
         retain.released = true;
         retain.wake?.();
       }
       await Promise.all(waiting.map(retain => retain.queued));
+      return this.queueMemory(params, proc, () => this.dropRetains(older));
     }
     return this.queueMemory(params, proc);
   }
 
-  queueMemory(params, proc, held) {
+  // `done` runs before anything queued behind this call.
+  queueMemory(params, proc, done, held) {
     const run = this.memoryQueue.then(async () => {
       check(proc && proc === this.proc && !held?.dropped);
-      try {
-        const result = await this.sendMemory(params);
-        if (params.action === "call" && params.name === "delete") this.dropRefusedRetains();
-        return result;
-      } catch (error) {
-        if (held && error.name === "SkinkNotEnoughMemory") this.refusedRetains.add(held);
-        throw error;
-      }
+      const result = await this.sendMemory(params);
+      done?.();
+      return result;
     });
     this.memoryQueue = run.catch(() => {});
     return run;
@@ -1312,16 +1311,18 @@ export class SkinkUIParent extends JSWindowActorParent {
   // Defer sampling outside the queue. The running prompt can itself
   // be waiting for a map or site tool from that queue.
   async retain(params, proc) {
-    const held = {};
+    const held = { dropped: false, refused: false };
+    this.unsentRetains.add(held);
     try {
       while (true) {
         if (this.prompt) await this.prompt.finished;
+        check(!held.dropped);
         held.released = false;
         held.queued = new Promise(resolve => { held.queue = resolve; });
         let run;
         try {
           await this.holdRetain(held);
-          run = this.queueMemory(params, proc, held);
+          run = this.queueMemory(params, proc, null, held);
         } finally {
           held.queue();
         }
@@ -1329,17 +1330,18 @@ export class SkinkUIParent extends JSWindowActorParent {
           return await run;
         } catch (error) {
           if (error.name !== "SkinkNotEnoughMemory" || held.dropped) throw error;
+          held.refused = true;
         }
       }
     } finally {
-      this.refusedRetains.delete(held);
+      this.unsentRetains.delete(held);
     }
   }
 
-  // A save that is still waiting for memory must not bring back what a later
-  // forget removed, or arrive after memory is turned off.
-  dropRefusedRetains() {
-    for (const held of this.refusedRetains) {
+  // A save that is still waiting must not bring back what a later forget
+  // removed, or arrive after memory is turned off.
+  dropRetains(retains) {
+    for (const held of retains) {
       held.dropped = held.released = true;
       held.wake?.();
     }

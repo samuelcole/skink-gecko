@@ -3417,6 +3417,41 @@ class Native(e2e.Skink):
         self.wait_js("slow forget", "return window.forgottenAt && window.milkDropped")
         time.sleep(3)
         self.assertEqual(self.js("return window.sent.length"), self.js("return window.forgottenAt"))
+        # A save waiting for the chat turn to finish isn't sent after a forget either.
+        self.js("""
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = async params => { window.sent.push(params.name ?? params.action); return {}; };
+            window.realPrompt = actor.prompt;
+            actor.prompt = {finished: new Promise(resolve => window.endTurn = resolve)};
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"cocoa"}})
+              .catch(() => window.cocoaDropped = true);
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"cocoa"}})
+              .then(() => { actor.prompt = window.realPrompt; window.endTurn(); });
+        """)
+        self.wait_js("save dropped after the turn", "return window.cocoaDropped")
+        self.assertEqual(self.js("return window.sent.join()"), "delete")
+        # Turning memory off drops a refused save.
+        self.js("""
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = async params => {
+              window.sent.push(params.name ?? params.action);
+              if (params.name === "retain")
+                throw Object.assign(new Error("Memory unavailable"), {name:"SkinkNotEnoughMemory", required:2, available:1});
+              return {};
+            };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"soup"}})
+              .catch(() => window.soupDropped = true);
+        """)
+        self.wait_js("refused before memory is off", "return window.sent.length >= 1")
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"disable"});
+        """)
+        self.wait_js("save dropped with memory off", "return window.soupDropped")
+        time.sleep(3)
+        self.assertEqual(self.js("return window.sent.at(-1)"), "disable")
 
     def test_memory_switch_refusal(self):
         self.connect_chatgpt()
