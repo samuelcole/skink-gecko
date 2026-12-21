@@ -108,12 +108,12 @@ test("session/update and _skink/task pushes reach every subscriber, scoped by se
     { sessionUpdate: "user_message_chunk", content: { type: "text", text: "search-please" } },
   ]);
   // The last _skink/task push is the later reconnect's own, post-replay
-  // notification — idle, but (see task.test.ts) without the stopReason
-  // the live run's own final push carried.
+  // notification — idle, with the same stopReason the live run's own
+  // final push carried (see task.test.ts's full-equality tests).
   const [lastSessionId, lastTask] = tasks.at(-1) as [string, { identifier: string; status: string; stopReason?: string }];
   assert.equal(lastSessionId, "native-1");
   assert.equal(lastTask.status, "idle");
-  assert.equal(lastTask.stopReason, undefined);
+  assert.equal(lastTask.stopReason, "end_turn");
   assert.equal(lastTask.identifier, (tasks[0] as [string, { identifier: string }])[1].identifier);
 });
 

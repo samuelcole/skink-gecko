@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { initialTaskView, reduceTask, type AgentEvent, type TaskView } from "./task.ts";
 import type { SessionUpdate, TaskNotification } from "./connection.ts";
-import { loadFixture, splitTranscript } from "./fixtures.ts";
+import { splitLiveAndReplay, splitTranscript } from "./fixtures.ts";
 
 /** Turn a phase's raw JSON-RPC lines into the `AgentEvent`s the reducer
  * takes, dropping anything that isn't a `session/update` or `_skink/task`
@@ -33,6 +33,20 @@ function fold(events: AgentEvent[]): TaskView {
 
 function foldPhase(lines: unknown[]): TaskView {
   return fold(eventsOf(lines));
+}
+
+for (const name of ["allow.jsonl", "deny.jsonl", "cancel.jsonl", "expire.jsonl"] as const) {
+  test(`${name}: a later reconnect's full replay rebuilds exactly the completed live view`, () => {
+    const { live, replay } = splitLiveAndReplay(name);
+    const liveView = foldPhase(live);
+    const replayView = foldPhase(replay);
+    assert.deepEqual(liveView, replayView, "watching this task live or only through a reconnect must agree");
+    assert.notEqual(liveView, replayView, "equal views built independently must not share one object");
+    // Not a vacuous comparison: there's a real turn, with a real tool
+    // call, on both sides.
+    assert.equal(liveView.turns.length, 1);
+    assert.equal(liveView.turns[0]!.toolCalls.length, 1);
+  });
 }
 
 for (const [name, questionText, lookingUpText, finalText, toolStatus, permission] of [
@@ -68,51 +82,34 @@ for (const [name, questionText, lookingUpText, finalText, toolStatus, permission
     assert.equal(live.turns[0]!.text, lookingUpText + finalText);
     assert.equal(live.turns[0]!.stopReason, "end_turn");
     assert.equal(live.turns[0]!.toolCalls[0]!.status, toolStatus);
-  });
-
-  test(`${name}: a later reconnect's full replay agrees with the completed live view on identifier, status and turn content`, () => {
-    const phases = splitTranscript(name);
-    const live = eventsOf([...phases.liveBeforeReload, ...phases.liveAfterAnswer]).reduce(reduceTask, initialTaskView());
-    const replay = foldPhase(phases.reconnectReplay);
-
-    assert.equal(replay.identifier, live.identifier);
-    assert.equal(replay.status, live.status);
-    assert.equal(replay.status, "idle");
-    assert.equal(replay.turns.length, live.turns.length);
-    assert.equal(replay.turns[0]!.question, live.turns[0]!.question);
-    assert.equal(replay.turns[0]!.text, live.turns[0]!.text);
-    assert.equal(replay.turns[0]!.toolCalls[0]!.id, live.turns[0]!.toolCalls[0]!.id);
-    assert.equal(replay.turns[0]!.toolCalls[0]!.title, live.turns[0]!.toolCalls[0]!.title);
-    assert.equal(replay.turns[0]!.toolCalls[0]!.kind, live.turns[0]!.toolCalls[0]!.kind);
-    assert.equal(replay.turns[0]!.toolCalls[0]!.status, live.turns[0]!.toolCalls[0]!.status);
-
-    // Two known, reported gaps in the agent's own pushes, not a reducer
-    // bug: a live turn's own tool_call_update never carries
-    // _meta.skink.permission (only a later replay's does), and a replay's
-    // own closing _skink/task never carries stopReason (only the live
-    // one, at the moment the turn actually ended, does). The reducer
-    // reflects each push faithfully; it can't invent a value neither push
-    // carried. These two assertions exist to fail loudly, as a trip-wire,
-    // the day the agent closes either gap — at which point the assertions
-    // above should simply absorb them too.
-    assert.equal(live.turns[0]!.stopReason, "end_turn");
-    assert.equal(replay.turns[0]!.stopReason, undefined);
-    assert.equal(live.turns[0]!.toolCalls[0]!.permission, undefined);
-    assert.equal(replay.turns[0]!.toolCalls[0]!.permission, permission);
+    assert.equal(live.turns[0]!.toolCalls[0]!.permission, permission);
   });
 }
 
-test("cancel.jsonl (hand-made: no recorded transcript exercises a cancelled permission yet)", () => {
-  const view = foldPhase(loadFixture("cancel.jsonl"));
-  assert.equal(view.identifier, "task-3");
+test("cancel.jsonl: a session/cancel mid-turn ends the task as cancelled, with the tool call marked cancelled", () => {
+  const { live } = splitLiveAndReplay("cancel.jsonl");
+  const view = foldPhase(live);
   assert.equal(view.status, "cancelled");
   assert.equal(view.waiting, undefined);
   assert.equal(view.turns.length, 1);
   const [turn] = view.turns;
+  assert.equal(turn!.question, "search-please");
   assert.equal(turn!.stopReason, "cancelled");
-  assert.deepEqual(turn!.toolCalls, [
-    { id: "call-3", title: "Read the document", kind: "fetch", status: "cancelled", permission: "cancelled" },
-  ]);
+  assert.equal(turn!.toolCalls[0]!.status, "failed");
+  assert.equal(turn!.toolCalls[0]!.permission, "cancelled");
+});
+
+test("expire.jsonl: an unanswered permission request expires, failing the tool call but finishing the turn", () => {
+  const { live } = splitLiveAndReplay("expire.jsonl");
+  const view = foldPhase(live);
+  assert.equal(view.status, "idle");
+  assert.equal(view.waiting, undefined);
+  assert.equal(view.turns.length, 1);
+  const [turn] = view.turns;
+  assert.equal(turn!.stopReason, "end_turn");
+  assert.equal(turn!.text, "Looking that up...Can't search.");
+  assert.equal(turn!.toolCalls[0]!.status, "failed");
+  assert.equal(turn!.toolCalls[0]!.permission, "expired");
 });
 
 test("folding the same real pushes twice from nothing gives equal views", () => {

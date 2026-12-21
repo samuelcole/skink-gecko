@@ -6,15 +6,12 @@
 // reducer and connection tests. Test-only (uses Node's fs/path); nothing
 // here ships in the UI bundle.
 //
-// allow.jsonl and deny.jsonl are the agent side's own recorded transcripts
-// (`>` for a line the client sent, `<` for one the agent sent), copied in
-// verbatim except for redacting the store's absolute temp path (to
-// `/tmp/fixture-store/<name>`) and the test-only page-tools bearer value
-// (to `Bearer FIXTURE-TOKEN`) — checked for any other token, path or
-// personal data first. cancel.jsonl is still hand-made: nothing in the
-// recordings exercises a cancelled permission, so until one does, it stays
-// built by hand, following the wire format exactly (see task.test.ts for
-// how it's used).
+// allow.jsonl, deny.jsonl, cancel.jsonl and expire.jsonl are all the agent
+// side's own recorded transcripts (`>` for a line the client sent, `<` for
+// one the agent sent), copied in verbatim except for redacting each
+// store's absolute temp path (to `/tmp/fixture-store/<name>`) and the
+// test-only page-tools bearer value (to `Bearer FIXTURE-TOKEN`) — checked
+// for any other token, path or personal data first.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -93,4 +90,38 @@ export function splitTranscript(name: string): TranscriptPhases {
     liveAfterAnswer: lines.slice(reloadResponse + 1, secondInitialize),
     reconnectReplay: lines.slice(secondLoad),
   };
+}
+
+export interface LiveAndReplay {
+  /** The connection that sent the prompt, start to finish — with a
+   * mid-turn, same-connection `session/load` (allow.jsonl, deny.jsonl)
+   * excised, since it only re-sends what this same segment already has,
+   * and folding it in place would read as a second question starting a
+   * second turn. cancel.jsonl and expire.jsonl have no such call, so
+   * their `live` is simply everything up to the second connection. */
+  live: unknown[];
+  /** A second, later connection's own session/load, through that
+   * connection's own traffic (session/list, if it made one). */
+  replay: unknown[];
+}
+
+/** Splits a transcript into just its two connections — live and a later
+ * reconnect — for comparing the `TaskView` each one builds. Unlike
+ * `splitTranscript`, this doesn't require a mid-turn reload, so it works
+ * for every recorded transcript, not just allow.jsonl/deny.jsonl's. */
+export function splitLiveAndReplay(name: string): LiveAndReplay {
+  const lines = loadFixture(name);
+  const initializes = lines
+    .map((line, i) => (methodOf(line) === "initialize" ? i : -1))
+    .filter(i => i >= 0);
+  if (initializes.length < 2) throw new Error(`${name}: expected two connections (two "initialize" calls)`);
+  const secondInitialize = initializes[1]!;
+  const connection1 = lines.slice(0, secondInitialize);
+  const replay = lines.slice(secondInitialize);
+
+  const reload = connection1.findIndex(line => methodOf(line) === "session/load");
+  if (reload < 0) return { live: connection1, replay };
+  const reloadResponse = connection1.findIndex((line, i) => i > reload && isPlainResponse(line));
+  if (reloadResponse < 0) throw new Error(`${name}: expected the mid-turn session/load's own response`);
+  return { live: [...connection1.slice(0, reload), ...connection1.slice(reloadResponse + 1)], replay };
 }

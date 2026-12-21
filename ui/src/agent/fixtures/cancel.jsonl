@@ -1,8 +1,26 @@
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Summarize this long document."}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"running"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"tool_call","toolCallId":"call-3","title":"Read the document","kind":"fetch","status":"pending"}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"waiting","waiting":{"requestId":"102","toolCallId":"call-3","title":"Read the document"}}}}
-{"jsonrpc":"2.0","id":102,"method":"session/request_permission","params":{"sessionId":"sess-3","toolCall":{"toolCallId":"call-3","title":"Read the document","kind":"fetch"},"options":[{"optionId":"allow","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-3","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-3","status":"cancelled","_meta":{"skink":{"permission":"cancelled"}}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-3","task":{"identifier":"task-3","status":"cancelled","stopReason":"cancelled"}}}
-{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}
+>{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
+<{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/tmp/fixture-store/cancel", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:50501/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+<{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/cancel"},"sessionId":"native-1"}}
+>{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "native-1", "prompt": [{"type": "text", "text": "search-please"}]}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-3c65-7ac9-a365-e1b75a3403da","status":"running"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-3c65-7ac9-a365-e1b75a3403da","status":"waiting","waiting":{"requestId":"approval-3","title":"pages__test_page__search","toolCallId":"tool-2"}}}}
+<{"id":"approval-3","jsonrpc":"2.0","method":"session/request_permission","params":{"options":[{"kind":"allow_once","name":"Allow once","optionId":"allow"},{"kind":"reject_once","name":"Deny","optionId":"deny"}],"sessionId":"native-1","toolCall":{"kind":"other","rawInput":{"q":"x"},"status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+>{"jsonrpc": "2.0", "id": 5, "method": "session/cancel", "params": {"sessionId": "native-1"}}
+<{"id":5,"jsonrpc":"2.0","result":{}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-3c65-7ac9-a365-e1b75a3403da","status":"running"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"_meta":{"skink":{"permission":"cancelled"}},"content":[{"content":{"text":"Denied. Do not retry.","type":"text"},"type":"content"}],"sessionUpdate":"tool_call_update","status":"failed","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-3c65-7ac9-a365-e1b75a3403da","status":"cancelled","stopReason":"cancelled"}}}
+<{"id":3,"jsonrpc":"2.0","result":{"stopReason":"cancelled"}}
+>{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
+<{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"sessionId": "native-1", "cwd": "/tmp/fixture-store/cancel", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:50504/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"failed","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"_meta":{"skink":{"permission":"cancelled"}},"sessionUpdate":"tool_call_update","status":"failed","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a2998e-3c65-7ac9-a365-e1b75a3403da","status":"cancelled","stopReason":"cancelled"}}}
+<{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/cancel"}}}
