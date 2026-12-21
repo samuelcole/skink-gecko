@@ -79,12 +79,14 @@ const skinkMove = {
           // An importer outside both trees (one of this repo's own
           // scripts/services/*.js files, say) reaching relatively into
           // goose's src/: redirect only if the plain resolution actually
-          // lands there and an overlay copy exists; otherwise defer
-          // (undefined), so a package's own internal relative imports
-          // (zod's locale files, say) stay untouched, same as ever.
+          // lands there and an overlay copy exists there too; otherwise
+          // defer (undefined) in both cases, so a package's own internal
+          // relative imports (zod's locale files, say) stay untouched,
+          // same as ever, and so does a goose file with no overlay.
           const plain = probe(resolve(args.resolveDir, args.path));
           if (!plain || relFromDir(gooseSrc, plain) === null) return undefined;
-          return { path: redirectIfOverlaid(plain) };
+          const redirected = redirectIfOverlaid(plain);
+          return redirected === plain ? undefined : { path: redirected };
         }
         // The overlay wins when the sibling exists there for real.
         resolved = probe(resolve(args.resolveDir, args.path));
