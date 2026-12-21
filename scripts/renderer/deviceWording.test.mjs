@@ -2,7 +2,7 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEVICE_WORDING, swapDeviceWording } from './deviceWording.mjs';
+import { DEVICE_WORDING, FALLBACK_FILES, neutralFallbacks, swapDeviceWording } from './deviceWording.mjs';
 
 const compiledDir = fileURLToPath(new URL('../../goose/ui/desktop/src/i18n/compiled/', import.meta.url));
 const locales = readdirSync(compiledDir).filter(f => f.endsWith('.json'));
@@ -56,4 +56,33 @@ for (const filename of locales) {
 it('leaves content unchanged for a file outside the device-wording map', () => {
   const code = '{"some.key":"no mention of the device here"}';
   assert.equal(swapDeviceWording(code, 'unknown.json'), code);
+});
+
+const desktopDir = fileURLToPath(new URL('../../goose/ui/desktop', import.meta.url));
+
+for (const file of FALLBACK_FILES) {
+  it(`${file}: English fallbacks say "this device", nothing else changes`, () => {
+    const id = desktopDir + file;
+    const code = readFileSync(id, 'utf8');
+    assert.match(code, /this Mac/);
+    const swapped = neutralFallbacks(code, id);
+    assert.doesNotMatch(swapped, /this Mac/);
+    assert.match(swapped, /this device/);
+    assert.equal(swapped.replaceAll('this device', 'this Mac'), code);
+  });
+}
+
+it('every goose component that falls back to "this Mac" is covered', () => {
+  const skip = ['/src/components/settings/app/ListeningCard.tsx']; // build.mjs replaces it
+  const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+    e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) && !/\.test\./.test(e.name) ? [`${dir}/${e.name}`] : []);
+  const found = walk(desktopDir + '/src')
+    .filter(f => !f.includes('/i18n/') && readFileSync(f, 'utf8').includes('this Mac'))
+    .map(f => f.slice(desktopDir.length));
+  assert.deepEqual(found.toSorted(), [...FALLBACK_FILES, ...skip].toSorted());
+});
+
+it('leaves other components alone', () => {
+  const code = "defaultMessage: 'on this Mac'";
+  assert.equal(neutralFallbacks(code, '/src/components/Other.tsx'), code);
 });

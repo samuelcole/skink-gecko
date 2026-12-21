@@ -45,8 +45,8 @@ function check(ok) {
 }
 
 const MAC = Services.appinfo.OS === "Darwin";
-const DEVICE = MAC ? "this Mac" : "this computer";
-const LOCAL = MAC ? "This Mac" : "This computer";
+const DEVICE = MAC ? "this Mac" : "this device";
+const LOCAL = MAC ? "This Mac" : "This device";
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");

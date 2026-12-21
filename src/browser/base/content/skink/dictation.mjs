@@ -53,7 +53,7 @@ export function hasSpeech(samples) {
   return false;
 }
 
-const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this computer";
+const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this device";
 
 export function installDictation(win, host) {
   const button = win.document.getElementById("listen");

@@ -2,7 +2,7 @@ import { encode, hasSpeech, line } from "./dictation.mjs";
 
 const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 const dir = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin", "parakeet");
-const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this computer";
+const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this device";
 
 async function launch(name, args, signal) {
   signal.throwIfAborted();

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { swapDeviceWording } from "./deviceWording.mjs";
+import { neutralFallbacks, swapDeviceWording } from "./deviceWording.mjs";
 const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
 const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
 
@@ -60,6 +60,10 @@ await build({
       if (process.platform !== "darwin" && id.includes("/src/i18n/compiled/")) {
         return swapDeviceWording(code, id.slice(id.lastIndexOf("/") + 1));
       }
+      // English fallbacks behind the catalogs' device wording, on every system.
+      const fallback = neutralFallbacks(code, id);
+      const neutral = fallback !== code;
+      code = fallback;
       if (id.endsWith("/src/components/Hub.tsx") || id.endsWith("/src/components/BaseChat.tsx")) {
         const hub = id.endsWith("/Hub.tsx");
         const place = hub ? "  const handleStartLiveVoice =" : "  const sessionLoaded =";
@@ -235,6 +239,7 @@ function DefaultModel({`);
           :focus-visible { outline-color: Highlight; }
         }
       `;
+      if (neutral) return code;
     },
   }],
 });
