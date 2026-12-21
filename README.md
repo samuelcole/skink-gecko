@@ -136,7 +136,7 @@ It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes th
 
 ### Updates
 
-A signed Mac app asks GitHub once a day for this repository's releases and follows the newest `build-<N>`, pre-releases included. GitHub sees the request's IP address; Skink sends nothing about you. The app downloads a newer build in the background and installs it after you quit. The new UI (`skink.ui.next`) also offers **Restart to update**. Chats, models, memory and the browser profile live outside the app, so an update doesn't touch them.
+A signed Mac app asks GitHub once a day for this repository's releases and follows the newest `build-<N>`, pre-releases included. GitHub sees your IP address and the browser's user agent; Skink adds nothing else. The app downloads a newer build in the background and installs it after you quit. The new UI (`skink.ui.next`) also offers **Restart to update**. Chats, models, memory and the browser profile live outside the app, so an update doesn't touch them.
 
 The app installs a download only if its signature is intact and from the same Developer ID team as the running app, macOS accepts it as notarized, and the build number inside it is the one offered and higher than the running one. If installing fails, the old app stays. An app that can't write to its own folder, such as one opened straight from Downloads, can't update; move it to Applications. Development builds aren't signed, so they never update.
 
@@ -144,7 +144,7 @@ To turn updates off, quit the app and add `user_pref("skink.update.enabled", fal
 
 There's no way to pull back a published build: apps never go to a lower number, so fix a bad one by publishing a higher one.
 
-`scripts/test_update.py` checks all this against two published builds, unpacked from their `Skink-Gecko.zip`. It changes only temporary copies:
+`scripts/test_update.py` checks all this against two published builds, unpacked from their `Skink-Gecko.zip`. It changes only temporary copies. To include the notarization check, set `SKINK_UNNOTARIZED_APP` (with `env`, after `--`) to a build signed by Skink but not notarized; without it that check is skipped:
 
 ```sh
 scripts/slot.sh run -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"

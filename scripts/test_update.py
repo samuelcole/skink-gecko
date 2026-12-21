@@ -205,6 +205,27 @@ class Update(unittest.TestCase):
         """)
         self.assertEqual(staged, [], "a refused update must leave nothing behind")
 
+    def test_refuses_skinks_own_build_when_the_running_app_has_another_team(self):
+        app = self.installed(self.older)
+        self.publish(build_of(self.newer), self.newer)
+        m = self.launch()
+        shown = subprocess.run(["codesign", "-dv", str(self.older)], capture_output=True, text=True, check=True).stderr
+        team = next(line.split("=", 1)[1] for line in shown.splitlines() if line.startswith("TeamIdentifier="))
+        result = m.execute_async_script(f"""
+            const [app, done] = arguments;
+            (async () => {{
+              const {{ Updater, requirementFor }} = {MODULE};
+              const requirement = await requirementFor(app);
+              const updater = new Updater(app);
+              updater.requirement = requirement.replace(/"[A-Z0-9]{{10}}"$/, '"AAAAAAAAAA"');
+              const error = await updater.check().then(() => null, e => e.message);
+              return {{requirement, error, state: updater.status.state}};
+            }})().then(done, e => done({{error: String(e)}}));
+        """, script_args=[str(app)])
+        self.assertTrue(result["requirement"].endswith(f'certificate leaf[subject.OU] = "{team}"'))
+        self.assertIn("signature", result["error"] or "")
+        self.assertEqual(result["state"], "idle")
+
     def test_asks_nobody_when_off_or_unsigned(self):
         self.publish(build_of(self.newer), self.newer)
         m = self.launch()
@@ -241,6 +262,10 @@ class Update(unittest.TestCase):
         opened.unlink()
         self.assertNotEqual(self.helper(app, self.root / "missing.app", m=m), 0)
         self.assertNotEqual(self.helper(app, self.newer, m=m, pid=os.getpid()), 0, "it must not replace a running app")
+        # A second copy started from the same bundle is found by name, not by pid.
+        running = Path(m.execute_script("return Services.dirsvc.get('XREExeF', Ci.nsIFile).path")).parents[2]
+        self.assertNotEqual(self.helper(running, self.newer, m=m), 0, "it must not replace another running copy")
+        self.assertIn("still running", (self.root / "install.log").read_text())
         self.assertEqual(build_of(app), build_of(self.older))
         self.assertEqual([p.name for p in app.iterdir()], ["Contents"])
         self.assertTrue(intact(app))
@@ -267,6 +292,31 @@ class Update(unittest.TestCase):
         """, script_args=[str(app)])
         self.assertEqual(result, {"state": "ready", "build": good, "scheduled": True})
         self.assertEqual([p.name for p in folder.iterdir()], [f"build-{good}"])
+
+    def test_the_daily_timer_runs_the_check(self):
+        app = self.installed(self.older)
+        self.publish(build_of(self.newer), self.newer)
+        m = self.launch()
+        m.execute_async_script(f"""
+            const [app, done] = arguments;
+            const updater = window.testUpdater = new ({MODULE}.Updater)(app);
+            updater.start().then(() => {{
+              // The manager's own tick, without its 30-second wait. A timer that never ran is due.
+              const tick = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+              Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsITimerCallback).notify(tick);
+              done();
+            }}).catch(e => done(String(e)));
+        """, script_args=[str(app)])
+        self.wait(lambda: m.execute_script("return window.testUpdater.status.state") == "ready",
+                  "the timer to find and stage the update", 40)
+
+    @unittest.skipUnless(os.environ.get("SKINK_UNNOTARIZED_APP"), "set SKINK_UNNOTARIZED_APP to a team-signed build")
+    def test_refuses_a_build_skink_signed_but_apple_did_not_notarize(self):
+        app = self.installed(self.older)
+        self.publish(99, Path(os.environ["SKINK_UNNOTARIZED_APP"]))
+        status = self.check(self.launch(), app)
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("macOS doesn't accept it", status["error"])
 
     def test_new_ui_offers_a_restart(self):
         m = self.launch(ui_next=True)
