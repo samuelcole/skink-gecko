@@ -23,11 +23,16 @@ import {
 import type { OtariServerCheck } from './otariMain';
 import { pickOtariModel } from './otariModels';
 
+// English never loads a catalog (goose's src/i18n/index.ts), so these
+// defaultMessage literals are what English actually renders; every other
+// language is covered by the compiled catalog (scripts/renderer/deviceWording.mjs).
+const mac = window.electron.platform === 'darwin';
+
 const i18n = defineMessages({
   checking: { id: 'otariConnect.checking', defaultMessage: 'Looking for Otari…' },
   foundLocal: {
     id: 'otariConnect.foundLocal',
-    defaultMessage: 'Your chats stay on this computer.',
+    defaultMessage: `Your chats stay on this ${mac ? 'Mac' : 'device'}.`,
   },
   foundRemote: {
     id: 'otariConnect.foundRemote',
@@ -53,7 +58,7 @@ const i18n = defineMessages({
   },
   insecure: {
     id: 'otariConnect.insecure',
-    defaultMessage: 'Use an https:// address. Plain http:// only works for this computer.',
+    defaultMessage: `Use an https:// address. Plain http:// only works for this ${mac ? 'Mac' : 'device'}.`,
   },
   checkAgain: { id: 'otariConnect.checkAgain', defaultMessage: 'Check again' },
   check: { id: 'otariConnect.check', defaultMessage: 'Check' },

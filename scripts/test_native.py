@@ -1882,7 +1882,7 @@ class Native(e2e.Skink):
         self.assertNotIn("Send", self.announcements())
         with self.subTest("model"):
             self.assertIn("Current model", model[0] or "", model)
-            self.assertIn("on this computer", model[1], model)
+            self.assertIn("on this Mac" if e2e.MAC else "on this device", model[1], model)
         with self.subTest("focus rings"):
             self.assertTrue(model_ring and self.focus_ring())
         with self.subTest("no duplicate tooltip announcement"):
