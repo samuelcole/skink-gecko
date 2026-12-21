@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, AcpError, type LineTransport } from "./connection.ts";
-import { loadFixture } from "./fixtures.ts";
+import { loadFixture, splitTranscript } from "./fixtures.ts";
 
 interface FakeTransport {
   transport: LineTransport;
@@ -96,15 +96,25 @@ test("session/update and _skink/task pushes reach every subscriber, scoped by se
   client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
   client.onTask((sessionId, task) => tasks.push([sessionId, task]));
 
+  // allow.jsonl: a live turn, a mid-turn reload's replay, the turn's own
+  // end, and a later reconnect's full replay — every push this client
+  // ever sees across both connections should still reach both handlers.
   for (const line of loadFixture("allow.jsonl")) fake.deliverRaw(JSON.stringify(line));
 
-  assert.equal(updates.length, 4);
-  assert.equal(tasks.length, 4);
+  assert.equal(updates.length, 13);
+  assert.equal(tasks.length, 6);
   assert.deepEqual(updates[0], [
-    "sess-1",
-    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "What's the weather in Portland?" } },
+    "native-1",
+    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "search-please" } },
   ]);
-  assert.deepEqual(tasks[3], ["sess-1", { identifier: "task-1", status: "idle", stopReason: "end_turn" }]);
+  // The last _skink/task push is the later reconnect's own, post-replay
+  // notification — idle, but (see task.test.ts) without the stopReason
+  // the live run's own final push carried.
+  const [lastSessionId, lastTask] = tasks.at(-1) as [string, { identifier: string; status: string; stopReason?: string }];
+  assert.equal(lastSessionId, "native-1");
+  assert.equal(lastTask.status, "idle");
+  assert.equal(lastTask.stopReason, undefined);
+  assert.equal(lastTask.identifier, (tasks[0] as [string, { identifier: string }])[1].identifier);
 });
 
 test("a session/request_permission request is delivered and answered by its own id, allow or deny", () => {
@@ -113,26 +123,41 @@ test("a session/request_permission request is delivered and answered by its own 
   const requests: unknown[] = [];
   client.onPermissionRequest(request => requests.push(request));
 
-  const [permissionLine] = loadFixture("allow.jsonl").filter(
+  const [permissionLine] = splitTranscript("allow.jsonl").liveBeforeReload.filter(
     line => (line as { method?: string }).method === "session/request_permission",
   );
   fake.deliverRaw(JSON.stringify(permissionLine));
 
   assert.equal(requests.length, 1);
   const request = requests[0] as { requestId: string; sessionId: string; options: unknown[] };
-  assert.equal(request.requestId, "100");
-  assert.equal(request.sessionId, "sess-1");
+  assert.equal(request.requestId, "approval-3");
+  assert.equal(request.sessionId, "native-1");
   assert.deepEqual(request.options, [
-    { optionId: "allow", name: "Allow" },
-    { optionId: "deny", name: "Deny" },
+    { kind: "allow_once", name: "Allow once", optionId: "allow" },
+    { kind: "reject_once", name: "Deny", optionId: "deny" },
   ]);
 
-  client.answerPermission("100", true);
+  client.answerPermission("approval-3", true);
   assert.deepEqual(fake.sent.at(-1), {
     jsonrpc: "2.0",
-    id: 100,
+    id: "approval-3",
     result: { outcome: { outcome: "selected", optionId: "allow" } },
   });
+});
+
+test("the real transcript's own mid-turn reload re-sends the permission request with the same id", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const requestIds: string[] = [];
+  client.onPermissionRequest(request => requestIds.push(request.requestId));
+
+  const phases = splitTranscript("deny.jsonl");
+  for (const line of [...phases.liveBeforeReload, ...phases.reloadReplay]) {
+    const msg = line as { method?: string };
+    if (msg.method === "session/request_permission") fake.deliverRaw(JSON.stringify(line));
+  }
+
+  assert.deepEqual(requestIds, ["approval-3", "approval-3"]);
 });
 
 test("answering a permission request with allow=false sends the deny option", () => {

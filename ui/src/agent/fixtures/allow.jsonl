@@ -1,10 +1,36 @@
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"What's the weather in Portland?"}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-1","task":{"identifier":"task-1","status":"running"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Check the weather","kind":"fetch","status":"pending","rawInput":{"city":"Portland"}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-1","task":{"identifier":"task-1","status":"waiting","waiting":{"requestId":"100","toolCallId":"call-1","title":"Check the weather"}}}}
-{"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{"sessionId":"sess-1","toolCall":{"toolCallId":"call-1","title":"Check the weather","kind":"fetch"},"options":[{"optionId":"allow","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":{"type":"text","text":"62°F and cloudy"},"_meta":{"skink":{"permission":"allowed"}}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-1","task":{"identifier":"task-1","status":"running"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It's 62°F and cloudy in Portland right now."}}}}
-{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"sess-1","task":{"identifier":"task-1","status":"idle","stopReason":"end_turn"}}}
-{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+>{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
+<{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/tmp/fixture-store/allow", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:49284/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+<{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/allow"},"sessionId":"native-1"}}
+>{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "native-1", "prompt": [{"type": "text", "text": "search-please"}]}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"running"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"waiting","waiting":{"requestId":"approval-3","title":"pages__test_page__search","toolCallId":"tool-2"}}}}
+<{"id":"approval-3","jsonrpc":"2.0","method":"session/request_permission","params":{"options":[{"kind":"allow_once","name":"Allow once","optionId":"allow"},{"kind":"reject_once","name":"Deny","optionId":"deny"}],"sessionId":"native-1","toolCall":{"kind":"other","rawInput":{"q":"x"},"status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+>{"jsonrpc": "2.0", "id": 4, "method": "session/load", "params": {"sessionId": "native-1", "cwd": "/tmp/fixture-store/allow", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:49284/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"waiting","waiting":{"requestId":"approval-3","title":"pages__test_page__search","toolCallId":"tool-2"}}}}
+<{"id":"approval-3","jsonrpc":"2.0","method":"session/request_permission","params":{"options":[{"kind":"allow_once","name":"Allow once","optionId":"allow"},{"kind":"reject_once","name":"Deny","optionId":"deny"}],"sessionId":"native-1","toolCall":{"kind":"other","rawInput":{"q":"x"},"status":"pending","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"id":4,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/allow"}}}
+>{"jsonrpc": "2.0", "id": "approval-3", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"running"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":[{"content":{"text":"task-test-tool-result-7f3c1a9e","type":"text"},"type":"content"}],"sessionUpdate":"tool_call_update","status":"completed","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Found it.","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"idle","stopReason":"end_turn"}}}
+<{"id":3,"jsonrpc":"2.0","result":{"stopReason":"end_turn"}}
+>{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
+<{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"list":{}}},"agentInfo":{"name":"native","version":"0.2.0"},"protocolVersion":1}}
+>{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"sessionId": "native-1", "cwd": "/tmp/fixture-store/allow", "mcpServers": [{"name": "pages", "url": "http://127.0.0.1:49288/mcp", "headers": [{"name": "Authorization", "value": "Bearer FIXTURE-TOKEN"}]}]}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"search-please","type":"text"},"sessionUpdate":"user_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Looking that up...","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"kind":"other","rawInput":{"q":"x"},"sessionUpdate":"tool_call","status":"completed","title":"pages__test_page__search","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"_meta":{"skink":{"permission":"allowed"}},"sessionUpdate":"tool_call_update","status":"completed","toolCallId":"tool-2"}}}
+<{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"content":{"text":"Found it.","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+<{"jsonrpc":"2.0","method":"_skink/task","params":{"sessionId":"native-1","task":{"identifier":"01a29974-cee5-779b-a80d-798fc73f6b89","status":"idle"}}}
+<{"id":2,"jsonrpc":"2.0","result":{"_meta":{"extensionResults":[],"workingDir":"/tmp/fixture-store/allow"}}}
+>{"jsonrpc": "2.0", "id": 3, "method": "session/list", "params": {"cwd": "/tmp/fixture-store/allow"}}
+<{"id":3,"jsonrpc":"2.0","result":{"sessions":[{"_meta":{"createdAt":"2026-12-21T16:34:58Z","messageCount":2,"modelId":"fixture","providerId":"native","sessionType":"user","status":"idle","taskIdentifier":"01a29974-cee5-779b-a80d-798fc73f6b89"},"cwd":"/tmp/fixture-store/allow","sessionId":"native-1","title":"Native chat 1","updatedAt":"2026-12-21T16:34:58Z"}]}}
