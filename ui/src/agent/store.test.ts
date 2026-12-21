@@ -50,7 +50,6 @@ test("getSnapshot returns the same reference until the next change", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("sess-1", client);
-  store.subscribe(() => {});
   const first = store.getSnapshot();
   assert.equal(store.getSnapshot(), first, "unchanged snapshot must be the same reference, for useSyncExternalStore");
   fake.deliver({
@@ -105,7 +104,6 @@ test("a reconnect's own store, fed only the mid-turn reload's replay, matches th
   const live = createFakeTransport();
   const liveClient = new AcpClient(live.transport);
   const liveStore = createTaskStore("native-1", liveClient);
-  liveStore.subscribe(() => {});
   for (const line of phases.liveBeforeReload) live.deliver(line);
   const liveView = liveStore.getSnapshot();
   assert.equal(liveView.status, "waiting");
@@ -117,7 +115,6 @@ test("a reconnect's own store, fed only the mid-turn reload's replay, matches th
   const reconnected = createFakeTransport();
   const reconnectedClient = new AcpClient(reconnected.transport);
   const reloaded = createTaskStore("native-1", reconnectedClient);
-  reloaded.subscribe(() => {});
   for (const line of phases.reloadReplay) reconnected.deliver(line);
   assert.deepEqual(reloaded.getSnapshot(), liveView);
 });
@@ -127,7 +124,6 @@ test("reset before re-feeding the same store with a mid-turn reload's replay avo
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("native-1", client);
-  store.subscribe(() => {});
 
   for (const line of phases.liveBeforeReload) fake.deliver(line);
   const beforeReset = store.getSnapshot();
@@ -147,7 +143,6 @@ test("load() resets and then calls client.loadSession, as one step", async () =>
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("native-1", client);
-  store.subscribe(() => {});
   fake.deliver({
     jsonrpc: "2.0",
     method: "session/update",
@@ -171,12 +166,65 @@ test("load() resets and then calls client.loadSession, as one step", async () =>
   await loadCall;
 });
 
+test("a store with no subscriber at all still follows load()'s replay, matching the live view", async () => {
+  // The scenario that made lazy attach the wrong design: load() can run,
+  // and its replay arrive, before anything has subscribed yet (React's
+  // own subscribe effect hasn't run) — the store still has to be
+  // following the connection by then, or this replay is lost for good.
+  const live = createFakeTransport();
+  const liveClient = new AcpClient(live.transport);
+  const liveStore = createTaskStore("native-1", liveClient);
+  live.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "native-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "search-please" } } },
+  });
+  live.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "native-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found it." } } },
+  });
+  live.deliver({
+    jsonrpc: "2.0",
+    method: "_skink/task",
+    params: { sessionId: "native-1", task: { identifier: "task-x", status: "idle", stopReason: "end_turn" } },
+  });
+  const liveView = liveStore.getSnapshot();
+  assert.equal(liveView.turns[0]!.question, "search-please");
+  assert.equal(liveView.turns[0]!.text, "Found it.");
+
+  const reconnected = createFakeTransport();
+  const reconnectedClient = new AcpClient(reconnected.transport);
+  const reloaded = createTaskStore("native-1", reconnectedClient);
+  // No subscribe() call at all before load() runs and the replay below
+  // arrives as its reply.
+  const loadCall = reloaded.load({ cwd: "/tmp/store", mcpServers: [] });
+  const id = (reconnected.sent.at(-1) as { id: number }).id;
+  reconnected.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "native-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "search-please" } } },
+  });
+  reconnected.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "native-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found it." } } },
+  });
+  reconnected.deliver({
+    jsonrpc: "2.0",
+    method: "_skink/task",
+    params: { sessionId: "native-1", task: { identifier: "task-x", status: "idle", stopReason: "end_turn" } },
+  });
+  reconnected.deliver({ jsonrpc: "2.0", id, result: {} });
+  await loadCall;
+  assert.deepEqual(reloaded.getSnapshot(), liveView, "a replay with no subscriber yet must still be folded in");
+});
+
 test("answering the real re-sent permission request clears waiting and completes the turn", () => {
   const phases = splitTranscript("deny.jsonl");
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("native-1", client);
-  store.subscribe(() => {});
 
   for (const line of phases.liveBeforeReload) fake.deliver(line);
   store.reset();
@@ -203,7 +251,6 @@ test("dispose stops following the connection, and reset discards the view", () =
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("sess-1", client);
-  store.subscribe(() => {});
   fake.deliver({
     jsonrpc: "2.0",
     method: "session/update",
@@ -231,9 +278,10 @@ test("dispose stops following the connection, and reset discards the view", () =
   assert.equal(notified, false, "a disposed store must not react to further pushes");
 });
 
-// --- A3: attach to the client lazily, on the first subscriber -----------
+// The store follows the connection for its whole life, not only while
+// subscribed: subscribe/unsubscribe control notification alone.
 
-test("a store with no subscriber at all never reacts to the connection's pushes", () => {
+test("a store with no subscriber at all still folds in the connection's pushes", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("sess-1", client);
@@ -242,39 +290,71 @@ test("a store with no subscriber at all never reacts to the connection's pushes"
     method: "session/update",
     params: { sessionId: "sess-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "hi" } } },
   });
-  assert.deepEqual(store.getSnapshot(), { identifier: "", status: "idle", turns: [] }, "nothing is watching, so nothing should have been folded in");
+  fake.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "there" } } },
+  });
+  assert.equal(store.getSnapshot().turns.length, 1, "nobody watching must not mean nothing was folded in");
+  assert.equal(store.getSnapshot().turns[0]!.question, "hi");
+  assert.equal(store.getSnapshot().turns[0]!.text, "there");
 });
 
-test("unsubscribing the last listener detaches, and a later push is missed until a new subscriber attaches again", () => {
+test("unsubscribing the last listener stops notifications, but the store keeps folding in pushes underneath", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   const store = createTaskStore("sess-1", client);
-  const unsubscribe = store.subscribe(() => {});
+  let seen = 0;
+  const unsubscribe = store.subscribe(() => seen++);
   fake.deliver({
     jsonrpc: "2.0",
     method: "session/update",
     params: { sessionId: "sess-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "one" } } },
   });
-  assert.equal(store.getSnapshot().turns.length, 1);
+  assert.equal(seen, 1);
+  assert.equal(store.getSnapshot().turns[0]!.question, "one");
 
   unsubscribe();
   fake.deliver({
     jsonrpc: "2.0",
     method: "session/update",
-    params: { sessionId: "sess-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "missed" } } },
+    params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "still here" } } },
   });
-  assert.equal(store.getSnapshot().turns.length, 1, "a push while no one is subscribed must not be folded in");
+  assert.equal(seen, 1, "an unsubscribed listener must not be called again");
+  assert.equal(store.getSnapshot().turns[0]!.text, "still here", "the view must still have moved on, even with nobody subscribed");
 
-  store.subscribe(() => {});
+  store.subscribe(() => seen++);
   fake.deliver({
     jsonrpc: "2.0",
     method: "session/update",
-    params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "back" } } },
+    params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: " and more" } } },
   });
-  assert.equal(store.getSnapshot().turns[0]!.text, "back", "re-subscribing must re-attach to the connection's pushes");
+  assert.equal(seen, 2);
+  assert.equal(store.getSnapshot().turns[0]!.text, "still here and more");
 });
 
-// --- R3: isolate each listener, so one throwing one can't stop the rest -
+test("a store disposed mid-dispatch ignores the push already in flight for it", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const storeA = createTaskStore("sess-1", client);
+  const storeB = createTaskStore("sess-1", client);
+  // The connection's dispatch loop snapshots both stores' handlers before
+  // calling either; storeA's own subscriber disposes storeB from inside
+  // that same dispatch, before the loop ever reaches storeB's handler.
+  storeA.subscribe(() => storeB.dispose());
+  fake.deliver({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "sess-1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "hi" } } },
+  });
+  assert.deepEqual(
+    storeB.getSnapshot(),
+    { identifier: "", status: "idle", turns: [] },
+    "a store disposed mid-dispatch must not fold in the push already queued for it",
+  );
+});
+
+// One throwing listener must not stop the others from being notified.
 
 test("a throwing subscriber doesn't stop the others from being notified", () => {
   const fake = createFakeTransport();

@@ -32,6 +32,7 @@ type AgentProcess = ChildProcessByStdio<Writable, Readable, null>;
 function createStdioTransport(child: AgentProcess): LineTransport {
   const handlers = new Set<(line: string) => void>();
   const closeHandlers = new Set<() => void>();
+  let closed = false;
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -44,15 +45,22 @@ function createStdioTransport(child: AgentProcess): LineTransport {
       newline = buffer.indexOf("\n");
     }
   });
-  // The agent process exiting — on its own, or because this test killed
-  // it — is this transport's own close: wire it straight to the child's
-  // real exit, not to this side calling close() (which only asks the
-  // process to go away; it may still be exiting when close() returns).
-  child.once("exit", () => {
+
+  function fireClose(): void {
+    if (closed) return;
+    closed = true;
     for (const handler of [...closeHandlers]) handler();
-  });
+  }
+
+  // "close", not "exit": close fires once stdio has actually finished
+  // draining, so the last of stdout is read before this transport calls
+  // itself closed. Idempotent with the explicit close() below — whichever
+  // of the two happens first wins, the other is a no-op.
+  child.once("close", fireClose);
+
   return {
     send(line) {
+      if (closed) return;
       child.stdin.write(line + "\n");
     },
     onLine(handler) {
@@ -69,6 +77,7 @@ function createStdioTransport(child: AgentProcess): LineTransport {
     },
     close() {
       child.stdin.end();
+      fireClose();
     },
   };
 }
@@ -96,9 +105,6 @@ async function connect(storeDir: string, sessionId: string): Promise<Connected> 
   const client = new AcpClient(createStdioTransport(child));
   await client.initialize();
   const taskStore = createTaskStore(sessionId, client);
-  // Subscribe as useSyncExternalStore would: the store follows the
-  // connection only while someone is watching.
-  taskStore.subscribe(() => {});
   return {
     child,
     client,
@@ -127,7 +133,6 @@ test(
       await bootstrapClient.initialize();
       const { sessionId } = await bootstrapClient.newSession({ cwd: storeDir, mcpServers: [] });
       const taskStore = createTaskStore(sessionId, bootstrapClient);
-      taskStore.subscribe(() => {});
       first = {
         child: bootstrap,
         client: bootstrapClient,

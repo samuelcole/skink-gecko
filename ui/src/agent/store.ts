@@ -23,10 +23,11 @@ function reportOrLog(error: unknown): void {
 
 export interface TaskStore {
   /** Register a listener called after every change; matches the shape
-   * `useSyncExternalStore` wants for its `subscribe` argument. Attaches
-   * this store to the client's pushes on the first subscriber and detaches
-   * on the last unsubscribe, so a store nobody is watching costs nothing
-   * and isn't silently folding pushes into a view no one reads. */
+   * `useSyncExternalStore` wants for its `subscribe` argument. This only
+   * controls whether a listener gets called — the store itself follows
+   * the connection for its whole life, subscribed or not (see `dispose`),
+   * so a `load()` or a push that lands before React's own subscribe
+   * effect runs is never missed. */
   subscribe(listener: () => void): Unsubscribe;
   /** The current view. Returns the same reference until the next change,
    * so a caller that reads it more than once between notifications (as
@@ -40,10 +41,7 @@ export interface TaskStore {
   /** `reset()` followed by `client.loadSession`, as one call: the reset
    * can't be forgotten, because there's no separate step to forget. */
   load(params: Omit<LoadSessionParams, "sessionId">): Promise<unknown>;
-  /** Stop following the connection's pushes for this session, for good:
-   * unlike letting every subscriber unsubscribe (which just detaches
-   * until the next one), a disposed store ignores a later `subscribe()`
-   * too, rather than quietly re-attaching. */
+  /** Stop following the connection's pushes for this session, for good. */
   dispose(): void;
 }
 
@@ -51,21 +49,6 @@ export function createTaskStore(sessionId: string, client: AcpClient): TaskStore
   let view = initialTaskView();
   let disposed = false;
   const listeners = new Set<() => void>();
-  let offUpdate: Unsubscribe | undefined;
-  let offTask: Unsubscribe | undefined;
-
-  function attach(): void {
-    if (offUpdate) return;
-    offUpdate = client.onSessionUpdate(onUpdate);
-    offTask = client.onTask(onTask);
-  }
-
-  function detach(): void {
-    offUpdate?.();
-    offTask?.();
-    offUpdate = undefined;
-    offTask = undefined;
-  }
 
   function notify(): void {
     // Isolate each listener the way a real EventTarget dispatch does: one
@@ -81,16 +64,27 @@ export function createTaskStore(sessionId: string, client: AcpClient): TaskStore
   }
 
   function onUpdate(sid: string, update: SessionUpdate): void {
-    if (sid !== sessionId) return;
+    // A disposed store must ignore a push even if it's already mid-flight
+    // through the client's dispatch when dispose() runs — unsubscribing
+    // doesn't retroactively cancel a call already in progress.
+    if (disposed || sid !== sessionId) return;
     view = reduceTask(view, { kind: "update", update });
     notify();
   }
 
   function onTask(sid: string, task: TaskNotification): void {
-    if (sid !== sessionId) return;
+    if (disposed || sid !== sessionId) return;
     view = reduceTask(view, { kind: "task", task });
     notify();
   }
+
+  // Attached for this store's whole life, not just while something is
+  // subscribed: a reconnect's `load()` can run, and its replay arrive,
+  // before React's own subscribe effect does, and a store that only
+  // follows the connection while watched would lose that replay, or go
+  // stale across an unmount and remount in between.
+  const offUpdate = client.onSessionUpdate(onUpdate);
+  const offTask = client.onTask(onTask);
 
   function doReset(): void {
     view = initialTaskView();
@@ -99,16 +93,9 @@ export function createTaskStore(sessionId: string, client: AcpClient): TaskStore
 
   return {
     subscribe(listener) {
-      // A disposed store is done for good: subscribing to it again must
-      // not re-attach to the connection (dispose() is a one-way "stop
-      // following this session", not just "nobody's listening right
-      // now" — lazy attach/detach is about the latter).
-      if (disposed) return () => {};
       listeners.add(listener);
-      attach();
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) detach();
       };
     },
     getSnapshot() {
@@ -123,7 +110,8 @@ export function createTaskStore(sessionId: string, client: AcpClient): TaskStore
     },
     dispose() {
       disposed = true;
-      detach();
+      offUpdate();
+      offTask();
       listeners.clear();
     },
   };
