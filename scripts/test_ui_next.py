@@ -13,7 +13,7 @@ app or profile; see AGENTS.md's "Rendered checks" section). Three checks:
   nothing changed — the window is still the old skink.xhtml, and the host
   refuses it outright.
 - test_pref_on_page_pane_and_overlays_stack_over_it: the shell hosts a web
-  page as its own remote pane beside the chat (SKK-438), a chrome-level
+  page as its own remote pane beside the chat, a chrome-level
   overlay (dialog, popover, dropdown, toast, tooltip) actually paints over
   that pane (checked by decoding screenshot pixels, not just comparing
   rects), a page's own popups (target="_blank", window.open()) open as
@@ -338,7 +338,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(outcome.startswith("refused"), f"with skink.ui.next off, the host must refuse: {outcome}")
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
-        """SKK-438: the new shell hosts a web page as a remote pane beside the
+        """The new shell hosts a web page as a remote pane beside the
         chat, and a chrome-level overlay (native top layer or plain z-index)
         actually paints over that pane — unlike the old UI, where nothing
         drawn inside the chat's own <browser> content can paint over a
@@ -353,7 +353,7 @@ class UINext(unittest.TestCase):
         (page_dir / "index.html").write_text(
             "<!doctype html><html><head><meta charset='utf-8'><title>pane page</title>"
             "<style>html,body{margin:0;height:100%;background:#ff3399}</style></head>"
-            "<body><h1 style='font:48px system-ui;color:#fff'>SKK-438 pane page</h1>"
+            "<body><h1 style='font:48px system-ui;color:#fff'>Skink pane page</h1>"
             "<a id='blank-link' href='popup.html' target='_blank'>open blank</a>"
             "<button id='open-button' onclick=\"window.open('popup2.html?via=open','_blank')\">open via window.open</button>"
             "<script>let n=0;function tick(){n++;document.title='pane '+n;requestAnimationFrame(tick);}requestAnimationFrame(tick);</script>"
@@ -362,12 +362,12 @@ class UINext(unittest.TestCase):
         (page_dir / "popup.html").write_text(
             "<!doctype html><html><head><meta charset='utf-8'><title>popup page</title>"
             "<style>html,body{margin:0;height:100%;background:#33ccff}</style></head>"
-            "<body><h1 style='font:36px system-ui;color:#000'>SKK-438 popup page</h1>"
+            "<body><h1 style='font:36px system-ui;color:#000'>Skink popup page</h1>"
             "<button id='close-button' onclick='window.close()'>close</button></body></html>"
         )
         (page_dir / "popup2.html").write_text(
             "<!doctype html><html><head><meta charset='utf-8'><title>popup2 page</title></head>"
-            "<body>SKK-438 popup2 page</body></html>"
+            "<body>Skink popup2 page</body></html>"
         )
         server = self.enterContext(
             ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(page_dir)))

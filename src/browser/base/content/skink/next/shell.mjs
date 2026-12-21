@@ -357,7 +357,7 @@ window.skinkShellOverlayDemo = {
   // Ordinary stacking order, no top layer, like dropdown/toast, but
   // anchored to an element inside #root near its own right edge so the
   // tooltip extends out of the chat column into the page beside it. This
-  // is the exact shape of SKK-434's bug (a chat tooltip drawn under the
+  // is the exact shape of the old UI's tooltip bug (a chat tooltip drawn under the
   // page beside it, because nothing inside the chat's own content could
   // ever paint over a sibling <browser>); this shell's chrome-level
   // z-index fixes it architecturally.
