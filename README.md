@@ -122,6 +122,7 @@ A release is built, signed and notarized on a Mac, not in CI: GitHub's standard 
 ```sh
 scripts/release.sh            # build, sign, notarize and check; the signed zips are left in dist/
 scripts/release.sh --publish  # the same, then publish them as GitHub pre-release build-<N>
+scripts/release.sh --build 9  # the same as the first, numbered 9; never published
 ```
 
 It releases the commit that's checked out, which must be clean and already on `origin/main`. Before the build starts, it checks that it has what it needs:
@@ -132,7 +133,7 @@ It releases the commit that's checked out, which must be clean and already on `o
 - goose (`scripts/fetch-goose.sh`) and the skink-agent checkout above (`SKINK_AGENT_SOURCE`);
 - for `--publish`, `gh` signed in with permission to create releases on this repository.
 
-It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag.
+It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag. `--build` picks a higher one, for testing an update between two builds that aren't published. Each run replaces the zips in `dist/`, so copy the first build's out before making the second.
 
 ### Update or roll back local memory
 
