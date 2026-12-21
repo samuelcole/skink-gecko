@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
@@ -10,25 +10,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
 const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
 
-// Skink's own files live in this repo's ui/src/, not in the pinned goose
-// fork. moved-from-goose.txt lists them (paths relative to ui/src/, which
-// mirror goose's own src/ layout). A resolved id under the goose checkout's
-// src/ that names one of these is redirected to this repo's copy instead;
-// a relative import from one of these repo files that names a goose file is
-// resolved as if it still lived at its old place in the goose tree, since
-// that tree is never edited and still has every file goose itself added.
+// Skink writes its own files in this repo's ui/src/ now, not in the pinned
+// goose fork: ui/src/ is an overlay on goose's own src/, keyed by existence,
+// not by a fixed list, so a new file placed there needs no bookkeeping
+// elsewhere. A relative import from an overlay file resolves against the
+// real ui/src/ first; only a miss there falls back to the importer's old
+// place in the goose tree (which still has every file goose itself added,
+// since that tree is never edited), and a bare import from an overlay file
+// resolves as if it were still at that old place too, so it finds
+// goose/ui/node_modules by walking up from there instead of from ui/src/,
+// which has none of its own. Any resolution that still lands under goose's
+// src/ is redirected to the ui/src/ copy whenever one exists there.
 const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
-const movedList = readFileSync(fileURLToPath(new URL("../../ui/moved-from-goose.txt", import.meta.url)), "utf8")
-  .trim().split("\n");
-const moved = new Set(movedList);
 const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
-function movedRelFromGooseSrc(absPath) {
-  const rel = relative(gooseSrc, absPath);
-  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
+function relFromDir(baseDir, absPath) {
+  const rel = relative(baseDir, absPath);
+  return rel.startsWith("..") ? null : rel;
 }
-function movedRelFromRepoUiSrc(absPath) {
-  const rel = relative(repoUiSrc, absPath);
-  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
+function isFile(p) {
+  try { return statSync(p).isFile(); } catch { return false; }
 }
 
 // Patch only the Gecko build. Keep the pinned Electron checkout pristine.
@@ -37,12 +37,12 @@ process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
 const patch = fileURLToPath(new URL("gecko.patch", import.meta.url));
 const overrides = new Map();
 for (const [, name] of readFileSync(patch, "utf8").matchAll(/^--- a\/(src\/.*)$/gm)) {
-  const movedRel = movedRelFromGooseSrc(resolve(name));
-  const source = movedRel ? join(repoUiSrc, movedRel) : name;
+  const overlay = join(repoUiSrc, name.slice("src/".length));
+  const source = isFile(overlay) ? overlay : name;
   const target = join(stage, name);
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
-  overrides.set(movedRel ? resolve(source) : resolve(name), target);
+  overrides.set(resolve(source), target);
 }
 execFileSync("git", ["apply", patch], { cwd: stage });
 
@@ -77,22 +77,30 @@ await build({
     },
     async resolveId(source, importer, options) {
       if (source === "virtual:skink") return "\0skink";
-      // A moved file's imports are resolved as if it still sat at its old
-      // place in the goose tree: a relative import still finds a sibling
-      // goose file there, and a bare import still finds node_modules by
-      // walking up from that tree instead of from this repo's ui/src/,
-      // which has none of its own.
-      let effectiveImporter = importer;
-      if (importer) {
-        const movedRel = movedRelFromRepoUiSrc(resolve(importer));
-        if (movedRel) effectiveImporter = join(gooseSrc, movedRel);
+      const redirectIfOverlaid = (resolved) => {
+        if (!resolved) return resolved;
+        const [path, query = ""] = resolved.id.split("?");
+        const rel = relFromDir(gooseSrc, path);
+        if (rel === null) return resolved;
+        const overlay = join(repoUiSrc, rel);
+        return isFile(overlay) ? { ...resolved, id: overlay + (query ? "?" + query : "") } : resolved;
+      };
+      const importerRel = importer ? relFromDir(repoUiSrc, resolve(importer)) : null;
+      if (importerRel !== null) {
+        if (source.startsWith(".")) {
+          // The overlay wins when the sibling exists there for real.
+          const direct = await this.resolve(source, importer, { ...options, skipSelf: true });
+          if (direct) return direct;
+          const viaGoose = await this.resolve(source, join(gooseSrc, importerRel), { ...options, skipSelf: true });
+          return redirectIfOverlaid(viaGoose);
+        }
+        // A bare import needs goose/ui/node_modules, found only by walking
+        // up from the goose tree.
+        const viaGoose = await this.resolve(source, join(gooseSrc, importerRel), { ...options, skipSelf: true });
+        return redirectIfOverlaid(viaGoose);
       }
-      const resolved = await this.resolve(source, effectiveImporter, { ...options, skipSelf: true });
-      if (!resolved) return null;
-      const [path, query = ""] = resolved.id.split("?");
-      const movedRel = movedRelFromGooseSrc(path);
-      if (!movedRel) return resolved;
-      return { ...resolved, id: join(repoUiSrc, movedRel) + (query ? "?" + query : "") };
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      return redirectIfOverlaid(resolved);
     },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {

@@ -3,32 +3,29 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const {build} = await import(pathToFileURL(resolve("../node_modules/esbuild/lib/main.js")));
 const local = name => fileURLToPath(new URL(name, import.meta.url));
 
-// Skink's own files live in this repo's ui/src/, not in the pinned goose
-// fork. moved-from-goose.txt lists them (paths relative to ui/src/, which
-// mirror goose's own src/ layout). A relative or "skink/"/"desktop/"-aliased
-// import that would land on one of these inside the goose checkout's src/
-// is redirected to this repo's copy instead; a relative import made by one
-// of these repo files is resolved as if it still lived at its old place in
-// the goose tree, since that tree is never edited and still has every file
-// goose itself added. (esbuild's own `build.resolve()` re-enters this same
-// onResolve hook, so this stays on plain filesystem lookups instead.)
+// Skink writes its own files in this repo's ui/src/ now, not in the pinned
+// goose fork: ui/src/ is an overlay on goose's own src/, keyed by existence,
+// not by a fixed list, so a new file placed there needs no bookkeeping
+// elsewhere. A relative or "skink/"/"desktop/"-aliased import resolves
+// against the real ui/src/ first; only a miss there falls back to the
+// goose tree (which still has every file goose itself added, since that
+// tree is never edited). A bare import from an overlay file is resolved as
+// if that file still sat at its old place in the goose tree, so it finds
+// goose/ui/node_modules by walking up from there. Any resolution that
+// still lands under goose's src/ is redirected to the ui/src/ copy
+// whenever one exists there. (esbuild's own `build.resolve()` re-enters
+// this same onResolve hook, so this stays on plain filesystem lookups.)
 const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
-const moved = new Set(readFileSync(fileURLToPath(new URL("../../ui/moved-from-goose.txt", import.meta.url)), "utf8")
-  .trim().split("\n"));
 const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
-function movedRelFromGooseSrc(absPath) {
-  const rel = relative(gooseSrc, absPath);
-  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
-}
-function movedRelFromRepoUiSrc(absPath) {
-  const rel = relative(repoUiSrc, absPath);
-  return !rel.startsWith("..") && moved.has(rel) ? rel : null;
+function relFromDir(baseDir, absPath) {
+  const rel = relative(baseDir, absPath);
+  return rel.startsWith("..") ? null : rel;
 }
 const RESOLVE_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".json"];
 function isFile(p) {
@@ -43,26 +40,33 @@ function probe(basePath) {
   }
   return null;
 }
+function redirectIfOverlaid(resolved) {
+  const rel = relFromDir(gooseSrc, resolved);
+  if (rel === null) return resolved;
+  const overlay = join(repoUiSrc, rel);
+  return isFile(overlay) ? overlay : resolved;
+}
 const skinkMove = {
   name: "skink-move",
   setup(build) {
     // Only specifiers that could reach the goose src/ tree: relative
     // imports and the two aliases esbuild's own `alias` option maps there.
     build.onResolve({ filter: /^(\.|skink\/|desktop\/)/ }, (args) => {
-      let target;
+      let resolved = null;
       if (args.path.startsWith(".")) {
-        const importerMovedRel = args.importer && movedRelFromRepoUiSrc(args.importer);
-        const baseDir = importerMovedRel ? join(gooseSrc, dirname(importerMovedRel)) : args.resolveDir;
-        target = resolve(baseDir, args.path);
+        // The overlay wins when the sibling exists there for real.
+        resolved = probe(resolve(args.resolveDir, args.path));
+        if (!resolved) {
+          const importerDirRel = relFromDir(repoUiSrc, args.resolveDir);
+          if (importerDirRel !== null) resolved = probe(resolve(join(gooseSrc, importerDirRel), args.path));
+        }
       } else if (args.path.startsWith("skink/")) {
-        target = join(gooseSrc, "skink", args.path.slice("skink/".length));
+        resolved = probe(join(gooseSrc, "skink", args.path.slice("skink/".length)));
       } else {
-        target = join(gooseSrc, args.path.slice("desktop/".length));
+        resolved = probe(join(gooseSrc, args.path.slice("desktop/".length)));
       }
-      const resolved = probe(target);
       if (!resolved) throw new Error("Could not resolve " + args.path + " from " + (args.importer || args.resolveDir));
-      const movedRel = movedRelFromGooseSrc(resolved);
-      return { path: movedRel ? join(repoUiSrc, movedRel) : resolved };
+      return { path: redirectIfOverlaid(resolved) };
     });
   },
 };
