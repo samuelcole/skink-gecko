@@ -18,7 +18,7 @@ pnpm run i18n:compile
 node ../../../scripts/services/build.mjs "$ff/browser/actors/SkinkServices.sys.mjs"
 node ../../../scripts/renderer/build.mjs "$out"
 
-# The new UI's own bundle (behind skink.ui.next; SKK-428), entirely separate
+# The new UI's own bundle (behind skink.ui.next), entirely separate
 # from the goose-derived build above: ui/vite.config.ts resolves nothing
 # from ./goose, so this never touches it.
 cd "$repo/ui"

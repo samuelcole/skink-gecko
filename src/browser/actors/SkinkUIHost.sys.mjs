@@ -22,7 +22,7 @@
 // the function SkinkUIParent's own "config" case calls. The shell has no
 // memory service yet, so it reports localMemory off. Every other action
 // rejects: this host doesn't yet serve anything the chat or a pane needs
-// (SKK-430, SKK-438).
+// (link handling and page layout come later).
 
 import { computeSkinkConfig } from "resource:///actors/SkinkUIParent.sys.mjs";
 

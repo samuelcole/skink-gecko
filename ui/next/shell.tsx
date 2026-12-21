@@ -2,12 +2,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// The entry point of the new UI's own bundle (behind skink.ui.next; see
-// SKK-428). Loaded only from src/browser/base/content/skink/next/
-// shell.xhtml, as a external `<script type="module">` (no inline script, no
-// eval: the chrome CSP blocks both). No page <browser>s or layout yet
-// (SKK-438); this is the shell alone — an empty React root that proves the
-// wire to Gecko works in-process.
+// The entry point of the new UI's own bundle, behind skink.ui.next. Loaded
+// only from src/browser/base/content/skink/next/shell.xhtml as an external
+// module script (the chrome CSP blocks inline scripts and eval). No page
+// <browser>s or layout yet: an empty React root that proves the wire to
+// Gecko works in-process.
 
 import { createRoot } from "react-dom/client";
 import { SkinkWireClient } from "../src/wire/client.ts";

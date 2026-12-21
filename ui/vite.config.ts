@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// The new UI's own bundle (behind skink.ui.next; see SKK-428). Entirely
+// The new UI's own bundle (behind skink.ui.next). Entirely
 // separate from scripts/renderer/build.mjs, which still builds the old UI
 // out of the pinned goose fork: this config resolves nothing from ./goose
 // (there is no alias into it anywhere below), so the new bundle can never

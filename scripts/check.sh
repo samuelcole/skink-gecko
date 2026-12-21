@@ -83,7 +83,7 @@ for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/bro
     fail=1
   fi
 done
-# The new UI's own bundle (behind skink.ui.next; SKK-428): the shell and
+# The new UI's own bundle (behind skink.ui.next): the shell and
 # its module, and that the module list it ships (scripts/build-renderer.sh
 # writes it from ui/vite.config.ts's own plugin) names no module from goose.
 nextDir="chrome/browser/content/browser/skink/next"

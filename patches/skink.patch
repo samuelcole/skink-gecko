@@ -68,7 +68,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
-+  // skink.ui.next (SKK-428): the new UI's own bundle, off by default.
++  // skink.ui.next: the new UI's own bundle, off by default.
 +  const url = Services.prefs.getBoolPref("skink.ui.next", false)
 +    ? "chrome://browser/content/skink/next/shell.xhtml"
 +    : "chrome://browser/content/skink/skink.xhtml";

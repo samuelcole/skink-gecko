@@ -1,4 +1,4 @@
-"""Rendered check for the new UI's own bundle (skink.ui.next; see SKK-428).
+"""Rendered check for the new UI's own bundle (skink.ui.next).
 
 Starts a fresh copy of the packaged app twice, headless, each with its own
 profile, skink.goose.dataRoot and Marionette port (never the maintainer's own
