@@ -2078,6 +2078,49 @@ class Native(e2e.Skink):
         scheme("light")
         self.assertEqual(dark, theme("dark"))
 
+    def test_gateway_tooltip_beside_page(self):
+        # The page is drawn over the chat document, so a tooltip reaching into its slot is hidden.
+        self.choose_gateway()
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        (self.pages / "wide.html").write_text("<title>Wide</title><body style='background:#e5c35a'><p>Page</p>")
+        self.server.steps = [("webpane_open", {"url": self.url + "/wide.html"}), ("webpane_read", {})]
+        self.send_question(f"{e2e.QUESTION} Open the wide page")
+        self.wait(lambda: "The answer is 42" in self.text(), "reply", 30)
+        self.wait_js("page beside the chat", """
+            const p = document.getElementById("pagearea");
+            return window.skinkPaneHost.selected()?.contentTitle === "Wide" && p.checkVisibility();
+        """)
+        self.type_question("a draft long enough to send")
+        send = self.ui("""
+            const r = document.querySelector('button[aria-label="Send"]').getBoundingClientRect();
+            return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+        """)
+        self.js("""
+            const c = document.getElementById("chat").getBoundingClientRect();
+            for (const [dx, dy] of [[-6, 0], [0, 0]])
+                window.synthesizeMouseEvent("mousemove", c.left + arguments[0] + dx, c.top + arguments[1] + dy, {}, {});
+        """, send["x"], send["y"])
+        self.wait(lambda: self.ui("return !!document.querySelector('[data-slot=tooltip-content]')"), "send tooltip")
+        time.sleep(0.5)
+        tip = self.ui("""
+            const r = document.querySelector('[data-slot=tooltip-content]').getBoundingClientRect();
+            return {left: r.left, top: r.top, right: r.right, bottom: r.bottom};
+        """)
+        pane = self.js("""
+            const c = document.getElementById("chat").getBoundingClientRect();
+            const p = document.getElementById("pagearea");
+            const r = p.getBoundingClientRect();
+            return {left: r.left - c.left, top: r.top - c.top, right: r.right - c.left, bottom: r.bottom - c.top,
+                    visible: p.checkVisibility()};
+        """)
+        (e2e.args.output / "tooltip.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        print("tooltip", tip, "page", pane, file=sys.stderr)
+        self.assertTrue(pane["visible"], "the page stays shown while the tooltip is open")
+        overlaps = (tip["left"] < pane["right"] and pane["left"] < tip["right"]
+                    and tip["top"] < pane["bottom"] and pane["top"] < tip["bottom"])
+        self.assertFalse(overlaps, f"tooltip {tip} reaches under the page {pane}")
+
     def test_gateway_composer(self):
         self.choose_gateway()
         self.watch_announcements()
