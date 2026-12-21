@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Check a built app: its identity, that its data stays apart from Firefox's, and (with --signed) that macOS accepts it.
 #   scripts/check.sh "<path>/Skink Gecko.app" [--signed]
-#   scripts/check.sh "<path>/skink"                     (Linux)
+#   scripts/check.sh "<path>/skink"                     (Linux and Windows)
 set -uo pipefail
 app="$1"; signed="${2:-}"
 fail=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 if [ -d "$app/Contents" ]; then res="$app/Contents/Resources"; exe="$app/Contents/MacOS/skink"; else res="$app"; exe="$app/skink"; fi
+windows=; if [ -f "$app/skink.exe" ]; then windows=1; exe="$app/skink.exe"; fi
 plist() { /usr/libexec/PlistBuddy -c "Print $1" "$app/Contents/Info.plist" 2>/dev/null; }
-ini() { sed -n "s/^$1=//p" "$res/application.ini" 2>/dev/null | head -1; }
+ini() { sed -n "s/^$1=//p" "$res/application.ini" 2>/dev/null | tr -d '\r' | head -1; }
 if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
@@ -23,7 +24,7 @@ if [ -d "$app/Contents" ]; then
   fi
 else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
-  expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p')" "Skink Gecko"
+  expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p' | tr -d '\r')" "Skink Gecko"
 fi
 # The Linux .desktop entry (scripts/package-linux.sh builds it into the .deb,
 # a separate artifact from the app this script otherwise checks) needs its
@@ -44,11 +45,12 @@ if [ -z "$missing" ]; then
 else
   echo "FAIL package-linux.sh's skink-gecko.desktop MimeType is missing:$missing"; fail=1
 fi
-if [ -d "$app/Contents" ]; then profile="Skink Gecko"; else profile=".skink-gecko"; fi
+if [ -d "$app/Contents" ] || [ -n "$windows" ]; then profile="Skink Gecko"; else profile=".skink-gecko"; fi
 expect "data folder" "$(ini Profile)" "$profile"
 expect "single-instance name" "$(ini RemotingName)" "skink-default"
 # The data folder and single-instance name are compiled into the binary too; it must not carry Firefox's.
-if strings "$exe" 2>/dev/null | grep -qxF "$profile"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
+carries() { if [ -n "$windows" ]; then grep -aqF "$profile" "$exe"; else strings "$exe" 2>/dev/null | grep -qxF "$profile"; fi; }
+if carries; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
 skink_xhtml=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null)
 links=$(echo "$skink_xhtml" | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
@@ -79,7 +81,7 @@ for f in $links; do
   fi
 done
 # Skink's agent ships in the app; nothing outside it is needed.
-agent="$res/bin/skink-agent"
+agent="$res/bin/skink-agent${windows:+.exe}"
 if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
 if v=$("$agent" --version 2>/dev/null); then
   expect "agent version" "$v" "skink-agent 0.2.0"
@@ -90,6 +92,13 @@ fi
 if [ "$(uname)" = Linux ]; then
   missing=$(ldd "$agent" 2>&1 | grep "not found")
   if [ -z "$missing" ]; then echo "ok   agent libraries"; else echo "FAIL agent libraries: $missing"; fail=1; fi
+fi
+if [ -n "$windows" ]; then
+  if missing=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check-dlls.py" "$res/bin" 2>&1); then
+    echo "ok   agent libraries"
+  else
+    echo "FAIL agent libraries: $missing"; fail=1
+  fi
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do

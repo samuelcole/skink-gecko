@@ -46,6 +46,8 @@ if [[ $(uname) == Linux ]]; then
 fi
 if [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; then
   unzip -q "$(ls "$ff"/obj-skink/dist/skink-*.win64.zip)" -d dist
+  # No agent yet: it needs Visual Studio's environment, which would change what Firefox's
+  # configure finds. Run scripts/build-agent.sh dist/skink/bin from a developer prompt.
   echo dist/skink
   exit
 fi
