@@ -29,6 +29,8 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 
 To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink Gecko** to Applications. It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. It doesn't update itself yet; install a newer pre-release the same way.
 
+To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink Gecko under **System Settings → Desktop & Dock → Default web browser**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. Each link opens in its own chat.
+
 On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. Before loading the model, the agent compares its estimated footprint plus 1 GB of headroom with memory that's actually free. If it doesn't fit, Skink says how much it needs and how much is free, at setup or in the chat, instead of loading it into swap. After 10 minutes without a local reply the model is unloaded, and the next message loads it again. **Manage providers…** restarts the chat window and returns to setup.
 
 Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your Mac. Cancel or decline to return to setup.
@@ -61,7 +63,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `goose.txt` | Goose checkout used to build the React renderer |
 | `agent.txt` | Exact skink-agent source commit |
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
-| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding |
+| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the goose fork's skink; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page) |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
 | `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
@@ -216,6 +218,8 @@ scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODE
 | Page permissions | A secure top-level page in a chat pane can ask for permission. The Firefox prompt shows the verified origin, requested actions and the site's reason. Decisions last until navigation or close. |
 | Page capabilities | Skink exposes no model session, tool calls or server registration through this API. Linked site tools still require separate consent. |
 | Linked site tools | A same-origin `<link rel="mcp-server">` still works after a site grant. See `Native.test_site_relay`. This is separate from registering a server through JavaScript. |
+
+To check only link delivery, run `scripts/check-links.py` the same way (`"$app" "$MODEL" <output dir>`); pass `unused` as the model to run just the gateway check. `scripts/check.sh` checks that the Mac app declares http and https and that the Linux package's `.desktop` entry declares `x-scheme-handler/http`, `x-scheme-handler/https` and `text/html`. A link that opens an HTML file (`file:`) keeps Firefox routing.
 
 The warm check uses Firefox's command-line handlers in the isolated process. It keeps `--no-remote` and does not change the default browser or exercise macOS Launch Services. The page fixture runs its own script in a chat-owned pane and checks that closing it detaches the chat. Inspect `external-chats.png`, `page-apis.png`, `page-apis.json` and the rendered Firefox prompt text in `page-permission.txt`.
 
