@@ -11,6 +11,7 @@ interface FakeTransport {
   sent: Array<{ id: number; action: string; args: unknown[] }>;
   respond(detail: unknown): void;
   respondRaw(text: string): void;
+  respondError(id: number, error: string): void;
   listenerCount(): number;
 }
 
@@ -35,6 +36,10 @@ function createFakeTransport(): FakeTransport {
       for (const handler of responders) handler(text);
     },
     respondRaw(text: string) {
+      for (const handler of responders) handler(text);
+    },
+    respondError(id: number, error: string) {
+      const text = JSON.stringify({ id, error });
       for (const handler of responders) handler(text);
     },
     listenerCount: () => responders.size,
@@ -289,4 +294,108 @@ test("panes.open and panes.go keep goose's guestId in its wire position, ahead o
   void client.panes.go("s1", 8, "https://example.org/");
   assert.deepEqual(fake.sent[0]?.args, ["s1", 7, "https://example.com/", { restoring: true }]);
   assert.deepEqual(fake.sent[1]?.args, ["s1", 8, "https://example.org/"]);
+});
+
+test("relay.open forwards goose's tools argument instead of dropping it", () => {
+  // scripts/renderer/gecko.patch always calls
+  // `window.electron.siteRelay.open(sessionId, url, tools ?? undefined)`.
+  // SkinkUIParent's "relay.open" case requires `!extra`: a real tools list
+  // must still reach it and be refused (fail closed), not be silently
+  // dropped before the wire so the open always "succeeds".
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  void client.relay.open("s1", "https://example.com/", undefined);
+  void client.relay.open("s1", "https://example.com/", ["tool-a"]);
+  assert.deepEqual(fake.sent[0]?.args, ["s1", "https://example.com/", undefined]);
+  assert.deepEqual(fake.sent[1]?.args, ["s1", "https://example.com/", ["tool-a"]]);
+});
+
+test("panes.read and panes.snapshot forward goose's read-limit argument", () => {
+  // Gecko's "pane.read"/"pane.snapshot" cases ignore it today, but goose
+  // always calls `webPane.read(sessionId, MAX_PAGE_READ_CHARS)` and
+  // `webPane.snapshot(sessionId, MAX_PAGE_READ_CHARS)`: keep sending it,
+  // for parity with the original passthrough and in case Gecko starts
+  // reading it.
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  void client.panes.read("s1", 20000);
+  void client.panes.snapshot("s1", 20000);
+  assert.deepEqual(fake.sent[0]?.args, ["s1", 20000]);
+  assert.deepEqual(fake.sent[1]?.args, ["s1", 20000]);
+});
+
+test("a rejected agent-channel open tears the channel down, like the old sockets.delete", async () => {
+  // The original bridge.js removed a socket from its lookup map as soon as
+  // it saw "close"/"error" come back, from any source — including its own
+  // failed open/send, which bridge.js turns into a synthetic "error" by
+  // catching the rejection. If the client's channel entry survives a
+  // locally-rejected open, a push that arrives late for the same (stale)
+  // channel id can still be delivered.
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const channel = client.openAgentChannel();
+  const seen: Array<[string, unknown]> = [];
+  channel.onMessage((type, text) => seen.push([type, text]));
+  const opened = channel.open();
+  fake.respondError(fake.sent[0]!.id, "could not start");
+  await assert.rejects(opened);
+  // A push that still names this channel must not reach a listener that
+  // thinks the channel is live after its open failed.
+  fake.respond({ channel: channel.id, type: "open", text: { slug: "late", name: "Late" } });
+  assert.deepEqual(seen, [], "a push for a channel whose open failed must not be delivered");
+});
+
+test("a rejected agent-channel send also tears the channel down", async () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const channel = client.openAgentChannel();
+  const seen: Array<[string, unknown]> = [];
+  channel.onMessage((type, text) => seen.push([type, text]));
+  const sending = channel.send("hello");
+  fake.respondError(fake.sent[0]!.id, "socket gone");
+  await assert.rejects(sending);
+  fake.respond({ channel: channel.id, type: "message", text: "late" });
+  assert.deepEqual(seen, [], "a push for a channel whose send failed must not be delivered");
+});
+
+test("a throwing named listener does not stop a pushed event from reaching the others", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: unknown[] = [];
+  client.panes.onEvent(() => {
+    throw new Error("boom");
+  });
+  client.panes.onEvent(event => seen.push(event));
+  assert.doesNotThrow(() => {
+    fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  });
+  assert.equal(seen.length, 1);
+});
+
+test("a throwing wildcard listener does not stop a pushed event from reaching the others", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: unknown[] = [];
+  client.onAny(() => {
+    throw new Error("boom");
+  });
+  client.onAny((name, args) => seen.push([name, args]));
+  client.panes.onEvent(event => seen.push(event));
+  assert.doesNotThrow(() => {
+    fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  });
+  assert.equal(seen.length, 2);
+});
+
+test("a listener added while an event is being emitted is not visited for that emit", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: unknown[] = [];
+  client.panes.onEvent(() => {
+    client.panes.onEvent(event => seen.push(["late", event]));
+  });
+  fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  assert.equal(seen.length, 0, "a listener added mid-dispatch must wait for the next push");
+  fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
+  assert.equal(seen.length, 1);
 });
