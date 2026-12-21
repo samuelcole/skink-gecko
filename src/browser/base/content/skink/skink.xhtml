@@ -64,7 +64,11 @@
       </html:div>
       <html:button id="meetingRetry" hidden="hidden">Summarize transcript</html:button>
     </html:div>
+#ifdef XP_MACOSX
     <html:div>Mac audio includes other apps. Transcription and summaries stay on this Mac. Closing this panel or starting again clears the notes.</html:div>
+#else
+    <html:div>Mac audio includes other apps. Transcription and summaries stay on this computer. Closing this panel or starting again clears the notes.</html:div>
+#endif
     <html:div style="max-height:25vh;overflow:auto;white-space:pre-wrap">
       <html:div id="meetingNotes" style="font-size:15px"/>
       <html:div id="meetingTranscript"/>

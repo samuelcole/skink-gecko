@@ -8,6 +8,11 @@ const compiledDir = fileURLToPath(new URL('../../goose/ui/desktop/src/i18n/compi
 const locales = readdirSync(compiledDir).filter(f => f.endsWith('.json'));
 const DEVICE_KEYS = ['listening.disclaimer.what', 'onboarding.memory.note',
   'settings.listening.description', 'settings.memory.description'];
+// Keys that legitimately name the Mac for reasons other than device wording:
+// ms abbreviates March as "Mac"; every locale's macInstructions is genuinely
+// macOS-only. A new key naming the Mac outside this list and DEVICE_KEYS is
+// a future device reference the rules above don't know about yet.
+const KNOWN_EXCEPTIONS = ['cronPicker.march', 'settings.notifications.modal.macInstructions'];
 
 it('has a rule for every compiled locale catalog', () => {
   assert.deepEqual(locales.toSorted(), Object.keys(DEVICE_WORDING).toSorted());
@@ -35,6 +40,15 @@ for (const filename of locales) {
     for (const key of Object.keys(before)) {
       if (DEVICE_KEYS.includes(key)) continue;
       assert.equal(after[key], before[key], `unrelated key ${key} changed`);
+    }
+  });
+
+  it(`${filename}: every key naming the Mac is either covered or a known exception`, () => {
+    const before = JSON.parse(readFileSync(compiledDir + filename, 'utf8'));
+    for (const [key, value] of Object.entries(before)) {
+      if (typeof value !== 'string' || !/\bMac\b/.test(value)) continue;
+      assert.ok(DEVICE_KEYS.includes(key) || KNOWN_EXCEPTIONS.includes(key),
+        `${key} names the Mac but is neither a device-wording key nor a known exception: ${JSON.stringify(value)}`);
     }
   });
 }
