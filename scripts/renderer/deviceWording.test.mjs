@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEVICE_WORDING, FALLBACK_FILES, neutralFallbacks, swapDeviceWording } from './deviceWording.mjs';
 
@@ -59,10 +59,13 @@ it('leaves content unchanged for a file outside the device-wording map', () => {
 });
 
 const desktopDir = fileURLToPath(new URL('../../goose/ui/desktop', import.meta.url));
+// build.mjs builds ui/src/<path> in place of goose's src/<path> when it exists.
+const overlayDir = fileURLToPath(new URL('../../ui', import.meta.url));
+const built = file => existsSync(overlayDir + file) ? overlayDir + file : desktopDir + file;
 
 for (const file of FALLBACK_FILES) {
   it(`${file}: English fallbacks say "this device", nothing else changes`, () => {
-    const id = desktopDir + file;
+    const id = built(file);
     const code = readFileSync(id, 'utf8');
     assert.match(code, /this Mac/);
     const swapped = neutralFallbacks(code, id);
@@ -76,9 +79,8 @@ it('every goose component that falls back to "this Mac" is covered', () => {
   const skip = ['/src/components/settings/app/ListeningCard.tsx']; // build.mjs replaces it
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e =>
     e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) && !/\.test\./.test(e.name) ? [`${dir}/${e.name}`] : []);
-  const found = walk(desktopDir + '/src')
-    .filter(f => !f.includes('/i18n/') && readFileSync(f, 'utf8').includes('this Mac'))
-    .map(f => f.slice(desktopDir.length));
+  const files = new Set([desktopDir, overlayDir].flatMap(root => walk(root + '/src').map(f => f.slice(root.length))));
+  const found = [...files].filter(f => !f.includes('/i18n/') && readFileSync(built(f), 'utf8').includes('this Mac'));
   assert.deepEqual(found.toSorted(), [...FALLBACK_FILES, ...skip].toSorted());
 });
 
