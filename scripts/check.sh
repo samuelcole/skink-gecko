@@ -58,10 +58,16 @@ links=$(echo "$skink_xhtml" | sed -n 's/.*rel="localization" href="\([^"]*\)".*/
 meeting_options=$(echo "$skink_xhtml" | sed -n '/id="meetingSource"/,/<\/html:select>/p' | grep -c '<html:option')
 if [ "$(uname)" = Darwin ]; then
   expect "meeting panel audio options" "$meeting_options" "3"
-  echo "$skink_xhtml" | grep -q "Mac audio includes other apps" && echo "ok   meeting caption mentions Mac audio" || { echo "FAIL meeting caption doesn't mention Mac audio"; fail=1; }
+  case "$skink_xhtml" in
+    *"Mac audio includes other apps"*) echo "ok   meeting caption mentions Mac audio" ;;
+    *) echo "FAIL meeting caption doesn't mention Mac audio"; fail=1 ;;
+  esac
 else
   expect "meeting panel audio options" "$meeting_options" "1"
-  if echo "$skink_xhtml" | grep -q "Mac audio"; then echo "FAIL meeting panel still mentions Mac audio off macOS"; fail=1; else echo "ok   meeting panel doesn't mention Mac audio"; fi
+  case "$skink_xhtml" in
+    *"Mac audio"*) echo "FAIL meeting panel still mentions Mac audio off macOS"; fail=1 ;;
+    *) echo "ok   meeting panel doesn't mention Mac audio" ;;
+  esac
 fi
 # An exact name match, and awk reads all of unzip's output: exiting early would kill unzip, and pipefail would count that as missing.
 has() { unzip -l "$1" "$2" 2>/dev/null | awk -v n="$2" '$4 == n { found = 1 } END { exit !found }'; }
