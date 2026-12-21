@@ -171,9 +171,13 @@ function copyWorkingTree(src, dest) {
   const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: src, encoding: "utf8" })
     .split("\n").filter(Boolean);
   for (const rel of files) {
+    // A tracked file deleted in the working tree is still listed; skip it,
+    // so the copy matches the working tree and check 1 reports it missing.
+    const stat = lstatSync(join(src, rel), { throwIfNoEntry: false });
+    if (!stat) continue;
     const target = join(dest, rel);
     mkdirSync(dirname(target), { recursive: true });
-    if (lstatSync(join(src, rel)).isSymbolicLink()) {
+    if (stat.isSymbolicLink()) {
       symlinkSync(readlinkSync(join(src, rel)), target);
     } else {
       copyFileSync(join(src, rel), target);
