@@ -1,0 +1,102 @@
+name: Build Skink Gecko for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Release number (build-<N>) whose memory download the app should use; empty for a test build
+        required: false
+  # Temporary: a dispatch-only workflow can't run from a branch until it's on main.
+  push:
+    branches: ["sam/skk-397-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and package (Windows x86-64)
+    runs-on: windows-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}\.mozbuild
+      MOZILLABUILD: C:\mozilla-build
+      SKINK_BUILD_NUMBER: ${{ inputs.build || github.run_number }}
+    steps:
+      # CRLF would break the patches and the shell scripts.
+      - name: Keep line endings and long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Show the runner's resources
+        run: df -h; nproc; grep MemTotal /proc/meminfo
+
+      # Scanning every object file slows the build; the runner is thrown away afterwards.
+      - name: Exclude the build from Defender's scanning
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, 'C:\mozilla-build'
+          Set-MpPreference -DisableRealtimeMonitoring $true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.30.3
+
+      - name: Install MozillaBuild
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\MozillaBuildSetup.exe"
+          curl.exe -fsSL --retry 3 https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-4.2.1.exe -o $setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($hash -ne '8ef5b3d2087e4867dc75bf19f5e62f12e917f518239415723cc70896b6f1e3d8') { throw "Unexpected MozillaBuild digest $hash" }
+          $p = Start-Process $setup -ArgumentList '/S', '/D=C:\mozilla-build' -Wait -PassThru
+          if ($p.ExitCode) { exit $p.ExitCode }
+          Get-Content C:\mozilla-build\VERSION
+          Add-Content $env:GITHUB_PATH 'C:\mozilla-build\python3'
+
+      - name: Fetch goose
+        run: scripts/fetch-goose.sh
+
+      - name: Fetch Firefox
+        run: scripts/fetch.sh
+
+      - name: Apply Skink
+        run: scripts/apply.sh
+
+      - name: Build and package
+        run: |
+          start=$(date +%s)
+          # A runner that runs out of memory or disk loses its log; print both as the build goes.
+          (while sleep 120; do echo "resources: $(awk '/MemFree/{print "mem free " int($2/1024) "M"}' /proc/meminfo), $(df -h . | awk 'NR==2{print "disk avail " $4}')"; done) &
+          monitor=$!
+          code=0
+          scripts/build.sh || code=$?
+          kill $monitor
+          {
+            echo "Build exited $code after $(( ($(date +%s) - start) / 60 )) minutes"
+            df -h .
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: skink-gecko-windows
+          path: firefox/obj-skink/dist/skink-*.zip
+          if-no-files-found: warn
