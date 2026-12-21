@@ -28,11 +28,11 @@ fi
 # The Linux .desktop entry (scripts/package-linux.sh builds it into the .deb,
 # a separate artifact from the app this script otherwise checks) needs its
 # own MimeType to be offered as a browser (xdg-settings, "Open With").
-desktop=$(sed -n '/cat > "\$root\/usr\/share\/applications\/skink-gecko.desktop" <<.EOF./,/^EOF$/p' "$(dirname "$0")/package-linux.sh")
+desktop=$(sed -n '/cat > "\$root\/usr\/share\/applications\/skink-gecko.desktop" <<.EOF./,/^EOF$/p' "$(dirname "${BASH_SOURCE[0]}")/package-linux.sh")
 if echo "$desktop" | grep -q "^Exec=skink-gecko %u$"; then
-  echo "ok   skink-gecko.desktop Exec takes one URL (%u)"
+  echo "ok   package-linux.sh's skink-gecko.desktop Exec takes one URL (%u)"
 else
-  echo "FAIL skink-gecko.desktop Exec doesn't take a URL (%u or %U)"; fail=1
+  echo "FAIL package-linux.sh's skink-gecko.desktop Exec doesn't take a URL (%u)"; fail=1
 fi
 mimetype=$(echo "$desktop" | sed -n 's/^MimeType=//p')
 missing=
@@ -40,9 +40,9 @@ for scheme in "x-scheme-handler/http" "x-scheme-handler/https" "text/html"; do
   case ";$mimetype" in *";$scheme;"*) ;; *) missing="$missing $scheme";; esac
 done
 if [ -z "$missing" ]; then
-  echo "ok   skink-gecko.desktop MimeType covers http, https and text/html"
+  echo "ok   package-linux.sh's skink-gecko.desktop MimeType covers http, https and text/html"
 else
-  echo "FAIL skink-gecko.desktop MimeType is missing:$missing"; fail=1
+  echo "FAIL package-linux.sh's skink-gecko.desktop MimeType is missing:$missing"; fail=1
 fi
 if [ -d "$app/Contents" ]; then profile="Skink Gecko"; else profile=".skink-gecko"; fi
 expect "data folder" "$(ini Profile)" "$profile"
