@@ -2,13 +2,34 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, mkdirSync, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const { build } = await import(pathToFileURL(resolve("../node_modules/vite/dist/node/index.js")));
 const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
+
+// Skink writes its own files in this repo's ui/src/ now, not in the pinned
+// goose fork: ui/src/ is an overlay on goose's own src/, keyed by existence,
+// not by a fixed list, so a new file placed there needs no bookkeeping
+// elsewhere. A relative import from an overlay file resolves against the
+// real ui/src/ first; only a miss there falls back to the importer's old
+// place in the goose tree (which still has every file goose itself added,
+// since that tree is never edited), and a bare import from an overlay file
+// resolves as if it were still at that old place too, so it finds
+// goose/ui/node_modules by walking up from there instead of from ui/src/,
+// which has none of its own. Any resolution that still lands under goose's
+// src/ is redirected to the ui/src/ copy whenever one exists there.
+const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
+const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
+function relFromDir(baseDir, absPath) {
+  const rel = relative(baseDir, absPath);
+  return rel.startsWith("..") ? null : rel;
+}
+function isFile(p) {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
 
 // Patch only the Gecko build. Keep the pinned Electron checkout pristine.
 const stage = mkdtempSync(join(tmpdir(), "skink-renderer-"));
@@ -16,10 +37,12 @@ process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
 const patch = fileURLToPath(new URL("gecko.patch", import.meta.url));
 const overrides = new Map();
 for (const [, name] of readFileSync(patch, "utf8").matchAll(/^--- a\/(src\/.*)$/gm)) {
+  const overlay = join(repoUiSrc, name.slice("src/".length));
+  const source = isFile(overlay) ? overlay : name;
   const target = join(stage, name);
   mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(name, target);
-  overrides.set(resolve(name), target);
+  copyFileSync(source, target);
+  overrides.set(resolve(source), target);
 }
 execFileSync("git", ["apply", patch], { cwd: stage });
 
@@ -52,12 +75,46 @@ await build({
         return replace(html, 'src="./src/renderer.tsx">', '>import "virtual:skink";');
       },
     },
-    resolveId(id) {
-      if (id === "virtual:skink") return "\0skink";
+    async resolveId(source, importer, options) {
+      if (source === "virtual:skink") return "\0skink";
       // ui/src/wire/client.ts: the one typed implementation of the
       // SkinkRequest/SkinkResponse wire, which bridge.js (loaded as the
       // "\0skink" virtual module below) is a thin layer over.
-      if (id === "skink-wire") return resolve("../../../ui/src/wire/client.ts");
+      if (source === "skink-wire") return resolve("../../../ui/src/wire/client.ts");
+      const redirectIfOverlaid = (resolved) => {
+        if (!resolved) return resolved;
+        const [path, query = ""] = resolved.id.split("?");
+        const rel = relFromDir(gooseSrc, path);
+        if (rel === null) return resolved;
+        const overlay = join(repoUiSrc, rel);
+        return isFile(overlay) ? { ...resolved, id: overlay + (query ? "?" + query : "") } : resolved;
+      };
+      const importerAbs = importer ? resolve(importer) : null;
+      const importerRel = importerAbs ? relFromDir(repoUiSrc, importerAbs) : null;
+      if (importerRel !== null) {
+        if (source.startsWith(".")) {
+          // The overlay wins when the sibling exists there for real.
+          const direct = await this.resolve(source, importer, { ...options, skipSelf: true });
+          if (direct) return direct;
+          const viaGoose = await this.resolve(source, join(gooseSrc, importerRel), { ...options, skipSelf: true });
+          return redirectIfOverlaid(viaGoose);
+        }
+        // A bare import needs goose/ui/node_modules, found only by walking
+        // up from the goose tree.
+        const viaGoose = await this.resolve(source, join(gooseSrc, importerRel), { ...options, skipSelf: true });
+        return redirectIfOverlaid(viaGoose);
+      }
+      const direct = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (direct || !source.startsWith(".") || !importerAbs) return redirectIfOverlaid(direct);
+      // A miss on a relative import from a goose-side importer: try the
+      // same relative path from the overlay's mirror of that importer's own
+      // directory, for a goose file (one gecko.patch touches, say)
+      // importing a sibling that only exists as a new overlay file, with no
+      // counterpart in the goose tree at all.
+      const gooseImporterRel = relFromDir(gooseSrc, importerAbs);
+      if (gooseImporterRel === null) return direct;
+      const viaOverlay = await this.resolve(source, join(repoUiSrc, gooseImporterRel), { ...options, skipSelf: true });
+      return redirectIfOverlaid(viaOverlay);
     },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
