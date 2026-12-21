@@ -158,7 +158,11 @@ window.electron = {
     // client has no typed wrapper for it; subscribe through its untyped
     // escape hatch instead, exactly as this used to subscribe through the
     // untyped DOM wire.
-    onModelRequest: handler => client.on("memory.model", async ([id, input]) => {
+    // `window.electron.on`/`emit` are one shared bus (see above): a
+    // subscription goose never calls directly, like this one, must go
+    // through that same bus too, not straight onto the client's own, so a
+    // local `emit` of the same name still reaches it (A1).
+    onModelRequest: handler => window.electron.on("memory.model", async ([id, input]) => {
       let text;
       try { text = await handler(input); } catch { text = null; }
       await client.memory.modelResult(id, text);
@@ -167,30 +171,31 @@ window.electron = {
   pages: {
     attach: id => client.pages.attach(id),
     setTools: (id, tools) => client.pages.setTools(id, tools),
-    onCall: handler => client.pages.onCall(async (session, id, name, args, binding) => {
+    onCall: handler => window.electron.on("pages.call", async args => {
+      const [session, id, name, callArgs, binding] = args;
       let result;
-      try { result = await handler(session, id, name, args, binding); }
+      try { result = await handler(session, id, name, callArgs, binding); }
       catch { result = {text: "Page tool failed", isError:true}; }
       await client.pages.result(session, id, result);
     }),
-    onCancel: handler => client.pages.onCancel(handler),
+    onCancel: handler => window.electron.on("pages.cancel", args => handler(...args)),
   },
   siteRelay: {
     open: (...args) => client.relay.open(...args),
     close: id => client.relay.close(id),
     isOpen: url => client.relay.isOpen(url),
     getToolInfo: (id, name) => client.relay.info(id, name),
-    onGate: handler => client.relay.onGate(async gate => {
+    onGate: handler => window.electron.on("relay.gate", async ([gate]) => {
       let answer;
       try { answer = await handler(gate); } catch { answer = {allow:false}; }
       await client.relay.answer(gate.sessionId, gate.requestId, answer);
     }),
-    onGateWithdraw: handler => client.relay.onGateWithdraw(handler),
+    onGateWithdraw: handler => window.electron.on("relay.withdraw", ([id]) => handler(id)),
   },
   webPane: {
     liveTools: config.liveTools,
     live: (session, id) => client.panes.live(session, id),
-    onEvent: handler => client.panes.onEvent(handler),
+    onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
     ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","snapshot","targets","prepare","act","point","callTool","cancelTool"]
       .map(name => [name, (...args) => client.panes[name](...args)])),
   },
