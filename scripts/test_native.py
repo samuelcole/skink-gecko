@@ -3241,24 +3241,21 @@ class Native(e2e.Skink):
 
     def test_chatgpt_failed_turn(self):
         self.connect_chatgpt()
-        with socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
-        self.fixture(f"fixture.openPage = 'http://127.0.0.1:{port}/'")
-        self.send_question("Open the garden.")
-        note = "webpane_open tool failed, so this turn didn't finish."
+        self.fixture("fixture.mode = 'drop'")
+        self.send_question("Name a flower.")
+        note = "Something went wrong, so this turn didn't finish."
         shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
         store = self.root / "goose/service/native/codex/chats.json"
         try:
             with self.subTest("live"):
-                self.wait(lambda: "this turn didn't finish." in self.text(), "a visible failure", 30)
+                self.wait(lambda: note in self.text(), "a visible failure", 30)
+                self.assertIn("Name a flower.", self.text())
         finally:
             shot("failed.png")
         with self.subTest("saved"):
             self.wait(store.exists, "the failed turn is saved", 10)
             turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
-            self.assertEqual([t["user"] for t in turns], ["Open the garden."])
-            self.assertIn(note, turns[0]["assistant"])
+            self.assertEqual([(t["user"], t["assistant"]) for t in turns], [("Name a flower.", note)])
         with self.subTest("reloaded"):
             self.js("document.getElementById('chat').reload()")
             self.wait_for_chat_document("ChatGPT")
@@ -3266,7 +3263,7 @@ class Native(e2e.Skink):
             self.open_history(1)
             try:
                 self.wait(lambda: note in self.text(), "the saved note after a reload", 20)
-                self.assertIn("Open the garden.", self.text())
+                self.assertIn("Name a flower.", self.text())
             finally:
                 shot("reloaded.png")
 
