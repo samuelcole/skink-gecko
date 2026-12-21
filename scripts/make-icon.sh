@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Builds Skink Gecko's app icons from branding/icon.svg, the same skink icon
-# the goose fork uses (ui/desktop/src/images/icon.svg). Run it after changing
-# the SVG, and commit what it writes (actool stamps Assets.car, so it differs
-# byte for byte on each run even when the icon doesn't):
-#   branding/Assets.car    macOS icon (Info.plist names AppIcon, which macOS reads
-#                          before branding/firefox.icns, the goose fork's icon.icns)
-#   branding/default*.png  window icons; Linux packages default128.png
-# Needs Xcode (actool) on a Mac.
+# Builds Skink Gecko's icons from branding/icon.svg, the same skink icon the
+# goose fork uses (ui/desktop/src/images/icon.svg). Run it after changing the
+# SVG, and commit what it writes (actool stamps Assets.car, so it differs byte
+# for byte on each run even when the icon doesn't):
+#   branding/Assets.car      the app icon (Info.plist names AppIcon, which macOS
+#                            reads before branding/firefox.icns, the goose fork's
+#                            icon.icns)
+#   branding/document.icns   files and links that open in Skink Gecko: a page
+#                            with the skink on it
+#   branding/default*.png    window icons; Linux packages default128.png
+#   branding/content/about-logo*  the About window's logo
+# Needs Xcode (actool, swift) on a Mac.
 #   scripts/make-icon.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,21 +41,64 @@ xcrun actool "$work/AppIcon.icon" --compile "$work/out" --platform macosx \
   --output-partial-info-plist "$work/out/partial.plist" >/dev/null
 cp "$work/out/Assets.car" branding/Assets.car
 
-# Window icons, at the sizes Firefox's branding ships, from the full SVG.
+# Renders the SVG as PNGs: each argument after the SVG is <size>:<path>. With
+# "page" as the third field, it draws the document icon instead: a white page
+# with a folded corner and the skink in the middle.
 cat > "$work/render.swift" <<'EOF'
 import AppKit
 let svg = NSImage(contentsOfFile: CommandLine.arguments[1])!
 for arg in CommandLine.arguments.dropFirst(2) {
-  let size = Int(arg)!
+  let parts = arg.split(separator: ":").map(String.init)
+  let size = Int(parts[0])!, s = CGFloat(size)
   let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
   NSGraphicsContext.saveGraphicsState()
   NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-  svg.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+  if parts.count > 2 && parts[2] == "page" {
+    let w = s * 0.75, h = s * 0.94, x = (s - w) / 2, y = (s - h) / 2, fold = s * 0.2
+    let line = max(1, s / 128)
+    let page = NSBezierPath()
+    page.move(to: NSPoint(x: x, y: y))
+    page.line(to: NSPoint(x: x + w, y: y))
+    page.line(to: NSPoint(x: x + w, y: y + h - fold))
+    page.line(to: NSPoint(x: x + w - fold, y: y + h))
+    page.line(to: NSPoint(x: x, y: y + h))
+    page.close()
+    page.lineWidth = line
+    NSColor.white.setFill(); page.fill()
+    NSColor(white: 0.72, alpha: 1).setStroke(); page.stroke()
+    let corner = NSBezierPath()
+    corner.move(to: NSPoint(x: x + w - fold, y: y + h))
+    corner.line(to: NSPoint(x: x + w - fold, y: y + h - fold))
+    corner.line(to: NSPoint(x: x + w, y: y + h - fold))
+    corner.close()
+    corner.lineWidth = line
+    NSColor(white: 0.88, alpha: 1).setFill(); corner.fill(); corner.stroke()
+    let logo = s * 0.48
+    svg.draw(in: NSRect(x: (s - logo) / 2, y: y + h * 0.18, width: logo, height: logo))
+  } else {
+    svg.draw(in: NSRect(x: 0, y: 0, width: s, height: s))
+  }
   NSGraphicsContext.restoreGraphicsState()
   try! rep.representation(using: .png, properties: [:])!
-    .write(to: URL(fileURLWithPath: "branding/default\(size).png"))
+    .write(to: URL(fileURLWithPath: parts[1]))
 }
 EOF
-swift "$work/render.swift" branding/icon.svg 16 22 24 32 48 64 128 256
+
+# Window icons, at the sizes Firefox's branding ships, and the About logo.
+args=()
+for size in 16 22 24 32 48 64 128 256; do args+=("$size:branding/default$size.png"); done
+mkdir -p branding/content
+for name in about-logo about-logo-private; do
+  args+=("192:branding/content/$name.png" "384:branding/content/$name@2x.png")
+done
+# The document icon, at every size an icns holds.
+mkdir "$work/document.iconset"
+for entry in 16x16:16 16x16@2x:32 32x32:32 32x32@2x:64 128x128:128 128x128@2x:256 \
+  256x256:256 256x256@2x:512 512x512:512 512x512@2x:1024; do
+  args+=("${entry#*:}:$work/document.iconset/icon_${entry%%:*}.png:page")
+done
+swift "$work/render.swift" branding/icon.svg "${args[@]}"
+cp branding/icon.svg branding/content/about-logo.svg
+iconutil -c icns -o branding/document.icns "$work/document.iconset"
