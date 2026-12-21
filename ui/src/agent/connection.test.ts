@@ -13,11 +13,17 @@ interface FakeTransport {
   deliver(line: unknown): void;
   deliverRaw(text: string): void;
   closed: boolean;
+  /** Simulate the *other* side going away on its own (not this side
+   * calling `transport.close()`): fires the registered `onClose`
+   * handlers directly, the way a socket's close event or a child
+   * process's exit would. */
+  closeFromOtherSide(): void;
 }
 
 function createFakeTransport(): FakeTransport {
   const sent: unknown[] = [];
   const handlers = new Set<(line: string) => void>();
+  const closeHandlers = new Set<() => void>();
   const fake: FakeTransport = {
     sent,
     closed: false,
@@ -31,6 +37,12 @@ function createFakeTransport(): FakeTransport {
           handlers.delete(handler);
         };
       },
+      onClose(handler) {
+        closeHandlers.add(handler);
+        return () => {
+          closeHandlers.delete(handler);
+        };
+      },
       close() {
         fake.closed = true;
       },
@@ -41,6 +53,9 @@ function createFakeTransport(): FakeTransport {
     },
     deliverRaw(text: string) {
       for (const handler of handlers) handler(text);
+    },
+    closeFromOtherSide() {
+      for (const handler of [...closeHandlers]) handler();
     },
   };
   return fake;
@@ -179,10 +194,10 @@ test("answering a permission request with allow=false sends the deny option", ()
   });
 });
 
-test("answering an unknown or already-answered requestId is a silent no-op", () => {
+test("answering an unknown or already-answered requestId is a silent no-op, reported through the return value", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
-  client.answerPermission("never-seen", true);
+  assert.equal(client.answerPermission("never-seen", true), false, "nothing was ever open under this requestId");
   assert.equal(fake.sent.length, 0);
 
   fake.deliverRaw(
@@ -193,37 +208,50 @@ test("answering an unknown or already-answered requestId is a silent no-op", () 
       params: { sessionId: "s", toolCall: {}, options: [{ optionId: "allow" }, { optionId: "deny" }] },
     }),
   );
-  client.answerPermission("5", true);
+  assert.equal(client.answerPermission("5", true), true);
   assert.equal(fake.sent.length, 1);
-  client.answerPermission("5", true);
-  assert.equal(fake.sent.length, 1, "answering the same requestId twice must not send a second response");
+  assert.equal(client.answerPermission("5", true), false, "answering the same requestId twice must not send a second response");
+  assert.equal(fake.sent.length, 1);
 });
 
-test("a re-sent permission request after a reconnect's replay fires the handler again with the same requestId", () => {
-  // Simulates: reconnect, session/load replays the log, then the agent
-  // re-sends the still-pending session/request_permission with the same
-  // JSON-RPC id it used before the disconnect.
-  const fake = createFakeTransport();
-  const client = new AcpClient(fake.transport);
-  const requestIds: string[] = [];
-  client.onPermissionRequest(request => requestIds.push(request.requestId));
-
+test("a reconnect's own AcpClient, fed the re-sent permission request, fires its handler with the same requestId the first connection saw", () => {
+  // A genuine reconnect: two separate transports and two separate
+  // AcpClient instances, not one client fed the same push twice — the
+  // first stands in for the connection before a disconnect, the second
+  // for session/load replaying the log on a new one afterwards, both
+  // seeing the agent re-send the still-pending session/request_permission
+  // with the same JSON-RPC id it used before.
   const permissionLine = {
     jsonrpc: "2.0",
     id: 100,
     method: "session/request_permission",
     params: { sessionId: "sess-1", toolCall: { toolCallId: "call-1" }, options: [{ optionId: "allow" }, { optionId: "deny" }] },
   };
-  fake.deliverRaw(JSON.stringify(permissionLine)); // first connection, before the disconnect
-  fake.deliverRaw(JSON.stringify(permissionLine)); // re-sent after session/load replay on the new connection
 
-  assert.deepEqual(requestIds, ["100", "100"]);
-  client.answerPermission("100", true);
-  assert.deepEqual(fake.sent.at(-1), {
+  const first = createFakeTransport();
+  const firstClient = new AcpClient(first.transport);
+  const firstRequestIds: string[] = [];
+  firstClient.onPermissionRequest(request => firstRequestIds.push(request.requestId));
+  first.deliverRaw(JSON.stringify(permissionLine));
+  assert.deepEqual(firstRequestIds, ["100"]);
+  first.closeFromOtherSide();
+
+  const second = createFakeTransport();
+  const secondClient = new AcpClient(second.transport);
+  const secondRequestIds: string[] = [];
+  secondClient.onPermissionRequest(request => secondRequestIds.push(request.requestId));
+  second.deliverRaw(JSON.stringify(permissionLine));
+  assert.deepEqual(secondRequestIds, ["100"]);
+
+  secondClient.answerPermission("100", true);
+  assert.deepEqual(second.sent.at(-1), {
     jsonrpc: "2.0",
     id: 100,
     result: { outcome: { outcome: "selected", optionId: "allow" } },
   });
+  // The first connection is already closed, so it has nothing left to
+  // answer, by its own `requestId` or any other.
+  assert.equal(firstClient.answerPermission("100", true), false);
 });
 
 test("readPreferences and replacePreferences send skink/preferences with the read or write shape", async () => {
@@ -304,4 +332,211 @@ test("dispose stops delivering further lines", () => {
     }),
   );
   assert.equal(updates.length, 0);
+});
+
+test("dispose is idempotent", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  client.dispose();
+  assert.doesNotThrow(() => client.dispose());
+});
+
+// --- R1: every agent request gets a reply --------------------------------
+
+test("an agent request with an unknown method gets a -32601 reply", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  fake.deliverRaw(
+    JSON.stringify({ jsonrpc: "2.0", id: 9, method: "session/no_such_method", params: {} }),
+  );
+  assert.deepEqual(fake.sent, [{ jsonrpc: "2.0", id: 9, error: { code: -32601, message: "unsupported method: session/no_such_method" } }]);
+});
+
+for (const [label, params] of [
+  ["missing params entirely", undefined],
+  ["missing sessionId", { toolCall: {}, options: [{ optionId: "allow" }] }],
+  ["missing options", { sessionId: "s", toolCall: {} }],
+  ["options not an array", { sessionId: "s", toolCall: {}, options: "nope" }],
+  ["an option with no optionId", { sessionId: "s", toolCall: {}, options: [{ notAnOptionId: true }] }],
+] as const) {
+  test(`a malformed session/request_permission request (${label}) gets a -32602 reply`, () => {
+    const fake = createFakeTransport();
+    const client = new AcpClient(fake.transport);
+    const requests: unknown[] = [];
+    client.onPermissionRequest(request => requests.push(request));
+    fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "session/request_permission", params }));
+    assert.equal(requests.length, 0, "a malformed request must not reach a permission handler");
+    assert.equal(fake.sent.length, 1);
+    const reply = fake.sent[0] as { id: number; error: { code: number } };
+    assert.equal(reply.id, 9);
+    assert.equal(reply.error.code, -32602);
+  });
+}
+
+// --- R2: transport close -------------------------------------------------
+
+test("the transport closing on its own rejects every pending outgoing request", async () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const first = client.listSessions();
+  const second = client.initialize();
+  fake.closeFromOtherSide();
+  await assert.rejects(first, AcpError);
+  await assert.rejects(second, AcpError);
+});
+
+test("dispose rejects every pending outgoing request, the same as a transport close", async () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const pending = client.listSessions();
+  client.dispose();
+  await assert.rejects(pending, AcpError);
+});
+
+test("a request made after the transport closes rejects immediately, without sending anything", async () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  fake.closeFromOtherSide();
+  await assert.rejects(client.listSessions(), AcpError);
+  assert.equal(fake.sent.length, 0, "nothing should be sent on an already-closed connection");
+});
+
+test("a close clears any open permission request, and answerPermission after close is a no-op", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/request_permission",
+      params: { sessionId: "s", toolCall: {}, options: [{ optionId: "allow" }, { optionId: "deny" }] },
+    }),
+  );
+  fake.closeFromOtherSide();
+  assert.equal(client.answerPermission("1", true), false);
+  assert.equal(fake.sent.length, 0);
+});
+
+test("cancel after close is a silent no-op, not a throw", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  fake.closeFromOtherSide();
+  assert.doesNotThrow(() => client.cancel("sess-1"));
+  assert.equal(fake.sent.length, 0);
+});
+
+// --- R3: validate the shape at the boundary; never throw out of a handler -
+
+test("a session/update push with a recognized tag but a missing required field (agent_message_chunk with no content) is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  assert.equal(client.droppedMessageCount, 0);
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk" } },
+    }),
+  );
+  assert.equal(updates.length, 0, "a malformed push must not reach a session/update handler");
+  assert.equal(client.droppedMessageCount, 1);
+  // A later, well-formed push still goes through — one malformed line
+  // doesn't poison the connection.
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } } },
+    }),
+  );
+  assert.equal(updates.length, 1);
+});
+
+test("a _skink/task push with a malformed waiting field is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const tasks: unknown[] = [];
+  client.onTask((sessionId, task) => tasks.push([sessionId, task]));
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "_skink/task",
+      params: { sessionId: "sess-1", task: { identifier: "t1", status: "waiting", waiting: { requestId: "r1" } } },
+    }),
+  );
+  assert.equal(tasks.length, 0);
+  assert.equal(client.droppedMessageCount, 1);
+});
+
+test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const seen: string[] = [];
+  client.onSessionUpdate(() => {
+    throw new Error("boom");
+  });
+  client.onSessionUpdate(() => seen.push("second"));
+  assert.doesNotThrow(() =>
+    fake.deliverRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } } },
+      }),
+    ),
+  );
+  assert.deepEqual(seen, ["second"]);
+});
+
+test("a throwing permission handler doesn't stop the push from reaching the others, or the reply from being sent", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const seen: string[] = [];
+  client.onPermissionRequest(() => {
+    throw new Error("boom");
+  });
+  client.onPermissionRequest(request => seen.push(request.requestId));
+  assert.doesNotThrow(() =>
+    fake.deliverRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 42,
+        method: "session/request_permission",
+        params: { sessionId: "s", toolCall: {}, options: [{ optionId: "allow" }, { optionId: "deny" }] },
+      }),
+    ),
+  );
+  assert.deepEqual(seen, ["42"]);
+});
+
+// --- A10: the pending-permission map is keyed by the id's type, not just
+// its stringified value -----------------------------------------------
+
+test("a number id and a string id that stringify the same stay independently answerable", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 100,
+      method: "session/request_permission",
+      params: { sessionId: "s", toolCall: {}, options: [{ optionId: "allow" }, { optionId: "deny" }] },
+    }),
+  );
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: "100",
+      method: "session/request_permission",
+      params: { sessionId: "s", toolCall: {}, options: [{ optionId: "allow" }, { optionId: "deny" }] },
+    }),
+  );
+  // Both must still be open: the second delivery must not have silently
+  // overwritten the first's entry in the pending-permission map just
+  // because String(100) === String("100").
+  assert.equal(client.answerPermission("100", true), true);
+  assert.equal(client.answerPermission("100", true), true);
+  assert.equal(client.answerPermission("100", true), false, "both must have been answered by now");
 });
