@@ -53,7 +53,13 @@ await build({
         return replace(html, 'src="./src/renderer.tsx">', '>import "virtual:skink";');
       },
     },
-    resolveId(id) { if (id === "virtual:skink") return "\0skink"; },
+    resolveId(id) {
+      if (id === "virtual:skink") return "\0skink";
+      // ui/src/wire/client.ts: the one typed implementation of the
+      // SkinkRequest/SkinkResponse wire, which bridge.js (loaded as the
+      // "\0skink" virtual module below) is a thin layer over.
+      if (id === "skink-wire") return resolve("../../../ui/src/wire/client.ts");
+    },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
       // The bundle is built on the system it ships for.

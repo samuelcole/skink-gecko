@@ -63,7 +63,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `goose.txt` | Goose checkout used to build the React renderer |
 | `agent.txt` | Exact skink-agent source commit |
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
-| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding |
+| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the goose fork's skink; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page) |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
 | `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
@@ -78,6 +78,8 @@ git clone https://github.com/samuelcole/skink-agent.git "$SKINK_AGENT_SOURCE"
 scripts/build.sh        # build the renderer and Firefox in a shared build slot, package both with skink in dist/
 scripts/check.sh "dist/Skink Gecko.app"
 ```
+
+`cd ui && npm test` runs the client and bridge tests and the drift check.
 
 Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 
