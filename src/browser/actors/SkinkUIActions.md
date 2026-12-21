@@ -1,0 +1,204 @@
+# The Skink UI wire
+
+`SkinkUIChild`/`SkinkUIParent` (this directory) answer the Skink UI
+document's `SkinkRequest` events (detail JSON `{id, action, args}`,
+dispatched on `document`) with a `SkinkResponse` event (detail JSON,
+dispatched on `window`): `{id, result}` or `{id, error}` for a request,
+`{pane, args}` for a pushed event, or `{channel, type, text}` for an agent
+socket. `ui/src/wire/client.ts` is the one typed implementation of this
+wire; `scripts/renderer/bridge.js` is a thin layer over it that preserves
+`window.electron`'s existing shape for goose's renderer.
+
+This document and the client must each name every action
+`SkinkUIParent.sys.mjs` handles and every event it pushes.
+`scripts/check-ui-actions.mjs` extracts both from the source and fails if
+either this document or the client is missing one, or names one the
+source doesn't handle.
+
+`relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`
+(built into `SkinkServices.sys.mjs`, which `SkinkUIParent` loads), through
+the same `owner.sendAsyncMessage("Event", …)` call every other pushed event
+uses. The drift check reads that file too.
+
+## Actions
+
+Unless noted, `session` is a chat's session id and must be a non-empty
+string up to 256 characters; an action under `pane.`, `pages.` or `relay.`
+(other than `relay.active`) is routed to that session's own pane state and
+returns `null`/throws if no pane is attached.
+
+### Providers and setup
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `hasOtari` | — | `boolean` | Only while choosing a provider. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. |
+| `chatGPTAccounts` | — | `unknown[]` | |
+| `cancelChatGPT` | — | — | |
+| `signOutChatGPT` | `id` | provider-defined | |
+| `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
+| `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
+| `setupError` | — | `string` | Last provider-start failure, or `""`. |
+| `chatLocalMemory` | `session` | `boolean` | |
+| `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
+| `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
+| `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
+
+### Settings and the app
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `config` | — | `{GOOSE_VERSION, GOOSE_WORKING_DIR, isNemotron, localMemory, liveTools}` | Read once at startup. |
+| `get` | `key` | the setting's value, or `undefined` | `key` must be one of the known setting names. |
+| `set` | `key`, `value` | the stored value | Type-checked against the setting's declared type. |
+| `notice` | `text` (≤500 chars) | — | Shows a system notice. |
+| `fullscreen` | — | `boolean` | |
+| `focused` | — | `boolean` | |
+| `machine` | — | `{platform, arch, totalMemoryBytes, freeDiskBytes}` | |
+| `ollama` | — | `string[]` | Model names from a local Ollama, or `[]`. |
+| `appProxy` | `site` (≤2048 chars) | `{url, secret}` | The sandbox proxy for a linked site's MCP App frames. |
+
+### Links
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `link` | `url` (http(s), no credentials) | `{ok:true}` | Opens `url` in the system browser. |
+| `nextLink` | — | — | Delivers the next queued open-with link as `incomingLink`. |
+
+### Permissions
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `permissions.load` | — | `{revision, access, acting, tools, …} \| null` | |
+| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Serialized: a save started before an earlier one finishes waits for it. |
+
+### Panes (the visible webpane a chat is linked to)
+
+All but `relay.active` (see below) take `session` as their first argument.
+
+| Action | Further args | Result | Notes |
+| --- | --- | --- | --- |
+| `pane.live` | `id` | `{text, isError}` | Runs a pending live-site tool call. |
+| `pane.place` | `rect \| null` | — | `rect` is `{left, top, width, height}`. |
+| `pane.close` | — | — | |
+| `pane.cancelTool` | `id` | — | |
+| `pane.open` | `value` (unused), `url`, `name?` (`{restoring?}`) | `PageInfo` | `name.restoring` skips re-showing a page whose saved copy now 404s. |
+| `pane.go` | `value` (unused), `url` | `PageInfo` | Records a user navigation (unlike `pane.open`, which can restore one). |
+| `pane.navigate` | `direction` (`"back"\|"forward"\|"reload"`) | — | |
+| `pane.read` | — | actor-defined | Raw `Skink:Read` query result. |
+| `pane.snapshot` | — | `{url, title, outline, truncated}` | |
+| `pane.targets` | `refs` (≤50), `batchId` | `(PaneTarget \| null)[]` | One entry per ref; `null` if the snapshot moved on. |
+| `pane.prepare` | `origin`, `ref`, `batchId` | `boolean` | Highlights the next queued action's target. |
+| `pane.act` | `origin`, `step`, `batchId` | `{ok:true} \| {ok:false, reason}` | `step` must match the prepared action exactly. |
+| `pane.navigation` | — | `{url, text}` | |
+| `pane.point` | `target` (`{ref} \| {text}`), `origin` | `{ok:true} \| {ok:false, reason}` | |
+| `pane.callTool` | `binding`, `id`, `name`, `input` | `{text, isError?}` | Requires a current permissions check; `binding` must match the page's current tool binding. |
+
+`PageInfo` is `{url, title, canGoBack, status?, shown?}`.
+
+### Pages (the agent's page tools for the open pane)
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `pages.attach` | `session` | `{url, token}` | Creates the session's pane state on first use. |
+| `pages.tools` | `session`, `tools` (≤128) | — | Replaces the offered tool list. |
+| `pages.result` | `session`, `id`, `result` (`{text, isError?}`) | — | Answers a pushed `pages.call`. |
+
+### Relay (a linked site's own MCP App, through skink-agent)
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `relay.open` | `session`, `url` | relay-defined | `url` must match the pane's current MCP server offer. |
+| `relay.close` | `session` | — | |
+| `relay.info` | `session`, `name` | relay-defined | |
+| `relay.answer` | `session`, `requestId`, `answer` | relay-defined | Answers a pushed `relay.gate`. |
+| `relay.active` | `url` | `boolean` | Not session-scoped: true if any chat is linked to `url` right now. |
+
+### Memory
+
+All but `modelResult` take only their own arguments (no implicit session);
+each is a no-op or a fixed default when the chat isn't running the local
+model. Results beyond the fields below are the memory host's own and are
+treated as `unknown`.
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `memory.getState` | — | `{enabled, server, install, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
+| `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
+| `memory.retryInstall` | — | memory host's own | |
+| `memory.forget` | `query` (non-empty, ≤1000 chars) | memory host's own | Requires memory to be on. |
+| `memory.adopt` | — | — | Copies an older profile's memory files in. |
+| `memory.recallForTurn` | memory host's own | memory host's own (off: `[]`) | |
+| `memory.retainUserTurn` | memory host's own | memory host's own (off: no-op) | |
+| `memory.retainObserved` | memory host's own | memory host's own (off: no-op) | |
+| `memory.retainInferred` | memory host's own | memory host's own (off: no-op) | |
+| `memory.containsRecalled` | memory host's own | memory host's own (off: `false`) | |
+| `memory.noteTyped` | memory host's own | memory host's own (off: no-op) | |
+| `memory.listMaps` | memory host's own | memory host's own (off: `false`) | |
+| `memory.putMap` | memory host's own | memory host's own (off: `false`) | |
+| `memory.deleteMap` | memory host's own | memory host's own (off: `false`) | |
+| `memory.getSiteTool` | memory host's own | memory host's own (off: `null`) | |
+| `memory.putSiteTool` | memory host's own | memory host's own (off: `false`) | |
+| `memory.deleteSiteTool` | memory host's own | memory host's own (off: `false`) | |
+| `memory.modelResult` | `id`, `text \| null` | — | The reply to a pushed `memory.model` (see below). |
+
+### Otari and search
+
+Every argument passes straight through to the Otari/search service; none is
+session-prefixed.
+
+| Action | Notes |
+| --- | --- |
+| `otari.searchServers`, `otari.connectSearch`, `otari.connectChat`, `otari.chatServers`, `otari.useChatForSearch`, `otari.check`, `otari.connect`, `otari.cancelConnect`, `otari.listModels`, `otari.probeTools`, `otari.saved`, `otari.keyInfo`, `otari.openManage`, `otari.disconnect` | `otari.connectChat` additionally requires that no other provider choice is in progress. |
+| `search.web` | `query` → search-service result. |
+
+### The agent socket
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `open` | `channel` (a safe integer, unique per socket) | — | Starts (or reuses) skink-agent; pushes `{channel, type:"open", text}` once ready. |
+| `send` | `channel`, `text` (one ACP JSON-RPC request, as a JSON string) | — | |
+| `close` | `channel` | — | Only if `channel` is the currently open one. |
+
+## Pushed events
+
+Each is `{pane, args}` on `SkinkResponse`, except the agent socket, which
+is `{channel, type, text}`.
+
+| Pane | Args | Notes |
+| --- | --- | --- |
+| `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
+| `modelProgress` | `[text]` | Nemotron download progress. |
+| `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
+| `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
+| `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |
+| `pages.call` | `[session, id, name, args, binding]` | A page-tool call to run; answer with `pages.result`. |
+| `pages.cancel` | `[session, id]` | A running page-tool call must stop. |
+| `relay.gate` | `[gate]` (`{sessionId, requestId, ...}`) | The agent needs the user's answer to use a linked site's tool; answer with `relay.answer`. Pushed from `scripts/services/relay.js`. |
+| `relay.withdraw` | `[requestId]` | A pending gate is no longer answerable. Pushed from `scripts/services/relay.js`. |
+
+### `memory.model`: a client-side subscription with no current sender
+
+`scripts/renderer/bridge.js`'s `window.electron.memory.onModelRequest`
+subscribes to a `memory.model` push (expecting `[id, input]`, answered with
+`memory.modelResult`). Nothing in `SkinkUIParent.sys.mjs` or
+`scripts/services/` pushes it today — `memoryServices` wires `agent` and
+`runtime.onStatus` but nothing calls `owner.sendAsyncMessage` for a model
+request. `ui/src/wire/client.ts` deliberately has no typed `onModelRequest`
+subscription for it: inventing one would assert a contract this repo's
+Gecko side doesn't have, and the drift check would (rightly) fail on an
+event the parent doesn't push. `bridge.js` keeps `onModelRequest` working,
+unchanged, through the client's untyped escape hatch
+(`client.on("memory.model", handler)`) instead. This looks like unfinished
+wiring on the goose side (the memory host's on-device model sampling), not
+a Gecko bug; flagged here rather than fixed, since adding the push would be
+new behavior outside this change.
+
+### The agent socket
+
+| `type` | `text` | Notes |
+| --- | --- | --- |
+| `open` | `{slug, name} \| false \| undefined` | `false`/`undefined` unless connected through ChatGPT. |
+| `message` | one raw ACP JSON-RPC line (a JSON string) | Forwarded as-is; the client does not parse it. |
+| `close` | — | The agent process exited. |
+| `error` | — | The agent could not be reached. |
