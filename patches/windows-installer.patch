@@ -1,5 +1,5 @@
 diff --git a/browser/installer/windows/nsis/installer.nsi b/browser/installer/windows/nsis/installer.nsi
-index bdae08d..d74d1f1 100644
+index bdae08d..d74d1f1 100755
 --- a/browser/installer/windows/nsis/installer.nsi
 +++ b/browser/installer/windows/nsis/installer.nsi
 @@ -1032,6 +1032,8 @@ FunctionEnd
@@ -12,7 +12,7 @@ index bdae08d..d74d1f1 100644
    ${GetParameters} $0
    ${GetOptions} $0 "/LaunchedFromStub" $0
 diff --git a/browser/installer/windows/nsis/shared.nsh b/browser/installer/windows/nsis/shared.nsh
-index 8cd458b..d1f721f 100644
+index 8cd458b..d1f721f 100755
 --- a/browser/installer/windows/nsis/shared.nsh
 +++ b/browser/installer/windows/nsis/shared.nsh
 @@ -701,7 +701,7 @@ FunctionEnd
@@ -25,7 +25,7 @@ index 8cd458b..d1f721f 100644
      DeleteRegValue SHCTX "$0" "URLInfoAbout"
  ; Don't add URLUpdateInfo which is the release notes url except for the release
 diff --git a/browser/installer/windows/nsis/uninstaller.nsi b/browser/installer/windows/nsis/uninstaller.nsi
-index 7a39e2f..6ee88bc 100644
+index 7a39e2f..6ee88bc 100755
 --- a/browser/installer/windows/nsis/uninstaller.nsi
 +++ b/browser/installer/windows/nsis/uninstaller.nsi
 @@ -199,10 +199,6 @@ UninstPage custom un.preConfirm

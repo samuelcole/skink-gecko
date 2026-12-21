@@ -43,7 +43,9 @@ download() {
 }
 if [[ $os == Windows ]]; then
   download "$archive.zip" sha256sum -c -
-  unzip -q "$stage/$archive.zip" uv.exe -d "$stage/$archive"
+  # Git's bash has no unzip; Windows' own tar reads zips.
+  mkdir "$stage/$archive"
+  "$SYSTEMROOT/System32/tar.exe" -xf "$stage/$archive.zip" -C "$stage/$archive" uv.exe
   venv_python="$stage/venv/Scripts/python.exe" site_packages=Lib/site-packages python_name=python.exe
 else
   download "$archive.tar.gz" shasum -a 256 -c -

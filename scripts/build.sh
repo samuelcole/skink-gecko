@@ -48,7 +48,8 @@ if [[ $(uname) == Linux ]]; then
   exit
 fi
 if [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; then
-  unzip -q "$(ls "$ff"/obj-skink/dist/skink-*.win64.zip)" -d dist
+  # Git's bash has no unzip; Windows' own tar reads zips.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$(ls "$ff"/obj-skink/dist/skink-*.win64.zip)" -C dist
   # No agent yet: it needs Visual Studio's environment, which would change what Firefox's
   # configure finds. Run scripts/build-agent.sh dist/skink/bin from a developer prompt.
   mach build browser/installer/windows/instgen/setup.exe

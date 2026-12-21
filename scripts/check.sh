@@ -8,6 +8,13 @@ fail=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
 if [ -d "$app/Contents" ]; then res="$app/Contents/Resources"; exe="$app/Contents/MacOS/skink"; else res="$app"; exe="$app/skink"; fi
 windows=; if [ -f "$app/skink.exe" ]; then windows=1; exe="$app/skink.exe"; fi
+# Git's bash on Windows has no unzip; Windows' own tar reads zips. Only the two forms used here.
+command -v unzip >/dev/null || unzip() {
+  case "$1" in
+    -p) "$SYSTEMROOT/System32/tar.exe" -xOf "$2" "$3" ;;
+    -l) "$SYSTEMROOT/System32/tar.exe" -tf "$2" "$3" | tr -d '\r' | sed 's/^/- - - /' ;;
+  esac
+}
 plist() { /usr/libexec/PlistBuddy -c "Print $1" "$app/Contents/Info.plist" 2>/dev/null; }
 ini() { sed -n "s/^$1=//p" "$res/application.ini" 2>/dev/null | tr -d '\r' | head -1; }
 if [ -d "$app/Contents" ]; then
@@ -83,7 +90,7 @@ done
 # Skink's agent ships in the app; nothing outside it is needed.
 agent="$res/bin/skink-agent${windows:+.exe}"
 if [ -e "$res/bin/skink" ]; then echo "FAIL unexpected Goose executable"; fail=1; fi
-if v=$("$agent" --version 2>/dev/null); then
+if v=$("$agent" --version 2>/dev/null | tr -d '\r'); then
   expect "agent version" "$v" "skink-agent 0.2.0"
 else
   echo "FAIL missing or broken skink-agent"; fail=1
