@@ -24,14 +24,17 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 
 ## What you need to run it
 
-- A Mac with Apple silicon, or
+- A Mac with Apple silicon;
+- an x86-64 PC running Windows 11. Run `skink-gecko-<version>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink Gecko** to the applications menu and `skink-gecko` to the path.
 
 To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink Gecko** to Applications. It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. It doesn't update itself yet; install a newer pre-release the same way.
 
-To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink Gecko under **System Settings → Desktop & Dock → Default web browser**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. Each link opens in its own chat.
+On Windows, running a newer installer updates the app in place. Removing it under **Settings → Apps → Installed apps** keeps your profile, chats, memory and models. To delete those too, remove the two folders named under [where data lives](#where-data-lives-on-windows-and-linux).
 
-On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. Before loading the model, the agent compares its estimated footprint plus 1 GB of headroom with memory that's actually free. If it doesn't fit, Skink says how much it needs and how much is free, at setup or in the chat, instead of loading it into swap. After 10 minutes without a local reply the model is unloaded, and the next message loads it again. **Manage providers…** restarts the chat window and returns to setup.
+To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink Gecko under **System Settings → Desktop & Dock → Default web browser**; on Windows, choose it under **Settings → Apps → Default apps**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. Each link opens in its own chat.
+
+On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`%LOCALAPPDATA%\Skink\models` on Windows, `~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. Before loading the model, the agent compares its estimated footprint plus 1 GB of headroom with memory that's actually free. If it doesn't fit, Skink says how much it needs and how much is free, at setup or in the chat, instead of loading it into swap. After 10 minutes without a local reply the model is unloaded, and the next message loads it again. **Manage providers…** restarts the chat window and returns to setup.
 
 Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your device. Cancel or decline to return to setup.
 
@@ -51,7 +54,15 @@ In local chat, ask “Can you go to Wikipedia?” to open a known site’s homep
 
 **Include page text when opening links** starts unchecked in each window. Enabling it lets the agent receive the usual untrusted page read alongside navigation metadata for successful HTTP(S) opens. Disabling it leaves the separate read tool available. Site tools still require permission.
 
-Browser profiles live in `~/Library/Application Support/Skink Gecko` on macOS and `~/.skink-gecko` on Linux. On Linux, Skink's service directory below is `$XDG_DATA_HOME/skink`, or `~/.local/share/skink` when that isn't set; read `~/Library/Application Support/Skink` in the rest of this section as that folder. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
+### Where data lives on Windows and Linux
+
+| | Browser profiles | Chats, models and memory (the service directory) |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/Skink Gecko` | `~/Library/Application Support/Skink` |
+| Windows | `%APPDATA%\Skink Gecko` | `%LOCALAPPDATA%\Skink` |
+| Linux | `~/.skink-gecko` | `$XDG_DATA_HOME/skink`, or `~/.local/share/skink` when that isn't set |
+
+The rest of this section gives the macOS folders; read them as your system's. Completed chat text is stored unencrypted in `~/Library/Application Support/Skink/native/chats.json`. ChatGPT history is stored separately in plaintext under `native/gateways/<endpoint hash>/chats.json` per registration. There is no Codex migration. Only one agent can own each store at a time. There is no import of existing Goose history.
 
 The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERVICE_DIR`, default `~/Library/Application Support/Skink`). The native agent keeps consent and memory under `native/`. After closing Gecko, a local client can start `skink-agent acp MODEL.gguf STORE` with that same absolute native directory as `STORE` and `SKINK_MEMORY_RUNTIME` set to the verified `runtimes/<digest>/runtime` directory under the service directory. Give a different Skink its own service directory. An ACP client cannot enable or import memory. After recall the client must obtain explicit approval for each outbound tool call. An unavailable approval prompt denies the call.
 
@@ -66,8 +77,10 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `ui/` | Skink's own UI code. `ui/src/` holds Skink's files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout. `ui/next/` is the new UI, behind the `skink.ui.next` pref: its own Vite build (`ui/vite.config.ts`, with its own `package.json` and lockfile) that takes nothing from goose |
 | `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the goose fork's skink; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page) |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
-| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
+| `patches/windows-installer.patch` | The changes to Firefox's Windows installer: it sends Mozilla no install or uninstall ping, offers no uninstall survey or profile refresh, and names Skink as the publisher |
+| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux and Windows no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
+| `.github/workflows/windows.yml` | Builds the Windows app, its memory archive and its installer, then installs, checks, updates and removes it |
 | `scripts/` | Fetch, apply, build, sign and check |
 
 ## Build it
@@ -114,6 +127,31 @@ scripts/package-linux.sh         # dist/skink-gecko_<version>+<N>_amd64.deb
 ```
 
 Build on the oldest Ubuntu you support: the agent is compiled with the system compiler and needs that system's glibc or newer. Firefox itself builds against its own sysroot. The package's version is Firefox's plus `SKINK_BUILD_NUMBER`, so a later build installs as an upgrade. It installs to `/opt/skink-gecko` and lists the agent's libraries (libcurl among them) as dependencies.
+
+### Build for Windows
+
+The **Build Skink Gecko for Windows** workflow runs on hosted x86-64 Windows runners. Run it from the Actions tab. Four jobs build the agent, Firefox and the memory runtime, then make the installer. The last job installs it, checks chat in the installed app, installs it again as an update, removes it and checks that the data stays. It uploads `skink-gecko-windows`: the installer and `Skink-Memory-windows-x86_64.tar.gz`.
+
+To build on your own x86-64 Windows PC, install [MozillaBuild](https://firefox-source-docs.mozilla.org/setup/windows_build.html) in `C:\mozilla-build`, Visual Studio's C++ build tools, CMake, Ninja, Node.js, pnpm, 7-Zip, Python 3.12 and [vcpkg](https://vcpkg.io) with `curl:x64-windows`. Set Git's `core.autocrlf` to `false` before cloning, since CRLF line endings break the patches and scripts, and `core.longpaths` to `true`. In Git Bash:
+
+```sh
+export MOZILLABUILD='C:\mozilla-build' SKINK_BUILD_NUMBER=1
+scripts/fetch.sh && scripts/apply.sh && scripts/fetch-goose.sh
+scripts/build.sh                 # the app in dist/skink, without the agent
+```
+
+Then, in Git Bash started from an **x64 Native Tools Command Prompt**, with `CMAKE_TOOLCHAIN_FILE` set to vcpkg's `scripts/buildsystems/vcpkg.cmake`:
+
+```sh
+scripts/build-agent.sh dist/skink/bin
+python scripts/check-dlls.py dist/skink/bin
+export SKINK_WORK_DIR="$(mktemp -d)" SKINK_AGENT_DIR=dist/skink/bin
+scripts/prepare-memory.sh && scripts/memory-archive.sh   # the memory archive and its manifest
+scripts/check.sh dist/skink
+scripts/package-windows.sh       # dist/skink-gecko-<version>+<N>-setup.exe
+```
+
+The agent is built apart from Firefox because Visual Studio's environment changes what Firefox's configure finds. The installer is Firefox's own NSIS installer with Skink's branding. The agent ships with the Visual C++ runtime and every other library it needs, and `scripts/check-dlls.py` fails if one is missing.
 
 ## Make a release
 
@@ -173,6 +211,22 @@ A Linux app downloads memory from the same `build-<N>` release as the Mac app, s
 
 The package and the memory archive aren't signed. The app checks the archive against the digest in the package, so the package is what users must trust: they should download it from the release page. A signed apt repository would let Ubuntu verify and update it. That needs a GPG key the maintainer holds and somewhere to host the repository; neither exists yet.
 
+### Release for Windows
+
+A Windows release also goes with a published Mac release, because the app downloads memory from the same `build-<N>`:
+
+1. Publish the Mac release with `scripts/release.sh --publish`, and note its number.
+2. Run **Build Skink Gecko for Windows** on that commit with **build** set to the number.
+3. Download `skink-gecko-windows` and add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
+
+Nothing is signed yet. Until it is, SmartScreen warns about the installer, Windows shows an unknown publisher when it asks for permission, and users have only the release page to trust. Signing needs an Authenticode certificate in Skink's name, or a hosted signing service that issues one. Neither is set up for this repo. Once one is, sign and timestamp with `signtool sign /fd SHA256 /tr <timestamp server> /td SHA256`, in this order, because each file is packed inside the next:
+
+1. in `dist/skink`: every `.exe` and `.dll` that isn't already signed, including `bin/skink-agent.exe` and `uninstall/helper.exe`;
+2. `dist/installer/setup.exe`;
+3. the finished `dist/skink-gecko-*-setup.exe`, after `scripts/package-windows.sh`.
+
+The memory archive needs no signature of its own: the app checks it against the digest packed in the installer.
+
 ## Test the packaged app
 
 Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3.5 Bolt E4B Q4_K_XL. With Python 3.11+ and the Firefox build checkout, run
@@ -195,6 +249,17 @@ MOZ_HEADLESS=1 ~/mn/bin/python scripts/test_native.py /opt/skink-gecko "$MODEL" 
 ```
 
 On a slow machine, such as an x86-64 one emulated on Apple silicon, set `SKINK_TEST_TIMEOUT_SCALE` (for example `4`) to stretch every wait. Marionette lets a session skip waiting for a browser window only on macOS; `patches/marionette-windowless.patch` allows it on Linux and Windows too, since Skink's only window isn't one.
+
+### Test on Windows
+
+Test on a throwaway x86-64 Windows 11 PC or virtual machine: the installer installs for the whole machine. With the installer in `dist/`, in PowerShell as an administrator:
+
+```powershell
+scripts/check-windows-install.ps1 install
+python -m pip install marionette_driver==3.8.0 psutil==5.9.8
+python scripts/test_native.py "C:/Program Files/Skink Gecko" unused results Native.test_gateway
+scripts/check-windows-install.ps1 update-remove
+```
 
 ### Check a candidate package
 
@@ -337,7 +402,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ## Limits
 
-- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux, an unsigned Skink-Memory-linux-x86_64.tar.gz, whose digest comes from the equally unsigned package, so both are only as trustworthy as the release page they're downloaded from). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
+- Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux and Windows, an unsigned Skink-Memory-<system>-x86_64.tar.gz, whose digest comes from the equally unsigned package, so both are only as trustworthy as the release page they're downloaded from). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
 - Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control supports local dictation in opt-in builds. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
 - No updater. A new build is a new download.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
