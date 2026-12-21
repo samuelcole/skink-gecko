@@ -50,8 +50,25 @@ expect "single-instance name" "$(ini RemotingName)" "skink-default"
 # The data folder and single-instance name are compiled into the binary too; it must not carry Firefox's.
 if strings "$exe" 2>/dev/null | grep -qxF "$profile"; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
-links=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
+skink_xhtml=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null)
+links=$(echo "$skink_xhtml" | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
 [ -n "$links" ] || { echo "FAIL found no localization links in skink.xhtml"; fail=1; }
+# Mac audio needs a macOS-only helper (scripts/build-voice.sh); off macOS the
+# meeting panel must not offer it at all, and the caption must not mention it.
+meeting_options=$(echo "$skink_xhtml" | sed -n '/id="meetingSource"/,/<\/html:select>/p' | grep -c '<html:option')
+if [ "$(uname)" = Darwin ]; then
+  expect "meeting panel audio options" "$meeting_options" "3"
+  case "$skink_xhtml" in
+    *"Mac audio includes other apps"*) echo "ok   meeting caption mentions Mac audio" ;;
+    *) echo "FAIL meeting caption doesn't mention Mac audio"; fail=1 ;;
+  esac
+else
+  expect "meeting panel audio options" "$meeting_options" "1"
+  case "$skink_xhtml" in
+    *"Mac audio"*) echo "FAIL meeting panel still mentions Mac audio off macOS"; fail=1 ;;
+    *) echo "ok   meeting panel doesn't mention Mac audio" ;;
+  esac
+fi
 # An exact name match, and awk reads all of unzip's output: exiting early would kill unzip, and pipefail would count that as missing.
 has() { unzip -l "$1" "$2" 2>/dev/null | awk -v n="$2" '$4 == n { found = 1 } END { exit !found }'; }
 for f in $links; do
