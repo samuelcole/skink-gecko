@@ -142,14 +142,15 @@ export interface PermissionRequest {
   options: PermissionOption[];
 }
 
-/** `skink/preferences` read with `{}`. Most fields are the agent's own
- * concern and stay `unknown` rather than invented. */
+/** `skink/preferences` read with `{}`, and what a replace returns: the
+ * agent's own `{revision, identifier, updated_at, values}` — `identifier`
+ * is minted once and kept for every later revision, `values` stays
+ * `unknown` since its own shape is this client's caller's concern, not
+ * this one's. */
 export interface PreferencesSnapshot {
-  version: unknown;
   revision: number;
-  identifier: unknown;
-  rev: unknown;
-  updated_at: unknown;
+  identifier: string;
+  updated_at: string;
   values: unknown;
 }
 
@@ -180,12 +181,40 @@ function isPermissionOption(value: unknown): value is PermissionOption {
   return isRecord(value) && typeof value.optionId === "string";
 }
 
+const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running", "waiting", "cancelled", "failed"]);
+const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
+  "allowed",
+  "denied",
+  "expired",
+  "cancelled",
+]);
+
+function isTaskStatus(value: unknown): value is TaskStatus {
+  return typeof value === "string" && TASK_STATUSES.has(value);
+}
+
+function isPermissionOutcome(value: unknown): value is PermissionOutcome {
+  return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
+}
+
+/** A `tool_call_update`'s own `_meta.skink.permission`, if present, must be
+ * one of the outcomes the wire defines — absent is fine, since most
+ * updates carry no permission at all. */
+function hasValidPermissionMeta(meta: unknown): boolean {
+  if (meta === undefined) return true;
+  if (!isRecord(meta)) return false;
+  const skink = meta.skink;
+  if (skink === undefined) return true;
+  if (!isRecord(skink)) return false;
+  return skink.permission === undefined || isPermissionOutcome(skink.permission);
+}
+
 /** The shape check a `session/update` push's own `update` field must pass
  * before this class dispatches it: every field this client reads for the
  * push's own `sessionUpdate` tag must be the type it's read as. A push
  * whose tag this client doesn't know, or whose known fields don't match —
- * including the review's example, an `agent_message_chunk` with no
- * `content` at all — is malformed: dropped, and counted, not dispatched. */
+ * such as an `agent_message_chunk` with no `content` at all — is
+ * malformed: dropped, and counted, not dispatched. */
 function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
@@ -200,7 +229,11 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
         typeof value.status === "string"
       );
     case "tool_call_update":
-      return typeof value.toolCallId === "string" && (value.status === undefined || typeof value.status === "string");
+      return (
+        typeof value.toolCallId === "string" &&
+        (value.status === undefined || typeof value.status === "string") &&
+        hasValidPermissionMeta(value._meta)
+      );
     default:
       return false;
   }
@@ -209,7 +242,7 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
 /** The shape check a `_skink/task` push's own `task` field must pass. */
 function isTaskNotification(value: unknown): value is TaskNotification {
   if (!isRecord(value)) return false;
-  if (typeof value.identifier !== "string" || typeof value.status !== "string") return false;
+  if (typeof value.identifier !== "string" || !isTaskStatus(value.status)) return false;
   if (value.stopReason !== undefined && typeof value.stopReason !== "string") return false;
   if (value.waiting !== undefined) {
     if (!isRecord(value.waiting)) return false;
@@ -398,7 +431,7 @@ export class AcpClient {
     return this.#request("skink/preferences", {});
   }
 
-  replacePreferences(revision: number, values: unknown): Promise<{ revision: number }> {
+  replacePreferences(revision: number, values: unknown): Promise<PreferencesSnapshot> {
     return this.#request("skink/preferences", { revision, values });
   }
 

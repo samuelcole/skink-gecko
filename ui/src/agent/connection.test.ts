@@ -263,13 +263,11 @@ test("readPreferences and replacePreferences send skink/preferences with the rea
   fake.deliver({
     jsonrpc: "2.0",
     id: 1,
-    result: { version: 1, revision: 3, identifier: "default", rev: 3, updated_at: "2026-01-01T00:00:00Z", values: { theme: "dark" } },
+    result: { revision: 3, identifier: "default", updated_at: "2026-01-01T00:00:00Z", values: { theme: "dark" } },
   });
   assert.deepEqual(await read, {
-    version: 1,
     revision: 3,
     identifier: "default",
-    rev: 3,
     updated_at: "2026-01-01T00:00:00Z",
     values: { theme: "dark" },
   });
@@ -281,8 +279,17 @@ test("readPreferences and replacePreferences send skink/preferences with the rea
     method: "skink/preferences",
     params: { revision: 3, values: { theme: "light" } },
   });
-  fake.deliver({ jsonrpc: "2.0", id: 2, result: { revision: 4 } });
-  assert.deepEqual(await replace, { revision: 4 });
+  fake.deliver({
+    jsonrpc: "2.0",
+    id: 2,
+    result: { revision: 4, identifier: "default", updated_at: "2026-01-01T00:05:00Z", values: { theme: "light" } },
+  });
+  assert.deepEqual(await replace, {
+    revision: 4,
+    identifier: "default",
+    updated_at: "2026-01-01T00:05:00Z",
+    values: { theme: "light" },
+  });
 });
 
 test("a stale revision rejects, like any other error", async () => {
@@ -341,7 +348,8 @@ test("dispose is idempotent", () => {
   assert.doesNotThrow(() => client.dispose());
 });
 
-// --- R1: every agent request gets a reply --------------------------------
+// Every agent-to-client request must get a reply, even one this client
+// can't satisfy, so the agent is never left waiting forever.
 
 test("an agent request with an unknown method gets a -32601 reply", () => {
   const fake = createFakeTransport();
@@ -373,7 +381,8 @@ for (const [label, params] of [
   });
 }
 
-// --- R2: transport close -------------------------------------------------
+// A transport close — this side's own dispose(), or the other side going
+// away on its own — must tear the connection down cleanly.
 
 test("the transport closing on its own rejects every pending outgoing request", async () => {
   const fake = createFakeTransport();
@@ -425,7 +434,8 @@ test("cancel after close is a silent no-op, not a throw", () => {
   assert.equal(fake.sent.length, 0);
 });
 
-// --- R3: validate the shape at the boundary; never throw out of a handler -
+// A push's own shape is checked before it's dispatched, and one throwing
+// handler must never stop a push from reaching the rest.
 
 test("a session/update push with a recognized tag but a missing required field (agent_message_chunk with no content) is dropped, not dispatched", () => {
   const fake = createFakeTransport();
@@ -470,6 +480,41 @@ test("a _skink/task push with a malformed waiting field is dropped, not dispatch
   assert.equal(client.droppedMessageCount, 1);
 });
 
+test("a _skink/task push with a status outside the known set is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const tasks: unknown[] = [];
+  client.onTask((sessionId, task) => tasks.push([sessionId, task]));
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "_skink/task",
+      params: { sessionId: "sess-1", task: { identifier: "t1", status: "not-a-real-status" } },
+    }),
+  );
+  assert.equal(tasks.length, 0);
+  assert.equal(client.droppedMessageCount, 1);
+});
+
+test("a tool_call_update whose _meta.skink.permission is outside the known set is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", _meta: { skink: { permission: "not-a-real-outcome" } } },
+      },
+    }),
+  );
+  assert.equal(updates.length, 0);
+  assert.equal(client.droppedMessageCount, 1);
+});
+
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
@@ -511,10 +556,11 @@ test("a throwing permission handler doesn't stop the push from reaching the othe
   assert.deepEqual(seen, ["42"]);
 });
 
-// --- A10: the pending-permission map is keyed by the id's type, not just
-// its stringified value -----------------------------------------------
+// The pending-permission map is keyed by the id's type as well as its
+// value, not just String(id), so a number id and a same-looking string id
+// open at once don't clobber each other.
 
-test("a number id and a string id that stringify the same stay independently answerable", () => {
+test("a number id and a string id that stringify the same stay independently answerable, each replied to with its own id type", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
   fake.deliverRaw(
@@ -539,4 +585,13 @@ test("a number id and a string id that stringify the same stay independently ans
   assert.equal(client.answerPermission("100", true), true);
   assert.equal(client.answerPermission("100", true), true);
   assert.equal(client.answerPermission("100", true), false, "both must have been answered by now");
+
+  // Each reply must carry its own id back, with its own type — a reply
+  // meant for the number id must not turn into a string, or vice versa.
+  assert.deepEqual(fake.sent, [
+    { jsonrpc: "2.0", id: 100, result: { outcome: { outcome: "selected", optionId: "allow" } } },
+    { jsonrpc: "2.0", id: "100", result: { outcome: { outcome: "selected", optionId: "allow" } } },
+  ]);
+  assert.equal(typeof (fake.sent[0] as { id: unknown }).id, "number");
+  assert.equal(typeof (fake.sent[1] as { id: unknown }).id, "string");
 });
