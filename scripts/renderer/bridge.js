@@ -2,49 +2,37 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+// A thin layer over ui/src/wire/client.ts: `window.electron`'s exact shape
+// and behavior for goose's renderer, now built on the one typed
+// implementation of the SkinkRequest/SkinkResponse wire instead of
+// hand-rolling request/response and pane-event plumbing here. Anything
+// below that isn't wire traffic (permissions' localStorage fallback, the
+// action-gate wiring at the end) is unchanged.
+
 import { defaultSettings } from "/src/utils/settings.ts";
+import { createDomTransport, SkinkWireClient } from "skink-wire";
 
-let next = 0;
-const pending = new Map();
-const sockets = new Map();
-function request(action, ...args) {
-  return new Promise((resolve, reject) => {
-    const id = ++next;
-    pending.set(id, { resolve, reject });
-    document.dispatchEvent(new CustomEvent("SkinkRequest", {
-      bubbles: true, detail: JSON.stringify({ id, action, args }),
-    }));
-  });
-}
+const client = new SkinkWireClient(createDomTransport(document, window));
 
-window.addEventListener("SkinkResponse", event => {
-  const message = JSON.parse(event.detail);
-  if (message.pane) {
-    listeners.dispatchEvent(new CustomEvent(message.pane, {detail:message.args}));
-    return;
-  }
-  const { id, result, error, channel, type, text } = message;
-  if (channel) {
-    sockets.get(channel)?.receive(type, text);
-    return;
-  }
-  const call = pending.get(id);
-  pending.delete(id);
-  if (error) call?.reject(new Error(error));
-  else call?.resolve(result);
-});
+// `window.electron.on`/`emit` were never limited to known pane names: any
+// pushed event reached any listener registered for its name, and a caller
+// could also `emit` one locally onto the same bus. Keep that single bus,
+// fed from every pane push the client forwards.
+const listeners = new EventTarget();
+client.onAny((name, args) => listeners.dispatchEvent(new CustomEvent(name, { detail: args })));
 
 let chatModel;
 class AgentSocket extends EventTarget {
   readyState = 0;
-  channel = ++next;
+  #wire = client.openAgentChannel();
+  channel = this.#wire.id;
   constructor() {
     super();
-    sockets.set(this.channel, this);
-    request("open", this.channel).catch(() => this.receive("error"));
+    this.#wire.onMessage((type, text) => this.receive(type, text));
+    this.#wire.open().catch(() => this.receive("error"));
   }
   send(text) {
-    request("send", this.channel, text).catch(() => this.receive("error"));
+    this.#wire.send(text).catch(() => this.receive("error"));
   }
   receive(type, text) {
     if (type === "open") {
@@ -57,12 +45,11 @@ class AgentSocket extends EventTarget {
     }
     if (type === "close" || type === "error") {
       this.readyState = 3;
-      sockets.delete(this.channel);
     }
     this.dispatchEvent(new Event(type));
   }
   close() {
-    request("close", this.channel);
+    this.#wire.close();
     this.receive("close");
   }
 }
@@ -75,13 +62,12 @@ async function removeDeveloperTools(list, remove) {
   }
 }
 
-const config = Object.freeze(await request("config"));
-const listeners = new EventTarget();
+const config = Object.freeze(await client.settings.config());
 const inactive = () => () => {};
 const off = async () => false;
 const empty = async () => [];
-const notice = text => request("notice", String(text).slice(0, 500));
-const policy = await request("permissions.load").catch(() => null);
+const notice = text => client.settings.notice(String(text).slice(0, 500));
+const policy = await client.permissions.load().catch(() => null);
 const permissionKeys = new Map([
   ["goose.pages.alwaysOrigins", "access"],
   ["skink.acting", "acting"],
@@ -98,7 +84,7 @@ const permissions = {
     const field = permissionKeys.get(key);
     if (!field || !policy) throw new Error("Skink permissions unavailable");
     policy[field] = JSON.parse(value);
-    request("permissions.save", field, policy[field]).catch(() =>
+    client.permissions.save(field, policy[field]).catch(() =>
       notice("Skink could not save site permissions. Reopen Skink before continuing."));
   },
 };
@@ -110,18 +96,18 @@ window.electron = {
     return model.replace(/^gpt-/, "GPT ").replace(/-([a-z])/g, (_, ch) => " " + ch.toUpperCase());
   },
   permissions,
-  chatLocalMemory: session => request("chatLocalMemory", session),
-  chatModel: session => request("chatModel", session),
-  chatModels: (session, provider) => request("chatModels", session, provider),
-  selectChatModel: (session, choice) => request("selectChatModel", session, choice),
-  hasOtari: () => request("hasOtari"),
-  chooseProvider: (provider, account) => request("chooseProvider", provider, account),
-  chatGPTAccounts: () => request("chatGPTAccounts"),
-  cancelChatGPT: () => request("cancelChatGPT"),
-  signOutChatGPT: id => request("signOutChatGPT", id),
-  modelCached: () => request("modelCached"),
-  cancelModel: () => request("cancelModel"),
-  setupError: () => request("setupError"),
+  chatLocalMemory: session => client.providers.chatLocalMemory(session),
+  chatModel: session => client.providers.chatModel(session),
+  chatModels: (session, provider) => client.providers.chatModels(session, provider),
+  selectChatModel: (session, choice) => client.providers.selectChatModel(session, choice),
+  hasOtari: () => client.providers.hasOtari(),
+  chooseProvider: (provider, account) => client.providers.chooseProvider(provider, account),
+  chatGPTAccounts: () => client.providers.chatGPTAccounts(),
+  cancelChatGPT: () => client.providers.cancelChatGPT(),
+  signOutChatGPT: id => client.providers.signOutChatGPT(id),
+  modelCached: () => client.providers.modelCached(),
+  cancelModel: () => client.providers.cancelModel(),
+  setupError: () => client.providers.setupError(),
   AgentSocket, removeDeveloperTools, chats: [], currentChat: null,
   platform: /^Mac/.test(navigator.platform) ? "darwin" : /^Win/.test(navigator.platform) ? "win32" : "linux",
   arch: /x86_64|x64|Win64/.test(navigator.userAgent) ? "x64" : "arm64",
@@ -129,17 +115,17 @@ window.electron = {
   getAcpConnectionInfo: async () => ({ isManagedBackend: true }),
   // Only the MCP App renderer reads these: the sandbox proxy's address for
   // a site's frames, and its secret, not an ACP server.
-  getAcpUrl: site => request("appProxy", typeof site === "string" ? site : "").then(proxy => proxy.url),
-  getSecretKey: () => request("appProxy", "").then(proxy => proxy.secret),
+  getAcpUrl: site => client.app.appProxy(typeof site === "string" ? site : "").then(proxy => proxy.url),
+  getSecretKey: () => client.app.appProxy("").then(proxy => proxy.secret),
   async getSetting(key) {
-    const value = await request("get", key);
+    const value = await client.settings.get(key);
     if (key === "useSystemTheme" || key === "responseStyle") return value ?? defaultSettings[key];
     return value;
   },
-  setSetting: (key, value) => request("set", key, value),
-  getIsFullScreen: () => request("fullscreen"),
-  isAnyWindowFocused: () => request("focused"),
-  openExternal: url => request("link", url),
+  setSetting: (key, value) => client.settings.set(key, value),
+  getIsFullScreen: () => client.app.fullscreen(),
+  isAnyWindowFocused: () => client.app.focused(),
+  openExternal: url => client.links.open(url),
   showNotification: notice,
   reactReady() { document.documentElement.dataset.skinkReady = "true"; },
   reloadApp() { location.reload(); },
@@ -151,58 +137,67 @@ window.electron = {
   emit(name, detail) { listeners.dispatchEvent(new CustomEvent(name, { detail })); },
   logInfo() {}, onStartRecipe: inactive,
   onOpenWebLink(handler) {
-    const next = () => request("nextLink").catch(() => {});
+    const next = () => client.links.requestNext().catch(() => {});
     const off = window.electron.on("incomingLink", async url => {
       try { await handler(url); } finally { next(); }
     });
     next();
     return off;
   },
-  localModels: { machineInfo: () => request("machine"), ollamaModels: () => request("ollama") },
+  localModels: { machineInfo: () => client.app.machine(), ollamaModels: () => client.app.ollama() },
   otari: Object.fromEntries(["searchServers", "connectSearch", "connectChat", "chatServers", "useChatForSearch", "check", "connect", "cancelConnect", "listModels", "probeTools",
     "saved", "keyInfo", "openManage", "disconnect"].map(name =>
-      [name, (...args) => request("otari." + name, ...args)])),
-  search: { web: query => request("search.web", query) },
+      [name, (...args) => client.otariSearch[name](...args)])),
+  search: { web: query => client.otariSearch.webSearch(query) },
   memory: {
     ...Object.fromEntries(["getState", "getSettings", "retryInstall", "forget", "adopt", "recallForTurn",
       "retainUserTurn", "retainObserved", "retainInferred", "containsRecalled", "noteTyped",
       "listMaps", "putMap", "deleteMap", "getSiteTool", "putSiteTool", "deleteSiteTool"]
-      .map(name => [name, (...args) => request("memory." + name, ...args)])),
+      .map(name => [name, (...args) => client.memory[name](...args)])),
+    // Nothing pushes "memory.model" today (see SkinkUIActions.md), so the
+    // client has no typed wrapper for it; subscribe through its untyped
+    // escape hatch instead, exactly as this used to subscribe through the
+    // untyped DOM wire.
+    // `window.electron.on`/`emit` are one shared bus (see above): a
+    // subscription goose never calls directly, like this one, must go
+    // through that same bus too, not straight onto the client's own, so a
+    // local `emit` of the same name still reaches it (A1).
     onModelRequest: handler => window.electron.on("memory.model", async ([id, input]) => {
       let text;
       try { text = await handler(input); } catch { text = null; }
-      await request("memory.modelResult", id, text);
+      await client.memory.modelResult(id, text);
     }),
   },
   pages: {
-    attach: id => request("pages.attach", id),
-    setTools: (id, tools) => request("pages.tools", id, tools),
+    attach: id => client.pages.attach(id),
+    setTools: (id, tools) => client.pages.setTools(id, tools),
     onCall: handler => window.electron.on("pages.call", async args => {
+      const [session, id, name, callArgs, binding] = args;
       let result;
-      try { result = await handler(...args); }
+      try { result = await handler(session, id, name, callArgs, binding); }
       catch { result = {text: "Page tool failed", isError:true}; }
-      await request("pages.result", args[0], args[1], result);
+      await client.pages.result(session, id, result);
     }),
     onCancel: handler => window.electron.on("pages.cancel", args => handler(...args)),
   },
   siteRelay: {
-    open: (...args) => request("relay.open", ...args),
-    close: id => request("relay.close", id),
-    isOpen: url => request("relay.active", url),
-    getToolInfo: (id, name) => request("relay.info", id, name),
+    open: (...args) => client.relay.open(...args),
+    close: id => client.relay.close(id),
+    isOpen: url => client.relay.isOpen(url),
+    getToolInfo: (id, name) => client.relay.info(id, name),
     onGate: handler => window.electron.on("relay.gate", async ([gate]) => {
       let answer;
       try { answer = await handler(gate); } catch { answer = {allow:false}; }
-      await request("relay.answer", gate.sessionId, gate.requestId, answer);
+      await client.relay.answer(gate.sessionId, gate.requestId, answer);
     }),
     onGateWithdraw: handler => window.electron.on("relay.withdraw", ([id]) => handler(id)),
   },
   webPane: {
     liveTools: config.liveTools,
-    live: (session, id) => request("pane.live", session, id),
+    live: (session, id) => client.panes.live(session, id),
     onEvent: handler => window.electron.on("pane.event", args => handler(...args)),
     ...Object.fromEntries(["open","close","go","navigate","navigation","place","read","snapshot","targets","prepare","act","point","callTool","cancelTool"]
-      .map(name => [name, (...args) => request("pane." + name, ...args)])),
+      .map(name => [name, (...args) => client.panes[name](...args)])),
   },
   getMenuBarIconState: off, getWakelockState: off, getDockIconState: off,
   listFiles: empty, listDirs: empty,
