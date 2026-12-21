@@ -90,7 +90,7 @@ class Update(unittest.TestCase):
 
     def publish(self, build: int, app: Path, **extra) -> None:
         archive = self.root / f"release-{build}.zip"
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(archive)], check=True)
+        subprocess.run(["ditto", "-c", "-k", "--zlibCompressionLevel", "0", "--keepParent", str(app), str(archive)], check=True)
         self.files[f"/{build}.zip"] = archive
         self.releases.append({
             "tag_name": f"build-{build}", "draft": False, "prerelease": True,
@@ -145,8 +145,18 @@ class Update(unittest.TestCase):
         m = self.launch()
         self.assertEqual(self.check(m, app), {"state": "ready", "build": build_of(self.newer), "error": None})
         self.assertEqual(build_of(app), build_of(self.older), "nothing may change before the app quits")
-        m.execute_script("window.testUpdater.watchQuit(); Services.startup.quit(Ci.nsIAppStartup.eForceQuit)")
-        self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed after quitting", 60)
+        pid, log = m.execute_script("""
+            window.testUpdater.watchQuit();
+            Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit));
+            return [Services.appinfo.processID, PathUtils.join(window.testUpdater.folder, "install.log")];
+        """)
+        # Until this parent collects it, an exited process still counts as running.
+        os.waitpid(pid, 0)
+        try:
+            self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed after quitting", 60)
+        finally:
+            text = Path(log).read_text() if Path(log).exists() else "no installer log"
+            (self.output / "install.log").write_text(text)
         self.wait(lambda: [p.name for p in app.iterdir()] == ["Contents"], "the installer to clean up", 30)
         self.assertTrue(intact(app), "the updated app's signature must be intact")
         verdict = subprocess.run(["spctl", "--assess", "--type", "execute", str(app)], capture_output=True, text=True)
@@ -160,7 +170,7 @@ class Update(unittest.TestCase):
         self.releases.append({"tag_name": "build-98", "draft": False, "assets": []})
         self.releases.append({"tag_name": "nightly-97", "draft": False, "assets": self.releases[0]["assets"]})
         m = self.launch()
-        self.assertEqual(self.check(m, app)["state"], "idle")
+        self.assertEqual(self.check(m, app), {"state": "idle", "error": None})
         self.assertEqual(self.requests, ["/releases"], "nothing may be downloaded")
 
     def test_refuses_an_older_signed_build_offered_as_newer(self):
@@ -202,9 +212,9 @@ class Update(unittest.TestCase):
         unsigned.mkdir()
         dev = clone(self.app_src, unsigned / "Skink Gecko.app")
         (dev / "Contents/Resources/skink-memory.json").write_text('{"build":"1","sha256":""}')
-        self.assertEqual(self.check(m, dev)["state"], "idle")
+        self.assertEqual(self.check(m, dev), {"state": "idle", "error": None})
         m.execute_script("Services.prefs.setBoolPref('skink.update.enabled', false)")
-        self.assertEqual(self.check(m, self.installed(self.older))["state"], "idle")
+        self.assertEqual(self.check(m, self.installed(self.older)), {"state": "idle", "error": None})
         self.assertEqual(self.requests, [])
 
     def test_says_when_it_cannot_write_to_its_own_folder(self):
@@ -238,6 +248,25 @@ class Update(unittest.TestCase):
         self.assertEqual(self.helper(app, self.newer, m=m, relaunch=str(opener)), 0)
         self.assertEqual(build_of(app), build_of(self.newer))
         self.assertEqual(opened.read_text(), str(app))
+
+    def test_startup_keeps_a_good_staged_update_and_schedules_the_check(self):
+        app = self.installed(self.older)
+        m = self.launch()
+        folder = Path(m.execute_script("return PathUtils.join(PathUtils.localProfileDir, 'skink-updates')"))
+        good = build_of(self.newer)
+        for name, source in ((f"build-{good}", self.newer), ("build-99", self.newer),
+                             (f"build-{build_of(self.older)}", self.older), ("part", self.older)):
+            (folder / name).mkdir(parents=True)
+            clone(source, folder / name / "Skink Gecko.app")
+        result = m.execute_async_script(f"""
+            const [app, done] = arguments;
+            const updater = new ({MODULE}.Updater)(app);
+            updater.start().then(() => done({{
+              ...updater.status, scheduled: Services.prefs.prefHasUserValue("app.update.lastUpdateTime.skink-update"),
+            }}), e => done({{error: String(e)}}));
+        """, script_args=[str(app)])
+        self.assertEqual(result, {"state": "ready", "build": good, "scheduled": True})
+        self.assertEqual([p.name for p in folder.iterdir()], [f"build-{good}"])
 
     def test_new_ui_offers_a_restart(self):
         m = self.launch(ui_next=True)
