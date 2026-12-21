@@ -333,7 +333,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
 - Firefox's own menus can still open a normal Firefox window.
-- Builds for Apple silicon Macs and x86-64 Linux. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. Windows isn't built yet. Some languages other than English still say "Mac" on Linux.
+- Builds for Apple silicon Macs and x86-64 Linux. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. Windows isn't built yet.
 
 ### Optional local dictation on macOS
 
