@@ -418,9 +418,15 @@ export class SkinkWireClient {
     place: (session: string, rect: PaneRect | null): Promise<void> => this.request("pane.place", session, rect),
     close: (session: string): Promise<void> => this.request("pane.close", session),
     cancelTool: (session: string, id: string): Promise<void> => this.request("pane.cancelTool", session, id),
-    open: (session: string, url: string, name?: { restoring?: boolean }): Promise<PageInfo> =>
-      this.request("pane.open", session, null, url, name),
-    go: (session: string, url: string): Promise<PageInfo> => this.request("pane.go", session, null, url),
+    // `guestId` fences a pane against a stale open/go from an earlier
+    // navigation; Gecko's handler never reads it (`value` is unused in the
+    // "pane.open"/"pane.go" case), but the wire slot it occupies is real:
+    // goose's caller always sends it, so it must stay in position for the
+    // url (and, for "open", the options after it) to land correctly.
+    open: (session: string, guestId: number, url: string, name?: { restoring?: boolean }): Promise<PageInfo> =>
+      this.request("pane.open", session, guestId, url, name),
+    go: (session: string, guestId: number, url: string): Promise<PageInfo> =>
+      this.request("pane.go", session, guestId, url),
     navigate: (session: string, direction: "back" | "forward" | "reload"): Promise<void> =>
       this.request("pane.navigate", session, direction),
     read: (session: string): Promise<unknown> => this.request("pane.read", session),

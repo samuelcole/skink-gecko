@@ -276,3 +276,17 @@ test("dispose stops delivering further responses", async () => {
   fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
   assert.equal(seen.length, 0);
 });
+
+test("panes.open and panes.go keep goose's guestId in its wire position, ahead of the url", () => {
+  // goose calls `window.electron.webPane.open(sessionId, guestId, url, options?)`
+  // and `window.electron.webPane.go(sessionId, guestId, url)`: a fixed
+  // parameter list here must keep that order so the url (and options) land
+  // in the "extra"/"name" wire slots Gecko's handler reads, not the
+  // unused-but-still-present "value" slot guestId occupies.
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  void client.panes.open("s1", 7, "https://example.com/", { restoring: true });
+  void client.panes.go("s1", 8, "https://example.org/");
+  assert.deepEqual(fake.sent[0]?.args, ["s1", 7, "https://example.com/", { restoring: true }]);
+  assert.deepEqual(fake.sent[1]?.args, ["s1", 8, "https://example.org/"]);
+});

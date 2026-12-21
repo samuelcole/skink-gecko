@@ -82,8 +82,8 @@ All but `relay.active` (see below) take `session` as their first argument.
 | `pane.place` | `rect \| null` | — | `rect` is `{left, top, width, height}`. |
 | `pane.close` | — | — | |
 | `pane.cancelTool` | `id` | — | |
-| `pane.open` | `value` (unused), `url`, `name?` (`{restoring?}`) | `PageInfo` | `name.restoring` skips re-showing a page whose saved copy now 404s. |
-| `pane.go` | `value` (unused), `url` | `PageInfo` | Records a user navigation (unlike `pane.open`, which can restore one). |
+| `pane.open` | `value` = goose's `guestId` (sent, but unread here), `url`, `name?` (`{restoring?}`) | `PageInfo` | `name.restoring` skips re-showing a page whose saved copy now 404s. `guestId` still occupies its wire slot ahead of `url`: drop it (or hardcode it) and `url` lands in the wrong slot. |
+| `pane.go` | `value` = goose's `guestId` (sent, but unread here), `url` | `PageInfo` | Records a user navigation (unlike `pane.open`, which can restore one). Same `guestId`-before-`url` ordering as `pane.open`. |
 | `pane.navigate` | `direction` (`"back"\|"forward"\|"reload"`) | — | |
 | `pane.read` | — | actor-defined | Raw `Skink:Read` query result. |
 | `pane.snapshot` | — | `{url, title, outline, truncated}` | |
