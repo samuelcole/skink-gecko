@@ -98,6 +98,8 @@ if [[ $os == Windows ]]; then
   cp -n "${SKINK_AGENT_DIR:?}"/{msvcp140,vcruntime140}*.dll "$root/python/"
   # Headers for compiling against PyTorch: never loaded, and their paths are too long for Windows.
   rm -rf "$root/python/$site_packages/torch/include"
+  # pywin32's editor: never used, and it needs MFC, which a clean Windows doesn't have.
+  rm -rf "$root/python/$site_packages/pythonwin"
   "$python" -I -B - "$root" <<'PY'
 # The model cache links its files to blobs, and an ordinary Windows user can't create links.
 import shutil

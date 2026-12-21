@@ -12,10 +12,13 @@ import struct
 import sys
 from pathlib import Path
 
-WINDOWS = {name + ".dll" for name in """
-    advapi32 bcrypt bcryptprimitives cfgmgr32 combase crypt32 cryptbase dbghelp dnsapi gdi32 iphlpapi
-    kernel32 kernelbase msvcrt mswsock ncrypt normaliz ntdll ole32 oleaut32 powrprof psapi rpcrt4 secur32
-    setupapi shell32 shlwapi synchronization ucrtbase user32 userenv version winhttp winmm wldap32 ws2_32
+WINDOWS = {"winspool.drv"} | {name + ".dll" for name in """
+    aclui activeds advapi32 bcrypt bcryptprimitives cabinet cfgmgr32 combase comctl32 comdlg32
+    credui crypt32 cryptbase dbghelp dnsapi dsound gdi32 imagehlp imm32 iphlpapi kernel32 kernelbase
+    ktmw32 loadperf lz32 mpr msi msimg32 msvcrt mswsock ncrypt netapi32 normaliz ntdll ntdsapi
+    odbc32 ole32 oleacc oleaut32 pdh powrprof propsys psapi query rasapi32 rpcrt4 secur32 setupapi
+    sfc shell32 shlwapi synchronization ucrtbase urlmon user32 userenv uxtheme version wevtapi
+    winhttp wininet winmm wintrust wldap32 ws2_32 wtsapi32
 """.split()}
 
 
