@@ -106,7 +106,7 @@ This workflow sits under `AGENTS.md` and the area docs. Read by area:
 | What pages can reach, page tools | `src/browser/actors/SkinkPage*.sys.mjs`, `src/browser/actors/SkinkPagesServer.sys.mjs`, README's "Acting on a page" and "Live site tools" |
 | The agent's link to the browser | `src/browser/actors/SkinkAgent.sys.mjs` |
 | Services the app starts (memory, Otari, relay, voice) | `scripts/services/` |
-| The React renderer | `scripts/renderer/`, `goose.txt` |
+| The React renderer | `scripts/renderer/`, `ui/src/`, `goose.txt` |
 | The bundled agent | `agent.txt`, `scripts/build-agent.sh`, `scripts/test-build-agent.sh` |
 | Firefox's own files, startup, data folder | `patches/skink.patch`, `branding/`, `mozconfig` |
 | Build, signing, release | `scripts/fetch.sh`, `scripts/apply.sh`, `scripts/build.sh`, `scripts/sign.sh`, `scripts/release.sh` |

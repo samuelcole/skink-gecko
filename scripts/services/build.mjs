@@ -15,19 +15,25 @@ const local = name => fileURLToPath(new URL(name, import.meta.url));
 // elsewhere. A relative or "skink/"/"desktop/"-aliased import resolves
 // against the real ui/src/ first; only a miss there falls back to the
 // goose tree (which still has every file goose itself added, since that
-// tree is never edited). A bare import from an overlay file is resolved as
-// if that file still sat at its old place in the goose tree, so it finds
-// goose/ui/node_modules by walking up from there. Any resolution that
-// still lands under goose's src/ is redirected to the ui/src/ copy
-// whenever one exists there. (esbuild's own `build.resolve()` re-enters
-// this same onResolve hook, so this stays on plain filesystem lookups.)
+// tree is never edited), and vice versa: a goose file's relative import
+// that goose never had falls back to the ui/src/ mirror of its own
+// directory. An ordinary bare import (anything not relative and not one
+// of those two aliases) never reaches this plugin at all; it's left to
+// esbuild's own resolver and found via the `nodePaths` option below, the
+// same for an overlay file as for a goose one. Any resolution that lands
+// under goose's src/ is redirected to the ui/src/ copy whenever one exists
+// there. (esbuild's own `build.resolve()` re-enters this same onResolve
+// hook, so this stays on plain filesystem lookups.)
 const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
 const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
 function relFromDir(baseDir, absPath) {
   const rel = relative(baseDir, absPath);
   return rel.startsWith("..") ? null : rel;
 }
-const RESOLVE_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".json"];
+// esbuild's own default order (tsx before ts, jsx before js): verified by
+// building a fixture with both extensions present and checking which one
+// it picked, since this isn't spelled out in its type definitions.
+const RESOLVE_EXTS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".json"];
 function isFile(p) {
   try { return statSync(p).isFile(); } catch { return false; }
 }
@@ -51,19 +57,35 @@ const skinkMove = {
   setup(build) {
     // Only specifiers that could reach the goose src/ tree: relative
     // imports and the two aliases esbuild's own `alias` option maps there.
+    // This filter also catches a package's own relative imports among its
+    // files inside node_modules (zod's locale files, for one): leave those
+    // untouched (return undefined, so esbuild's own resolver runs instead),
+    // since a manual filesystem probe here doesn't preserve what that
+    // resolver derives from the package's package.json, such as
+    // "sideEffects", and losing it defeats tree-shaking.
     build.onResolve({ filter: /^(\.|skink\/|desktop\/)/ }, (args) => {
       let resolved = null;
       if (args.path.startsWith(".")) {
+        const underUiSrc = relFromDir(repoUiSrc, args.resolveDir) !== null;
+        const underGoose = relFromDir(gooseSrc, args.resolveDir) !== null;
+        if (!underUiSrc && !underGoose) return undefined;
         // The overlay wins when the sibling exists there for real.
         resolved = probe(resolve(args.resolveDir, args.path));
         if (!resolved) {
-          const importerDirRel = relFromDir(repoUiSrc, args.resolveDir);
-          if (importerDirRel !== null) resolved = probe(resolve(join(gooseSrc, importerDirRel), args.path));
+          // A miss: try the same relative path from the importer's mirror
+          // in the other tree, since each may lack a file the other has
+          // (a new overlay-only file imported by a goose file patched by
+          // gecko.patch, or the reverse, an overlay file's goose sibling).
+          const mirrorDirRel = underUiSrc ? relFromDir(repoUiSrc, args.resolveDir) : relFromDir(gooseSrc, args.resolveDir);
+          const mirrorDir = underUiSrc ? join(gooseSrc, mirrorDirRel) : join(repoUiSrc, mirrorDirRel);
+          resolved = probe(resolve(mirrorDir, args.path));
         }
       } else if (args.path.startsWith("skink/")) {
-        resolved = probe(join(gooseSrc, "skink", args.path.slice("skink/".length)));
+        const rel = join("skink", args.path.slice("skink/".length));
+        resolved = probe(join(repoUiSrc, rel)) || probe(join(gooseSrc, rel));
       } else {
-        resolved = probe(join(gooseSrc, args.path.slice("desktop/".length)));
+        const rel = args.path.slice("desktop/".length);
+        resolved = probe(join(repoUiSrc, rel)) || probe(join(gooseSrc, rel));
       }
       if (!resolved) throw new Error("Could not resolve " + args.path + " from " + (args.importer || args.resolveDir));
       return { path: redirectIfOverlaid(resolved) };

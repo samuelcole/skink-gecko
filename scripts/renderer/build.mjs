@@ -85,7 +85,8 @@ await build({
         const overlay = join(repoUiSrc, rel);
         return isFile(overlay) ? { ...resolved, id: overlay + (query ? "?" + query : "") } : resolved;
       };
-      const importerRel = importer ? relFromDir(repoUiSrc, resolve(importer)) : null;
+      const importerAbs = importer ? resolve(importer) : null;
+      const importerRel = importerAbs ? relFromDir(repoUiSrc, importerAbs) : null;
       if (importerRel !== null) {
         if (source.startsWith(".")) {
           // The overlay wins when the sibling exists there for real.
@@ -99,8 +100,17 @@ await build({
         const viaGoose = await this.resolve(source, join(gooseSrc, importerRel), { ...options, skipSelf: true });
         return redirectIfOverlaid(viaGoose);
       }
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      return redirectIfOverlaid(resolved);
+      const direct = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (direct || !source.startsWith(".") || !importerAbs) return redirectIfOverlaid(direct);
+      // A miss on a relative import from a goose-side importer: try the
+      // same relative path from the overlay's mirror of that importer's own
+      // directory, for a goose file (one gecko.patch touches, say)
+      // importing a sibling that only exists as a new overlay file, with no
+      // counterpart in the goose tree at all.
+      const gooseImporterRel = relFromDir(gooseSrc, importerAbs);
+      if (gooseImporterRel === null) return direct;
+      const viaOverlay = await this.resolve(source, join(repoUiSrc, gooseImporterRel), { ...options, skipSelf: true });
+      return redirectIfOverlaid(viaOverlay);
     },
     load(id) { if (id === "\0skink") return bridge + '\nwindow.electron.currentLevel = (await import("/src/acp/siteLevels.ts")).currentLevel; window.electron.agentMayDrivePane = (await import("/src/acp/paneControl.ts")).agentMayDrivePane; await import("/src/renderer.tsx");'; },
     transform(code, id) {
