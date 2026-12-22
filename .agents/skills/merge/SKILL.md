@@ -1,21 +1,22 @@
 ---
 name: merge
-description: Land a Skink Gecko PR the maintainer has explicitly approved. Check that the PR is exactly what finalize gated, squash into main with a head guard, reconcile Linear and resources, and bring the root checkout up to date. Only the maintainer's approval starts this.
+description: Land one Skink Gecko PR now, once the maintainer has explicitly approved it (merge-all lands several). Check that the PR is exactly what finalize gated, squash into main with a head guard, reconcile Linear and resources, and bring the root checkout up to date. Only the maintainer's approval starts this.
 ---
 
 # Merge
 
-Rules: [the workflow](../../../docs/agent-workflow.md). Approval is the maintainer's GitHub review, the maintainer's Linear comment naming the PR, or the maintainer's words in this session; the maintainer typing `/merge` is that consent. Nothing else counts. If the target or the consent is unclear, ask first.
+Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which says what counts as approval. The maintainer typing `/merge` is consent for the PR it names or the one PR this session has open. To land several PRs, use [merge-all](../merge-all/SKILL.md). If the target or the consent is unclear, ask first.
 
 1. **Identify the approved work.** Find the PR number and its current head on `samuelcole/skink-gecko`. Read the finalize ledger and the maintainer's actual instruction. Approval of one PR doesn't cover others. If there's no finalize record, run finalize first.
 2. **Check the guards.** Fetch without touching the shared root. Every one must hold:
    - The PR is open, targets `main`, and GitHub reports it mergeable.
    - Its head is the head finalize recorded as READY. A rerun may instead find the pin commit from step 3 already pushed: accept it only if `git diff --name-only <ready-head> <head>` prints just `agent.txt`, `git rev-list --count <ready-head>..<head>` is 1, and `agent.txt` names the dependency's landed commit.
-   - `origin/main` is the `main` finalize gated on.
+   - `origin/main` is the `main` finalize gated on. If only this guard fails, the approval still holds: land the PR as a batch of one, with [merge-all](../merge-all/SKILL.md) steps 2 to 9 in place of steps 3 to 7 here.
+   - No other session is landing PRs. Take the landing lock as merge-all step 2 says, and release it when you finish.
    - Every PR it depends on is either merged, or open at the head finalize recorded with its CI passed and covered by the maintainer's approval. The approval covers a dependency only if the maintainer's own words name it, or they typed `/merge` after this session said in the same conversation that it would land both. Otherwise ask.
    - The ledger has no unresolved required finding.
 
-   Merge repairs nothing before the merge. If a guard fails, say which, hand the PR back to finalize, and stop. Whatever finalize then pushes, including a merge of a moved `main`, is a new head and needs the maintainer's approval again.
+   Merge repairs nothing before the merge. If a guard fails, say which, hand the PR back to finalize, and stop. Whatever finalize then pushes is a new head and needs the maintainer's approval again.
 3. **Land dependencies first.** Merge an open dependency (a skink-agent PR behind `agent.txt`) with the same guards. Its squash is a new commit, and `agent.txt` must name a commit on that repo's `main`. Moving the pin is the one commit merge makes itself, and only when the landed commit has exactly the gated tree: `git rev-parse <gated-agent-head>^{tree}` equals `git rev-parse <landed-agent-commit>^{tree}`. Then add one commit to the PR that changes only `agent.txt`, from the gated agent head to the landed commit, and push it. The agent is built from a `git archive` of the pinned commit, so the package doesn't change and the gates still hold. Because the pin commit is a new head, ask the maintainer to approve it before step 5, naming the commit and what it changes. If the trees differ, hand back to finalize.
 4. **Say what else it needs.** Nothing deploys or releases on merge. Name anything that needs a separate act, such as a signed release (`scripts/release.sh`), or offering a change upstream. A merge authorizes none of those.
 5. **Merge the named head.** Squash by default. Write the subject and body from `git diff <base>...<approved-head>`, not from the commit list. Keep `Fixes SKK-<n>` in the body, and name each **Also fixed** item. Run `gh pr merge <n> --repo samuelcole/skink-gecko --squash --match-head-commit <head>` (the READY head, or the pin commit from step 3) with `--subject ... --body ...`. No admin override, force-push, or fallback when a guard fails. Verify the landed commit and its message.
