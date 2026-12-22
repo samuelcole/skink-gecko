@@ -1073,7 +1073,10 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "Reply with only the word heron.")
         self.add_item(m, "Reply with only the word pelican.")
-        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready", "Ready"], "both answers", timeout=MODEL_STEP)
+        try:
+            self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready", "Ready"], "both answers", timeout=MODEL_STEP)
+        finally:
+            self.screenshot(m, f"{self._testMethodName}-before")
         self.add_item(m, "water the plants")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[-1]["state"] == "done", "the chore to be ticked off")
