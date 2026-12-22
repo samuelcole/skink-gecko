@@ -170,6 +170,26 @@ test("a tool_call_update with no status merges, leaving the tool call's existing
   assert.deepEqual(afterPartial.turns[0]!.toolCalls, [{ id: "c1", title: "search", kind: "other", status: "pending", permission: "allowed" }]);
 });
 
+test("a tool call says what it does in the agent's latest words, and a repeated open doesn't take them back", () => {
+  const open = {
+    kind: "update" as const,
+    update: {
+      sessionUpdate: "tool_call" as const, toolCallId: "c1", title: "pages__webpane_open", kind: "other", status: "pending",
+      _meta: { skink: { step: "Opening example.org" } },
+    },
+  };
+  let view = reduceTask(initialTaskView(), open);
+  assert.equal(view.turns[0]!.toolCalls[0]!.step, "Opening example.org");
+  view = reduceTask(view, {
+    kind: "update",
+    update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", _meta: { skink: { step: "Couldn't open that page" } } },
+  });
+  view = reduceTask(view, open);
+  assert.deepEqual(view.turns[0]!.toolCalls, [
+    { id: "c1", title: "pages__webpane_open", kind: "other", status: "failed", step: "Couldn't open that page" },
+  ]);
+});
+
 test("a message chunk with a non-text content type is ignored, not folded as text", () => {
   const view = reduceTask(initialTaskView(), {
     kind: "update",
