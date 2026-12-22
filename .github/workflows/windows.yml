@@ -6,9 +6,6 @@ on:
       build:
         description: Release number (build-<N>) whose memory download the app should use; empty for a test build
         required: false
-  # Temporary: a dispatch-only workflow can't run from a branch until it's on main.
-  push:
-    branches: ["sam/skk-397-*"]
 
 permissions:
   contents: read
