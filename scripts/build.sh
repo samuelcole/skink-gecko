@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build, then package. The packaged app lands in dist/Skink Gecko.app (unsigned),
-# or dist/skink on Linux.
+# or dist/skink on Linux and Windows.
 #
 # The Firefox tree is SKINK_FIREFOX_DIR if set, else ./firefox if it exists
 # (after scripts/fetch.sh and scripts/apply.sh), else a shared build slot
@@ -44,6 +44,17 @@ rm -rf dist && mkdir dist
 if [[ $(uname) == Linux ]]; then
   tar -xf "$(ls "$ff"/obj-skink/dist/skink-*.tar.*)" -C dist
   scripts/build-agent.sh dist/skink/bin
+  echo dist/skink
+  exit
+fi
+if [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; then
+  # Git's bash has no unzip; Windows' own tar reads zips.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$(ls "$ff"/obj-skink/dist/skink-*.win64.zip)" -C dist
+  # No agent yet: it needs Visual Studio's environment, which would change what Firefox's
+  # configure finds. Run scripts/build-agent.sh dist/skink/bin from a developer prompt.
+  mach build browser/installer/windows/instgen/setup.exe
+  mkdir dist/installer
+  cp "$ff/obj-skink/browser/installer/windows/instgen/setup.exe" "$ff/other-licenses/7zstub/firefox/7zSD.Win32.sfx" dist/installer/
   echo dist/skink
   exit
 fi
