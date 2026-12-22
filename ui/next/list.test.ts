@@ -298,6 +298,9 @@ test("an open item needs the person unless Skink is on it, or it waits its turn"
   list.stop("i2");
   await settle();
   assert.deepEqual(marks().slice(0, 3), [true, true, true], "stopped, so nobody is on it");
+  const removed = list.remove("i3");
+  assert.equal(marks()[2], false, "on its way out");
+  await removed;
   await list.show("i1");
   await list.show(null);
   assert.equal(marks()[0], true, "looking isn't dealing with it");

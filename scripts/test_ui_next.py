@@ -1025,7 +1025,11 @@ class UINext(unittest.TestCase):
             return [...document.querySelectorAll('[data-testid=item]')].map(row => {
               const mark = row.querySelector('[role=img][aria-label="Needs you"]');
               const box = mark?.getBoundingClientRect();
-              return !!(box?.width && box.height && getComputedStyle(mark).visibility === "visible");
+              const seen = !!(box?.width && box.height && getComputedStyle(mark).visibility === "visible");
+              // The name says it too, for someone who can't see the dot.
+              const described = row.querySelector('[data-testid=item-open]').getAttribute("aria-describedby");
+              if (described !== (mark?.id ?? null)) throw new Error(`the name is described by ${described}`);
+              return seen;
             });
         """)
         lefts = lambda: m.execute_script("""

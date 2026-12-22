@@ -410,6 +410,7 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id);
   const status = rowStatus(item, state);
+  const marked = needsYou(item, state);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
@@ -460,10 +461,10 @@ function Row({
           checked={done}
           onChange={event => void list.tick(id, event.target.checked)}
         />
-        <span className="skink-item-mark">{needsYou(item, state) && <span role="img" aria-label="Needs you" title="Needs you" />}</span>
+        <span className="skink-item-mark">{marked && <span id={`needs-you-${id}`} role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
