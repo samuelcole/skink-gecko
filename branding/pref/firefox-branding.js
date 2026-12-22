@@ -35,6 +35,11 @@ pref("skink.app.enabled", true);
 // (browser/components/BrowserContentHandler.sys.mjs, patches/skink.patch)
 // reads this to choose skink.xhtml (the old UI) or next/shell.xhtml.
 pref("skink.ui.next", false);
+// Skink's updater (browser/actors/SkinkUpdate.sys.mjs). Every install follows
+// the newest published build. The feed only says where to look: an update must
+// carry Skink's own signature.
+pref("skink.update.enabled", true);
+pref("skink.update.feed", "https://api.github.com/repos/samuelcole/skink-gecko/releases?per_page=30");
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
