@@ -64,7 +64,9 @@ record every request, need no model either:
 - test_moving_a_conversation_online_asks_first: another provider gets a
   conversation's earlier messages only after a yes, for each way it can get
   there, and one moved to the local model doesn't go online.
-- test_chatgpt_asks_first: the same question for ChatGPT, yes and no.
+- test_a_yes_counts_only_for_what_was_asked: a yes given after the window
+  closed, after the sign-in changed, or to another server starts nothing.
+- test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -2230,7 +2232,7 @@ class UINext(unittest.TestCase):
     def rpc(self, m, method, params):
         self.calls += 1
         key = self.calls
-        self.request(m, "send", 1, json.dumps({"jsonrpc": "2.0", "id": key, "method": method, "params": params}))
+        self.request(m, "send", self.channel, json.dumps({"jsonrpc": "2.0", "id": key, "method": method, "params": params}))
 
         def reply():
             read = lambda: m.execute_script("return window.onlineTest.replies[arguments[0]] ?? null", script_args=[key])
@@ -2238,7 +2240,8 @@ class UINext(unittest.TestCase):
             return read()
         return reply
 
-    def new_session(self, m):
+    def new_session(self, m, channel=1):
+        self.channel = channel
         self.assertIn("result", self.rpc(m, "initialize", {})())
         cwd = m.execute_script("""
             return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").paths().cwd;
@@ -2378,6 +2381,49 @@ class UINext(unittest.TestCase):
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
         self.assertNotIn("stamps", json.dumps(first.requests + second.requests))
 
+    def test_a_yes_counts_only_for_what_was_asked(self):
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.choose_in_old_ui(m, first)
+        self.connect(m)
+
+        # Closed while the question is up: a late yes starts nothing.
+        opened = self.request(m, "open", 1)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.request(m, "close", 1)()
+        self.answer(m, True, "Use Otari?")
+        opened()
+        self.assertEqual(self.agents(), [])
+        m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
+
+        # Signed in as someone else while it's up: that yes was for the old one.
+        opened = self.request(m, "open", 1)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.sign_in(m, first, "replaced-key")
+        self.answer(m, True, "Use Otari?")
+        self.assertIn("Could not open Otari", opened()["error"])
+        self.assertEqual(self.agents(), [])
+
+        # A yes to another server, from another window, ends this one's.
+        opened = self.request(m, "open", 1)
+        self.answer(m, True, "Use Otari?")
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m)
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.next.onlineYes",
+              JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
+        """, script_args=[second.api])
+        reply = self.say(m, session, "Must stay private")
+        self.answer(m, False, "Use Otari?", first.api)
+        self.assertIn("needs your OK", reply()["error"]["message"])
+        self.assertEqual((first.requests, second.requests), ([], []))
+        reply = self.say(m, session, "Go ahead")
+        self.answer(m, True, "Use Otari?")
+        self.assertIn("result", reply())
+        self.assertEqual(len(first.requests), 1)
+        self.assertNotIn("Must stay private", first.requests[0]["body"])
+
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
         fixture = """
@@ -2410,6 +2456,30 @@ class UINext(unittest.TestCase):
         self.assertEqual(sent(), "[]")
         self.assertIn("result", self.say(m, session, "Name a flower")())
         self.assertIn("Name a flower", sent())
+
+        # A conversation that starts on Otari reaches ChatGPT only after a yes.
+        server = self.stand_in()
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        opened = self.request(m, "open", 2)
+        self.answer(m, True, "Use Otari?")
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m, 2)
+        self.assertIn("result", self.say(m, session, "My code word is marigold")())
+        there = {"provider": "ChatGPT", "model": "second"}
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer(m, False, "Share this conversation?", "ChatGPT", "OpenAI")
+        self.assertEqual(moved(), {"value": None})
+        self.assertIn("result", self.say(m, session, "Still here")())
+        self.assertNotIn("marigold", sent())
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer(m, True, "Share this conversation?")
+        self.assertEqual(moved(), {"value": "ChatGPT · second"})
+        before = len(server.requests)
+        self.assertIn("result", self.say(m, session, "Hello there")())
+        self.assertIn("marigold", sent())
+        self.assertEqual(json.loads(sent())[-1]["model"], "second")
+        self.assertEqual(len(server.requests), before)
 
 
 def alive(pid):

@@ -748,7 +748,14 @@ export function connect(window) {
   // switched online without a yes here, or the sign-in has changed since.
   async function agreedRoute(session, current) {
     const record = chatRoute(session);
-    if (!record) return defaultRoute;
+    if (!record) {
+      // Another window may have replaced the yes this agent started with.
+      if (defaultRoute.provider !== "Local" && !agreeToUse(window, defaultRoute)) {
+        throw new Told("Not sent. Skink needs your OK to use " + defaultRoute.provider + ".");
+      }
+      current();
+      return defaultRoute;
+    }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
@@ -795,7 +802,11 @@ export function connect(window) {
     } catch (error) {
       if (turn !== mine) return; // the agent was stopped; nothing is waiting for an answer
       turn = null;
-      return refuse(error instanceof Told ? error.message : "Not sent. Skink couldn’t use this conversation’s model. Check your sign-in.");
+      const provider = mine.route?.provider;
+      return refuse(error instanceof Told ? error.message
+        : provider === "Local" ? "Not sent. The local model isn’t installed, or its file is damaged."
+        : error?.name === "ChatGPTPortBusy" ? "Not sent. ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : "Not sent. Could not use " + (provider ?? "this conversation’s model") + ". Check your sign-in.");
     }
     if (mine.cancelled) {
       turn = null;
@@ -815,9 +826,13 @@ export function connect(window) {
     const route = provider === "Local" ? LOCAL_ROUTE : await onlineRoute({ provider, destination, model });
     check(route.model && proc === liveProc && !turn);
     // Another model from the provider that already has this conversation
-    // needs no new question.
-    const shared = record ? record.agreed && sameAccount(record.route, route) : sameAccount(defaultRoute, route);
-    if (route.provider === "Local" || shared) saveChatRoute(session, route);
+    // needs no new question, as long as the yes to that provider stands.
+    const same = sameAccount(record ? record.route : defaultRoute, route);
+    if (route.provider === "Local" || (record?.agreed && same)) saveChatRoute(session, route);
+    else if (!record && same) {
+      if (!agreeToUse(window, route)) return null;
+      saveChatRoute(session, route);
+    }
     else if (!agreeToShare(window, session, route)) return null;
     return route.provider + " · " + route.name;
   }
