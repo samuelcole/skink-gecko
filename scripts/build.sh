@@ -13,9 +13,9 @@
 #                               files into a copy of it: no Firefox tree, no
 #                               slot, no waiting (scripts/overlay.py). If not,
 #                               the same as without --faster. In ./firefox or
-#                               SKINK_FIREFOX_DIR, and on Linux, it's `mach
-#                               build faster`, which compiles nothing: a patch
-#                               to Firefox's compiled code needs a full build
+#                               SKINK_FIREFOX_DIR it's `mach build faster`,
+#                               which compiles nothing: a patch to Firefox's
+#                               compiled code needs a full build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 faster=
@@ -24,6 +24,7 @@ faster=
 # One build at a time in a worktree: they share dist/, goose/ and ui/.
 if [ "$(uname)" = Darwin ] && [ -z "${SKINK_FIREFOX_DIR:-}${SKINK_BUILD_LOCKED:-}" ]; then
   mkdir -p .agent-build
+  lockf -k -s -t 0 .agent-build/build.lock true || echo "build.sh: waiting for another build in this worktree" >&2
   SKINK_BUILD_LOCKED=1 exec lockf -k .agent-build/build.lock "$PWD/scripts/build.sh" "$@"
 fi
 
@@ -35,7 +36,7 @@ take_base() {
   base=$(python3 scripts/overlay.py find) || return 1
   stage=$(mktemp -d) || return 1
   trap 'rm -rf "$stage"' EXIT
-  cp -cR "$base" "$stage/Skink Gecko.app" || return 1
+  cp -cR "$base" "$stage/Skink Gecko.app" || { rm -rf "$stage"; return 1; }
   echo "build.sh: using a finished app, without a build slot: $base" >&2
 }
 
@@ -75,9 +76,9 @@ mach() { (cd "$ff" && ./mach "$@"); }
 # from a mozconfig), so pass slot.sh's cap as -j. 0 is mach's own default.
 jobs=${MOZ_PARALLEL_BUILD:-0}
 
-# A Mac slot was last built from some other worktree, so `faster` could leave
-# that one's compiled code in this app.
-if [ "$(uname)" = Darwin ] && [ -n "${SKINK_SLOT:-}" ]; then faster=; fi
+# A slot may have been built last from another worktree, so `faster` could
+# leave that one's compiled code in this app.
+if [ -n "${SKINK_SLOT:-}" ]; then faster=; fi
 if [ -n "$faster" ] && [ -f "$ff/obj-skink/config.status" ]; then
   mach build -j "$jobs" faster
 else
