@@ -224,7 +224,12 @@ def use(name, args):
     headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
     for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args})):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
-        reply = urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
+        ask = lambda call, wait: urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=wait).read()
+        try: reply = ask(call, 2 if os.path.exists(data + "/hasty") else 20)
+        except TimeoutError:
+            # Called off, as the real agent does when the person presses Stop.
+            ask({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": method}}, 20)
+            return {"failed": True, "text": "stopped"}
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
     return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
 def open_page(url): use("webpane_open", {"url": url})
@@ -1172,6 +1177,8 @@ class UINext(unittest.TestCase):
 
     def test_an_items_page_comes_back(self):
         asked = []
+        finish = threading.Event()  # until then, /missing answers 404 but never ends
+        self.addCleanup(finish.set)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -1183,6 +1190,10 @@ class UINext(unittest.TestCase):
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
                 self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
+                if self.path == "/missing":
+                    self.wfile.write(b"<p>Not here.</p>" * 500)
+                    self.wfile.flush()
+                    finish.wait(60)
 
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1271,12 +1282,32 @@ class UINext(unittest.TestCase):
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.quit_app(m)
 
+        # Skink is stopped before it knows that a page isn't there.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        del items[1]["result"]
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        (self.data_root / "hasty").touch()
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "Skink to be stopped")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(page => page.url)"), [f"{site}/missing"],
+                         "the missing page must have arrived first")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
+        self.quit_app(m)
+        (self.data_root / "hasty").unlink()
+        finish.set()
+
         # Skink tries a page that isn't there, for an item nobody has opened
         # since the restart. An item with two pages leaves the list.
         items = file()
         items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
-        del items[1]["result"]
+        items[1].pop("result", None)
         items[2]["page"] = f"{site}/three"
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as closed:
+            down = f"http://127.0.0.1:{closed.server_port}/"
+        items[0]["page"] = down
         (self.data_root / "items.json").write_text(json.dumps(items))
         m = restarted()
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
@@ -1297,8 +1328,22 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
         time.sleep(0.5)
         self.assertEqual(saved()[2], f"{site}/popup", "leaving the list is not closing the page")
+        # Skink tries it beside a page that couldn't come back.
+        go(1)
+        failed = lambda: m.execute_script(
+            "return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror")
+        self.wait(failed, "the page that can't load")
+        asked.clear()
+        self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
+        self.wait(lambda: "/missing" in loads(), "Skink to try the page")
+        self.wait(lambda: (m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip() == f"{site}/missing",
+            "the turn to end")
+        time.sleep(0.5)
+        self.assertEqual(saved()[0], down, "still the page from before")
         self.quit_app(m)
         items = file()
+        items[0]["page"] = f"{site}/within#part"
         items[2]["state"] = "open"
         (self.data_root / "items.json").write_text(json.dumps(items))
 

@@ -65,8 +65,8 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       }
       // A page that failed to load isn't one to come back to.
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
-        b.skinkAddress = uri;
-        if (front.get(b.skinkTask) === b) frontChanged(b.skinkTask);
+        if (b.skinkHeld) b.skinkHeld.address = uri;
+        else landed(b, uri);
       }
     },
   };
@@ -196,6 +196,11 @@ function frontChanged(task, closed = false) {
   if (task !== null && (address || closed)) host.onFront?.(task, address);
 }
 
+function landed(b, uri) {
+  b.skinkAddress = uri;
+  if (front.get(b.skinkTask) === b) frontChanged(b.skinkTask);
+}
+
 // Brings a page to the front of its own task's pages. Another task's page
 // waits there until that task is viewed.
 function show(browser) {
@@ -288,6 +293,18 @@ const host = {
     show(b);
     window.focus();
     return b;
+  },
+  // Keeps where a page goes to itself, while it isn't known whether there is
+  // anything there. The function it returns ends that: with true the page
+  // counts as the one its task is on, otherwise the one before still does. A
+  // later hold on the same page takes over from this one.
+  hold(b) {
+    const held = (b.skinkHeld = {});
+    return good => {
+      if (b.skinkHeld !== held) return;
+      b.skinkHeld = null;
+      if (good && held.address) landed(b, held.address);
+    };
   },
   // The agent's page comes to the front of the panes, without raising the window.
   reveal(b) {

@@ -250,6 +250,7 @@ export function connect(window) {
   // when there is nothing to say), and `item` whose it is, once known.
   const addresses = new Map();
   let leaving = null; // the session whose pages are closing because its item left the list
+  let failing = null; // the session whose page is closing because nothing was there
   const saving = new Map(); // id of our own request to the agent -> its record
 
   function addressOf(session) {
@@ -288,12 +289,13 @@ export function connect(window) {
     saveAddress(record);
   }
 
-  function keptAddress({ want, saved }) {
-    return want === undefined ? saved : want;
-  }
-
   function onFront(session, uri) {
     if (session === leaving) return;
+    if (!uri && session === failing) {
+      // Nobody closed a page here, so the one from before can still come back.
+      if (addresses.has(session)) addresses.get(session).opened = false;
+      return;
+    }
     if (uri && !["http", "https"].includes(uri.scheme)) return;
     // Closed: only a page that was open here, not one that never came back yet.
     if (!uri && !addresses.get(session)?.opened) return;
@@ -307,7 +309,7 @@ export function connect(window) {
   function bringBack(session) {
     const record = addresses.get(session);
     if (!record || record.opened || panes.has(session)) return;
-    const page = keptAddress(record);
+    const page = record.want === undefined ? record.saved : record.want;
     const url = typeof page === "string" && parseWebUrl(page);
     if (!url) return;
     record.opened = true;
@@ -440,7 +442,7 @@ export function connect(window) {
   // A page that isn't there is no use to the person: the one before it comes
   // back, or the pane closes. Any other page stays, even with an error status:
   // it can be a check only a person can pass.
-  async function takeAway(browser, record, kept) {
+  async function takeAway(session, browser) {
     const history = browser.browsingContext?.sessionHistory;
     let index = history?.count ? history.index : -1;
     // Firefox leaves some failed addresses (a refused port) out of the history,
@@ -448,11 +450,12 @@ export function connect(window) {
     // pass over pages the person never touched, so this goes by index.
     if (index >= 0 && history.getEntryAtIndex(index).URI.equals(browser.currentURI)) index--;
     if (index < 0) {
-      // Nobody closed a page here, so what was kept before stays kept.
-      record.opened = false;
-      if (record.want !== undefined) record.want = kept ?? null;
-      saveAddress(record);
-      window.skinkPaneHost.close(String(browser.browserId));
+      failing = session;
+      try {
+        window.skinkPaneHost.close(String(browser.browserId));
+      } finally {
+        failing = null;
+      }
       return;
     }
     // Waits for it: a page opened meanwhile would leave this one in the history,
@@ -515,6 +518,18 @@ export function connect(window) {
     }));
   }
 
+  // Whether a page the agent opened is one to come back to, when the agent was
+  // stopped before it found out. Asked again if the person has moved on.
+  async function isThere(browser) {
+    for (;;) {
+      await SkinkAgent._loaded(browser);
+      const page = webDocument(browser);
+      if (!page) return false;
+      const status = await askPage(page.global, "Skink:ResponseStatus", {}, new AbortController().signal);
+      if (webDocument(browser)?.global === page.global) return !NO_SUCH_PAGE.has(status);
+    }
+  }
+
   async function openPane(session, args, signal) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
@@ -524,11 +539,32 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    const record = addressOf(session);
-    const kept = keptAddress(record);
-    let pane, browser, before, within;
+    let pane;
     try {
       pane = ensurePane(session);
+    } catch {
+      return { text: "The page pane isn't ready.", isError: true };
+    }
+    // Stop, or quitting, can come before it's known whether the page exists.
+    // Until then the page from before stays the one to come back to.
+    const { browser } = pane;
+    const settle = window.skinkPaneHost.hold(browser);
+    let there;
+    try {
+      const { there: found, ...reply } = await visit(session, pane, url, signal);
+      there = found;
+      return reply;
+    } finally {
+      if (there === undefined) isThere(browser).then(settle, () => settle(false));
+      else settle(there);
+    }
+  }
+
+  // Opens the page for openPane(). `there` says whether the pane ended up on a
+  // page to come back to, and is left out when that isn't known.
+  async function visit(session, pane, url, signal) {
+    let browser, before, within;
+    try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
       within = url.hash && webDocument(pane.browser)?.uri.specIgnoringRef === url.href.split("#")[0];
       browser = await ensurePaneLoaded(pane, url.href, signal);
@@ -549,8 +585,8 @@ export function connect(window) {
     }
     const loaded = webDocument(browser);
     if (!loaded) {
-      await takeAway(browser, record, kept);
-      return { text: "The page did not load.", isError: true };
+      await takeAway(session, browser);
+      return { text: "The page did not load.", isError: true, there: !!webDocument(browser) };
     }
     // Asked of the page's own process: the channel isn't visible from here.
     const status = await askPage(loaded.global, "Skink:ResponseStatus", {}, signal);
@@ -562,10 +598,10 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (NO_SUCH_PAGE.has(status)) await takeAway(browser, record, kept);
-      return { text, isError: true };
+      if (NO_SUCH_PAGE.has(status)) await takeAway(session, browser);
+      return { text, isError: true, there: !!webDocument(browser) };
     }
-    return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
+    return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }), there: true };
   }
 
   async function callPageTool(session, name, binding, args, signal) {
