@@ -63,6 +63,11 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
         window.PopupNotifications.locationChange(b);
       }
+      // A page that failed to load isn't one to come back to.
+      if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
+        b.skinkAddress = uri;
+        if (front.get(b.skinkTask) === b) frontChanged(b.skinkTask);
+      }
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
@@ -183,10 +188,18 @@ function render() {
   }
 }
 
+// Tells SkinkUIHost which page a task is on, so it can be brought back after a
+// restart: its address, or null once its last page has closed.
+function frontChanged(task) {
+  const b = front.get(task);
+  if (task !== null && (!b || b.skinkAddress)) host.onFront?.(task, b?.skinkAddress ?? null);
+}
+
 // Brings a page to the front of its own task's pages. Another task's page
 // waits there until that task is viewed.
 function show(browser) {
   front.set(browser.skinkTask, browser);
+  frontChanged(browser.skinkTask);
   if (browser.skinkTask === viewing) {
     shown = browser;
     browser.focus();
@@ -247,7 +260,10 @@ const host = {
     for (const b of panes.children) {
       if (b.skinkTask === null) b.skinkTask = task;
     }
-    if (front.has(null)) front.set(task, front.get(null));
+    if (front.has(null)) {
+      front.set(task, front.get(null));
+      frontChanged(task);
+    }
     front.delete(null);
   },
   closeTask(task) {
@@ -291,6 +307,7 @@ const host = {
       const next = lastOf(b.skinkTask);
       if (next) front.set(b.skinkTask, next);
       else front.delete(b.skinkTask);
+      frontChanged(b.skinkTask);
     }
     if (shown === b) {
       shown = front.get(viewing) ?? null;

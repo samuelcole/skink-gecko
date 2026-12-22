@@ -16,7 +16,8 @@
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
-// link into the one pane this window owns.
+// link into the one pane this window owns. Each item's page address is kept by
+// the agent, and comes back from it when the item is opened after a restart.
 //
 // The pages registry below is this file's own small MCP server binding
 // (SkinkPagesServer): webpane_open, webpane_read and webpane_point, which
@@ -244,6 +245,68 @@ export function connect(window) {
   const panes = new Map();
   let viewing = null; // the session on show; "" for an item with no session yet, null for the list
 
+  // The page each session's item is on, for after a restart: `saved` is what
+  // the agent has, `want` what it should have (null once closed, undefined
+  // when there is nothing to say), and `item` whose it is, once known.
+  const addresses = new Map();
+  const saving = new Map(); // id of our own request to the agent -> its record
+
+  function addressOf(session) {
+    if (!addresses.has(session)) addresses.set(session, { opened: false });
+    return addresses.get(session);
+  }
+
+  function learnItem(item) {
+    if (typeof item?.sessionId !== "string" || typeof item.identifier !== "string") return;
+    const record = addressOf(item.sessionId);
+    record.item = item.identifier;
+    record.saved = item.page;
+    saveAddress(record);
+  }
+
+  // One write at a time for each item, so a page that keeps changing its
+  // address can't pile them up; the last one always gets written.
+  function saveAddress(record) {
+    const { item, want } = record;
+    if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
+    const id = "skink-page-" + Services.uuid.generateUUID();
+    record.busy = true;
+    saving.set(id, { record, page: want });
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
+      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {});
+  }
+
+  function addressSaved(reply) {
+    const { record, page } = saving.get(reply.id);
+    saving.delete(reply.id);
+    record.busy = false;
+    if (!reply.error) record.saved = page;
+    // Refused: asking again would only be refused again.
+    else if (record.want === page) record.want = undefined;
+    saveAddress(record);
+  }
+
+  function onFront(session, uri) {
+    if (uri && !["http", "https"].includes(uri.scheme)) return;
+    // Closed: only a page that was open here, not one that never came back yet.
+    if (!uri && !addresses.get(session)?.opened) return;
+    const record = addressOf(session);
+    record.opened = !!uri;
+    record.want = uri ? Services.io.createExposableURI(uri).spec : null;
+    saveAddress(record);
+  }
+
+  // The item's page from before a restart, the first time the item is opened.
+  function bringBack(session) {
+    const record = addresses.get(session);
+    if (!record || record.opened || panes.has(session)) return;
+    const page = record.want === undefined ? record.saved : record.want;
+    const url = typeof page === "string" && parseWebUrl(page);
+    if (!url) return;
+    record.opened = true;
+    startLoad(ensurePane(session).browser, url.href);
+  }
+
   function createPane(task) {
     let paneBrowser = null;
     let selectionObserver = null;
@@ -294,6 +357,7 @@ export function connect(window) {
   function ensurePane(task) {
     const host = window.skinkPaneHost;
     check(host);
+    host.onFront = onFront;
     const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
     return pane;
@@ -592,6 +656,8 @@ export function connect(window) {
     proc = null;
     channel = null;
     pendingAgentRequests.clear();
+    for (const { record } of saving.values()) record.busy = false;
+    saving.clear();
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
       pendingRegistry = null;
@@ -616,6 +682,14 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
+          if (parsed.method === undefined) {
+            if (saving.has(parsed.id)) {
+              addressSaved(parsed);
+              return;
+            }
+            const { items, item } = asObject(parsed.result);
+            for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
+          }
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.add(parsed.id);
           } else if (pendingRegistry && parsed.id === pendingRegistry.requestId) {
@@ -793,6 +867,9 @@ export function connect(window) {
         // show getting its session.
         if (place) {
           if (viewing === "" && session) adoptPage(session);
+          // Before it's viewed: a page that takes the front of the task on
+          // show also takes the keyboard.
+          bringBack(session);
           view(session);
         }
         else if (viewing === session) view(null);
@@ -802,6 +879,8 @@ export function connect(window) {
       if (action === "pane.close") {
         const [session] = args;
         check(typeof session === "string" && session);
+        // Gone from the list, not closed: an item put back has its page.
+        addresses.delete(session);
         window.skinkPaneHost?.closeTask(session);
         return;
       }
