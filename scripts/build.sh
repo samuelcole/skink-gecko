@@ -35,7 +35,7 @@ elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && base=$(python3 scripts/overl
   python3 scripts/overlay.py apply "$stage/Skink Gecko.app" "$stage/tree"
   rm -rf dist && mkdir dist
   mv "$stage/Skink Gecko.app" dist/
-  scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
+  SKINK_SHARED_AGENT=1 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
   if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
     scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
   fi
