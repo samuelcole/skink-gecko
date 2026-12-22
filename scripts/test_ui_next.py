@@ -38,6 +38,8 @@ The to-do list, with a scripted agent, needs no model either:
   notifications, camera or microphone asks first and gets the answer given.
 - test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
   show waits for it, names its own site, and goes when the page does.
+- test_asking_to_notify_without_a_click: the page is told no, rather than
+  left waiting.
 - test_saving_a_password: signing in offers to save the password.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
@@ -1042,6 +1044,8 @@ class UINext(unittest.TestCase):
         (folder / "login.html").write_text("""<!doctype html><title>login</title><form action="quiet.html">
             <input name="user" autocomplete="username" value="ada">
             <input name="pass" type="password" value="fixture"><button>Sign in</button></form>""")
+        (folder / "nag.html").write_text("""<!doctype html><title>asking</title><script>
+            Notification.requestPermission().then(answer => document.title = "told " + answer)</script>""")
         (folder / "quiet.html").write_text("<!doctype html><title>quiet</title><h1>Quiet page</h1>")
 
         class Handler(SimpleHTTPRequestHandler):
@@ -1193,6 +1197,16 @@ class UINext(unittest.TestCase):
         """)
         self.assertEqual(left(), 0, "a closed page's request must be withdrawn")
         self.wait(lambda: self.prompt(m) is None, "the closed page's prompt to go")
+
+    def test_asking_to_notify_without_a_click(self):
+        port = self.serve_permission_pages()
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/nag.html", extra_prefs=self.permission_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        title = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle")
+        self.wait(lambda: (title() or "").startswith("told "), "the page to get an answer")
+        self.assertNotEqual(title(), "told granted")
+        self.assertIsNone(self.prompt(m))
+        self.assertEqual(self.pending(m), 0)
 
     def test_saving_a_password(self):
         port = self.serve_permission_pages()

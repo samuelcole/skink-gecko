@@ -130,6 +130,11 @@ def save(wanted, app, tree):
     if wanted != key():
         sys.exit("overlay.py: the worktree changed during the build, so the app isn't kept as a base")
     wrong = differences(app, skink_entries(tree))
+    # These two can't be compared with their source, but a failed build can leave one cut off.
+    with zipfile.ZipFile(app / OMNI) as omni:
+        for name in (PLACES[SKINK] + n.removeprefix(SKINK) for n in PREPROCESSED):
+            if name not in omni.namelist() or not omni.read(name).rstrip().endswith(b"</window>"):
+                wrong.append(f"cut off: {name}")
     if wrong:
         sys.exit("overlay.py: the app doesn't match its source, so it isn't kept as a base:\n  " + "\n  ".join(wrong[:20]))
     BASES.mkdir(parents=True, exist_ok=True)
