@@ -3289,7 +3289,14 @@ class Native(e2e.Skink):
         self.connect_chatgpt()
         self.send_question("Name a flower.")
         self.wait(lambda: "An orchid." in self.text(), "reply", 20)
-        self.send_question("/clear")
+        # Enter belongs to the command menu, which has no match for it.
+        self.type_question("/clear")
+        self.wait(lambda: self.ui("""
+            const send = [...document.querySelectorAll('button[aria-label="Send"]')]
+              .find(el => el.getClientRects().length && !el.disabled);
+            send?.click();
+            return !!send;
+        """), "the Send button")
         self.wait(lambda: self.fixture("return fixture.requests.length") == 2, "the second request", 20)
         self.wait(lambda: "An orchid." in self.text(), "reply after clearing", 20)
         self.assertNotIn("Name a flower.", self.text())
