@@ -40,7 +40,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a ta
    ```
 
    Searches match prefixes (SKK-1 finds SKK-12), so a hit counts only when its number is exactly `<n>`. Also read any PR links attached to the issue. Read further only on a hit.
-   - A Backlog issue with a ready PR is resumed, not rebuilt.
+   - A Backlog issue with a ready PR is resumed, not rebuilt. If merge-all dropped it, its newest comment says what failed: start there.
    - An issue that's In Review, or In Progress with a live coordinator, isn't yours.
    - Work that's already delivered gets evidence and reconciliation, not a rebuild.
 4. **Claim.** If the issue has no project, put it in one first, as the filing rules say, and set that project to **In Progress** (`UpdateProject`). Make each call below as the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls) gives it. Read the status and the newest claim comment again (comments come oldest first); the full read after the maintainer's pick counts if nothing else happened in between. Then post the claim in the [workflow's format](../../../docs/agent-workflow.md#ownership) (`PostComment`) and move the issue to In Progress (`UpdateIssue`). Write the ledger in step 6 with one more `UpdateIssue`. In Rex, the session ID names the pane too: `rex:<REX_SESSION uuid>/<REX_BLOCK uuid>`. If someone else owns it, stop. A claim over 24 hours old with no commit or comment is abandoned; take it over with a note.

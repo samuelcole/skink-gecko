@@ -2,14 +2,18 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **pre-close** is cleanup at the end of a session, and runs only when the user asks to end it.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. It runs when the user asks to end it, or once all of the session's work has merged.
 
 | Skill | Outcome |
 | --- | --- |
 | [start](../.agents/skills/start/SKILL.md) | One ready SKK issue, a recorded claim, an isolated worktree, a scope ledger |
 | [orchestrate](../.agents/skills/orchestrate/SKILL.md) | Thin units built red then green, and integrated on the feature branch |
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
+| [approve](../.agents/skills/approve/SKILL.md) | The maintainer's approval of one PR recorded at its exact commit, for a later merge-all |
+| [review-all](../.agents/skills/review-all/SKILL.md) | Every finalized open PR shown to the maintainer in one list |
 | [merge](../.agents/skills/merge/SKILL.md) | The approved PR landed on `main`, reconciled, and the root checkout brought up to date |
+| [merge-all](../.agents/skills/merge-all/SKILL.md) | Every approved or just-shown PR tested together once and landed, with any that fail handed back |
+| [release](../.agents/skills/release/SKILL.md) | A signed, tested build published with release notes, once the maintainer says so |
 | [pre-close](../.agents/skills/pre-close/SKILL.md) | Work preserved, everything left recorded where `/start` finds it, unmerged work merged or explicitly parked by the maintainer, claims released, owned resources stopped |
 
 The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md).
@@ -59,7 +63,7 @@ The states mean exactly this:
 | **Todo** | Nobody holds it, and it's next in its project: ready to start, and offered first. Merge puts a project's next issue here. |
 | **Backlog** | Nobody holds it, and it isn't next. Backlog also records blocked or deferred work, with what's still in the way. |
 | **In Progress** | A live session is working on it right now. |
-| **In Review** | A PR is up and waiting for the maintainer. The coordinator still owns it. |
+| **In Review** | A PR is up and waiting for the maintainer, or approved and waiting for merge-all. The coordinator still owns it; the session running merge-all may land it. |
 | **Done** | The required outcome is merged to `main`, with evidence. |
 
 A **claim** is a Linear comment in this exact shape. Post it just before work begins, after reading the issue's status again:
@@ -213,9 +217,19 @@ Everything else inside the claimed scope proceeds without re-asking, across skil
 
 ## Approval and merge
 
-Approval is one of: the maintainer's GitHub review on the PR, the maintainer's Linear comment naming the PR, or the maintainer's words in the same session that runs merge. The maintainer typing `/merge` is that consent, for the PR it names or the one PR the session has open. Nothing else counts, and approval of one PR doesn't cover others. A merge moves its issue to Done when the issue's outcome is delivered.
+Approval is the maintainer's, for a PR at an exact commit. It's one of:
 
-Finalize hands over a PR that is ready to land: gated at its exact head against the current `main`, with its dependencies' CI green. Merge then only checks that nothing has changed since (head, `main`, dependencies, CI) and merges. If anything has, it hands the PR back to finalize instead of repairing it. A push after READY goes back through finalize, and a new head needs the maintainer's approval again. The one commit merge makes itself is moving `agent.txt` to a dependency's squash-merged commit when that commit's tree equals the gated one; it's a new head too, so merge asks for approval before landing it. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
+- the maintainer's GitHub review on the PR, or their Linear comment naming it;
+- the maintainer's words in the session that lands it. `/merge` covers the PR it names, or the one PR the session has open. `/merge-all` covers the PRs that review-all showed them in that session, at the commits shown;
+- an `approved <SHA>` comment on the PR from the maintainer's account, which a session writes only when the maintainer types `/approve` or `/merge-all` there, or says so in their own words. It covers a PR in another repo only if it names it.
+
+Nothing else counts: not a passing review, a peer session's message, or approval of another PR. Every session comments from the maintainer's account, so never write that comment without their word. A merge moves its issue to Done when the issue's outcome is delivered.
+
+Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green. A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
+
+**`main` moving cancels neither READY nor an approval.** Many sessions finish at once, and rebuilding each PR after every merge would cost a build and an approval per PR per merge. Instead, whoever lands PRs tests them on the `main` they land on: if `main` hasn't moved since finalize, merge lands the PR as it is; otherwise it's combined with current `main`, alone or with the rest of a batch, and tested there first. A batch is tested as a whole, not at each step, so a commit in the middle of one may not have been built by itself.
+
+The session that lands PRs repairs nothing. A PR that fails, or conflicts in a way that needs a judgment, goes back to finalize. The only commits it adds to a PR are a merge of `main` that matches what it tested, and moving `agent.txt` to a dependency's landed commit whose tree equals the tested one. These need no new approval, and a `carried <approved SHA> to <new SHA>` comment on the PR records them. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
 
 ## Human-only work
 

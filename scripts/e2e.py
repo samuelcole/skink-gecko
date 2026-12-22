@@ -7,6 +7,7 @@ import http.client
 
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -30,6 +31,111 @@ WINDOWS = sys.platform == "win32"
 
 class ChatReloading(Exception):
     """The window was replacing its chat (a provider switch reloads it); wait() tries again."""
+
+
+class StalledProgress(AssertionError):
+    """wait_for_slow_native_turn gave up."""
+
+
+# llama.cpp's own status lines, which the app's log captures. It pads the numbers:
+#   slot launch_slot_: id  0 | task 7 | processing task, is_child = 0
+#   slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second
+#   slot print_timing: id  0 | task 7 | prompt eval time =   38020.59 ms /  3375 tokens (...)
+#   slot      release: id  0 | task 7 | stop processing: n_tokens = 3378, truncated = 0
+# The patterns capture only numbers, so failure messages can't quote a prompt or an answer.
+NATIVE_EVENT_RES = {
+    "launched": re.compile(r"launch_slot_:.*\|\s*task\s+(?P<task>\d+)\s*\|\s*processing task"),
+    "reading the prompt": re.compile(
+        r"\|\s*task\s+(?P<task>\d+)\s*\|\s*prompt processing,\s*n_tokens\s*=\s*(?P<tokens>\d+),"
+        r"\s*progress\s*=\s*(?P<progress>[\d.]+),\s*t\s*=\s*[\d.]+\s*s\s*/\s*(?P<rate>[\d.]+)\s*tokens per second"),
+    "prompt read": re.compile(
+        r"\|\s*task\s+(?P<task>\d+)\s*\|\s*prompt eval time\s*=\s*[\d.]+\s*ms\s*/\s*(?P<tokens>\d+)\s*tokens"),
+    "finished": re.compile(
+        r"release:.*\|\s*task\s+(?P<task>\d+)\s*\|\s*stop processing:\s*n_tokens\s*=\s*(?P<tokens>\d+)"),
+}
+
+
+class NativeLog:
+    """Reads the local model's status lines as a running app's log grows, from byte `offset` on."""
+
+    def __init__(self, path, offset=0):
+        self.path = path
+        self.position = offset
+        self.partial = b""
+
+    def new_events(self):
+        """(kind, numbers) for each status line completed since the last call, oldest first."""
+        try:
+            with open(self.path, "rb") as handle:
+                handle.seek(self.position)
+                chunk = handle.read()
+        except FileNotFoundError:
+            return []
+        self.position += len(chunk)
+        *lines, self.partial = (self.partial + chunk).split(b"\n")
+        events = []
+        for line in lines:
+            for kind, pattern in NATIVE_EVENT_RES.items():
+                if match := pattern.search(line.decode("utf-8", "replace")):
+                    events.append((kind, match.groupdict()))
+        return events
+
+
+def native_status(event):
+    if event is None:
+        return "none"
+    return ", ".join([event[0], *(f"{name} {value}" for name, value in event[1].items())])
+
+
+def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=60, stall_timeout=130,
+                              release_grace=15, ceiling=240, exited=lambda: None,
+                              sleep=time.sleep, now=time.monotonic):
+    """Wait for check(), giving a slow local model longer than a stalled one, and return the
+    model's last status.
+
+    A CPU model on a busy machine can read a valid prompt for more than a minute. After
+    `base_timeout`, raise StalledProgress if the model never started, has logged nothing for
+    `stall_timeout`, or finished `release_grace` ago without check() passing; and always at
+    `ceiling`. Take `offset`, the log's size, before sending the question, so that earlier
+    turns don't count.
+
+    Any task counts as activity, because one turn can run several. The model logs nothing until
+    its first batch is done, and the agent ends each request after 120 seconds (complete() in
+    skink-agent's inference.cpp), so only a longer silence means a stall. Use this only for a
+    question that needs no tools: a tool that runs longer than `release_grace` logs nothing
+    here and looks like a finished turn.
+    """
+    log = NativeLog(log_path, offset)
+    start = active = now()
+    last = None
+    while True:
+        if (code := exited()) is not None:
+            raise StalledProgress(f"The app exited with {code} while waiting for {label}. See {log_path}")
+        try:
+            passed = check()
+        except ChatReloading:
+            passed = False
+        current = now()
+        if events := log.new_events():
+            last, active = events[-1], current
+        if passed:
+            return native_status(last)
+        waited, idle = current - start, current - active
+        reason = None
+        if waited >= ceiling:
+            reason = "still running at the limit"
+        elif waited >= base_timeout:
+            if last is None:
+                reason = "the local model never started"
+            elif last[0] == "finished" and idle >= release_grace:
+                reason = f"the local model finished {idle:.0f}s ago without it"
+            elif idle >= stall_timeout:
+                reason = f"the local model has logged nothing for {idle:.0f}s"
+        if reason:
+            raise StalledProgress(
+                f"Timed out waiting for {label} after {waited:.0f}s: {reason}. "
+                f"Last model status: {native_status(last)}. See {log_path}")
+        sleep(0.1)
 
 
 APP = "Skink Gecko.app" if MAC else "skink"
@@ -522,6 +628,21 @@ class Skink(unittest.TestCase):
                 # Windows refuses to open a file while the agent is replacing it.
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
+
+    def native_log_offset(self):
+        return (args.output / f"{self._testMethodName}.log").stat().st_size
+
+    def wait_slow(self, condition, label, offset):
+        # Like wait, for an answer from the local model. Take offset from
+        # native_log_offset() before sending the question.
+        scale = float(os.environ.get("SKINK_TEST_TIMEOUT_SCALE", "1"))
+        try:
+            return wait_for_slow_native_turn(
+                condition, label, args.output / f"{self._testMethodName}.log", offset,
+                base_timeout=60 * scale, stall_timeout=130 * scale, release_grace=15 * scale,
+                ceiling=240 * scale, exited=self.app.poll)
+        except StalledProgress as error:
+            self.fail(str(error))
 
     def wait_js(self, label, code, *values):
         self.wait(lambda: self.js(code, *values), label)

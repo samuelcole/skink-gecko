@@ -2,13 +2,14 @@
 
 Starts a fresh copy of the packaged app, headless, each test with its own
 profile, skink.goose.dataRoot and Marionette port (never the maintainer's own
-app or profile; see AGENTS.md's "Rendered checks" section). Three checks:
+app or profile; see AGENTS.md's "Rendered checks" section). Three checks need no
+model:
 
 - test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip:
   the skink:app window is the new shell, it reaches `data-ready="true"`, and
   the in-process config round trip (SkinkUIHost.sys.mjs -> computeSkinkConfig())
   actually ran, with the host refusing every other caller and every action
-  beyond "config".
+  it doesn't serve.
 - test_pref_off_loads_the_old_skink_xhtml: with the pref off (the default),
   nothing changed — the window is still the old skink.xhtml, and the host
   refuses it outright.
@@ -20,11 +21,23 @@ app or profile; see AGENTS.md's "Rendered checks" section). Three checks:
   panes in this window rather than a new Firefox window, and a popup pane
   closes via window.close().
 
+Two more drive a real local-model agent end to end through the shell's own
+data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
+without it:
+
+- test_intent_end_to_end: an explicit prompt drives the agent to open a
+  page and call its own WebMCP tool, with a permission prompt gating the
+  page's own tool (never the built-in pages__webpane_open) and the
+  task's own JSONL log recording the decision.
+- test_link_opens_page_with_agent_alongside: a URL on the command line
+  opens its own pane with the agent alongside it, ready in the same
+  window.
+
 Run with the Firefox checkout's ./mach python, in the shared tools tree, with
 absolute paths:
 
   scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_ui_next.py" \\
-      "<path>/Skink Gecko.app" [--output DIR] [unittest args...]
+      "<path>/Skink Gecko.app" [--output DIR] [--model PATH] [unittest args...]
 """
 
 import json
@@ -42,6 +55,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 MAC = sys.platform == "darwin"
@@ -137,12 +151,63 @@ OVERLAY_COLORS = {
 }
 PAGE_COLOR = (255, 51, 153)
 
+# The two new checks' own test pages, each a distinct solid colour so a
+# screenshot pixel can prove the right page is actually visible in the
+# pane, the same technique as OVERLAY_COLORS/PAGE_COLOR above.
+TOOL_PAGE_COLOR = (30, 136, 229)  # tool.html: #1e88e5
+LINK_PAGE_COLOR = (67, 160, 71)  # link.html: #43a047
+
+# The pinned Nemotron GGUF's exact byte size (SkinkUIParent.sys.mjs' own
+# BYTES), checked the same way test_native.py checks the installed copy
+# before trusting it.
+MODEL_BYTES = 5_060_482_240
+# Seconds allowed for each step the local model has to think through.
+MODEL_STEP = 120
+
+
+# Asks for permission on every prompt, records the answer, and dies on request.
+SCRIPTED_AGENT = """#!PYTHON -u
+import json, os, select, sys
+data = "DATA"
+def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def update(u): out(method="session/update", params={"sessionId": "s", "update": u})
+def task(**t): out(method="_skink/task", params={"sessionId": "s", "task": {"identifier": "t", **t}})
+print("skink-agent 0.2.0", flush=True)
+turn = None
+n = 0
+while True:
+    if os.path.exists(data + "/die"): os._exit(1)
+    if not select.select([sys.stdin], [], [], 0.1)[0]: continue
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new": out(id=m["id"], result={"sessionId": "s"})
+    elif method == "session/prompt":
+        turn = m["id"]; n += 1; call = f"tool-{n}"; ask = f"approval-{n}"; text = m["params"]["prompt"][0]["text"]; title = text if text.startswith("pages__") else "pages__a_b_page__search"
+        update({"sessionUpdate": "user_message_chunk", "content": m["params"]["prompt"][0]})
+        task(status="running")
+        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
+        task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
+        out(id=ask, method="session/request_permission", params={"sessionId": "s", "options": [
+            {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
+            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
+    elif method is None:
+        open(data + "/reply", "w").write(line)
+        task(status="running")
+        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "denied"}}})
+        task(status="idle", stopReason="end_turn")
+        out(id=turn, result={"stopReason": "end_turn"})
+"""
+
 
 class UINext(unittest.TestCase):
     app_src: Path
     output: Path
+    model: "Path | None" = None
 
-    def run_app(self, ui_next: bool) -> Marionette:
+    def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None) -> Marionette:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         app = root / APP_NAME
         subprocess.run(
@@ -153,13 +218,33 @@ class UINext(unittest.TestCase):
         profile.mkdir()
         data = root / "goose"
         data.mkdir()
+        self.data_root = data
+        model_path = ""
+        if model:
+            if not self.model:
+                raise AssertionError("run_app(model=True) needs --model PATH")
+            # Symlinked into this check's own temp data root, never copied
+            # or modified, so the real ~5 GB file is read once wherever it
+            # lives on disk.
+            link = data / "model.gguf"
+            link.symlink_to(self.model)
+            model_path = str(link)
+        if agent:
+            binary = next(app.rglob("bin/skink-agent"))
+            binary.unlink()  # never write through to the original
+            binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
+            binary.chmod(0o755)
+            model_path = str(data / "model.gguf")
+            Path(model_path).write_bytes(b"not a model")
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
             "skink.ui.next": ui_next,
-            # No provider chosen ("--setup"): this check never needs a live
-            # agent, and must not hang waiting for one.
-            "skink.agent.model": "",
+            # No provider chosen ("--setup") unless a model was asked for:
+            # most checks here never need a live agent, and must not hang
+            # waiting for one. An absolute GGUF path is the only way the
+            # shell's own agent starts; unset means unavailable.
+            "skink.agent.model": model_path,
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
             "browser.crashReports.cleanupCheck.enabled": False,
@@ -182,8 +267,11 @@ class UINext(unittest.TestCase):
             "MOZ_HEADLESS": "1",
         }
         log = self.enterContext((self.output / f"{self._testMethodName}.log").open("a"))
+        command = [executable(app), "--marionette", "--profile", profile, "--no-remote"]
+        if url:
+            command.extend(["-url", url])
         proc = subprocess.Popen(
-            [executable(app), "--marionette", "--profile", profile, "--no-remote"],
+            command,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -267,6 +355,76 @@ class UINext(unittest.TestCase):
             self.fail(f"content script in pane {tab_id} failed: {result['error']}")
         return result.get("value")
 
+    def require_model(self) -> None:
+        """Skip without --model; refuse a file that isn't the pinned model."""
+        if not self.model:
+            self.skipTest(
+                "needs --model PATH (a local Nemotron GGUF) to start a real agent; skipping"
+            )
+        size = self.model.stat().st_size
+        self.assertEqual(
+            size, MODEL_BYTES, f"{self.model} has {size} bytes, expected {MODEL_BYTES}"
+        )
+
+    def wait_agent_ready(self, m: Marionette, timeout=90) -> None:
+        """Wait for agent-status[data-state] to read "ready". Fails
+        immediately, rather than waiting out the full timeout, if the
+        in-process config round trip itself failed (dataset.readyError —
+        see the first check above) or if agent-status reaches a terminal
+        bad state (unavailable/closed) before ever reaching ready."""
+        def state():
+            info = m.execute_script("""
+                const el = document.querySelector('[data-testid=agent-status]');
+                return {
+                  state: el && el.dataset.state,
+                  readyError: document.documentElement.dataset.readyError || null,
+                };
+            """)
+            if info["readyError"]:
+                self.fail(f"the shell's own config round trip failed: {info['readyError']}")
+            if info["state"] in ("unavailable", "closed"):
+                self.fail(f"agent-status reported {info['state']!r} instead of starting")
+            return info["state"] == "ready"
+        self.wait(state, "agent-status to read ready", timeout)
+
+    def real_type(self, m: Marionette, selector: str, text: str) -> None:
+        """Type into `selector` with WebElement.send_keys: genuine
+        synthesized keystrokes Marionette sends to the focused element,
+        not a script-dispatched event, so this proves the composer is
+        actually wired to real user input."""
+        field = m.execute_script("return document.querySelector(arguments[0])", script_args=[selector])
+        if field is None:
+            self.fail(f"no element for {selector!r} to type into")
+        field.send_keys(text)
+
+    def real_click(self, m: Marionette, selector: str) -> None:
+        """Click where `selector` is drawn, through the window's own input
+        handling, so a covered or clipped button fails. (WebElement.click()
+        needs a prompt listener that a windowless session doesn't have.)"""
+        hit = m.execute_script("""
+            const button = document.querySelector(arguments[0]);
+            if (!button) return "missing";
+            const {left, top, width, height} = button.getBoundingClientRect();
+            const [x, y] = [left + width / 2, top + height / 2];
+            if (!button.contains(document.elementFromPoint(x, y))) return "covered";
+            for (const type of ["mousemove", "mousedown", "mouseup"]) {
+              window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});
+            }
+            return "clicked";
+        """, script_args=[selector])
+        self.assertEqual(hit, "clicked", f"{selector} can't be clicked")
+
+    def tool_call_status(self, m: Marionette, title_contains: str):
+        """The tool-call row (test-id contract) whose own text names a
+        tool ending in `title_contains` (e.g. "webpane_open" or
+        "_page__lookup"), or None if no such row exists yet."""
+        return m.execute_script("""
+            const needle = arguments[0];
+            const row = [...document.querySelectorAll('[data-testid=tool-call]')]
+                .find(el => el.innerText.includes(needle));
+            return row ? {status: row.dataset.status, permission: row.dataset.permission} : null;
+        """, script_args=[title_contains])
+
     def test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -301,7 +459,7 @@ class UINext(unittest.TestCase):
               e => done({other, unsupported: "rejected: " + e.message}));
         """)
         self.assertTrue(probe["other"].startswith("refused"), f"another chrome window got a host: {probe}")
-        self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action beyond config: {probe}")
+        self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action it should refuse: {probe}")
         self.assertFalse(
             m.execute_script("return document.documentElement.dataset.localMemory === 'true'"),
             "the shell has no memory service, so config must report localMemory off",
@@ -582,18 +740,334 @@ class UINext(unittest.TestCase):
         # Clean up the second popup directly (not re-testing A1 a second time).
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[popup2_tab])
 
+    def test_an_agent_that_never_answers_is_still_stopped(self):
+        """Closing the channel must end the agent's process even when it
+        ignores stdin and SIGTERM, whether it got stuck before or after
+        saying it was ready, and must not block the next open."""
+        m = self.run_app(ui_next=True)
+        agent = next(Path(m.execute_script(
+            'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
+        self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
+        pids = self.data_root / "pids"
+        model = self.data_root / "model.gguf"
+        model.write_bytes(b"not a model")
+        for greeting in ("", "printf 'skink-agent 0.2.0\\n'"):
+            with self.subTest(greeting=greeting):
+                pids.unlink(missing_ok=True)
+                agent.unlink()
+                agent.write_text(
+                    f"#!/bin/sh\ntrap '' TERM\necho $$ >> '{pids}'\n{greeting}\nwhile :; do sleep 1; done\n")
+                agent.chmod(0o755)
+                m.execute_script("""
+                    Services.prefs.setStringPref("skink.agent.model", arguments[0]);
+                    const {connect} = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+                    window.stuckHost = connect(window);
+                    window.stuckHost.request("open", [1]).catch(() => {});
+                """, script_args=[str(model)])
+                started = lambda: [int(p) for p in pids.read_text().split()] if pids.exists() else []
+                self.wait(lambda: len(started()) == 1, "the first agent to start")
+                # Reopening must stop the first one before starting another.
+                m.execute_script('window.stuckHost.request("open", [2]).catch(() => {});')
+                self.wait(lambda: len(started()) == 2, "a second agent once the first is stopped")
+                self.assertFalse(alive(started()[0]), "the first agent outlived the reopen")
+                m.execute_script('window.stuckHost.request("close", [2]);')
+                self.wait(lambda: not alive(started()[1]), "the second agent to be stopped")
+
+    def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
+        """A scripted agent asks for permission. Enter sends the message, Deny
+        answers "deny", and an agent that dies while asking takes its prompt
+        with it."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+
+        self.real_type(m, "[data-testid=composer-input]", "first" + Keys.ENTER)
+        self.wait(shown, "the permission prompt")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "sending must not drop keyboard focus")
+        prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+        self.assertIn("pages__a_b_page__search", prompt)
+        self.assertIn('"q": "x"', prompt)
+        self.screenshot(m, f"{self._testMethodName}-prompt")
+        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
+        self.assertEqual(m.execute_script(
+            "return [document.querySelectorAll('[data-testid=turn]').length,"
+            " document.querySelector('[data-testid=composer-input]').value]"), [1, "second"],
+            "Enter must not send while a task runs, and must keep the draft")
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
+                  "the tool row to say denied")
+        self.wait(lambda: not shown(), "the prompt to go away")
+        reply = json.loads((self.data_root / "reply").read_text())
+        self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "deny"})
+
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(shown, "the second permission prompt")
+        (self.data_root / "die").touch()
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed",
+            "the shell to say the agent closed")
+        self.assertFalse(shown(), "a prompt no one can answer must not stay")
+
+    def test_permission_prompt_names_the_page(self):
+        """The prompt shows the tool and the page's real address, not the
+        agent's name for them."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "tool.html").write_text(
+            "<!doctype html><title>tool</title><script>document.modelContext.registerTool({name: 'lookup',"
+            "description: 'Look up', inputSchema: {type: 'object', properties: {}}, execute() {}})</script>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/tool.html", agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            const pane = window.skinkPaneHost?.selected();
+            return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "lookup");
+        """), "the page to offer its tool")
+        self.real_type(m, "[data-testid=composer-input]", f"pages__127_0_0_1_{port}_page__lookup" + Keys.ENTER)
+        self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
+            "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
+            "the prompt to name the page")
+
+    def test_link_opens_while_the_agent_is_still_starting(self):
+        """A link must not wait for an agent, even one that never finishes
+        starting."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "link.html").write_text("<!doctype html><title>link</title><p>linked page")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/link.html"
+        m = self.run_app(ui_next=True, url=url, agent="#!/bin/sh\nexec sleep 600\n")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script(
+            "return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the link's page")
+        self.wait(lambda: url in (m.execute_script(
+            "return document.querySelector('[data-testid=incoming-link]')?.innerText") or ""), "the link's address")
+        self.assertEqual(m.execute_script(
+            "return document.querySelector('[data-testid=agent-status]').dataset.state"), "connecting")
+
+    def test_intent_end_to_end(self):
+        """An explicit prompt drives a real local agent to open a page and
+        call that page's own WebMCP tool. The built-in pages__webpane_open
+        tool needs no permission; the page's own "lookup" tool does, on every
+        call, whatever its annotations say. The prompt, the opened page, the
+        permission gate and its outcome are all read back through the
+        shell's own test-id contract, never by inspecting internals."""
+        self.require_model()
+        page_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (page_dir / "tool.html").write_text(
+            "<!doctype html><html><head><meta charset='utf-8'><title>lookup tool page</title>"
+            "<style>html,body{margin:0;height:100%;background:#1e88e5}</style></head>"
+            "<body><h1 style='font:40px system-ui;color:#fff'>Skink lookup tool page</h1>"
+            "<script>"
+            "window.__lookupCalls = 0;"
+            "document.modelContext.registerTool({"
+            "name: 'lookup',"
+            "description: 'Look up this rendered check\\'s own distinctive fixture value.',"
+            "inputSchema: {type: 'object', properties: {}},"
+            "execute() {"
+            "  window.__lookupCalls++;"
+            "  return {content: [{type: 'text', text: 'skink-fixture-7f3a'}]};"
+            "}"
+            "});"
+            "</script></body></html>"
+        )
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(page_dir)))
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/tool.html"
+
+        m = self.run_app(ui_next=True, model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+
+        self.real_type(
+            m, "[data-testid=composer-input]",
+            f"Open {url} and then use its own lookup tool. Tell me what it returns.",
+        )
+        self.real_click(m, "[data-testid=composer-send]")
+
+        self.wait(
+            lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-question]')"),
+            "the turn to show the question that was actually sent",
+        )
+        question = m.execute_script("return document.querySelector('[data-testid=turn-question]').innerText")
+        self.assertIn(url, question, f"turn-question must show the prompt that was sent: {question!r}")
+
+        self.wait(
+            lambda: (self.tool_call_status(m, "webpane_open") or {}).get("status") == "completed",
+            "a completed pages__webpane_open tool-call row",
+            timeout=MODEL_STEP,
+        )
+
+        self.wait(
+            lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
+            "the selected pane to load the opened page",
+        )
+        pane_tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+
+        decoded = self.shot_pixels(m, f"{self._testMethodName}-page")
+        inner_width = m.execute_script("return window.innerWidth")
+        scale = decoded[0] / inner_width
+        rect = m.execute_script("return window.skinkPaneHost.selected().getBoundingClientRect().toJSON()")
+        x, y = (rect["left"] + rect["width"] / 2) * scale, (rect["top"] + rect["height"] / 2) * scale
+        self.assertEqual(
+            pixel_at(decoded, x, y), TOOL_PAGE_COLOR,
+            "the opened page's own background must actually be visible, composited, in the pane",
+        )
+
+        self.wait(
+            lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
+            "the permission prompt for the page's own lookup tool",
+            timeout=MODEL_STEP,
+        )
+        self.assertEqual(
+            self.ui_in_pane(m, pane_tab, "return window.wrappedJSObject.__lookupCalls;"), 0,
+            "lookup must not run before the agent is granted permission",
+        )
+
+        prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+        self.assertIn(f"lookup on 127.0.0.1:{server.server_port}", prompt, "the prompt must name the real page")
+        self.screenshot(m, f"{self._testMethodName}-prompt")
+        self.real_click(m, "[data-testid=permission-allow]")
+
+        self.wait(
+            lambda: (self.tool_call_status(m, "_page__lookup") or {}).get("status") == "completed",
+            "the lookup tool-call row to complete",
+            timeout=MODEL_STEP,
+        )
+        row = self.tool_call_status(m, "_page__lookup")
+        self.assertEqual(
+            row["permission"], "allowed",
+            f"the completed lookup row must record data-permission=allowed: {row}",
+        )
+        self.assertEqual(
+            self.ui_in_pane(m, pane_tab, "return window.wrappedJSObject.__lookupCalls;"), 1,
+            "the page must have recorded exactly one call to lookup",
+        )
+
+        self.wait(
+            lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+            "task-status to settle back to idle",
+            timeout=MODEL_STEP,
+        )
+        self.wait(
+            lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
+            "the permission prompt to be gone once the turn finishes",
+        )
+
+        answer = m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText") or ""
+        self.assertIn("skink-fixture-7f3a", answer, "the answer must report what the page's tool returned")
+
+        # The agent's own log must hold the same decision the window showed.
+        logs = list((self.data_root / "service" / "native" / "tasks").glob("*.jsonl"))
+        self.assertEqual(len(logs), 1, f"one task must leave one log: {logs}")
+        events = [json.loads(line) for line in logs[0].read_text().splitlines() if line.strip()]
+        calls = [e["toolCallId"] for e in events
+                 if e["type"] == "tool_call" and e["title"].endswith("_page__lookup")]
+        self.assertEqual(len(calls), 1, f"expected one lookup call: {events}")
+        opened = [e["requestId"] for e in events if e["type"] == "permission_open"]
+        asked = [e["requestId"] for e in events
+                 if e["type"] == "permission_open" and e["toolCallId"] == calls[0]]
+        self.assertEqual(opened, asked, "only the page's own tool may ask for permission")
+        self.assertEqual(len(asked), 1, "the lookup call must ask exactly once")
+        outcomes = [e["outcome"] for e in events
+                    if e["type"] == "permission_close" and e["requestId"] == asked[0]]
+        self.assertEqual(outcomes, ["allowed"])
+
+    def test_link_opens_page_with_agent_alongside(self):
+        """A URL passed on the command line opens its own pane, with a
+        real local agent alongside it in the same window — not a second
+        Firefox window, and not a pane with no agent."""
+        self.require_model()
+        page_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (page_dir / "link.html").write_text(
+            "<!doctype html><html><head><meta charset='utf-8'><title>incoming link page</title>"
+            "<style>html,body{margin:0;height:100%;background:#43a047}</style></head>"
+            "<body><h1 style='font:40px system-ui;color:#fff'>Skink incoming link page</h1></body></html>"
+        )
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(page_dir)))
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/link.html"
+
+        m = self.run_app(ui_next=True, model=True, url=url)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+
+        self.wait(
+            lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
+            "the pane to show the incoming link's own URL",
+        )
+        decoded = self.shot_pixels(m, f"{self._testMethodName}-page")
+        inner_width = m.execute_script("return window.innerWidth")
+        scale = decoded[0] / inner_width
+        rect = m.execute_script("return window.skinkPaneHost.selected().getBoundingClientRect().toJSON()")
+        x, y = (rect["left"] + rect["width"] / 2) * scale, (rect["top"] + rect["height"] / 2) * scale
+        self.assertEqual(
+            pixel_at(decoded, x, y), LINK_PAGE_COLOR,
+            "the incoming link's own page must actually be visible, composited, in the pane",
+        )
+        self.assertEqual(
+            m.execute_script("return window.skinkPaneHost.list().length"), 1,
+            "exactly one pane must exist for a single incoming link",
+        )
+
+        self.wait_agent_ready(m)
+        self.wait(
+            lambda: m.execute_script("""
+                const el = document.querySelector('[data-testid=composer-input]');
+                return !!el && !el.disabled;
+            """),
+            "the composer to be enabled alongside the opened page",
+        )
+        self.wait(
+            lambda: url in (m.execute_script(
+                "return document.querySelector('[data-testid=incoming-link]')?.innerText"
+            ) or ""),
+            "incoming-link to name the URL opened from the command line",
+        )
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def take_option(argv, name):
+    """Pull `name VALUE` out of argv, wherever it sits, leaving the rest
+    (including any plain unittest test names) untouched."""
+    if name in argv:
+        i = argv.index(name)
+        return argv[i + 1], argv[:i] + argv[i + 2:]
+    return None, argv
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [--model PATH] [unittest args...]")
     UINext.app_src = Path(sys.argv[1])
     if not executable(UINext.app_src).is_file():
         sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
     rest = sys.argv[2:]
-    output = Path(__file__).resolve().parents[1] / "dist/e2e-results"
-    if rest[:1] == ["--output"]:
-        output = Path(rest[1])
-        rest = rest[2:]
+    output_value, rest = take_option(rest, "--output")
+    output = Path(output_value) if output_value else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    model_value, rest = take_option(rest, "--model")
+    UINext.model = Path(model_value).expanduser().resolve() if model_value else None
     output.mkdir(exist_ok=True, parents=True)
     UINext.output = output
     unittest.main(argv=["test_ui_next", *rest], verbosity=2)
