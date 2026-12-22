@@ -41,6 +41,11 @@ busy=75 # lockf's exit code when the lock is taken
 # The patches that change what a tool does: macos-sign reads its signing
 # config from the tree.
 tool_patches=("$repo/patches/sign-agent.patch")
+# macos-sign runs only in a tree configured for Firefox. Configuring compiles
+# nothing.
+tool_mozconfig="ac_add_options --enable-application=browser
+ac_add_options --enable-bootstrap
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-tools"
 
 # Fetch the pinned release into a tree that may not exist yet, from the given
 # local repo if there is one.
@@ -138,7 +143,7 @@ run_in() {
 # release or patch gets its own tree.
 tools_tree() {
   local key
-  key=$({ echo "$FIREFOX_COMMIT"; cat "${tool_patches[@]}"; } | shasum -a 256 | cut -c1-12)
+  key=$({ echo "$FIREFOX_COMMIT"; echo "$tool_mozconfig"; cat "${tool_patches[@]}"; } | shasum -a 256 | cut -c1-12)
   echo "$root/tools/firefox-$key"
 }
 
@@ -146,7 +151,7 @@ tools_tree() {
 make_tools() {
   local tree=$1 slot from=origin index commit
   [ -f "$tree.ready" ] && return 0
-  echo "slot.sh: first use of $tree; checking out Firefox (about 5 GB)" >&2
+  echo "slot.sh: first use of $tree; checking out and configuring Firefox (about 6 GB)" >&2
   rm -rf "$tree" # left by a run that was stopped partway
   for slot in "$root"/slot-*/firefox; do
     git -C "$slot" cat-file -e "$FIREFOX_COMMIT^{commit}" 2>/dev/null && from=$slot && break
@@ -165,7 +170,9 @@ make_tools() {
   rm -f "$index"
   git -C "$tree" checkout -q -f --detach "$commit"
   # mach sets up its Python environment on first use; do that once, alone.
-  run_in "$tree" -- ./mach python -c '' >&2
+  echo "$tool_mozconfig" >"$tree.mozconfig"
+  run_in "$tree" MOZCONFIG="$tree.mozconfig" -- ./mach configure >&2
+  run_in "$tree" MOZCONFIG="$tree.mozconfig" -- ./mach python -c '' >&2
   touch "$tree.ready"
 }
 
@@ -181,7 +188,7 @@ tool_locked() {
     echo "slot.sh: $tree was edited, and other tools share it. Once none are running, delete it and $tree.ready; the next tool makes a new one." >&2
     return 1
   fi
-  run_in "$tree" -- "$@"
+  run_in "$tree" MOZCONFIG="$tree.mozconfig" -- "$@"
 }
 
 # Slots in the order to try them: the one this worktree used last (its build
@@ -290,6 +297,9 @@ status() {
   done
 }
 
+# In braces, so bash reads it all before running it: a job can wait here for a
+# long time, and an edit to this file meanwhile must not change what it reads next.
+{
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -323,3 +333,5 @@ case "$cmd" in
     exit 2
     ;;
 esac
+exit
+}

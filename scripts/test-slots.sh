@@ -6,12 +6,21 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
-# The stand-in Firefox. Its mach runs `mach python <args>` as bash.
+# The stand-in Firefox. Its mach runs `mach python <args>` as bash, and like
+# the real one, signs only in a configured tree.
 origin="$tmp/origin"
 mkdir -p "$origin/taskcluster" "$origin/browser/branding/unofficial"
 echo "sign: firefox" > "$origin/taskcluster/config.yml"
 echo unofficial > "$origin/browser/branding/unofficial/name"
-printf '#!/usr/bin/env bash\nshift\nexec bash "$@"\n' > "$origin/mach"
+cat > "$origin/mach" <<'MACH'
+#!/usr/bin/env bash
+cmd=$1; shift
+case "$cmd" in
+  python) exec bash "$@" ;;
+  configure) cp "$MOZCONFIG" configured ;;
+  macos-sign) cmp "$MOZCONFIG" configured ;;
+esac
+MACH
 chmod +x "$origin/mach"
 git init -q "$origin"
 git -C "$origin" add .
@@ -73,13 +82,16 @@ done
 "$two" run -- true 2>"$tmp/log.4" & dead=$!
 wait_for 10 waiting 4
 kill -9 "$dead"; wait "$dead" 2>/dev/null || true
+# Nor does editing the script a job is waiting in break that job.
+{ echo '#!/usr/bin/env bash'; seq 1 40 | sed 's/^/# edited /'; cat scripts/slot.sh; } > "$two"
 touch "$tmp/held.go"
 sleep 0.3
 for n in 5 6; do
   "$one" run -- bash -c 'echo "$1" >> "$2"' _ "$n" "$order" 2>"$tmp/log.$n" & jobs+=($!)
   sleep 0.3
 done
-wait "${jobs[@]}"
+rc=0; for job in "${jobs[@]}"; do wait "$job" || rc=$?; done
+check "waiting jobs finish cleanly after their script is edited" 0 "$rc"
 check "build slots go in the order asked" "1 2 3 5 6" "$(tr '\n' ' ' < "$order" | sed 's/ $//')"
 
 # Tools run while every build slot is busy.
@@ -91,6 +103,8 @@ check "a tool runs while the build slot is busy" yes "$ran"
 if [ "$ran" = yes ]; then
   wait "$tool"
   check "the tools tree signs the agent" "sign: agent" "$("$one" tool -- tail -1 taskcluster/config.yml 2>/dev/null)"
+  rc=0; "$one" tool -- ./mach macos-sign 2>/dev/null || rc=$?
+  check "the tools tree is configured, so signing runs" 0 "$rc"
   check "worktrees share one tools tree" "$("$one" tool -- pwd 2>/dev/null)" "$("$two" tool -- pwd 2>/dev/null)"
   check "a tool isn't offered the tree to build in" "" "$("$one" tool -- bash -c 'echo "${SKINK_FIREFOX_DIR:-}"' 2>/dev/null)"
   rc=0; "$one" tool -- ./mach build -j6 2>/dev/null || rc=$?
