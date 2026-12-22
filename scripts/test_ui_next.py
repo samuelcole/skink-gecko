@@ -954,8 +954,10 @@ class UINext(unittest.TestCase):
         done = "[data-testid=composer-done]"
         box = "[data-testid=composer-input]"
         label = lambda: m.execute_script("return document.querySelector('[data-testid=composer-done]')?.innerText")
+        # No "back" here (SKK-431 removed it): Send and Done are the two
+        # controls this check is actually about, and both still exist.
         places = lambda: m.execute_script("""
-            return ["composer-done", "composer-send", "back"].map(id => {
+            return ["composer-done", "composer-send"].map(id => {
               const {left, top, width, height} = document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
               return [left, top, width, height].map(Math.round);
             });
@@ -963,7 +965,17 @@ class UINext(unittest.TestCase):
         states = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
         page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
 
-        # Nothing moves when a page opens, or when Done turns into Clear.
+        def moved_only_with_the_conversation(after, before, msg):
+            """SKK-431 corrected this: a page opening moves the conversation
+            itself once, to its own column on the right — Send and Done move
+            with it (same top, width and height; the same leftward shift as
+            each other), but not on their own."""
+            self.assertEqual([row[1:] for row in after], [row[1:] for row in before], msg)
+            shifts = {before[i][0] - after[i][0] for i in range(len(after))}
+            self.assertEqual(len(shifts), 1, f"{msg}: Send and Done must shift by the same amount")
+
+        # Send and Done move once, together, when a page opens — not again
+        # for Done turning into Clear.
         self.run_item(m, "later " + url)
         self.wait(lambda: label() == "Done", "the Done button, before the task has answered")
         before = places()
@@ -972,10 +984,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: page() == url, "the task's page")
         self.wait(lambda: m.execute_script("return document.getElementById('root').getBoundingClientRect().width") < 500,
                   "the page to take its space")
-        self.assertEqual(places(), before, "a page opening must not move the buttons")
+        after_page = places()
+        moved_only_with_the_conversation(after_page, before, "a page opening must move Send and Done only with their conversation")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
         self.real_type(m, box, "half a reply")
-        self.assertEqual((label(), places()), ("Clear", before))
+        self.assertEqual((label(), places()), ("Clear", after_page), "Done turning into Clear must not move anything further")
         self.screenshot(m, f"{self._testMethodName}-with-page")
 
         # Clear empties the box and leaves the task open.
@@ -1007,11 +1020,16 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "half a reply",
                   "the reply, back with the task")
-        self.real_click(m, done)
+        self.real_click(m, done)  # the box has text again ("half a reply"): Clear, not Done.
+        self.wait(lambda: label() == "Done", "Clear to empty the box again")
 
-        # On the list, it closes the window.
-        self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: self.rows(m), "the list")
+        # With nothing open, Cmd-W closes the window instead of finishing a
+        # task (there's no back button any more; Done, now that the box is
+        # empty, is what reaches "nothing open" — the list.show(null) this
+        # already did on its own once the task was ticked off).
+        self.real_click(m, done)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')") is None,
+                  "the list, with nothing open")
         windows = len(m.chrome_window_handles)
         self.close_key(m)
         self.wait(lambda: self.proc.poll() is not None or len(m.chrome_window_handles) < windows, "Cmd-W to close the window")
@@ -1038,7 +1056,13 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "say first")
         self.run_item(m, "say second")
-        self.real_click(m, "[data-testid=item-stop]")
+        # Queued, "say second" has its own Stop both on its row (the always-
+        # visible list, SKK-431) and in its open conversation's header — the
+        # same item either way, but a bare [data-testid=item-stop] would hit
+        # "say first"'s row first, since it's running (and so queued or not,
+        # has one too) and sits earlier in the document. Scoped to the open
+        # conversation picks the one this test actually means.
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
         disabled = lambda: m.execute_script("""
             return ["composer-input", "composer-send", "composer-done"].map(id =>
               document.querySelector(`[data-testid=${id}]`).disabled);
@@ -1047,8 +1071,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-stopped")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["open", "done"], "the task, ticked, on the list")
-        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
-                         "the keyboard goes to the list's box")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
+                         "the keyboard goes to the list's own box (SKK-431: the list's, not a conversation's)")
 
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

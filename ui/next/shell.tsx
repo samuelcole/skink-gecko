@@ -622,15 +622,26 @@ function ListScreen({
     sessionsRef.current = sessions;
   }, [wire, state.items]);
   // The list stays on screen either way (SKK-431): this only says whether
-  // it's full width or a narrow column, and whether a page, if the open
-  // item has one, gets a reserved column of its own between the list and
-  // the conversation. shell.mjs reads this attribute for that reservation;
-  // shell.xhtml's own stylesheet reads it for the list's width. Keyed to
-  // "is an item open", not "does it have a page": a page appearing,
-  // loading or going away for the item that's already open must never
-  // narrow or widen the list, or move the conversation beside it.
+  // it's full width or a narrow column. shell.xhtml's own stylesheet reads
+  // it for the list's width, which depends only on this — never on whether
+  // the open item has a page. shell.mjs's own "pages" attribute is the one
+  // a page's own arrival, loading or departure can affect, and that only
+  // moves the conversation (to its own column on the right), never the
+  // list or anything else outside the conversation.
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", openId !== undefined);
+  }, [openId]);
+  // The list's own box never unmounts and remounts any more the way it did
+  // before SKK-431 (when closing a conversation meant the list's Composer
+  // was mounted fresh, which is what used to put the keyboard there on its
+  // own) — so finishing a task from its conversation needs this refocus
+  // itself, the same way Row's own remove() already does.
+  const wasOpenRef = useRef(openId !== undefined);
+  useEffect(() => {
+    if (wasOpenRef.current && openId === undefined) {
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+    }
+    wasOpenRef.current = openId !== undefined;
   }, [openId]);
   // What's being typed, kept here so moving between the list and an item
   // loses none of it. Replies and edits are by item.
