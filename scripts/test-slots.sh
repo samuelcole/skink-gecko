@@ -521,6 +521,10 @@ wait_for 10 test -e "$tmp/agent.held"
 wait_pid=$!
 wait_for 10 agent_has_waiter
 check "agent places queue at a count of 1" "" "$([ -e "$tmp/agent.waiting" ] && echo started-early)"
+# The ticket (what agent_has_waiter polls) is filed before the waiting
+# message is printed, so wait for the message itself too: on a busy
+# machine the gap between them can outlast a fixed sleep.
+wait_for 10 grep -q "$(cd "$tmp/one" && pwd -P)" "$tmp/agent.wait.log"
 check "the waiting message names the holder" 1 "$(grep -c "$(cd "$tmp/one" && pwd -P)" "$tmp/agent.wait.log" 2>/dev/null)"
 check "status shows the held and the waiting agent place" "1 1" "$("$one" status | grep -c '^agent-1: held') $("$one" status | grep -c 'waiting for an agent slot')"
 
@@ -532,11 +536,21 @@ wait_for 10 no_agent_waiters || true
 check "kill -9 of a waiting agent client leaves the line and status" yes "$(no_agent_waiters && echo yes)"
 check "...without disturbing the holder" yes "$([ -e "$tmp/agent.held" ] && echo yes)"
 
-kill -9 "$held_pid" 2>/dev/null || true
+# $held_pid is the top of a run/lockf/__agent_locked chain, not the
+# process actually holding the flock: SIGKILL doesn't reach its children,
+# who'd otherwise survive it and keep the place (same as the model
+# queue's own kill -9 test, below, reads the real holder's PID from the
+# place's owner file rather than the client's own top-level PID).
+owner_pid=$(sed -n 3p "$tmp/slots/agent-builds/1/owner" 2>/dev/null) || true
+[ -n "$owner_pid" ] && kill -9 "$owner_pid" 2>/dev/null
 wait "$held_pid" 2>/dev/null || true
 rc=0
 "$two" agent -- bash -c 'echo got > "$1"' _ "$tmp/agent.after.out" 2>/dev/null || rc=$?
 check "kill -9 of the holder frees its place" "0 yes" "$rc $([ -f "$tmp/agent.after.out" ] && echo yes)"
+# Killing only the flock's own owner (above) leaves the hold command
+# itself (its child, unlike --hold's inline loop that model's equivalent
+# test holds) orphaned and still looping: clean it up rather than leak it.
+pkill -9 -f "$tmp/agent.held\$" 2>/dev/null || true
 
 # A model place and an agent build don't block each other: separate queues.
 mkfifo "$tmp/pipe.mab"

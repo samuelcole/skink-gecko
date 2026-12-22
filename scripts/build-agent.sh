@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# This script's own path, valid from here on: $0 may have been relative to
+# a cwd the cd above just left (a caller a directory away, like
+# ../gecko/scripts/build-agent.sh), so re-execing "$0" after it would look
+# in the wrong place.
+self="$PWD/scripts/$(basename "$0")"
 # Git's bash on Windows has sha256sum but not shasum.
 command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 source_dir=${SKINK_AGENT_SOURCE:-../skink-agent}
@@ -44,6 +49,24 @@ if [[ -n ${SKINK_SHARED_AGENT:-} && $("$shared" --version 2>/dev/null) == "skink
     exit
   fi
   rm -f "$tmp"
+fi
+
+# Compiling (llama.cpp via cmake, -j 6) is CPU-bound work, so it takes a
+# turn in its own queue rather than running however many at once land
+# together. Re-exec through it once: SKINK_AGENT_PLACE, set by slot.sh once
+# it holds a place, marks the second pass so it goes straight to the cache
+# lock and compile below instead of looping. The environment reaches that
+# second pass unchanged (slot.sh's agent queue is a bare semaphore, with no
+# tree and no stripping), so `key` above is identical on both passes. A
+# build that already has a place to reuse (SKINK_AGENT_PLACE set, or no
+# /usr/bin/lockf, or not on a Mac) skips this, same as scripts/slot.sh's own
+# other kinds.
+if [[ $(uname) == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
+  # The re-exec reruns this whole script, finished-agent check included: if
+  # another session finished the agent while we waited for a place, the
+  # second pass takes it above and exits without ever compiling or waiting
+  # again for anything else.
+  exec scripts/slot.sh agent -- "$self" "$@"
 fi
 
 cache="$PWD/.agent-build/$revision/$key"

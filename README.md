@@ -115,6 +115,8 @@ Tests on a packaged app and code signing need Firefox's source tools but no buil
 
 A real-model test run also takes a place in `scripts/slot.sh`'s separate model queue (a bare semaphore, no Firefox tree) before it loads a model, up to `SKINK_MODEL_COUNT` at once, and frees it once the app and agent have both stopped. `scripts/model_place.py`'s `take()` does this automatically from `e2e.py`, `test_native.py` and `test_ui_next.py`; run a real-model test in the background, since the wait for a place counts toward your own command's time limit.
 
+Building the bundled agent (`scripts/build-agent.sh`, llama.cpp via cmake) takes a place in its own queue the same way, `scripts/slot.sh agent` (up to `SKINK_AGENT_COUNT` at once): it's CPU-bound work, unlike the model queue's GPU-bound one, so it gets its own. A skink-agent checkout can queue a compile the same way, from a Skink Gecko checkout's `scripts/slot.sh`: `<gecko checkout>/scripts/slot.sh agent -- cmake --build …`.
+
 To build in the checkout instead, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
 
 A slot's first build needs about 22 GB of free disk and takes about 25 minutes. Firefox's build downloads its own compilers and macOS SDK on the first run.

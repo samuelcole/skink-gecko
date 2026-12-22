@@ -76,27 +76,34 @@ if [ "$(uname)" = Darwin ]; then
     until "$@" >/dev/null 2>&1; do tries=$((tries - 1)); [ "$tries" -gt 0 ] || return 1; sleep 0.1; done
   }
   check() { [ "$1" = "$2" ] || { echo "FAIL  $3: expected '$1', got '$2'" >&2; exit 1; }; echo "ok    $3"; }
-  agent_held() { "$slot" status 2>/dev/null | grep -q '^agent-1: held'; }
-  agent_waiting() { "$slot" status 2>/dev/null | grep -q 'waiting for an agent slot'; }
+  # grep -q here would quit (and close its end of the pipe) right after its
+  # first match, and "$slot status" writing more status lines into that
+  # closed pipe would die of SIGPIPE; under this script's pipefail that's
+  # the pipeline's exit status even though the match was real. grep -c
+  # always reads to EOF, so it doesn't race the producer this way.
+  agent_held() { [ "$("$slot" status 2>/dev/null | grep -c '^agent-1: held')" -ge 1 ]; }
+  agent_waiting() { [ "$("$slot" status 2>/dev/null | grep -c 'waiting for an agent slot')" -ge 1 ]; }
   hold='touch "$1"; until [ -e "$1.go" ]; do sleep 0.1; done'
 
   # 1. A compile takes a place, and the flags its cache key hashed survive
-  # the wait for one: build()'s own assertion checks the exact output.
+  # the wait for one. A dedicated output dir, not build()'s shared "test
+  # bin": that path's own content is part of the later, pre-existing
+  # tests' state, which this must not disturb.
   # CXXFLAGS alone changes the cache key, not agent.txt's pinned revision,
   # so no new pin() is needed for it.
   export CXXFLAGS=-DSETTING=4
   "$slot" agent -- bash -c "$hold" _ "$tmp/agent.held" &
   hold_pid=$!
   wait_for 10 test -e "$tmp/agent.held"
-  build second-4a &
+  (../gecko/scripts/build-agent.sh "$tmp/queued" > "$tmp/queued.log" 2>&1) &
   bpid=$!
   wait_for 10 agent_waiting
   check yes "$(agent_held && echo yes || echo no)" "a compile takes an agent place (held while a second request queues)"
   check yes "$(agent_waiting && echo yes || echo no)" "...and the second request waits for it"
   touch "$tmp/agent.held.go"
   wait "$hold_pid" 2>/dev/null || true
-  rc=0; wait "$bpid" || rc=$?
-  check 0 "$rc" "the queued compile finishes with the cache key's own flags, unchanged through the wait"
+  wait "$bpid"
+  check second-4a "$("$tmp/queued/skink-agent")" "the queued compile finishes with the cache key's own flags, unchanged through the wait"
 
   # 2. A build waiting for a place reuses the agent another session
   # finishes meanwhile, instead of compiling it itself.
@@ -111,23 +118,26 @@ if [ "$(uname)" = Darwin ]; then
   # (already held) queue stands in for a second worktree that got the
   # place first, and its successful compile shares its result exactly as
   # any build-agent.sh run does on Darwin, win or lose the queue.
-  mkdir -p "$tmp/other"
-  (cd "$tmp/other" && SKINK_AGENT_PLACE=bypass ../../gecko/scripts/build-agent.sh "out" > "$tmp/other.log" 2>&1)
-  test -x "$tmp/other/out/skink-agent"
+  # build-agent.sh's own output-dir argument is relative to its repo root
+  # (it cd's there itself), not to the caller's cwd, so pass it absolute.
+  SKINK_AGENT_PLACE=bypass ../gecko/scripts/build-agent.sh "$tmp/other" > "$tmp/other.log" 2>&1
+  test -x "$tmp/other/skink-agent"
   touch "$tmp/agent.held2.go" # release the hold, so build2 can take the place next
   wait "$hold_pid" 2>/dev/null || true
   wait "$wpid"
   test "$("../gecko/test bin2/skink-agent")" = second-5a
-  check yes "$(grep -qc 'using the finished agent' "$tmp/build2.log" && echo yes || echo no)" "a waiting build reuses the agent finished meanwhile, instead of compiling"
+  check yes "$(grep -qc 'using the finished agent' "$tmp/build2.err" && echo yes || echo no)" "a waiting build reuses the agent finished meanwhile, instead of compiling"
 
   # 3. A reuse doesn't wait while the place is held: the finished-agent
   # check runs before the re-exec, so it never enters the queue at all.
+  # Its own dedicated output dir too, for the same reason as step 1's.
   "$slot" agent -- bash -c "$hold" _ "$tmp/agent.held3" &
   hold_pid=$!
   wait_for 10 test -e "$tmp/agent.held3"
   start=$(date +%s)
-  SKINK_SHARED_AGENT=1 build second-5a
+  SKINK_SHARED_AGENT=1 ../gecko/scripts/build-agent.sh "$tmp/reused" > "$tmp/reused.log" 2>&1
   elapsed=$(( $(date +%s) - start ))
+  check second-5a "$("$tmp/reused/skink-agent")" "a reuse gets the right, already-shared agent"
   check yes "$([ "$elapsed" -lt 5 ] && echo yes || echo no)" "a reuse doesn't wait while the agent place is held"
   touch "$tmp/agent.held3.go"
   wait "$hold_pid" 2>/dev/null || true

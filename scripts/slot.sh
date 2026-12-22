@@ -26,6 +26,13 @@
 #   scripts/slot.sh model --hold
 #       Prints `ready` on stdout once it holds a place, then holds it until
 #       stdin reaches EOF. scripts/model_place.py drives this from a test.
+#   scripts/slot.sh agent [--] <command...>
+#       Run a command holding a place in the skink-agent build queue: a bare
+#       semaphore, no Firefox tree, up to SKINK_AGENT_COUNT at once.
+#       Compiling skink-agent (llama.cpp, cmake) is CPU-bound work that
+#       doesn't belong in the model queue (GPU-bound) or in a build slot
+#       (scripts/build-agent.sh takes a place itself when it has to
+#       compile). No --hold: nothing needs to park here without a command.
 #   scripts/slot.sh sync
 #       The same, with no command: leave the tree synced and print its path.
 #   scripts/slot.sh status
@@ -44,6 +51,8 @@
 # SKINK_TOOL_COUNT (default 8) is how many tools may run at once.
 # SKINK_MODEL_COUNT (default 1) is how many real-model test runs may load a
 # model at once.
+# SKINK_AGENT_COUNT (default 1, provisional) is how many skink-agent
+# compiles may run at once.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 self="$repo/scripts/slot.sh"
@@ -51,6 +60,7 @@ root=${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}
 count=${SKINK_SLOT_COUNT:-2}
 tool_count=${SKINK_TOOL_COUNT:-8}
 model_count=${SKINK_MODEL_COUNT:-1}
+agent_count=${SKINK_AGENT_COUNT:-1}
 busy=75 # lockf's exit code when the lock is taken
 # The patches that change what a tool does: macos-sign reads its signing
 # config from the tree.
@@ -210,25 +220,38 @@ tool_locked() {
   run_in "$tree" MOZCONFIG="$tree.mozconfig" -- "$@"
 }
 
-# Runs with a model place's lock held: a bare semaphore, not a Firefox tree.
-# No run_in and no nice: a real-model run needs the machine's ordinary
-# priority, and there's no tree to strip the environment for.
-model_locked() {
-  local slot=$1 ticket=$2
-  shift 2
+# Runs with a place's lock held in the model or agent queue: a bare
+# semaphore, not a Firefox tree. No run_in and no nice: model and agent runs
+# need the machine's ordinary priority (an agent build sets its own with
+# nice -n 15 already, in build-agent.sh's re-exec), and there's no tree to
+# strip the environment for.
+place_locked() {
+  local kind=$1 slot=$2 ticket=$3 var label rc=0
+  shift 3
   rm -f "$ticket"
-  printf '%s\n' "$repo" "${SKINK_MODEL_LABEL:-}" "$$" "$(date +%s)" >"$slot/owner"
-  export SKINK_MODEL_PLACE="$slot"
-  if [ "${1:-}" = --hold ] && [ $# -eq 1 ]; then
+  case "$kind" in
+    model) var=SKINK_MODEL_PLACE; label=${SKINK_MODEL_LABEL:-} ;;
+    agent) var=SKINK_AGENT_PLACE; label=${SKINK_AGENT_LABEL:-} ;;
+  esac
+  printf '%s\n' "$repo" "$label" "$$" "$(date +%s)" >"$slot/owner"
+  export "$var=$slot"
+  if [ "$kind" = model ] && [ "${1:-}" = --hold ] && [ $# -eq 1 ]; then
     echo ready
     # Holds until stdin reaches EOF (release, or the client dying). A plain
     # blocking read, not a poll: bash 3.2's `read -t` can't tell EOF from a
     # timeout.
     while IFS= read -r _; do :; done
   else
-    "$@"
+    # Map the command's own exit 75 away from "busy" (as run_in does for
+    # run and tool), or a command that happens to exit 75 would look like a
+    # lock conflict to claim() below and get silently retried elsewhere.
+    "$@" || rc=$?
+    [ "$rc" -eq "$busy" ] && rc=1
+    return "$rc"
   fi
 }
+model_locked() { place_locked model "$@"; }
+agent_locked() { place_locked agent "$@"; }
 
 # Slots in the order to try them: the one this worktree used last (its build
 # is the most incremental), then the least recently used.
@@ -283,21 +306,26 @@ tickets() {
   done
 }
 
+# "a" or "an", for a kind name in a sentence. Only "agent" needs "an"; every
+# other kind here (build, tool, model) starts with a consonant.
+article() { case "$1" in agent) echo an ;; *) echo a ;; esac; }
+
 ticket=
-# claim build|tool|model <command...>: wait in line for a lock, then run
-# the command with it held.
+# claim build|tool|model|agent <command...>: wait in line for a lock, then
+# run the command with it held.
 claim() {
-  local kind=$1 queue="$root/waiting/$1" entry=__locked slot rc waited= last_msg=0 now pos start_ppid=$PPID hold=
+  local kind=$1 queue="$root/waiting/$1" entry=__locked slot rc waited= last_msg=0 now pos start_ppid=$PPID hold= ppid
   shift
   case "$kind" in
     tool) entry=__tool_locked ;;
     model) entry=__model_locked ;;
+    agent) entry=__agent_locked ;;
   esac
   # Only a --hold waiter leaves the line on its own if its parent dies: a
   # backgrounded `model -- <command>` keeps its place like run and tool do,
   # even once the shell that started it exits.
   [ "$kind" = model ] && [ "${1:-}" = --hold ] && [ $# -eq 1 ] && hold=1
-  mkdir -p "$queue" "$root/tools" "$root/models"
+  mkdir -p "$queue" "$root/tools" "$root/models" "$root/agent-builds"
   trap 'rm -f "$ticket"' EXIT
   # The caller's real stdin, saved before the order list below takes over
   # fd 0: without this, a command run through run, tool or model gets the
@@ -305,11 +333,17 @@ claim() {
   exec 8<&0
   while :; do
     [ -e "$ticket" ] || ticket=$(lockf -k -s "$queue/lock" "$self" __ticket "$queue" $$)
-    if [ -n "$hold" ] && [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" != "$start_ppid" ]; then
-      # Dead --hold client, still queued: leave rather than wait for a
-      # place nobody still wants (a held place's client dying is instead
-      # caught by model_locked's stdin read, below).
-      exit 1
+    if [ -n "$hold" ]; then
+      # An empty ps result (the command is slow or briefly unavailable
+      # under load) means "unknown", not "parent gone": only a definite,
+      # different ppid says the --hold client died.
+      ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ') || ppid=
+      if [ -n "$ppid" ] && [ "$ppid" != "$start_ppid" ]; then
+        # Dead --hold client, still queued: leave rather than wait for a
+        # place nobody still wants (a held place's client dying is instead
+        # caught by place_locked's stdin read, below).
+        exit 1
+      fi
     fi
     if [ "$(tickets "$queue" | sed 1q)" = "$ticket" ]; then
       while IFS= read -r slot; do
@@ -319,10 +353,14 @@ claim() {
       done < <("${kind}_order")
     fi
     now=$(date +%s)
-    if [ "$kind" = model ]; then
+    if [ "$kind" = model ] || [ "$kind" = agent ]; then
       if [ -z "$waited" ] || [ $((now - last_msg)) -ge 60 ]; then
-        pos=$(tickets "$queue" | grep -n -F "$ticket" | cut -d: -f1)
-        echo "slot.sh: waiting for a model place, number $pos in line, $(( (now - $(sed -n 3p "$ticket" 2>/dev/null || echo "$now")) / 60 )) min waited. Held by: $(model_holders)" >&2
+        # Under set -e, a plain `pos=$(tickets | grep ...)` would exit the
+        # whole waiter if the ticket is briefly missing from that listing
+        # (an overloaded Mac's `ps` inside tickets() can be slow); fall back
+        # to "?" instead of treating that as fatal.
+        pos=$(tickets "$queue" | grep -n -F "$ticket" | cut -d: -f1) || pos=?
+        echo "slot.sh: waiting for $(article "$kind") $kind place, number $pos in line, $(( (now - $(sed -n 3p "$ticket" 2>/dev/null || echo "$now")) / 60 )) min waited. Held by: $(place_holders "$kind")" >&2
         last_msg=$now
         waited=1
       fi
@@ -342,26 +380,35 @@ tool_order() {
   done
 }
 
-model_order() {
-  local i
-  for i in $(seq 1 "$model_count"); do
-    mkdir -p "$root/models/$i"
-    echo "$root/models/$i"
+# Semaphore places in order, for "model" or "agent": fixed-size pools, each
+# under its own root.
+place_order() {
+  local kind=$1 dir count i
+  case "$kind" in
+    model) dir="$root/models" count=$model_count ;;
+    agent) dir="$root/agent-builds" count=$agent_count ;;
+  esac
+  for i in $(seq 1 "$count"); do
+    mkdir -p "$dir/$i"
+    echo "$dir/$i"
   done
 }
+model_order() { place_order model; }
+agent_order() { place_order agent; }
 
 is_free() { lockf -k -s -t 0 "$1/lock" true; }
 
-# The current model holders, for a waiting message and for status: each
-# place's worktree, label and minutes held, semicolon-separated.
-model_holders() {
-  local slot mrepo mlabel mpid mstart out=() item result=
+# The current holders of a model or agent queue, for a waiting message and
+# for status: each place's worktree, label and minutes held,
+# semicolon-separated.
+place_holders() {
+  local kind=$1 slot owner label pid start out=() item result=
   while IFS= read -r slot; do
     if ! is_free "$slot"; then
-      { read -r mrepo && read -r mlabel && read -r mpid && read -r mstart; } 2>/dev/null <"$slot/owner" || continue
-      out+=("$mrepo${mlabel:+ ($mlabel)}, $(( ($(date +%s) - mstart) / 60 )) min")
+      { read -r owner && read -r label && read -r pid && read -r start; } 2>/dev/null <"$slot/owner" || continue
+      out+=("$owner${label:+ ($label)}, $(( ($(date +%s) - start) / 60 )) min")
     fi
-  done < <(model_order)
+  done < <(place_order "$kind")
   for item in "${out[@]:-}"; do
     [ -z "$item" ] && continue
     result="${result:+$result; }$item"
@@ -382,18 +429,20 @@ status() {
   while IFS= read -r slot; do
     if is_free "$slot"; then echo "tool-${slot##*/}: free"; else echo "tool-${slot##*/}: running, for $(cat "$slot/owner" 2>/dev/null || echo -)"; fi
   done < <(tool_order)
-  while IFS= read -r slot; do
-    if is_free "$slot"; then
-      echo "model-${slot##*/}: free"
-    else
-      { read -r owner && read -r label && read -r pid && read -r start; } 2>/dev/null <"$slot/owner" || { echo "model-${slot##*/}: busy"; continue; }
-      echo "model-${slot##*/}: held by $owner${label:+ ($label)}, PID $pid, $((($(date +%s) - start) / 60)) min"
-    fi
-  done < <(model_order)
-  for kind in build tool model; do
+  for kind in model agent; do
+    while IFS= read -r slot; do
+      if is_free "$slot"; then
+        echo "$kind-${slot##*/}: free"
+      else
+        { read -r owner && read -r label && read -r pid && read -r start; } 2>/dev/null <"$slot/owner" || { echo "$kind-${slot##*/}: busy"; continue; }
+        echo "$kind-${slot##*/}: held by $owner${label:+ ($label)}, PID $pid, $((($(date +%s) - start) / 60)) min"
+      fi
+    done < <(place_order "$kind")
+  done
+  for kind in build tool model agent; do
     while IFS= read -r ticket; do
       { read -r pid && read -r start && read -r asked && read -r owner; } 2>/dev/null <"$ticket" || continue
-      echo "waiting for a $kind slot: $owner (PID $pid, $((($(date +%s) - asked) / 60)) min)"
+      echo "waiting for $(article "$kind") $kind slot: $owner (PID $pid, $((($(date +%s) - asked) / 60)) min)"
     done < <(tickets "$root/waiting/$kind")
   done
 }
@@ -407,6 +456,7 @@ case "$cmd" in
   __locked) locked "$@" ;;
   __tool_locked) tool_locked "$@" ;;
   __model_locked) model_locked "$@" ;;
+  __agent_locked) agent_locked "$@" ;;
   __ticket) take_ticket "$@" ;;
   __make_tools)
     source "$repo/firefox.txt"
@@ -437,10 +487,15 @@ case "$cmd" in
       claim model "$@"
     fi
     ;;
+  agent)
+    [ "${1:-}" = "--" ] && shift
+    [ $# -gt 0 ] || { echo "usage: scripts/slot.sh agent [--] <command...>" >&2; exit 2; }
+    claim agent "$@"
+    ;;
   sync) claim build ;;
   status) status ;;
   *)
-    echo "usage: scripts/slot.sh run|tool|model [--] <command...> | model --hold | sync | status" >&2
+    echo "usage: scripts/slot.sh run|tool|model|agent [--] <command...> | model --hold | sync | status" >&2
     exit 2
     ;;
 esac
