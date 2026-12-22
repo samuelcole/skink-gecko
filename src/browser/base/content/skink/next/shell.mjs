@@ -56,7 +56,55 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
   // A new pane stays hidden until show() picks it.
   b.style.visibility = "hidden";
   panes.append(b);
+  // A question belongs to the page that asked: it goes when the page does.
+  b.skinkLeaving = {
+    QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+    onLocationChange(webProgress, request, uri, flags) {
+      if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+        window.PopupNotifications.locationChange(b);
+      }
+    },
+  };
+  b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
   return b;
+}
+
+// Permission prompts (location, camera, notifications, saving passwords, ...)
+// are Firefox's own PopupNotifications, as in app.mjs. They follow a tab
+// browser; this is the part of one they use, with the page on show as the
+// selected tab. A page that isn't on show has its prompts held until it is.
+const pageCorner = document.getElementById("identity-icon-box");
+// Stands for "no page": PopupNotifications reads the selected browser's
+// frameLoader, and this one matches no page's.
+const noPage = document.createXULElement("box");
+noPage.frameLoader = noPage;
+const tabContainer = new EventTarget();
+// Firefox's "Password saved" hint, which this window doesn't have. Firefox
+// shows it before it saves, so without this Save closes and saves nothing.
+window.ConfirmationHint = { show() {} };
+const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
+window.PopupNotifications = new PopupNotifications(
+  {
+    documentGlobal: window,
+    tabContainer,
+    get selectedBrowser() {
+      return shown ?? noPage;
+    },
+    selectedTab: pageCorner,
+  },
+  document.getElementById("notification-popup"),
+  // Its box of icons, which it hides while nothing is asking. There is no
+  // address bar to show them in, and the corner has to stay visible.
+  document.createXULElement("box"),
+  { getVisibleAnchorElement: () => pageCorner }
+);
+let prompting = null; // the page whose prompts may show
+
+// Takes a page's pane away, and withdraws whatever it was asking.
+function discard(b) {
+  const { PopupNotifications: prompts } = window;
+  prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
+  b.remove();
 }
 
 // window.open and target=_blank: open a pane in this window, never a
@@ -128,6 +176,11 @@ function render() {
   const any = !!shown;
   panes.hidden = !any;
   document.documentElement.toggleAttribute("pages", any);
+  if (prompting !== shown) {
+    prompting = shown;
+    // PopupNotifications hides one page's prompts and shows another's on this event.
+    tabContainer.dispatchEvent(new Event("TabSelect"));
+  }
 }
 
 // Brings a page to the front of its own task's pages. Another task's page
@@ -233,7 +286,7 @@ const host = {
       b.skinkChat.event("closed");
       b.skinkChat = null;
     }
-    b.remove();
+    discard(b);
     if (front.get(b.skinkTask) === b) {
       const next = lastOf(b.skinkTask);
       if (next) front.set(b.skinkTask, next);
@@ -267,7 +320,7 @@ window.addEventListener("oop-browser-crashed", e => {
   panes.insertBefore(fresh, old);
   const wasShown = shown === old;
   if (front.get(old.skinkTask) === old) front.set(old.skinkTask, fresh);
-  old.remove();
+  discard(old);
   if (SkinkAgent.current === old) {
     SkinkAgent.current = fresh;
   }

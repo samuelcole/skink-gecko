@@ -41,7 +41,9 @@ with zipfile.ZipFile(browser / "omni.ja", "w") as omni:
         omni.write(f, "actors/" + f.name)
     skink = tree / "browser/base/content/skink"
     for f in sorted(p for p in skink.rglob("*") if p.is_file()):
-        omni.write(f, "chrome/browser/content/browser/skink/" + f.relative_to(skink).as_posix())
+        # Firefox's build changes these two on the way in.
+        made = b"built from " if f.name in ("skink.xhtml", "shell.xhtml") else b""
+        omni.writestr("chrome/browser/content/browser/skink/" + f.relative_to(skink).as_posix(), made + f.read_bytes())
 PY
 }
 contents() { python3 -c 'import sys, zipfile, hashlib
@@ -66,6 +68,20 @@ check "the result is what a full build packages" "$(contents "$tmp/two.app")" "$
 
 overlay save "$key" "$tmp/one.app" "$tree" 2>/dev/null; check "an app that doesn't match its source isn't kept" 1 $?
 
+cp -R "$tmp/one.app" "$tmp/cut.app"
+python3 - "$tmp/one.app" "$tmp/cut.app" <<'PY'
+import sys, zipfile
+old, new = (zipfile.ZipFile(app + "/Contents/Resources/browser/omni.ja", mode) for app, mode in zip(sys.argv[1:], "rw"))
+with old, new:
+    for n in old.namelist():
+        new.writestr(n, old.read(n)[:500] if n.endswith("next/shell.xhtml") else old.read(n))
+PY
+rm -rf "$SKINK_SLOT_ROOT/bases"; mv "$tmp/tree" "$tmp/tree-two"
+cp -R "$wt/src" "$tmp/src-two"; cp -R "$repo/src/." "$wt/src/"; stage one
+overlay save "$key" "$tmp/cut.app" "$tree" 2>/dev/null; check "nor is one with a window file cut off" 1 $?
+overlay save "$key" "$tmp/one.app" "$tree" 2>/dev/null; check "the whole one is" 0 $?
+rm -rf "$wt/src" "$tree"; mv "$tmp/src-two" "$wt/src"; mv "$tmp/tree-two" "$tree"
+
 # Anything a base can't stand in for must need a new one.
 needs_build() {
   overlay find >/dev/null; check "$1 needs a full build" 1 $?
@@ -76,6 +92,7 @@ changed "a new Firefox release" "firefox.txt" "# x"
 changed "a build setting" "mozconfig" "# x"
 changed "branding" "branding/pref/firefox-branding.js" "// x"
 changed "skink.xhtml" "src/browser/base/content/skink/skink.xhtml" "x"
+changed "the new UI's shell.xhtml" "src/browser/base/content/skink/next/shell.xhtml" "x"
 changed "a file packaged elsewhere" "src/browser/components/aiwindow/models/PageActions.sys.mjs" "// x"
 echo x >"$wt/src/browser/actors/New.sys.mjs"; needs_build "a new file"; rm "$wt/src/browser/actors/New.sys.mjs"
 check "with all of them undone, the base is back" "$base" "$(overlay find)"
