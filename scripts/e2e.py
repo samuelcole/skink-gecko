@@ -46,13 +46,18 @@ class StalledProgress(AssertionError):
 # Captured verbatim in each test's own stdout/stderr log (Skink.launch). These carry
 # only a task id, token counts, a 0-1 progress fraction, elapsed seconds and a rate --
 # never prompt or answer text -- so they're safe to read and to quote in a message.
-_NATIVE_LAUNCH_RE = re.compile(r"slot launch_slot_: id\s+\d+ \| task (\d+) \| processing task")
+# llama.cpp right-pads these numbers to a fixed column width (e.g. "t =  37.54 s",
+# "n_tokens =   2048"), so every "=" and every number here allows any amount of
+# whitespace around it, not just the single space a hand-written example might use.
+_NATIVE_LAUNCH_RE = re.compile(r"slot\s+launch_slot_:\s+id\s+\d+\s*\|\s*task\s+(\d+)\s*\|\s*processing task")
 _NATIVE_PROGRESS_RE = re.compile(
-    r"task (\d+) \| prompt processing, n_tokens\s*=\s*(\d+), progress = ([\d.]+), "
-    r"t = ([\d.]+) s / ([\d.]+) tokens per second"
+    r"task\s+(\d+)\s*\|\s*prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*"
+    r"t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second"
 )
-_NATIVE_EVAL_DONE_RE = re.compile(r"task (\d+) \| prompt eval time =\s*[\d.]+ ms /\s*(\d+) tokens")
-_NATIVE_RELEASE_RE = re.compile(r"slot\s+release: id\s+\d+ \| task (\d+) \| stop processing: n_tokens = (\d+)")
+_NATIVE_EVAL_DONE_RE = re.compile(r"task\s+(\d+)\s*\|\s*prompt eval time\s*=\s*[\d.]+\s*ms\s*/\s*(\d+)\s*tokens")
+_NATIVE_RELEASE_RE = re.compile(
+    r"slot\s+release:\s+id\s+\d+\s*\|\s*task\s+(\d+)\s*\|\s*stop processing:\s*n_tokens\s*=\s*(\d+)"
+)
 
 
 def native_turn_events(log_path, offset=0):
@@ -62,7 +67,8 @@ def native_turn_events(log_path, offset=0):
     own request was sent, so an earlier turn's (or an earlier test's own) events
     in the same append-only log are never read at all -- not merely outranked.
     Never includes prompt or answer text: these patterns only match the native
-    server's own numeric status lines."""
+    server's own numeric status lines. Reads the whole region at once; for a
+    long-running wait that polls repeatedly, use _NativeLogTail instead."""
     try:
         with open(log_path, "rb") as handle:
             handle.seek(offset)
@@ -85,6 +91,54 @@ def native_turn_events(log_path, offset=0):
             event.update(tokens=int(groups[1]))
         events.append(event)
     return events
+
+
+class _NativeLogTail:
+    """Feeds wait_for_slow_native_turn only the bytes written to the native-agent
+    log since the last poll, rather than re-reading and re-parsing the whole
+    file on every 0.1s tick for up to the hard ceiling. A line still being
+    written (no trailing newline yet) is held back and prefixed onto the next
+    read, so a number is never parsed while it's only half-written. Parses
+    with the same four regexes as native_turn_events (not a shared function:
+    that one is read directly, on its own, by an external evidence check)."""
+
+    def __init__(self, log_path, offset=0):
+        self._path = log_path
+        self._pos = offset
+        self._pending = ""
+
+    def read_new_events(self):
+        try:
+            with open(self._path, "rb") as handle:
+                handle.seek(self._pos)
+                chunk = handle.read()
+                self._pos = handle.tell()
+        except FileNotFoundError:
+            return []
+        if not chunk:
+            return []
+        text = self._pending + chunk.decode("utf-8", "replace")
+        cut = text.rfind("\n")
+        if cut == -1:
+            self._pending = text
+            return []
+        complete, self._pending = text[:cut + 1], text[cut + 1:]
+        found = []
+        for regex, kind in ((_NATIVE_LAUNCH_RE, "launch"), (_NATIVE_PROGRESS_RE, "progress"),
+                            (_NATIVE_EVAL_DONE_RE, "eval_done"), (_NATIVE_RELEASE_RE, "release")):
+            for match in regex.finditer(complete):
+                found.append((match.start(), kind, match.groups()))
+        found.sort(key=lambda item: item[0])
+        events = []
+        for _, kind, groups in found:
+            event = {"kind": kind, "task": int(groups[0])}
+            if kind == "progress":
+                event.update(tokens=int(groups[1]), progress=float(groups[2]),
+                              elapsed=float(groups[3]), rate=float(groups[4]))
+            elif kind in ("eval_done", "release"):
+                event.update(tokens=int(groups[1]))
+            events.append(event)
+        return events
 
 
 def _native_event_order(event):
@@ -124,44 +178,57 @@ def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=
     turn: a busy machine can make real, correct progress take far longer than any
     flat deadline, and SKK-396 found a flat deadline calling that a regression.
 
-    Within `base_timeout` seconds this behaves exactly like `wait`: poll `check()`
-    until it's true, ignoring the log entirely. Past that:
+    `log_path` (the test's own captured native-agent log, read only from byte
+    `offset` on -- which should be its size just before this turn's own request
+    was sent) is tailed for this turn's own events (_NativeLogTail reads only
+    the bytes new since the last poll, never the whole file again) from the very
+    start of the wait, not only once `base_timeout` has passed -- otherwise a
+    turn that's been silent since early on would wrongly look freshly active at
+    the `base_timeout` check. The turn's task id is whichever task is first seen
+    launched there; only that task's events count from then on, so an unrelated
+    earlier or later task can never read as this turn's progress (or as its
+    absence).
 
-    - `log_path` (the test's own captured native-agent log, read only from byte
-      `offset` on, which should be its size just before this turn's own request
-      was sent) is read for this turn's own events (native_turn_events). The
-      turn's task id is whichever task is first seen launched there; only that
-      task's events count from then on, so an unrelated earlier or later task
-      can never read as this turn's progress (or as its absence).
-    - Fails if no turn had launched by `base_timeout`: the request never even
-      reached the native agent.
+    Within `base_timeout` seconds, failure decisions are never made -- same as
+    `wait` -- even if the log already shows something worth failing on; only
+    `check()` can succeed early. Past `base_timeout`:
+
+    - Fails if no turn had launched at all: the request never even reached the
+      native agent.
     - Otherwise keeps waiting while that task's own furthest stage
       (_native_event_order: launched < mid-prompt, by tokens < prompt processing
       finished < released) keeps advancing, failing if it hasn't advanced in
       `stall_timeout` seconds -- measured from the wall-clock time that stage was
-      first observed, not from `base_timeout` or from the log's own timestamps.
+      first observed (which can be well before `base_timeout`), not from
+      `base_timeout` itself or from the log's own timestamps.
     - Once released, the native agent's own work is done; fails if `check()`
-      still isn't true within `release_grace` seconds of that, since the turn
-      finished without ever saving an answer -- a different failure than a slow
-      or stalled model.
+      still isn't true within `release_grace` seconds of that (again measured
+      from when release was first observed, even if that was before
+      `base_timeout`), since the turn finished without ever saving an answer --
+      a different failure than a slow or stalled model.
     - Never waits past the hard `ceiling` on total elapsed time, so a truly
       stalled or failed turn still fails in bounded time instead of hanging.
-      (The agent's own request deadline is well inside this: 120s per turn, in
-      src/providers/local/inference.cpp at the pinned skink-agent commit --
-      this harness never needs to wait that long for the agent to give up on
-      its own.)
+      The native agent has its own, separate 120s deadline on a single turn's
+      whole request (src/providers/local/inference.cpp, at the pinned
+      skink-agent commit): since that's well under `ceiling`, a healthy agent
+      always reaches some terminal outcome of its own well before `ceiling`
+      could fire, so `ceiling` is a backstop for something else hanging (the
+      app or the harness, before ever reaching that request), not a value
+      racing the agent's own timeout.
 
     `poll`, if given, is called each iteration and treated as an immediate
     failure when truthy (the app process exiting). Raises StalledProgress on
     failure; never returns a value.
 
-    A failure message may cite a task id and the log's own tokens/progress/rate
-    numbers (safe: no prompt or answer text), but nothing else from the log or
-    from `check`.
+    A failure message may cite a task id, the log's own tokens/progress/rate
+    numbers, and the actual measured number of seconds since the relevant event
+    (safe: no prompt or answer text), but nothing else from the log or from
+    `check`.
     """
     start = now()
     deadline = start + base_timeout
     ceiling_deadline = start + ceiling
+    tail = _NativeLogTail(log_path, offset)
     our_task = None
     best_event = None
     activity_at = start
@@ -180,39 +247,36 @@ def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=
                 f"Timed out waiting for {label} after the {ceiling:.0f}s ceiling "
                 f"({_describe_native_event(our_task, best_event)}). See {log_path}"
             )
-        if current >= deadline:
-            events = native_turn_events(log_path, offset)
-            if our_task is None:
-                launches = [event["task"] for event in events if event["kind"] == "launch"]
-                if not launches:
-                    raise StalledProgress(
-                        f"Timed out waiting for {label} after {base_timeout:.0f}s: "
-                        f"no native turn ever started. See {log_path}"
-                    )
-                our_task = launches[0]
-            candidate = None
-            for event in events:
-                if event["task"] != our_task:
-                    continue
-                if candidate is None or _native_event_order(event) > _native_event_order(candidate):
-                    candidate = event
-            if candidate is not None and (best_event is None or
-                                           _native_event_order(candidate) > _native_event_order(best_event)):
-                best_event = candidate
+
+        # Track activity through the whole wait, not only after base_timeout.
+        for event in tail.read_new_events():
+            if our_task is None and event["kind"] == "launch":
+                our_task = event["task"]
+            if event["task"] != our_task:
+                continue
+            if best_event is None or _native_event_order(event) > _native_event_order(best_event):
+                best_event = event
                 activity_at = current
-                if candidate["kind"] == "release":
+                if event["kind"] == "release":
                     released_at = current
+
+        if current >= deadline:
+            if our_task is None:
+                raise StalledProgress(
+                    f"Timed out waiting for {label} after {base_timeout:.0f}s: "
+                    f"no native turn ever started. See {log_path}"
+                )
             if best_event is not None and best_event["kind"] == "release":
                 if current - released_at >= release_grace:
                     raise StalledProgress(
                         f"Timed out waiting for {label}: the native turn finished "
-                        f"{release_grace:.0f}s ago with no saved answer "
+                        f"{current - released_at:.0f}s ago with no saved answer "
                         f"({_describe_native_event(our_task, best_event)}). See {log_path}"
                     )
             elif current - activity_at >= stall_timeout:
                 raise StalledProgress(
                     f"Timed out waiting for {label}: no forward progress in the native "
-                    f"log for {stall_timeout:.0f}s ({_describe_native_event(our_task, best_event)}). "
+                    f"log for {current - activity_at:.0f}s ({_describe_native_event(our_task, best_event)}). "
                     f"See {log_path}"
                 )
         sleep(0.1)
