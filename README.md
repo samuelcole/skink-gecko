@@ -132,7 +132,7 @@ It releases the commit that's checked out, which must be clean and already on `o
 - goose (`scripts/fetch-goose.sh`) and the skink-agent checkout above (`SKINK_AGENT_SOURCE`);
 - for `--publish`, `gh` signed in with permission to create releases on this repository.
 
-It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag.
+It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag. `scripts/release.sh --build <N>` picks a higher one and never publishes, for testing an update between two builds that aren't published. Each run empties `dist/`, so copy the first build's zips out before making the second. Use such a build only for testing: it can't download its memory archive, which isn't published, and a later release can get the same number.
 
 ### Updates
 
