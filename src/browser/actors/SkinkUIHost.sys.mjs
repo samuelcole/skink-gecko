@@ -39,6 +39,7 @@ const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "ses
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
+const PAGE_ANSWER_MS = 10000;
 // Only the local model runs here, so don't suggest another provider.
 const MEMORY_ADVICE = "Close some apps and try again.";
 
@@ -49,6 +50,25 @@ function check(ok) {
 function sanitizeHostPort(hostPort) {
   const cleaned = String(hostPort).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
   return cleaned || null;
+}
+
+// What a page's own process says, or null. A page stuck in a script never
+// answers and a crashed one can't, so neither holds up the agent or a stop.
+async function askPage(global, message, data, signal) {
+  let timer, onAbort;
+  const gaveUp = new Promise(resolve => {
+    timer = setTimeout(() => resolve(null), PAGE_ANSWER_MS);
+    onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([global.getActor("SkinkPage").sendQuery(message, data), gaveUp]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function asObject(value) {
@@ -365,12 +385,13 @@ export function connect(window) {
     const browser = panes.get(session)?.browser;
     const shown = webDocument(browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
-    const page = await shown.global.getActor("SkinkPage").sendQuery("Skink:Read");
+    const page = await askPage(shown.global, "Skink:Read", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(browser)?.global !== shown.global) {
       return { text: "The page changed while it was being read. Read it again.", isError: true };
     }
-    const text = String(page?.text ?? "");
+    if (!page) return { text: "The page isn't answering.", isError: true };
+    const text = String(page.text ?? "");
     if (!text.trim()) return { text: "The page has no text to read.", isError: true };
     // The agent goes by these lines, so the page's own title stays on one.
     const title = (browser.contentTitle || "").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -390,9 +411,13 @@ export function connect(window) {
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
-    const found = await global.getActor("SkinkPage").sendQuery("Skink:Point", { quote });
+    const found = await askPage(global, "Skink:Point", { quote }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (!found?.ok) return { text: found?.error || "That passage is not on this page.", isError: true };
+    if (webDocument(pane.browser)?.global !== global) {
+      return { text: "The page changed before the passage was marked. Read it again.", isError: true };
+    }
+    if (!found) return { text: "The page isn't answering.", isError: true };
+    if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
     // A page out of sight may be laid out at another size once it shows.
     pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
     return { text: "Highlighted." };
@@ -401,9 +426,10 @@ export function connect(window) {
   function pointAgain(pane) {
     const { pointed, browser } = pane;
     if (!pointed || window.skinkPaneHost?.selected() !== browser) return;
-    pane.pointed = null;
-    // Drawn once the page has its new size.
+    // Drawn once the page has its new size, unless it's out of sight again.
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
+      pane.pointed = null;
       if (webDocument(browser)?.global !== pointed.global) return;
       pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
     }));
@@ -418,9 +444,11 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    let pane, browser;
+    let pane, browser, before, within;
     try {
       pane = ensurePane(session);
+      before = pane.browser.browsingContext?.currentWindowGlobal;
+      within = url.hash && pane.browser.currentURI?.specIgnoringRef === url.href.split("#")[0];
       browser = await ensurePaneLoaded(pane, url.href, signal);
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
@@ -429,13 +457,22 @@ export function connect(window) {
     if (!browser.isConnected || pane.browser !== browser) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
+    // The document from before is still there, even if under the new address: a
+    // page that hasn't answered yet, which may still come, or no page at all (a download).
+    // Only a move within the same page keeps its document.
+    if (browser.browsingContext?.currentWindowGlobal === before && !within) {
+      if (browser.webProgress?.isLoadingDocument) {
+        return { text: "The page is taking too long to open.", isError: true };
+      }
+      if (webDocument(browser)) return { text: "The page did not open.", isError: true };
+    }
     const loaded = webDocument(browser);
     if (!loaded) {
       await takeAway(browser);
       return { text: "The page did not load.", isError: true };
     }
     // Asked of the page's own process: the channel isn't visible from here.
-    const status = await loaded.global.getActor("SkinkPage").sendQuery("Skink:ResponseStatus").catch(() => null);
+    const status = await askPage(loaded.global, "Skink:ResponseStatus", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(browser)?.global !== loaded.global) {
       return { text: "The page pane changed before it finished loading.", isError: true };

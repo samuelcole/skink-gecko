@@ -510,6 +510,7 @@ class UINext(unittest.TestCase):
         hit = m.execute_script("""
             const button = document.querySelector(arguments[0]);
             if (!button) return "missing";
+            button.scrollIntoView({block: "nearest"});
             const {left, top, width, height} = button.getBoundingClientRect();
             const [x, y] = [left + width / 2, top + height / 2];
             if (!button.contains(document.elementFromPoint(x, y))) return "covered";
@@ -991,6 +992,12 @@ class UINext(unittest.TestCase):
                 pass
 
             def do_GET(self):
+                if self.path == "/slow.html":
+                    slow.wait(60)
+                if self.path == "/nothing":
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 if self.path != "/check":
                     return super().do_GET()
                 self.send_response(403)
@@ -998,6 +1005,8 @@ class UINext(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b"<!doctype html><title>Just a moment...</title><h1>Are you a person?</h1>")
 
+        slow = self.slow = threading.Event()
+        self.addCleanup(slow.set)
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
@@ -1053,8 +1062,8 @@ class UINext(unittest.TestCase):
                          "a page's title must not pass for another address")
         self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
         # Steps are in the agent's words, not tool names.
-        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)"),
-                         [f"Did step {i}" for i in range(4)])
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+                  == [f"Did step {i}" for i in range(4)], "each step in the agent's words")
         self.screenshot(m, f"{self._testMethodName}-pointed")
         listed()
 
@@ -1079,6 +1088,22 @@ class UINext(unittest.TestCase):
         self.assertTrue(results[0]["failed"], results)
         self.assertIn("Just a moment", results[0]["text"])
         self.assertEqual(showing(), base + "/check")
+        listed()
+
+        # A slow page isn't taken for the one before it, or given up on: it can still come.
+        (folder / "slow.html").write_text("<!doctype html><title>Slow</title><h1>Here at last</h1>")
+        results = ask([["webpane_open", {"url": hours}], ["webpane_open", {"url": base + "/slow.html"}]])
+        self.assertEqual([r["failed"] for r in results], [False, True], results)
+        self.assertIn("too long", results[1]["text"])
+        self.slow.set()
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Slow", "the slow page, once it answers")
+        listed()
+
+        # An address with nothing to show leaves the page before; a place in the same page opens.
+        results = ask([["webpane_open", {"url": hours}], ["webpane_open", {"url": base + "/nothing"}],
+                       ["webpane_open", {"url": hours + "#tuesday"}]])
+        self.assertEqual([r["failed"] for r in results], [False, True, False], results)
+        self.assertIn("#tuesday", results[2]["text"])
         listed()
 
         # Pointed at while the list was on show: in view once the item is.

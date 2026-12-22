@@ -132,7 +132,7 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
         <ul className="skink-tool-calls">
           {turn.toolCalls.map(call => (
             <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-permission={call.permission ?? ""}>
-              {call.step ?? call.title}
+              {call.step || call.title}
             </li>
           ))}
         </ul>
