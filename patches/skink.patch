@@ -302,7 +302,7 @@ index 6effd77..d3e2b39 100644
        <description id="trademark" data-l10n-id="trademarkInfo"></description>
      </vbox>
 diff --git a/browser/base/content/aboutDialog.js b/browser/base/content/aboutDialog.js
-index 9ce7aa0..62a4fb9 100644
+index 9ce7aa0..abb11bf 100644
 --- a/browser/base/content/aboutDialog.js
 +++ b/browser/base/content/aboutDialog.js
 @@ -12,11 +12,6 @@ var { AppConstants } = ChromeUtils.importESModule(
@@ -317,7 +317,7 @@ index 9ce7aa0..62a4fb9 100644
  if (AppConstants.MOZ_UPDATER) {
    Services.scriptloader.loadSubScript(
      "chrome://browser/content/aboutDialog-appUpdater.js",
-@@ -117,51 +112,9 @@ function init() {
+@@ -117,52 +112,6 @@ function init() {
      }
    }
  
@@ -366,12 +366,10 @@ index 9ce7aa0..62a4fb9 100644
 -      true
 -    );
 -  }
-+  // Skink Gecko has no donation or "get involved" blurb (SKK-456): the
-+  // contributeDesc/contributeDescReferrals elements don't exist here, so
-+  // there's nothing to toggle or describe.
- 
+-
    if (AppConstants.IS_ESR) {
      document.getElementById("release").hidden = false;
+   }
 diff --git a/browser/locales/en-US/browser/aboutDialog.ftl b/browser/locales/en-US/browser/aboutDialog.ftl
 index 1b30273..386a5fe 100644
 --- a/browser/locales/en-US/browser/aboutDialog.ftl
