@@ -54,7 +54,7 @@ function serviceDir(home) {
   return PathUtils.join(data && PathUtils.isAbsolute(data) ? data : PathUtils.join(home, ".local", "share"), "skink");
 }
 
-function paths() {
+export function paths() {
   const testRoot = Services.prefs.getStringPref("skink.goose.dataRoot", "");
   const home = Services.dirsvc.get("Home", Ci.nsIFile).path;
   const dir = testRoot ? PathUtils.join(testRoot, "service") :
@@ -195,14 +195,14 @@ async function gatewayModels(win, api) {
 }
 
 // The agent refuses when free memory is below its estimate, and reports both.
-function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
+export function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
   const gb = bytes => (bytes / 2 ** 30).toFixed(1);
   return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
     `${gb(required)} GB and ${gb(available)} GB is free. ${advice}`;
 }
 
 // The agent's structured refusal in a failed reply, or null for any other failure.
-function memoryRefusal(reply) {
+export function memoryRefusal(reply) {
   const data = reply.error?.data;
   if (data?.reason !== "memory" || !Number.isSafeInteger(data.required) || !Number.isSafeInteger(data.available))
     return null;
@@ -210,7 +210,8 @@ function memoryRefusal(reply) {
   return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
 }
 
-async function startAgent(model, gateway) {
+export async function startAgent(model, gateway, options = {}) {
+  const { browserApprovals = true, memory = true, onSpawn } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
@@ -221,7 +222,7 @@ async function startAgent(model, gateway) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
-  if (PathUtils.isAbsolute(model)) {
+  if (memory && PathUtils.isAbsolute(model)) {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
@@ -232,8 +233,9 @@ async function startAgent(model, gateway) {
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment: { ...environment, SKINK_BROWSER_APPROVALS: "1" },
+    environment: { ...environment, ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}) },
   });
+  onSpawn?.(proc);
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
     const ready = "skink-agent 0.2.0\n";
@@ -272,7 +274,7 @@ async function permissionRequest(params) {
   }
 }
 
-async function readAgent(proc, forward) {
+export async function readAgent(proc, forward) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
   while (true) {

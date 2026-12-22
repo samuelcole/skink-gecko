@@ -3,3 +3,4 @@ dist/
 goose/
 .agent-build/
 ui/node_modules/
+__pycache__/
