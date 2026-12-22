@@ -57,6 +57,9 @@ The to-do list, with a scripted agent, needs no model either:
   model load fails with "model_missing" still lets the list be used; the
   plain-language message appears only once something is run, not as an
   upfront banner.
+- test_suggestions_are_offered_started_and_dismissed: with no model, the
+  list offers suggestions; dismissing one starts nothing, and starting one
+  makes it an ordinary item.
 - test_the_agent_failing_to_start_says_what_to_do: an agent that exits
   immediately leaves the window saying, in plain words, that Skink
   couldn't start and what to do about it.
@@ -336,6 +339,8 @@ def update(sid, u):
 print("skink-agent 0.2.0", flush=True)
 items = []
 item_seq = 0
+offers = [{"identifier": f"g{i}", "source": "first_day", "created_at": "", **o} for i, o in enumerate(
+    json.load(open(data + "/suggestions")) if os.path.exists(data + "/suggestions") else [])]
 sessions = 0
 model = {"state": "loading"}
 def watch_model():
@@ -367,6 +372,14 @@ while True:
         out(id=m["id"], result={"sessionId": f"s{sessions}"})
     elif method == "session/load":
         out(id=m["id"], result={})
+    elif method == "skink/suggestions":
+        taken = [o for o in offers if o["identifier"] == p.get("id")]
+        if taken: offers.remove(taken[0])
+        if p.get("action") == "accept":
+            item_seq += 1
+            items.append({"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": taken[0]["text"]})
+            out(id=m["id"], result={"item": items[-1]})
+        else: out(id=m["id"], result={} if taken else {"suggestions": offers[:3]})
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
@@ -457,12 +470,13 @@ class UINext(unittest.TestCase):
     extra_env: dict = {}
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False, extra_env: dict = None, extra_prefs: dict = {}) -> Marionette:
+                again: bool = False, extra_env: dict = None, extra_prefs: dict = {}, files: dict = {}) -> Marionette:
         """again: start the copy this test already ran, with the same profile
         and data, after quit_app(). extra_env: test-only environment
         variables for the app process itself (SKINK_TEST_LOAD_SECONDS and
         friends), forwarded to skink-agent only under skink.goose.dataRoot
-        (see SkinkUIParent.sys.mjs's own startAgent)."""
+        (see SkinkUIParent.sys.mjs's own startAgent). files: JSON to put in
+        the data folder before the app starts, by name."""
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
@@ -478,6 +492,8 @@ class UINext(unittest.TestCase):
         data = root / "goose"
         data.mkdir()
         self.data_root = data
+        for name, value in files.items():
+            (data / name).write_text(json.dumps(value))
         model_path = ""
         if model:
             if not self.model:
@@ -1396,6 +1412,56 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking off still works after the failure")
         self.real_click(m, "[data-testid=item-remove]")
         self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
+
+    def test_suggestions_are_offered_started_and_dismissed(self):
+        """Before there's a model, the list offers suggestions that don't
+        look or act like the person's own items. Dismissing one starts
+        nothing; starting one makes it an ordinary item and runs it."""
+        texts = ["Find a simple weeknight pasta recipe and open it.",
+                 "Open today's top news story and sum it up in three lines.",
+                 "Find a well-reviewed book to read this weekend."]
+        later = {"text": "Book the dentist.", "reason": "You mentioned this on Tuesday."}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "suggestions": [{"text": t} for t in texts] + [later],
+            "model-state": {"state": "failed", "reason": "model_missing"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+
+        def offered():
+            return m.execute_script("return [...document.querySelectorAll('[data-testid=suggestion-name]')].map(e => e.innerText)")
+
+        self.wait(lambda: offered() == texts, "three suggestions, with no model")
+        self.assertEqual(self.rows(m), [], "a suggestion isn't on the list")
+        # Measured against the row that would clip it, not its own box.
+        self.assertEqual(m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=suggestion]')].filter(row => {
+              const box = row.getBoundingClientRect();
+              return row.querySelector('input') || getComputedStyle(row).borderTopStyle !== 'dashed' ||
+                [...row.querySelectorAll('p, button')].some(el => {
+                  const range = document.createRange();
+                  range.selectNodeContents(el);
+                  const r = range.getBoundingClientRect();
+                  return !r.width || r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom;
+                });
+            }).length;
+        """), 0, "each is outlined, has no checkbox, and shows all its text")
+        self.screenshot(m, f"{self._testMethodName}-first-start")
+
+        self.real_click(m, "[data-testid=suggestion]:nth-of-type(2) [data-testid=suggestion-dismiss]")
+        self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
+                         "You mentioned this on Tuesday.")
+        self.assertEqual(self.rows(m), [], "dismissing adds nothing")
+        self.assertFalse((self.data_root / "prompts.log").exists(), "nothing may run until it's started")
+
+        self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
+        self.wait(lambda: m.execute_script("return document.querySelector('.skink-item-head h1')?.innerText") == texts[0],
+                  "a started suggestion to open like an item you typed")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: [r["name"] for r in self.rows(m)] == [texts[0]], "it to be an ordinary item")
+        self.assertEqual(offered(), [texts[2], "Book the dentist."])
+        self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), [texts[0]])
+        self.screenshot(m, f"{self._testMethodName}-started")
 
     def test_too_little_memory_still_lets_the_list_work(self):
         """The other reason a load can fail — too little free memory,

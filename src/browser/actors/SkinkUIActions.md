@@ -78,7 +78,7 @@ host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel` and `skink/items` (the to-do list) reach the agent, each
+`session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`

@@ -8,16 +8,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AcpClient, type Item, type LineTransport } from "../src/agent/connection.ts";
+import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
 import { needsYou, TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
-function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready") {
+function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = []) {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
     identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", ...item,
+  }));
+  const suggestions: Suggestion[] = offers.map((text, i) => ({
+    identifier: `g${i + 1}`, source: "first_day", created_at: "", text,
   }));
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
@@ -48,6 +51,11 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       say(params.sessionId, "agent_message_chunk", "earlier answer");
       task(params.sessionId, "idle");
       return {};
+    }
+    if (method === "skink/suggestions") {
+      if (params.action === undefined) return { suggestions: suggestions.slice(0, 3) };
+      const [taken] = suggestions.splice(suggestions.findIndex(other => other.identifier === params.id), 1);
+      return params.action === "accept" ? answer({ method: "skink/items", params: { action: "add", text: taken!.text } }) : {};
     }
     assert.equal(method, "skink/items");
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
@@ -99,11 +107,11 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   };
   const list = new TaskList(new AcpClient(transport), "/work", model);
   return {
-    list, items, sent, finish,
+    list, items, suggestions, sent, finish,
     failNext(...errors: object[]) {
       failures = errors;
     },
-    methods: () => sent.filter(m => m.method !== "skink/items").map(m => m.method),
+    methods: () => sent.filter(m => !["skink/items", "skink/suggestions"].includes(m.method)).map(m => m.method),
     prompts: () => sent.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text),
   };
 }
@@ -488,7 +496,8 @@ test("run() goes straight to the agent once the model is already ready or alread
 test("the agent's reasons become messages a person can read, and a failed run frees the queue", async () => {
   const agent = fakeAgent([{ text: "a" }]);
   const { list, failNext, finish } = agent;
-  failNext({ code: -32603, message: "x", data: { reason: "items_unreadable" } });
+  const unreadable = { code: -32603, message: "x", data: { reason: "items_unreadable" } };
+  failNext(unreadable, unreadable); // the suggestions, then the list
   await list.start();
   assert.match(list.getSnapshot().error!, /can't read your list/);
   assert.equal(list.getSnapshot().items, null, "never shown as an empty list");
@@ -542,4 +551,67 @@ test("an item waiting for the model isn't marked, but one whose run failed is", 
   assert.equal(await ran, false);
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "This didn't work. Try again." });
   assert.equal(marked("i1"), true, "a failed run needs the person's attention");
+});
+
+const offered = (list: TaskList) => list.getSnapshot().suggestions.map(suggestion => suggestion.text);
+
+test("suggestions are asked for before anything can be added, and aren't items until accepted", async () => {
+  const { list, sent } = fakeAgent([], "ready", ["pasta", "news", "book"]);
+  void list.start();
+  await list.ask("my own");
+  await settle();
+  assert.deepEqual([sent[0]!.method, sent[0]!.params], ["skink/suggestions", {}]);
+  assert.deepEqual(offered(list), ["pasta", "news", "book"]);
+  assert.deepEqual(list.getSnapshot().items!.map(item => item.text), ["my own"]);
+});
+
+test("starting a suggestion works like starting an item you typed", async () => {
+  const { list, items, prompts, finish } = fakeAgent([], "ready", ["pasta", "news"]);
+  await list.start();
+  await settle();
+  void list.accept("g1");
+  assert.deepEqual(offered(list), ["news"], "gone at once, so a second click can't start it twice");
+  assert.equal(await list.accept("g1"), false);
+  await settle();
+  assert.deepEqual(items.map(item => item.text), ["pasta"]);
+  assert.equal(list.getSnapshot().open, items[0]!.identifier);
+  assert.deepEqual(prompts(), ["pasta"]);
+  finish("Here's one.");
+  await settle();
+  assert.equal(list.getSnapshot().running, null);
+});
+
+test("dismissing a suggestion removes it, starts nothing, and lets the next one in", async () => {
+  const { list, items, suggestions, methods } = fakeAgent([], "ready", ["a", "b", "c", "d"]);
+  await list.start();
+  await settle();
+  assert.equal(await list.dismiss("g2"), true);
+  await settle();
+  assert.deepEqual(offered(list), ["a", "c", "d"]);
+  assert.equal(suggestions.length, 3);
+  assert.deepEqual([items, methods()], [[], []]);
+});
+
+test("a suggestion that couldn't be started or dismissed comes back, with the reason", async () => {
+  const { list, failNext, methods } = fakeAgent([], "ready", ["pasta"]);
+  await list.start();
+  await settle();
+  for (const change of [() => list.accept("g1"), () => list.dismiss("g1")]) {
+    failNext({ code: -32603, message: "x", data: { reason: "items_unreadable" } });
+    assert.equal(await change(), false);
+    await settle();
+    assert.deepEqual(offered(list), ["pasta"]);
+    assert.match(list.getSnapshot().error!, /can't read your list/);
+  }
+  assert.deepEqual(methods(), []);
+});
+
+test("an agent that can't give suggestions still gives the list, with no error", async () => {
+  const { list, failNext } = fakeAgent([{ text: "mine" }]);
+  failNext({ code: -32601, message: "Unsupported" });
+  await list.start();
+  await settle();
+  assert.equal(list.getSnapshot().error, null);
+  assert.equal(list.getSnapshot().items!.length, 1);
+  assert.deepEqual(offered(list), []);
 });

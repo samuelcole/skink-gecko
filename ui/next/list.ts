@@ -7,12 +7,14 @@
 // right now: which item is running, which are waiting their turn, and which
 // one is open. Losing it on a restart loses nothing the person entered.
 
-import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Suggestion, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
 
 export interface ListState {
   /** Null until the agent first answers. */
   items: Item[] | null;
+  /** What Skink offers, not on the list until it's accepted. */
+  suggestions: Suggestion[];
   running: string | null;
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
@@ -62,7 +64,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+    items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
     runErrors: {},
   };
   #listeners = new Set<() => void>();
@@ -81,6 +83,7 @@ export class TaskList {
   // for the same item.
   #tickets = new Map<string, symbol>();
   #refreshes = 0;
+  #suggestionReads = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
@@ -215,6 +218,9 @@ export class TaskList {
   /** First read of the list. Items ticked off just before the last close
    * never got to leave it, so they do now. */
   async start(): Promise<void> {
+    // Before anything can be added: the agent offers its first-day
+    // suggestions only while the list has never been used.
+    void this.#refreshSuggestions();
     await this.refresh();
     const done = this.#state.items?.filter(item => item.state === "done") ?? [];
     if (done.length) await this.#try(() => Promise.all(done.map(item => this.#update(item.identifier, { state: "archived" }))));
@@ -245,6 +251,43 @@ export class TaskList {
       void this.run(id);
     }
     return added;
+  }
+
+  /** Not being able to read these shows none: nothing in them is the
+   * person's own. */
+  async #refreshSuggestions(): Promise<void> {
+    const turn = ++this.#suggestionReads;
+    const suggestions = await this.#client.listSuggestions().catch(() => []);
+    if (turn === this.#suggestionReads) this.#set({ suggestions });
+  }
+
+  /** Takes a suggestion off the screen at once, and lets the agent's answer
+   * bring it back if the change fails. */
+  async #settleSuggestion(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    const suggestions = this.#state.suggestions.filter(other => other.identifier !== id);
+    if (suggestions.length === this.#state.suggestions.length) return false;
+    this.#suggestionReads++; // an answer already on its way still has it
+    this.#set({ suggestions });
+    const settled = await this.#try(change);
+    void this.#refreshSuggestions();
+    return settled;
+  }
+
+  /** Puts a suggestion on the list and starts it, as `ask` does. */
+  async accept(id: string): Promise<boolean> {
+    let item = "";
+    const added = await this.#settleSuggestion(id, async () => {
+      item = (await this.#client.acceptSuggestion(id)).identifier;
+    });
+    if (added && this.#item(item)) {
+      void this.show(item);
+      void this.run(item);
+    }
+    return added;
+  }
+
+  dismiss(id: string): Promise<boolean> {
+    return this.#settleSuggestion(id, () => this.#client.dismissSuggestion(id));
   }
 
   edit(id: string, text: string): Promise<boolean> {

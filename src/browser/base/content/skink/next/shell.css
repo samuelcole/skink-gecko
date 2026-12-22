@@ -459,6 +459,24 @@
   overflow: visible;
 }
 
+/* Skink's idea, not the person's: an outline of a row, its text lined up
+   with the names of the items above. */
+.skink-suggestion {
+  margin-block-start: var(--space-small, 0.5rem);
+  border: 1px dashed var(--border-color, ThreeDShadow);
+  border-radius: 8px;
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+.skink-suggestion fieldset {
+  padding-inline-start: calc(var(--space-medium, 0.75rem) + 1.7em + 2 * var(--space-small, 0.5rem));
+}
+
+.skink-suggestion p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .skink-item-actions {
   flex: none;
   display: flex;

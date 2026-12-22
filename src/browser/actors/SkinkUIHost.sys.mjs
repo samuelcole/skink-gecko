@@ -35,7 +35,7 @@ import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
-  "skink/items"]);
+  "skink/items", "skink/suggestions"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -668,6 +668,9 @@ export function connect(window) {
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
+    }
+    if (method === "skink/suggestions") {
+      return Object.fromEntries(["action", "id"].filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     check(typeof params.sessionId === "string"); // session/cancel
     return { sessionId: params.sessionId };

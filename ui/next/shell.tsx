@@ -21,7 +21,7 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { needsYou, TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
-import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
+import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
@@ -519,6 +519,45 @@ function Row({
   );
 }
 
+/** Something Skink offers. No checkbox and no way to open it, because it
+ * isn't the person's until they start it. */
+function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion; list: TaskList; disabled: boolean }) {
+  const { identifier: id, reason } = suggestion;
+  const name = suggestion.text ?? suggestion.url ?? "";
+  const rowRef = useRef<HTMLLIElement | null>(null);
+
+  function dismiss() {
+    const wasHere = rowRef.current?.contains(document.activeElement);
+    void list.dismiss(id);
+    // The button is going; don't leave the keyboard nowhere.
+    if (wasHere) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+  }
+
+  return (
+    <li ref={rowRef} data-testid="suggestion" className="skink-item skink-suggestion">
+      <fieldset disabled={disabled}>
+        <legend className="skink-visually-hidden">Suggestion: {name}</legend>
+        <div className="skink-item-body">
+          <p data-testid="suggestion-name">{name}</p>
+          {reason && (
+            <p data-testid="suggestion-reason" className="skink-item-note">
+              {reason}
+            </p>
+          )}
+        </div>
+        <div className="skink-item-actions">
+          <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => void list.accept(id)}>
+            Start
+          </button>
+          <button type="button" data-testid="suggestion-dismiss" aria-label={`Dismiss: ${name}`} onClick={dismiss}>
+            Dismiss
+          </button>
+        </div>
+      </fieldset>
+    </li>
+  );
+}
+
 function Conversation({
   item,
   state,
@@ -584,7 +623,7 @@ function Conversation({
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+  items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
   runErrors: {},
 };
 
@@ -728,6 +767,10 @@ function ListScreen({
                   draft={edits[item.identifier] ?? null}
                   setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
                 />
+              ))}
+            {list &&
+              state.suggestions.map(suggestion => (
+                <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
               ))}
           </ul>
         </main>
