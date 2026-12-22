@@ -652,24 +652,31 @@ function ListScreen({
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
-  // The main composer is never disabled: it's enabled and focused from the
-  // first frame, whether or not there's a list yet to take anything — only
-  // sending waits. Enter (or Go) before the list exists keeps what was
-  // typed and sends it the moment `list` shows up, unless it was edited
-  // since (compared against the live `draft` itself, not a stale copy).
+  // Enter before `list` exists queues the text, sent once it shows up
+  // unless setDraftTracked (below) sees a real edit first.
   const pendingSendRef = useRef<{ text: string; stay: boolean } | null>(null);
+  // A real edit (a plain string, neither "" nor the queued text) abandons
+  // the queued send; Composer's own clear/restore never look like one.
+  function setDraftTracked(value: SetStateAction<string>): void {
+    const pending = pendingSendRef.current;
+    if (pending && typeof value === "string" && value !== "" && value !== pending.text) {
+      pendingSendRef.current = null;
+    }
+    setDraft(value);
+  }
   useEffect(() => {
     const pending = pendingSendRef.current;
     if (!list || !pending) return;
     pendingSendRef.current = null;
-    if (draft !== pending.text) return;
     setDraft("");
-    void list.ask(pending.text, pending.stay);
-  }, [list, draft, setDraft]);
+    void list.ask(pending.text, pending.stay).then(sent => {
+      if (!sent) setDraft(current => (current === "" ? pending.text : current));
+    });
+  }, [list, setDraft]);
   function trySend(text: string, stay: boolean): Promise<boolean> {
     if (list) return list.ask(text, stay);
     pendingSendRef.current = { text, stay };
-    return Promise.resolve(false); // Composer restores the text; the effect above sends it later
+    return Promise.resolve(false); // Composer restores the text; the effect above sends it for real
   }
 
   return (
@@ -711,7 +718,7 @@ function ListScreen({
             action="Go"
             disabled={false}
             draft={draft}
-            setDraft={setDraft}
+            setDraft={setDraftTracked}
             onSend={text => trySend(text, false)}
             onStay={text => trySend(text, true)}
           />

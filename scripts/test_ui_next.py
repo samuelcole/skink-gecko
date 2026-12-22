@@ -398,6 +398,54 @@ while True:
 """
 
 
+# A third scripted agent, for the window before the agent itself has even
+# connected: it holds its own readiness line (the one SkinkUIHost waits on
+# before opening the channel at all) until DATA/start exists, so nothing
+# here reaches initialize() — or any other ACP message — until then.
+SCRIPTED_AGENT_HELD_READY = """#!PYTHON -u
+import json, os, sys, time
+data = "DATA"
+while not os.path.exists(data + "/start"):
+    time.sleep(0.05)
+print("skink-agent 0.2.0", flush=True)
+def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+items = []
+item_seq = 0
+sessions = 0
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    method = m.get("method")
+    p = m.get("params") or {}
+    if method == "initialize":
+        out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new":
+        sessions += 1
+        out(id=m["id"], result={"sessionId": f"s{sessions}"})
+    elif method == "skink/items":
+        if p.get("action") == "add" and os.path.exists(data + "/fail-add"):
+            out(id=m["id"], error={"code": -32603, "message": "no"})
+            continue
+        found = [i for i in items if i["identifier"] == p.get("id")]
+        if p.get("action") == "add":
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            items += found
+        elif found:
+            found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+    elif method == "session/prompt":
+        sid = p["sessionId"]
+        text = p["prompt"][0]["text"]
+        with open(data + "/prompts.log", "a") as f:
+            f.write(text + "\\n")
+        out(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}})
+        out(id=m["id"], result={"stopReason": "end_turn"})
+"""
+
+
 class UINext(unittest.TestCase):
     app_src: Path
     output: Path
@@ -1352,6 +1400,92 @@ class UINext(unittest.TestCase):
         info = status()
         self.assertTrue(info["text"], "an unavailable agent must still say something, not a blank window")
         self.assertNotIn("agent", info["text"].lower(), "wording for a non-developer never says \"agent\"")
+        self.screenshot(m, f"{self._testMethodName}-unavailable")
+
+    def test_the_composer_works_before_the_agent_connects(self):
+        """Before the agent has even connected (held here until a file
+        appears, well before initialize() could ever be sent), the box is
+        already enabled and focused, with no "Connecting" text. Enter
+        keeps the typed text in the box; once the agent connects, it's
+        sent exactly once and its conversation opens."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        box = "[data-testid=composer-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        body_text = lambda: m.execute_script("return document.getElementById('root')?.innerText ?? ''")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input",
+                  "the box focused before the agent has connected at all")
+        self.assertNotIn("Connecting to the agent", body_text())
+        self.screenshot(m, f"{self._testMethodName}-held")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello",
+                  "Enter keeps the text on screen; nothing can send it yet")
+        (self.data_root / "start").write_text("")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"),
+                  "its conversation to open once the agent connects and the queued send goes through")
+        self.wait(lambda: (self.data_root / "prompts.log").exists() and
+                  (self.data_root / "prompts.log").read_text().splitlines() == ["say hello"],
+                  "sent exactly once, only once the hold was released")
+
+    def test_editing_before_the_agent_connects_drops_the_queued_send(self):
+        """Enter before the agent connects queues the typed text; editing
+        the box for real (not Composer's own optimistic clear-and-restore)
+        before it connects abandons that queued send — the edited text
+        stays, and the original message never reaches the agent."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        box = "[data-testid=composer-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input",
+                  "the box focused before the agent has connected at all")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello", "queued, held in the box")
+        self.real_type(m, box, " there")
+        self.wait(lambda: m.execute_script(value) == "say hello there", "a real edit, kept as typed")
+        (self.data_root / "start").write_text("")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')") is False,
+                  "never opens a conversation: the edited text was never sent")
+        time.sleep(1)  # a wrongly-sent message would have reached this file by now
+        self.assertFalse((self.data_root / "prompts.log").exists(), "the abandoned message must never reach the agent")
+        self.assertEqual(m.execute_script(value), "say hello there", "the edited text is still there, unsent")
+        self.screenshot(m, f"{self._testMethodName}-after")
+
+    def test_a_queued_send_that_fails_once_the_agent_connects_keeps_the_text(self):
+        """Enter before the agent connects queues the text; if the add
+        itself then fails once the agent connects, the text comes back —
+        the same as a send typed after the agent was already there."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "fail-add").write_text("")
+        box = "[data-testid=composer-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input",
+                  "the box focused before the agent has connected at all")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello", "queued, held in the box")
+        (self.data_root / "start").write_text("")
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script(value) == "say hello",
+                  "a failed add must bring the queued text back, not lose it")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=back]')"),
+                          "never opens a conversation: the add itself failed")
+        self.screenshot(m, f"{self._testMethodName}-after")
+
+    def test_typed_text_survives_an_agent_that_cant_start(self):
+        """Enter's text stays in the box even once the agent is declared
+        unavailable, since nothing could ever have sent it."""
+        m = self.run_app(ui_next=True, agent="#!PYTHON -u\nimport sys\nsys.exit(1)\n")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        box = "[data-testid=composer-input]"
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        def status():
+            return m.execute_script("""
+                const el = document.querySelector('[data-testid=agent-status]');
+                return el && el.dataset.state;
+            """)
+        self.wait(lambda: status() == "unavailable", "the status to settle on unavailable")
+        self.assertEqual(m.execute_script(f"return document.querySelector('{box}')?.value"), "say hello",
+                          "typed text must never vanish just because the agent couldn't start")
         self.screenshot(m, f"{self._testMethodName}-unavailable")
 
     def test_each_item_keeps_its_own_page(self):
