@@ -27,11 +27,13 @@ import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
-// "unavailable" always shows CANT_START, whatever boot.ts's own message says.
+// "unavailable" shows CANT_START only when boot.ts passed no message of its
+// own (a host-given refusal the person can act on, e.g. a sign-in problem);
+// boot.ts's own doc comment on onPhase says which is which.
 const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 
-function phaseMessage(phase: ConnectionPhase): string {
+function phaseMessage(phase: ConnectionPhase, message: string | undefined): string {
   switch (phase) {
     // Nothing in words: the list and the box are already on screen, and a
     // blank status line for the brief moment this takes would only flash.
@@ -41,7 +43,7 @@ function phaseMessage(phase: ConnectionPhase): string {
     case "closed":
       return CLOSED;
     case "unavailable":
-      return CANT_START;
+      return message || CANT_START;
   }
 }
 
@@ -68,6 +70,7 @@ interface Agent {
 
 function useShell(wire: SkinkWireClient, cwd: string) {
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
+  const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
@@ -76,8 +79,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   useEffect(() => {
     let list: TaskList | undefined;
     const handle = boot(wire, {
-      onPhase(nextPhase) {
+      onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
+        setPhaseMessageText(message);
       },
       onReady(client, model) {
         list = new TaskList(client, cwd, model.state);
@@ -112,7 +116,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, []);
 
-  return { phase, agent, link, permissionRequest, setPermissionRequest };
+  return { phase, phaseMessageText, agent, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -649,11 +653,12 @@ function ListScreen({
   // Enter before `list` exists queues the text, sent once it shows up
   // unless setDraftTracked (below) sees a real edit first.
   const pendingSendRef = useRef<{ text: string; stay: boolean } | null>(null);
-  // A real edit (a plain string, neither "" nor the queued text) abandons
-  // the queued send; Composer's own clear/restore never look like one.
+  // A real edit (any plain string other than the queued text, "" included
+  // — emptying the box is still an edit) abandons the queued send;
+  // Composer's own clear/restore are never a plain string at this point.
   function setDraftTracked(value: SetStateAction<string>): void {
     const pending = pendingSendRef.current;
-    if (pending && typeof value === "string" && value !== "" && value !== pending.text) {
+    if (pending && typeof value === "string" && value !== pending.text) {
       pendingSendRef.current = null;
     }
     setDraft(value);
@@ -737,7 +742,7 @@ function ListScreen({
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
@@ -763,7 +768,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         data-state={phase}
         className={ready ? "skink-visually-hidden" : "skink-status"}
       >
-        {phaseMessage(phase)}
+        {phaseMessage(phase, phaseMessageText)}
       </p>
       {link && (
         <p data-testid="incoming-link" className="skink-incoming-link">

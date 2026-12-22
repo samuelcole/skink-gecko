@@ -1635,7 +1635,11 @@ class UINext(unittest.TestCase):
         """Enter before the agent connects queues the typed text; editing
         the box for real (not Composer's own optimistic clear-and-restore)
         before it connects abandons that queued send — the edited text
-        stays, and the original message never reaches the agent."""
+        stays, and the original message never reaches the agent. Emptying
+        the box entirely is still a real edit, the same as any other: it
+        must abandon the queue too, not just everything but "" ("" is also
+        what Composer's own clear-before-send uses, but only while nothing
+        is queued yet, which is what actually tells the two apart)."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         box = "[data-testid=composer-input]"
@@ -1646,12 +1650,27 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(value) == "say hello", "queued, held in the box")
         self.real_type(m, box, " there")
         self.wait(lambda: m.execute_script(value) == "say hello there", "a real edit, kept as typed")
+
+        # A second queued send, abandoned by emptying the box instead of
+        # editing it: the bug was that this exact case (an edit down to
+        # "", not away from it) fell through to the exception that only
+        # Composer's own pre-send clear needed, so the first queued send
+        # (not this one) escaped and still reached the agent. Backspace,
+        # not WebElement.clear(): the latter can set the field's value
+        # without an input event React notices, which would make this
+        # pass for the wrong reason (nothing ever reaching setDraftTracked
+        # at all) rather than for the fix actually being right.
+        self.real_type(m, box, Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello there", "queued again, held in the box")
+        self.real_type(m, box, Keys.BACK_SPACE * len("say hello there"))
+        self.wait(lambda: m.execute_script(value) == "", "emptying it for real, kept empty")
+
         (self.data_root / "start").write_text("")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')") is False,
-                  "never opens a conversation: the edited text was never sent")
+                  "never opens a conversation: nothing queued survived the edits")
         time.sleep(1)  # a wrongly-sent message would have reached this file by now
-        self.assertFalse((self.data_root / "prompts.log").exists(), "the abandoned message must never reach the agent")
-        self.assertEqual(m.execute_script(value), "say hello there", "the edited text is still there, unsent")
+        self.assertFalse((self.data_root / "prompts.log").exists(), "neither abandoned message may reach the agent")
+        self.assertEqual(m.execute_script(value), "", "the box is exactly as it was left: empty")
         self.screenshot(m, f"{self._testMethodName}-after")
 
     def test_a_queued_send_that_fails_once_the_agent_connects_keeps_the_text(self):
@@ -2701,15 +2720,26 @@ class UINext(unittest.TestCase):
     def restart(self, m):
         """Quit and start again with the old UI's choice in place. Marionette
         dismisses a prompt that is open when it attaches, so the app starts
-        with no choice (user.js) and the shell reloads once it is attached."""
+        with no choice (user.js); the list is there at once regardless (no
+        local model is ever a reason to wait), and the shell reloads once
+        it is attached."""
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
-        self.wait(lambda: "No local model" in self.status(m), "the shell without a choice")
+        composer = "[data-testid=composer-input]"
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
+                  "the shell without a choice")
         m.execute_script("""
+            window.__skinkRestartMarker = true;
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
             Services.tm.dispatchToMainThread(() => window.location.reload());
         """)
-        self.wait(lambda: "No local model" not in self.status(m), "the shell to reload")
+        # The marker (unlike composer-input, which exists again right after
+        # the reload too) only survives until the navigation that reload()
+        # causes actually happens, so its being gone is what proves the
+        # document, not just the React tree, is the new one.
+        self.wait(lambda: m.execute_script(
+            f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
+            "the shell to reload")
         return m
 
     def question(self, m):
