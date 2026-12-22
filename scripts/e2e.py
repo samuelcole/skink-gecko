@@ -60,21 +60,8 @@ _NATIVE_RELEASE_RE = re.compile(
 )
 
 
-def native_turn_events(log_path, offset=0):
-    """Every launch/progress/prompt-finished/release event for the native agent in
-    `log_path`, starting at byte `offset`, oldest first, as dicts with at least
-    "kind" and "task". `offset` should be the log's size just before the turn's
-    own request was sent, so an earlier turn's (or an earlier test's own) events
-    in the same append-only log are never read at all -- not merely outranked.
-    Never includes prompt or answer text: these patterns only match the native
-    server's own numeric status lines. Reads the whole region at once; for a
-    long-running wait that polls repeatedly, use _NativeLogTail instead."""
-    try:
-        with open(log_path, "rb") as handle:
-            handle.seek(offset)
-            text = handle.read().decode("utf-8", "replace")
-    except FileNotFoundError:
-        return []
+def _parse_native_events(text):
+    """The native server's status lines in `text`, in log order. See native_turn_events."""
     found = []
     for regex, kind in ((_NATIVE_LAUNCH_RE, "launch"), (_NATIVE_PROGRESS_RE, "progress"),
                         (_NATIVE_EVAL_DONE_RE, "eval_done"), (_NATIVE_RELEASE_RE, "release")):
@@ -93,14 +80,30 @@ def native_turn_events(log_path, offset=0):
     return events
 
 
+def native_turn_events(log_path, offset=0):
+    """Every launch/progress/prompt-finished/release event for the native agent in
+    `log_path`, starting at byte `offset`, oldest first, as dicts with at least
+    "kind" and "task". `offset` should be the log's size just before the turn's
+    own request was sent, so an earlier turn's (or an earlier test's own) events
+    in the same append-only log are never read at all -- not merely outranked.
+    Never includes prompt or answer text: these patterns only match the native
+    server's own numeric status lines. Reads the whole region at once; for a
+    long-running wait that polls repeatedly, use _NativeLogTail instead."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        return []
+    return _parse_native_events(text)
+
+
 class _NativeLogTail:
     """Feeds wait_for_slow_native_turn only the bytes written to the native-agent
     log since the last poll, rather than re-reading and re-parsing the whole
     file on every 0.1s tick for up to the hard ceiling. A line still being
     written (no trailing newline yet) is held back and prefixed onto the next
-    read, so a number is never parsed while it's only half-written. Parses
-    with the same four regexes as native_turn_events (not a shared function:
-    that one is read directly, on its own, by an external evidence check)."""
+    read, so a number is never parsed while it's only half-written."""
 
     def __init__(self, log_path, offset=0):
         self._path = log_path
@@ -123,22 +126,7 @@ class _NativeLogTail:
             self._pending = text
             return []
         complete, self._pending = text[:cut + 1], text[cut + 1:]
-        found = []
-        for regex, kind in ((_NATIVE_LAUNCH_RE, "launch"), (_NATIVE_PROGRESS_RE, "progress"),
-                            (_NATIVE_EVAL_DONE_RE, "eval_done"), (_NATIVE_RELEASE_RE, "release")):
-            for match in regex.finditer(complete):
-                found.append((match.start(), kind, match.groups()))
-        found.sort(key=lambda item: item[0])
-        events = []
-        for _, kind, groups in found:
-            event = {"kind": kind, "task": int(groups[0])}
-            if kind == "progress":
-                event.update(tokens=int(groups[1]), progress=float(groups[2]),
-                              elapsed=float(groups[3]), rate=float(groups[4]))
-            elif kind in ("eval_done", "release"):
-                event.update(tokens=int(groups[1]))
-            events.append(event)
-        return events
+        return _parse_native_events(complete)
 
 
 def _native_event_order(event):
