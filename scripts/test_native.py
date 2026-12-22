@@ -3245,7 +3245,8 @@ class Native(e2e.Skink):
         self.send_question("Name a flower.")
         note = "Something went wrong, so this turn didn't finish."
         shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
-        store = self.root / "goose/service/native/codex/chats.json"
+        # Each hosted account has its own store.
+        stores = lambda: list((self.root / "goose").rglob("chats.json"))
         try:
             with self.subTest("live"):
                 self.wait(lambda: note in self.text(), "a visible failure", 30)
@@ -3253,7 +3254,8 @@ class Native(e2e.Skink):
         finally:
             shot("failed.png")
         with self.subTest("saved"):
-            self.wait(store.exists, "the failed turn is saved", 10)
+            self.wait(stores, "the failed turn is saved", 10)
+            [store] = stores()
             turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
             self.assertEqual([(t["user"], t["assistant"]) for t in turns], [("Name a flower.", note)])
         with self.subTest("reloaded"):
