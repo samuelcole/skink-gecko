@@ -27,17 +27,20 @@ key=$({
 # Finished agents, shared by every worktree on this Mac, by commit and
 # toolchain. Only `scripts/build.sh --faster` uses one (SKINK_SHARED_AGENT);
 # any other build, a release's included, compiles its own.
-agents="${SKINK_BUILDS:-$HOME/Code/skink-gecko-builds}/agents"
+agents="${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}/agents"
 shared="$agents/$revision-$key"
 if [[ -n ${SKINK_SHARED_AGENT:-} && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
-  echo "build-agent.sh: using the finished agent $shared" >&2
-  touch "$shared"
   mkdir -p "$1"
   tmp=$(mktemp "$1/.agent.XXXXXX")
-  cp "$shared" "$tmp"
-  chmod 755 "$tmp"
-  mv -f "$tmp" "$1/skink-agent"
-  exit
+  # Another session may clear it away just now; then compile.
+  if cp "$shared" "$tmp"; then
+    echo "build-agent.sh: using the finished agent $shared" >&2
+    touch -c "$shared"
+    chmod 755 "$tmp"
+    mv -f "$tmp" "$1/skink-agent"
+    exit
+  fi
+  rm -f "$tmp"
 fi
 
 cache="$PWD/.agent-build/$revision/$key"

@@ -95,6 +95,9 @@ locked() {
   source "$repo/firefox.txt"
   [ -d "$tree/.git" ] || echo "slot.sh: first use of $slot; fetching Firefox ($FIREFOX_TAG)" >&2
   fetch_firefox "$tree"
+  # What scripts/build.sh may keep this build for. Read before the sync and
+  # compared again after the build, so no edit in between can go unnoticed.
+  python3 "$repo/scripts/overlay.py" key >"$slot/base-key" 2>/dev/null || rm -f "$slot/base-key"
   commit=$(set -e; overlay_commit "$tree") # bash drops -e inside $(...)
   if git -C "$tree" rev-parse -q --verify HEAD >/dev/null; then
     dirty=$(git -C "$tree" status --porcelain --untracked-files=no)

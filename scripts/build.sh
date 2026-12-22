@@ -12,27 +12,46 @@
 #                               only in Skink's own files is on hand, put the
 #                               files into a copy of it: no Firefox tree, no
 #                               slot, no waiting (scripts/overlay.py). If not,
-#                               `mach build faster` in a slot, or a full build
-#                               when that tree has never been built
+#                               the same as without --faster. In ./firefox or
+#                               SKINK_FIREFOX_DIR, and on Linux, it's `mach
+#                               build faster`, which compiles nothing: a patch
+#                               to Firefox's compiled code needs a full build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 faster=
 [ "${1:-}" = "--faster" ] && faster=1
 
+# One build at a time in a worktree: they share dist/, goose/ and ui/.
+if [ "$(uname)" = Darwin ] && [ -z "${SKINK_FIREFOX_DIR:-}${SKINK_BUILD_LOCKED:-}" ]; then
+  mkdir -p .agent-build
+  SKINK_BUILD_LOCKED=1 exec lockf -k .agent-build/build.lock "$PWD/scripts/build.sh" "$@"
+fi
+
+# Copy a finished app that fits this worktree to $stage, or fail. Copied before
+# the slow steps, so that another session's save can't delete it meanwhile.
+take_base() {
+  local base
+  base_key=$(python3 scripts/overlay.py key) || return 1
+  base=$(python3 scripts/overlay.py find) || return 1
+  stage=$(mktemp -d) || return 1
+  trap 'rm -rf "$stage"' EXIT
+  cp -cR "$base" "$stage/Skink Gecko.app" || return 1
+  echo "build.sh: using a finished app, without a build slot: $base" >&2
+}
+
 if [ -n "${SKINK_FIREFOX_DIR:-}" ]; then
   ff=$SKINK_FIREFOX_DIR
 elif [ -d firefox/.git ]; then
   ff=$PWD/firefox
-elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && base=$(python3 scripts/overlay.py find); then
-  echo "build.sh: using a finished app, without a build slot: $base" >&2
+elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && take_base; then
   renice -n 15 $$ >/dev/null
-  stage=$(mktemp -d)
-  trap 'rm -rf "$stage"' EXIT
-  # Copied before the slow steps, so that another session's save can't delete it meanwhile.
-  cp -cR "$base" "$stage/Skink Gecko.app"
   cp -R src "$stage/tree"
   SKINK_FIREFOX_DIR="$stage/tree" scripts/build-renderer.sh
   python3 scripts/overlay.py apply "$stage/Skink Gecko.app" "$stage/tree"
+  if [ "$(python3 scripts/overlay.py key)" != "$base_key" ]; then
+    echo "build.sh: files that need a full build changed during this one; run it again" >&2
+    exit 1
+  fi
   rm -rf dist && mkdir dist
   mv "$stage/Skink Gecko.app" dist/
   SKINK_SHARED_AGENT=1 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
@@ -46,8 +65,6 @@ else
 fi
 
 export SKINK_FIREFOX_DIR="$ff"
-# What this app can stand in for later, noted before the build reads the files.
-base_key=$(python3 scripts/overlay.py key)
 scripts/build-renderer.sh
 export MOZCONFIG="$PWD/mozconfig"
 
@@ -58,6 +75,9 @@ mach() { (cd "$ff" && ./mach "$@"); }
 # from a mozconfig), so pass slot.sh's cap as -j. 0 is mach's own default.
 jobs=${MOZ_PARALLEL_BUILD:-0}
 
+# A Mac slot was last built from some other worktree, so `faster` could leave
+# that one's compiled code in this app.
+if [ "$(uname)" = Darwin ] && [ -n "${SKINK_SLOT:-}" ]; then faster=; fi
 if [ -n "$faster" ] && [ -f "$ff/obj-skink/config.status" ]; then
   mach build -j "$jobs" faster
 else
@@ -76,8 +96,11 @@ mnt=$(mktemp -d)
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$dmg"
 ditto "$mnt/Skink Gecko.app" "dist/Skink Gecko.app"
 hdiutil detach -quiet "$mnt"
-# Keep it for later --faster builds. The app is good either way.
-python3 scripts/overlay.py save "$base_key" "dist/Skink Gecko.app" "$ff" || true
+# Keep it for later --faster builds. Only a slot's build is known to be whole,
+# and slot.sh noted the key before it synced. The app is good either way.
+if [ -n "${SKINK_SLOT:-}" ] && [ -s "$SKINK_SLOT/base-key" ]; then
+  python3 scripts/overlay.py save "$(cat "$SKINK_SLOT/base-key")" "dist/Skink Gecko.app" "$ff" || true
+fi
 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
 if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
   scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"

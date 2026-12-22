@@ -16,10 +16,10 @@ this; nobody needs to run it by hand.
 
 TREE is a Firefox source tree, or a folder laid out like one that holds only
 Skink's files. Anything a base can't stand in for is part of its key: the
-Firefox release, mozconfig, the patches, the branding, which files src/ has,
+Firefox release, mozconfig and SDK, the patches, the branding, which files src/ has,
 and the contents of any that Firefox changes or packages somewhere not listed
 in PLACES. Bases are in
-~/Code/skink-gecko-builds/bases (SKINK_BUILDS/bases).
+~/Code/skink-gecko-builds/bases (SKINK_SLOT_ROOT/bases).
 """
 
 import hashlib
@@ -29,11 +29,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-BASES = Path(os.environ.get("SKINK_BUILDS") or Path.home() / "Code/skink-gecko-builds") / "bases"
+BASES = Path(os.environ.get("SKINK_SLOT_ROOT") or Path.home() / "Code/skink-gecko-builds") / "bases"
 KEEP = 4
 OMNI = "Contents/Resources/browser/omni.ja"
 APP = "Skink Gecko.app"
@@ -77,6 +78,7 @@ def key():
         digest.update(f"{name}\0{len(data)}\0".encode() + data)
 
     add("machine", platform.machine().encode())
+    add("sdk", os.environ.get("SKINK_MACOS_SDK", "").encode())
     files = [REPO / "firefox.txt", REPO / "mozconfig", REPO / "scripts/overlay.py"]
     files += [REPO / "src" / name for name in source_files() if not packaged_name(name)]
     for folder in ("patches", "branding"):
@@ -144,6 +146,9 @@ def save(wanted, app, tree):
         gone = BASES / f".old-{os.getpid()}-{old.name}"
         old.rename(gone)
         shutil.rmtree(gone)
+    for left in BASES.glob(".*-*"):  # from runs that were interrupted
+        if time.time() - left.stat().st_mtime > 86400:
+            shutil.rmtree(left, ignore_errors=True)
     print(f"overlay.py: kept as base {wanted}", file=sys.stderr)
 
 

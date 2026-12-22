@@ -11,7 +11,7 @@ wt="$tmp/wt"
 mkdir -p "$wt/scripts"
 cp "$repo/scripts/overlay.py" "$wt/scripts/"
 cp -R "$repo/src" "$repo/patches" "$repo/branding" "$repo/firefox.txt" "$repo/mozconfig" "$wt/"
-export SKINK_BUILDS="$tmp/builds"
+export SKINK_SLOT_ROOT="$tmp/builds"
 overlay() { python3 "$wt/scripts/overlay.py" "$@"; }
 
 # What build-renderer.sh leaves in a tree, in miniature.
@@ -53,7 +53,7 @@ overlay find >/dev/null; check "no base to begin with" 1 $?
 stage one; full_build "$tmp/one.app"
 key=$(overlay key)
 overlay save "$key" "$tmp/one.app" "$tree" 2>/dev/null; check "a finished app is kept" 0 $?
-base=$(overlay find); check "and found again" "$SKINK_BUILDS/bases/$key/Skink Gecko.app" "$base"
+base=$(overlay find); check "and found again" "$SKINK_SLOT_ROOT/bases/$key/Skink Gecko.app" "$base"
 
 # Change our own files: one actor, one window script, and a renamed bundle chunk.
 echo "// changed" >>"$wt/src/browser/actors/SkinkUIHost.sys.mjs"
@@ -79,6 +79,41 @@ changed "skink.xhtml" "src/browser/base/content/skink/skink.xhtml" "x"
 changed "a file packaged elsewhere" "src/browser/components/aiwindow/models/PageActions.sys.mjs" "// x"
 echo x >"$wt/src/browser/actors/New.sys.mjs"; needs_build "a new file"; rm "$wt/src/browser/actors/New.sys.mjs"
 check "with all of them undone, the base is back" "$base" "$(overlay find)"
+
+SKINK_MACOS_SDK=/other overlay find >/dev/null; check "another SDK needs a full build" 1 $?
+
+# build.sh itself, with stand-ins for the slow steps.
+cp "$repo/scripts/build.sh" "$wt/scripts/"
+script() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$wt/scripts/$1"; chmod +x "$wt/scripts/$1"; }
+script slot.sh 'echo "went to a slot"'
+script build-agent.sh 'mkdir -p "$1"; echo agent >"$1/skink-agent"'
+renderer='cp -R "$TREE/." "$SKINK_FIREFOX_DIR/"'
+script build-renderer.sh "$renderer"
+stage three; full_build "$tmp/three.app"
+faster() { env -u SKINK_FIREFOX_DIR -u SKINK_SLOT TREE="$tree" "$wt/scripts/build.sh" --faster 2>/dev/null; }
+if [ "$(uname)" = Darwin ]; then
+  check "build.sh --faster uses the base" "dist/Skink Gecko.app" "$(faster)"
+  check "and packages this worktree's files" "$(contents "$tmp/three.app")" "$(contents "$wt/dist/Skink Gecko.app")"
+  script build-renderer.sh "$renderer; echo '# x' >>\"$wt/mozconfig\""
+  faster >/dev/null; check "a setting changed during the build fails it" 1 $?
+  check "the next build goes to a slot" "went to a slot" "$(faster)"
+
+  # In a slot, --faster still compiles, and only an app whose key was noted is kept.
+  script build-renderer.sh ":"
+  slot="$tmp/slot"
+  mkdir -p "$slot/firefox/obj-skink/dist" "$tmp/bin"
+  cp -R "$tree/." "$slot/firefox/"
+  touch "$slot/firefox/obj-skink/config.status" "$slot/firefox/obj-skink/dist/skink-1.dmg"
+  printf '#!/usr/bin/env bash\necho "$@" >>"%s/mach.log"\n' "$tmp" >"$slot/firefox/mach"
+  printf '#!/usr/bin/env bash\n[ "$1" = attach ] || exit 0\ncp -R "%s" "${@: -2:1}/Skink Gecko.app"\n' "$tmp/three.app" >"$tmp/bin/hdiutil"
+  chmod +x "$slot/firefox/mach" "$tmp/bin/hdiutil"
+  in_slot() { PATH="$tmp/bin:$PATH" SKINK_SLOT="$slot" SKINK_FIREFOX_DIR="$slot/firefox" "$wt/scripts/build.sh" --faster >/dev/null 2>&1; }
+  in_slot; check "a slot build works" 0 $?
+  check "with --faster it still compiles" "build -j 0" "$(head -1 "$tmp/mach.log")"
+  overlay find >/dev/null; check "without a noted key the app isn't kept" 1 $?
+  overlay key >"$slot/base-key"
+  in_slot; overlay find >/dev/null; check "with one it is" 0 $?
+fi
 
 [ "$fail" = 0 ] && echo "all passed"
 exit "$fail"
