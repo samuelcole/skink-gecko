@@ -82,7 +82,7 @@ for name in ["VisualElements", "PrivateBrowsing"] {
 }
 
 bmp(164, 314, "wizWatermark") {
-  NSColor(deviceRed: 0.18039, green: 0.49020, blue: 0.35686, alpha: 1).setFill()
+  NSColor(deviceRed: 0.07059, green: 0.32941, blue: 0.26275, alpha: 1).setFill()
   NSRect(x: 0, y: 0, width: 164, height: 314).fill()
   svg.draw(in: NSRect(x: 18, y: 93, width: 128, height: 128))
 }
