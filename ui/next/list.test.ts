@@ -13,7 +13,7 @@ import { TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
-function fakeAgent(seed: Partial<Item>[] = []) {
+function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready") {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
@@ -97,7 +97,7 @@ function fakeAgent(seed: Partial<Item>[] = []) {
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work");
+  const list = new TaskList(new AcpClient(transport), "/work", model);
   return {
     list, items, sent, finish,
     failNext(...errors: object[]) {
@@ -345,6 +345,90 @@ test("removing an item waits for another one's run instead of failing", async ()
   finish("ok");
   assert.equal(await removed, true);
   assert.deepEqual(items.map(item => item.text), ["a"]);
+});
+
+test("a run while the model is loading waits, says so, and starts by itself once the model is ready, in order", async () => {
+  const { list, finish, prompts } = fakeAgent([{ text: "a" }, { text: "b" }], "loading");
+  await list.start();
+  const first = list.run("i1");
+  const second = list.run("i2");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, ["i1", "i2"], "held here, not sent to the agent yet");
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], [null, []]);
+  assert.deepEqual(prompts(), []);
+
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, [], "moved into the ordinary chain");
+  assert.equal(list.getSnapshot().running, "i1");
+  finish("done one");
+  assert.equal(await first, true);
+  await settle();
+  assert.equal(list.getSnapshot().running, "i2");
+  finish("done two");
+  assert.equal(await second, true);
+  assert.deepEqual(prompts(), ["a", "b"]);
+});
+
+test("show, edit, tick and remove keep working on an item while it waits for the model", async () => {
+  const { list, items } = fakeAgent([{ text: "a" }], "loading");
+  await list.start();
+  const ran = list.run("i1");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, ["i1"]);
+  await list.show("i1");
+  assert.equal(list.getSnapshot().open, "i1", "opening it works even though it has no chat yet");
+  await list.edit("i1", "a, edited");
+  assert.equal(items[0]!.text, "a, edited");
+  await list.tick("i1", true);
+  assert.equal(list.getSnapshot().items![0]!.state, "done");
+  await list.tick("i1", false);
+  assert.equal(await list.remove("i1"), true);
+  assert.deepEqual(items, []);
+  assert.deepEqual(list.getSnapshot().modelWaiting, [], "removed from the model queue along with everything else");
+  assert.equal(await ran, false);
+});
+
+test("stop takes a run out of the model queue instead of ever sending it", async () => {
+  const { list, prompts } = fakeAgent([{ text: "a" }], "loading");
+  await list.start();
+  const ran = list.run("i1");
+  await settle();
+  list.stop("i1");
+  assert.equal(await ran, false);
+  assert.deepEqual(list.getSnapshot().modelWaiting, []);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(prompts(), [], "a stopped run must never reach the agent, even once the model is ready");
+});
+
+test("a failed load still lets a waiting run reach the agent, for its own retry", async () => {
+  const { list, finish, prompts } = fakeAgent([{ text: "a" }], "loading");
+  await list.start();
+  const ran = list.run("i1");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, ["i1"]);
+  list.setModelState("failed");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, []);
+  assert.equal(list.getSnapshot().running, "i1", "a failed load is no reason to hold it back; the agent decides");
+  finish("worked anyway");
+  assert.equal(await ran, true);
+  assert.deepEqual(prompts(), ["a"]);
+});
+
+test("run() goes straight to the agent once the model is already ready or already failed, with no wait", async () => {
+  for (const model of ["ready", "failed"] as const) {
+    const { list, finish, prompts } = fakeAgent([{ text: "a" }], model);
+    await list.start();
+    void list.run("i1");
+    await settle();
+    assert.deepEqual(list.getSnapshot().modelWaiting, []);
+    assert.equal(list.getSnapshot().running, "i1");
+    finish("ok");
+    await settle();
+    assert.deepEqual(prompts(), ["a"]);
+  }
 });
 
 test("the agent's reasons become messages a person can read, and a failed run frees the queue", async () => {

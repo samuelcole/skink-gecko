@@ -27,7 +27,7 @@
 // prompt can't reach the page. No other page tool exists here.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -39,6 +39,7 @@ const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 // Only the local model runs here, so don't suggest another provider.
 const MEMORY_ADVICE = "Close some apps and try again.";
+const CANT_START_MESSAGE = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -51,15 +52,6 @@ function sanitizeHostPort(hostPort) {
 
 function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
-async function isExistingFile(path) {
-  if (!PathUtils.isAbsolute(path)) return false;
-  try {
-    return await IOUtils.exists(path) && (await IOUtils.stat(path)).type === "regular";
-  } catch {
-    return false;
-  }
 }
 
 // http(s), no userinfo: the one shape the pane (and a delivered link) may open.
@@ -511,6 +503,14 @@ export function connect(window) {
           if (refusal) {
             parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
             text = JSON.stringify(parsed);
+          } else if (parsed.method === undefined && parsed.error?.data?.reason === "model_missing") {
+            // A session/prompt retried the background load and found no
+            // model file there at all — the same plain-language rewrite
+            // "memory" gets above, for the brief's other load_failed reason
+            // this host knows how to word (SKK-507). "turn_failed" is left
+            // as the agent's own message: it isn't about the model at all.
+            parsed.error.message = modelMissingMessage();
+            text = JSON.stringify(parsed);
           }
         }
         text = scrub(text);
@@ -608,20 +608,22 @@ export function connect(window) {
         attempt = token;
         await stopping;
         if (attempt !== token) return; // superseded while the previous process was stopping
+        // No existence check here, unlike the old UI's own "open": a missing
+        // or unreadable file is the agent's own background load to report,
+        // through _meta.skink.model and the later _skink/model push, not a
+        // reason to refuse starting at all (SKK-507). The pref's own value
+        // is used exactly as given when absolute; empty or relative falls
+        // back to where a downloaded model would be, same as "chooseProvider"'s
+        // own default elsewhere.
         const model = Services.prefs.getStringPref("skink.agent.model", "");
-        const exists = await isExistingFile(model);
-        if (attempt !== token) return; // superseded while checking the model file
-        if (!exists) {
-          attempt = null;
-          channel = null;
-          throw new Error("No local model is set up.");
-        }
+        const resolvedModel = PathUtils.isAbsolute(model) ? model : modelPath();
         // Resolves as soon as there is a process to stop, before it says it is ready.
         const { promise: spawned, resolve: onSpawn } = Promise.withResolvers();
         starting = spawned;
         let liveProc;
         try {
-          liveProc = await startAgent(model, undefined, { browserApprovals: false, memory: false, onSpawn });
+          liveProc = await startAgent(resolvedModel, undefined,
+            { browserApprovals: false, memory: false, backgroundLoad: true, onSpawn });
         } catch (error) {
           onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
@@ -629,7 +631,7 @@ export function connect(window) {
           starting = null;
           channel = null;
           throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
-            : "Could not start skink-agent. Check the installed agent.");
+            : CANT_START_MESSAGE);
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;

@@ -7,7 +7,7 @@
 // right now: which item is running, which are waiting their turn, and which
 // one is open. Losing it on a restart loses nothing the person entered.
 
-import { AcpError, type AcpClient, type Item, type ItemChange, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
 
 export interface ListState {
@@ -16,12 +16,24 @@ export interface ListState {
   running: string | null;
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
+  /** Items `run()` was asked to start while the model was still loading, in
+   * order: held here, before the chain above, so `show`/`edit`/`tick`/
+   * `remove` on any item (this one included) keep working. Moved into
+   * `queued` the moment the model is ready or has failed — a failed load
+   * still reaches the agent, whose own retry gives the real answer. */
+  modelWaiting: string[];
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
   unseen: string[];
   /** The item whose conversation is showing, if any. */
   open: string | null;
   error: string | null;
+}
+
+interface ModelWaitingEntry {
+  id: string;
+  followUp: string | undefined;
+  resolve(ran: boolean): void;
 }
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
@@ -39,9 +51,17 @@ function readable(error: unknown): string {
 export class TaskList {
   #client: AcpClient;
   #cwd: string;
-  #state: ListState = { items: null, running: null, queued: [], removing: [], unseen: [], open: null, error: null };
+  #state: ListState = {
+    items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+  };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
+  // Whether `run()` can proceed straight to the chain below: true once the
+  // agent has said the model is ready, or has given up on it — only
+  // "loading" blocks. Starts true unless told otherwise, matching the wire
+  // brief's own default ("an agent that sends neither is treated as ready").
+  #modelReady: boolean;
+  #modelWaitingEntries: ModelWaitingEntry[] = [];
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -57,9 +77,10 @@ export class TaskList {
   #disposed = false;
   #stopTask: Unsubscribe;
 
-  constructor(client: AcpClient, cwd: string) {
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready") {
     this.#client = client;
     this.#cwd = cwd;
+    this.#modelReady = model !== "loading";
     this.#stopTask = client.onTask((sessionId, task) => {
       const items = this.#state.items;
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
@@ -81,6 +102,31 @@ export class TaskList {
     this.#stopTask();
     for (const store of this.#stores.values()) store.dispose();
     this.#listeners.clear();
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    for (const entry of waiting) entry.resolve(false);
+  }
+
+  /** Called with every model state this window learns of: the one
+   * `initialize` itself carried (passed to the constructor) doesn't come
+   * through here, only a later `_skink/model` push does. Only the
+   * loading/not-loading distinction matters to this class; "ready" and
+   * "failed" are otherwise treated alike, so a failed load still reaches
+   * the agent through the ordinary chain below, whose own retry gives the
+   * real answer. */
+  setModelState(state: ModelState["state"]): void {
+    const ready = state !== "loading";
+    if (ready === this.#modelReady) return;
+    this.#modelReady = ready;
+    if (!ready) return; // nothing to drain; a regression to "loading" isn't expected
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    this.#set({ modelWaiting: [] });
+    // Entered in order, so the chain below (which itself serializes) runs
+    // them in the order they were asked to start.
+    for (const entry of waiting) {
+      void this.#enqueue(entry.id, entry.followUp).then(entry.resolve);
+    }
   }
 
   /** The conversation of an item, once it has been run or loaded here. */
@@ -205,8 +251,16 @@ export class TaskList {
     });
   }
 
-  /** Stops an item that's running, or takes it out of the queue. */
+  /** Stops an item that's running, waiting for its turn, or waiting for the
+   * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
+    const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
+    if (waitingIndex !== -1) {
+      const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
+      this.#set({ modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
+      entry!.resolve(false);
+      return;
+    }
     if (this.#tickets.delete(id)) this.#set({ queued: this.#state.queued.filter(other => other !== id) });
     const session = this.#item(id)?.sessionId;
     if (this.#state.running !== id) return;
@@ -216,9 +270,28 @@ export class TaskList {
 
   /** Has Skink work on an item: with its own text, or with a follow-up in
    * its conversation. A ticked-off item goes back to open, since it isn't
-   * done after all. One that's running or waiting already is left alone. */
+   * done after all. One that's running, waiting its turn or waiting for the
+   * model already is left alone. While the model is still loading, this
+   * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
+   * keep working, since none of them goes through `#inTurn` to get here. */
   run(id: string, followUp?: string): Promise<boolean> {
-    if (this.#state.running === id || this.#state.queued.includes(id)) return Promise.resolve(false);
+    if (
+      this.#state.running === id ||
+      this.#state.queued.includes(id) ||
+      this.#state.modelWaiting.includes(id)
+    ) {
+      return Promise.resolve(false);
+    }
+    if (!this.#modelReady) {
+      return new Promise<boolean>(resolve => {
+        this.#modelWaitingEntries.push({ id, followUp, resolve });
+        this.#set({ modelWaiting: [...this.#state.modelWaiting, id] });
+      });
+    }
+    return this.#enqueue(id, followUp);
+  }
+
+  #enqueue(id: string, followUp: string | undefined): Promise<boolean> {
     const ticket = Symbol(id);
     this.#tickets.set(id, ticket);
     this.#set({ queued: [...this.#state.queued, id] });

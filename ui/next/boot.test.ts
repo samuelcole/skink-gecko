@@ -108,6 +108,7 @@ test("a link opens while the agent is still starting", async () => {
     onPhase: phase => phases.push(phase),
     onReady: () => {},
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: url => links.push(url),
   });
   await tick();
@@ -128,6 +129,7 @@ test("success: connecting, then initialize over the channel, then ready with a c
     onPhase: (phase, message) => phases.push([phase, message]),
     onReady: client => clients.push(client),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   assert.deepEqual(phases, [["connecting", undefined]]);
@@ -160,6 +162,7 @@ test("open refused: a readable message, phase settles on unavailable, and links 
     onPhase: (phase, message) => phases.push([phase, message]),
     onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   await tick();
@@ -182,6 +185,7 @@ test("close while connecting (before the open push) settles on unavailable, not 
     onPhase: (phase, message) => phases.push([phase, message]),
     onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   await tick();
@@ -204,6 +208,7 @@ async function bootToReady(fake: ReturnType<typeof createFakeHost>, wire: SkinkW
     onPhase: (phase, message) => phases.push([phase, message]),
     onReady: () => {},
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   await tick();
@@ -235,6 +240,7 @@ test("a failure after the channel opens (initialize rejects) closes the transpor
     onPhase: (phase, message) => phases.push([phase, message]),
     onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   await tick();
@@ -259,6 +265,7 @@ test("link re-arming: ready, then each incoming link is reported and re-arms the
     onPhase: () => {},
     onReady: () => {},
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: url => links.push(url),
   });
   await tick();
@@ -290,6 +297,7 @@ test("link re-arming also works while the agent is unavailable: an incoming link
     onPhase: () => {},
     onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: url => links.push(url),
   });
   await tick();
@@ -304,6 +312,67 @@ test("link re-arming also works while the agent is unavailable: an incoming link
   assert.equal(fake.nextLinkCount, 2, "a link opened while unavailable must still be shown, not lost");
 });
 
+test("onReady carries the model state initialize's own result named, and a later push reaches onModelState in order", async () => {
+  const fake = createFakeHost();
+  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
+  const models: unknown[] = [];
+  let readyModel: unknown;
+  boot(wire, {
+    onPhase: () => {},
+    onReady: (_client, model) => {
+      readyModel = model;
+    },
+    onModelState: state => models.push(state),
+    onPermissionRequest: () => {},
+    onIncomingLink: () => {},
+  });
+  await tick();
+  const id = fake.channelId();
+  fake.resolveOpen(id);
+  fake.pushChannel(id, "open", { slug: "gpt-5" });
+  await tick();
+  const init = findSent(fake, "initialize");
+  fake.pushLine(id, {
+    jsonrpc: "2.0",
+    id: init.id,
+    result: { protocolVersion: 1, _meta: { skink: { model: { state: "loading" } } } },
+  });
+  await tick();
+  assert.deepEqual(readyModel, { state: "loading" }, "onReady must carry initialize's own model state");
+  assert.deepEqual(models, [], "no push yet");
+
+  fake.pushLine(id, { jsonrpc: "2.0", method: "_skink/model", params: { state: "ready" } });
+  await tick();
+  assert.deepEqual(models, [{ state: "ready" }]);
+
+  fake.pushLine(id, { jsonrpc: "2.0", method: "_skink/model", params: { state: "failed", reason: "load_failed" } });
+  await tick();
+  assert.deepEqual(models, [{ state: "ready" }, { state: "failed", reason: "load_failed" }], "pushes apply in arrival order");
+});
+
+test("an agent that carries no model state at all in initialize's result reads as ready", async () => {
+  const fake = createFakeHost();
+  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
+  let readyModel: unknown;
+  boot(wire, {
+    onPhase: () => {},
+    onReady: (_client, model) => {
+      readyModel = model;
+    },
+    onModelState: () => {},
+    onPermissionRequest: () => {},
+    onIncomingLink: () => {},
+  });
+  await tick();
+  const id = fake.channelId();
+  fake.resolveOpen(id);
+  fake.pushChannel(id, "open", { slug: "gpt-5" });
+  await tick();
+  fake.pushLine(id, { jsonrpc: "2.0", id: findSent(fake, "initialize").id, result: {} });
+  await tick();
+  assert.deepEqual(readyModel, { state: "ready" });
+});
+
 test("dispose before the sequence settles stops it from reaching ready, and is idempotent", async () => {
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
@@ -312,6 +381,7 @@ test("dispose before the sequence settles stops it from reaching ready, and is i
     onPhase: phase => phases.push(phase),
     onReady: () => assert.fail("a disposed boot must never reach a session"),
     onPermissionRequest: () => {},
+    onModelState: () => {},
     onIncomingLink: () => {},
   });
   await tick();

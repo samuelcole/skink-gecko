@@ -59,27 +59,43 @@ service, so it reports `localMemory: false`.
 skink-agent process per shell window, started (and read) with
 `SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
 `memory` both off, so the agent itself asks before every site-tool call and
-never touches local memory. `skink.agent.model` must already name an
-absolute path to an existing file; there is no setup, ChatGPT or Otari path
-here. From the bundle, only `initialize`, `session/new`, `session/load`,
-`session/prompt`, `session/cancel` and `skink/items` (the to-do list) reach
-the agent, each rebuilt from only the fields that method needs rather than
-whatever else the bundle sent. `skink/items` stays out of `SkinkUIParent`'s
-own `METHODS`: the old UI's renderer has no use for the list. For
-`session/new` and `session/load`, `cwd` must be the configured working directory. Any other
-method is refused with a `-32601` JSON-RPC error on the `message` channel,
-never forwarded. A reply the bundle sends back is forwarded only if its `id`
-matches a request skink-agent itself sent and that is still open, and only
-once. `mcpServers` is always the host's own one-entry array, pointing at
-this window's pages registry (below); the bearer token in it is scrubbed
-from everything the host forwards back, by its exact value and by the shape
-the agent is known to echo it in. `open` and `close`, and the window's own
-`unload`, stop skink-agent (stdin closed, then killed after a short grace
-period) and never leave a process that finishes starting after it's no
-longer wanted, tracked by a token of its own rather than by channel id
-(which a later `open` can reuse); they revoke the pages registry but leave
-the pane open, so a later session adopts whatever page is already showing.
-Only `open`, `close` and `unload` start or stop the agent. A
+never touches local memory, and `backgroundLoad` on, so
+`startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
+at once instead of waiting for the local model to load, and reports the
+model's own state (`_meta.skink.model` on `initialize`'s result, then at
+most one `_skink/model` push when the background load ends) rather than
+delaying its ready line or refusing to start over it (SKK-507). The old
+UI's own `startAgent` call never sets this option, so its startup and
+memory notice are unchanged. `skink.agent.model`, when it names an absolute
+path, is passed exactly as given, existing or not; empty or relative falls
+back to the same default download location `installModel()` uses. There is
+no setup, ChatGPT or Otari path here, and no check here that a model file
+exists at all — a missing or oversized one is the agent's own background
+load to report, through the model state above and, if something is run
+before it's loaded, a `session/prompt` that fails in-band with
+`error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"`; this
+host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
+into plain language the same way, and in the same place, as the forwarding
+note below already did for `"memory"` alone. From the bundle, only
+`initialize`, `session/new`, `session/load`, `session/prompt`,
+`session/cancel` and `skink/items` (the to-do list) reach the agent, each
+rebuilt from only the fields that method needs rather than whatever else
+the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
+`METHODS`: the old UI's renderer has no use for the list. For `session/new`
+and `session/load`, `cwd` must be the configured working directory. Any
+other method is refused with a `-32601` JSON-RPC error on the `message`
+channel, never forwarded. A reply the bundle sends back is forwarded only if
+its `id` matches a request skink-agent itself sent and that is still open,
+and only once. `mcpServers` is always the host's own one-entry array,
+pointing at this window's pages registry (below); the bearer token in it is
+scrubbed from everything the host forwards back, by its exact value and by
+the shape the agent is known to echo it in. `open` and `close`, and the
+window's own `unload`, stop skink-agent (stdin closed, then killed after a
+short grace period) and never leave a process that finishes starting after
+it's no longer wanted, tracked by a token of its own rather than by channel
+id (which a later `open` can reuse); they revoke the pages registry but
+leave the pane open, so a later session adopts whatever page is already
+showing. Only `open`, `close` and `unload` start or stop the agent. A
 `session/request_permission` for a page tool gains
 `toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
 agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The

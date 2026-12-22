@@ -25,16 +25,22 @@ import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
 
+// Plain, short, for someone who isn't a developer, and never "agent" — see
+// the unit's own report for why each one reads the way it does.
+const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
+const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
+
 function phaseMessage(phase: ConnectionPhase, message: string | undefined): string {
   switch (phase) {
+    // Nothing in words: the list and the box are already on screen, and a
+    // blank status line for the brief moment this takes would only flash.
     case "connecting":
-      return "Connecting to the agent…";
     case "ready":
-      return "Connected.";
+      return "";
     case "closed":
-      return "The connection to the agent closed.";
+      return CLOSED;
     case "unavailable":
-      return message || "The agent is unavailable.";
+      return message || CANT_START;
   }
 }
 
@@ -74,10 +80,13 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setPhaseState(nextPhase);
         setMessage(nextMessage);
       },
-      onReady(client) {
-        list = new TaskList(client, cwd);
+      onReady(client, model) {
+        list = new TaskList(client, cwd, model.state);
         setAgent({ wire, client, list });
         void list.start();
+      },
+      onModelState(model) {
+        list?.setModelState(model.state);
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
@@ -329,6 +338,7 @@ const FADE_MS = 5000;
 function rowStatus(item: Item, state: ListState): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
+  if (state.modelWaiting.includes(id)) return "Starts when the model has loaded.";
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
@@ -541,19 +551,46 @@ function Conversation({
 /** The shell lays pages out itself; the wire only needs a place to be given. */
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
 
+const EMPTY_LIST_STATE: ListState = {
+  items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+};
+
+/** Before the agent connects there's no `TaskList` yet, so this falls back
+ * to a snapshot that never changes — same trick as `useTaskView` above. */
+function useListState(list: TaskList | null): ListState {
+  return useSyncExternalStore(
+    listener => (list ? list.subscribe(listener) : () => {}),
+    () => (list ? list.getSnapshot() : EMPTY_LIST_STATE),
+  );
+}
+
+/**
+ * The to-do list screen: on screen from the very first frame, before the
+ * agent exists (`agent` is `null` while connecting) — not a separate
+ * "connecting" screen swapped out once it's ready, so nothing about this
+ * screen's own layout ever has to jump into existence. Everything that
+ * needs the agent (`wire`, `list`) is simply absent, and its own
+ * sub-effects and controls are guarded instead of being skipped by a
+ * higher conditional, so no hook here runs conditionally.
+ */
 function ListScreen({
   agent,
   disabled,
+  draft,
+  setDraft,
   permissionRequest,
   setPermissionRequest,
 }: {
-  agent: Agent;
+  agent: Agent | null;
   disabled: boolean;
+  draft: string;
+  setDraft: Dispatch<SetStateAction<string>>;
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
 }) {
-  const { wire, list } = agent;
-  const state = useSyncExternalStore(list.subscribe, list.getSnapshot);
+  const wire = agent?.wire ?? null;
+  const list = agent?.list ?? null;
+  const state = useListState(list);
   const open = state.items?.find(item => item.identifier === state.open);
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? (open.sessionId ?? "") : null;
@@ -561,25 +598,24 @@ function ListScreen({
   const viewedRef = useRef<string | null>(null);
   useEffect(() => {
     viewedRef.current = viewed;
-    if (viewed !== null) void wire.panes.place(viewed, HERE).catch(() => {});
+    if (wire && viewed !== null) void wire.panes.place(viewed, HERE).catch(() => {});
   }, [wire, viewed, openId]);
   // Only when the item changes, not when it gets its session: that is how
   // the host knows a page beside the list now belongs to this item.
   useEffect(() => () => {
-    if (viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
+    if (wire && viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
   }, [wire, openId]);
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
-    if (!state.items) return;
+    if (!wire || !state.items) return;
     const sessions = state.items.flatMap(item => item.sessionId ?? []);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
-  // What's being typed, kept here so moving between the list and an item
-  // loses none of it. Replies and edits are by item.
-  const [draft, setDraft] = useState("");
+  // Replies and edits are by item; the main composer's own draft is lifted
+  // to Shell, so it survives the agent not existing yet.
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
@@ -592,13 +628,13 @@ function ListScreen({
         </p>
       )}
       <div role="alert" className="skink-asking-area">
-        {asking && !disabled && (
+        {asking && !disabled && list && (
           <button type="button" data-testid="asking" className="skink-asking" onClick={() => void list.show(asking.identifier)}>
             Needs your answer: {itemName(asking)}
           </button>
         )}
       </div>
-      {open ? (
+      {open && agent && list ? (
         <Conversation
           key={open.identifier}
           item={open}
@@ -621,24 +657,25 @@ function ListScreen({
           <Composer
             label="What’s next?"
             action="Go"
-            disabled={disabled || state.items === null}
+            disabled={disabled || !list || state.items === null}
             draft={draft}
             setDraft={setDraft}
-            onSend={text => list.ask(text)}
-            onStay={text => list.ask(text, true)}
+            onSend={text => (list ? list.ask(text) : Promise.resolve(false))}
+            onStay={text => (list ? list.ask(text, true) : Promise.resolve(false))}
           />
           <ul data-testid="list">
-            {state.items?.map(item => (
-              <Row
-                key={item.identifier}
-                item={item}
-                state={state}
-                list={list}
-                disabled={disabled}
-                draft={edits[item.identifier] ?? null}
-                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
-              />
-            ))}
+            {list &&
+              state.items?.map(item => (
+                <Row
+                  key={item.identifier}
+                  item={item}
+                  state={state}
+                  list={list}
+                  disabled={disabled}
+                  draft={edits[item.identifier] ?? null}
+                  setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+                />
+              ))}
           </ul>
         </main>
       )}
@@ -649,6 +686,9 @@ function ListScreen({
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
   const { phase, message, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
+  // Lifted above ListScreen so what's typed before the agent exists is
+  // still there once it does.
+  const [draft, setDraft] = useState("");
 
   return (
     <div id="skink-next-shell" data-goose-version={version}>
@@ -666,14 +706,14 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
-      {agent && (
-        <ListScreen
-          agent={agent}
-          disabled={!ready}
-          permissionRequest={permissionRequest}
-          setPermissionRequest={setPermissionRequest}
-        />
-      )}
+      <ListScreen
+        agent={agent}
+        disabled={!ready}
+        draft={draft}
+        setDraft={setDraft}
+        permissionRequest={permissionRequest}
+        setPermissionRequest={setPermissionRequest}
+      />
     </div>
   );
 }

@@ -69,7 +69,7 @@ const URL_BASE = "https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GG
 const BYTES = 5_060_482_240;
 const SHA256 = "84ff34f5834b929043f5ae74799e8d562d4056998f6a5923ceb44831e8ad84d6";
 
-function modelPath() {
+export function modelPath() {
   return PathUtils.join(paths().dir, "models", MODEL);
 }
 
@@ -212,6 +212,12 @@ export function memoryRefusal(reply) {
   return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
 }
 
+// Mirrors memoryMessage() above for the other reason a model load can fail:
+// there's no file there at all, rather than too little memory to load it.
+export function modelMissingMessage() {
+  return "There’s no model on this computer yet, so Skink can’t work on this.";
+}
+
 // Subprocess passes exactly these and nothing of the app's own environment.
 function agentEnvironment(testRoot, home) {
   if (!WINDOWS) return { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
@@ -225,14 +231,14 @@ function agentEnvironment(testRoot, home) {
 const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, onSpawn } = options;
+  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const environment = agentEnvironment(testRoot, home);
   if (testRoot) {
-    for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS"]) {
+    for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS", "SKINK_TEST_LOAD_SECONDS"]) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
@@ -247,7 +253,15 @@ export async function startAgent(model, gateway, options = {}) {
   const proc = await Subprocess.call({
     command: PathUtils.join(bin, WINDOWS ? "skink-agent.exe" : "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
-    environment: { ...environment, ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}) },
+    environment: {
+      ...environment,
+      ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}),
+      // Only the new UI opts in: it alone reads the model's own background
+      // state through initialize's _meta.skink.model and the later
+      // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own
+      // startup and memory notice are untouched by this option.
+      ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
+    },
   });
   onSpawn?.(proc);
   try {

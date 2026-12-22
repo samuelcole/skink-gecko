@@ -129,6 +129,28 @@ export interface PermissionOption {
   [key: string]: unknown;
 }
 
+/** Why the local model failed to load, exactly as the agent brief fixes it. */
+export type ModelFailureReason = "memory" | "model_missing" | "load_failed";
+
+/** The agent's own background-load state, read once from `initialize`'s
+ * `_meta.skink.model` (see `readModelState`) and again from every later
+ * `_skink/model` push, applied in arrival order. Only `state` drives
+ * anything in this layer (whether a run can proceed straight to the agent,
+ * ./list.ts): a failed load is no reason to hold a run back, since the
+ * agent retries it and fails in-band on its own `session/prompt`, with a
+ * plain-language `error.message` the Gecko host already rewrote (the same
+ * boundary that rewrites a memory refusal today) — that's where "the
+ * message appears where you asked for something" actually happens, not
+ * here. `reason`/`required`/`available` are still validated, so a
+ * malformed one is rejected rather than trusted, even though nothing reads
+ * them yet. */
+export interface ModelState {
+  state: "loading" | "ready" | "failed";
+  reason?: ModelFailureReason;
+  required?: number;
+  available?: number;
+}
+
 /** A `session/request_permission` request from the agent, normalized:
  * `requestId` is this request's own JSON-RPC id, turned into a string so it
  * can key a map and travel through a view without caring whether the wire
@@ -220,6 +242,8 @@ const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "expired",
   "cancelled",
 ]);
+const MODEL_LOAD_STATES: ReadonlySet<string> = new Set<ModelState["state"]>(["loading", "ready", "failed"]);
+const MODEL_FAILURE_REASONS: ReadonlySet<string> = new Set<ModelFailureReason>(["memory", "model_missing", "load_failed"]);
 
 function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && TASK_STATUSES.has(value);
@@ -271,6 +295,34 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   }
 }
 
+/** The shape check a `_meta.skink.model` object or a `_skink/model` push's
+ * own `params` must pass before this client reads it: `state` must be one
+ * of the three the brief defines, `reason` (when present) one of its three,
+ * and `required`/`available` safe integers. */
+function isModelState(value: unknown): value is ModelState {
+  if (!isRecord(value)) return false;
+  if (typeof value.state !== "string" || !MODEL_LOAD_STATES.has(value.state)) return false;
+  if (value.reason !== undefined && (typeof value.reason !== "string" || !MODEL_FAILURE_REASONS.has(value.reason))) {
+    return false;
+  }
+  if (value.required !== undefined && !Number.isSafeInteger(value.required)) return false;
+  if (value.available !== undefined && !Number.isSafeInteger(value.available)) return false;
+  return true;
+}
+
+/** `initialize`'s own result carries the agent's starting model state at
+ * `_meta.skink.model`, read once, right after `initialize` resolves (see
+ * ./boot.ts). Anything else — no `_meta` at all, a malformed `model` — reads
+ * as `{state: "ready"}`: "An agent that sends neither [the initial state nor
+ * a later push] is treated as ready," per the brief, and the same default
+ * covers a malformed one rather than leaving the shell wondering. */
+export function readModelState(initializeResult: unknown): ModelState {
+  const meta = isRecord(initializeResult) ? (initializeResult as { _meta?: unknown })._meta : undefined;
+  const skink = isRecord(meta) ? (meta as { skink?: unknown }).skink : undefined;
+  const model = isRecord(skink) ? (skink as { model?: unknown }).model : undefined;
+  return isModelState(model) ? model : { state: "ready" };
+}
+
 /** The shape check a `_skink/task` push's own `task` field must pass. */
 function isTaskNotification(value: unknown): value is TaskNotification {
   if (!isRecord(value)) return false;
@@ -314,6 +366,7 @@ export class AcpClient {
   #updateHandlers = new Set<(sessionId: string, update: SessionUpdate) => void>();
   #taskHandlers = new Set<(sessionId: string, task: TaskNotification) => void>();
   #permissionHandlers = new Set<(request: PermissionRequest) => void>();
+  #modelHandlers = new Set<(state: ModelState) => void>();
 
   constructor(transport: LineTransport) {
     this.#transport = transport;
@@ -376,6 +429,18 @@ export class AcpClient {
     this.#permissionHandlers.add(handler);
     return () => {
       this.#permissionHandlers.delete(handler);
+    };
+  }
+
+  /** Every `_skink/model` push: the agent's background model load finishing,
+   * loaded or not. Says nothing about the state `initialize` itself already
+   * carried (`readModelState`) — a caller that subscribes only after
+   * `initialize` resolves can still miss nothing, since the agent sends this
+   * push exactly once, when the load ends, never before. */
+  onModelState(handler: (state: ModelState) => void): Unsubscribe {
+    this.#modelHandlers.add(handler);
+    return () => {
+      this.#modelHandlers.delete(handler);
     };
   }
 
@@ -559,6 +624,17 @@ export class AcpClient {
         return;
       }
       this.#dispatchTask(sessionId, task);
+      return;
+    }
+    if (method === "_skink/model") {
+      // The brief's own wire shape: `params` *is* the model state object,
+      // with no sessionId or wrapper key around it (there is only one model
+      // per agent process, not one per session).
+      if (!isModelState(params)) {
+        this.#droppedCount++;
+        return;
+      }
+      this.#dispatchModel(params);
     }
   }
 
@@ -591,6 +667,16 @@ export class AcpClient {
     for (const handler of [...this.#permissionHandlers]) {
       try {
         handler(request);
+      } catch (error) {
+        reportOrLog(error);
+      }
+    }
+  }
+
+  #dispatchModel(state: ModelState): void {
+    for (const handler of [...this.#modelHandlers]) {
+      try {
+        handler(state);
       } catch (error) {
         reportOrLog(error);
       }
