@@ -8,8 +8,10 @@
 // connect() checks that, so content and other documents can't.
 //
 // "config" reuses SkinkUIParent's computeSkinkConfig(), reporting no local
-// memory (the shell has no memory service yet). Everything else is a much
-// smaller agent link of its own: "open"/"send"/"close" start skink-agent
+// memory (the shell has no memory service yet). "permissions.load"/"save"
+// reach the agent's grants through SkinkUIParent's permissionRequest(), a
+// separate settings process, so neither the model nor a page can save one.
+// The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS or memory, so the agent itself asks before every
 // site-tool call. Only initialize, session/new, session/load,
@@ -178,11 +180,7 @@ export function connect(window) {
   let channel = null;
   let attempt = null;
   let stopping = Promise.resolve();
-  // The agent's durable permission-policy store, reached only through the
-  // short-lived --setup process (permissionRequest), never through the live
-  // agent socket above: tracked the same way SkinkUIParent tracks it, with a
-  // chained promise serializing saves against Permissions::replace()'s
-  // revision check.
+  // The agent refuses a save that doesn't name the policy's current revision.
   let permissionRevision = null;
   let permissionWrites = Promise.resolve();
   // Ids of requests skink-agent itself sent (session/request_permission and
@@ -834,9 +832,14 @@ export function connect(window) {
       }
 
       if (action === "permissions.load") {
-        const policy = await permissionRequest({});
-        permissionRevision = policy.revision;
-        return policy;
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          permissionRevision = policy.revision;
+          return policy;
+        });
+        permissionWrites = load.catch(() => {});
+        return load;
       }
 
       if (action === "permissions.save") {

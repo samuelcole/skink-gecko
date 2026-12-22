@@ -1614,9 +1614,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
     switch (action) {
       case "permissions.load": {
-        const policy = await permissionRequest({});
-        this.permissionRevision = policy.revision;
-        return policy;
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = this.permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          this.permissionRevision = policy.revision;
+          return policy;
+        });
+        this.permissionWrites = load.catch(() => {});
+        return load;
       }
       case "permissions.save": {
         check(["access", "acting", "tools"].includes(key));

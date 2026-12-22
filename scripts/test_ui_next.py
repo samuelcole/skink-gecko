@@ -2,7 +2,7 @@
 
 Starts a fresh copy of the packaged app, headless, each test with its own
 profile, skink.goose.dataRoot and Marionette port (never the maintainer's own
-app or profile; see AGENTS.md's "Rendered checks" section). Four checks need no
+app or profile; see AGENTS.md's "Rendered checks" section). Five checks need no
 model:
 
 - test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip:
@@ -18,6 +18,8 @@ model:
   agent-side permission-policy store SkinkUIParent's own cases already
   use; a saved grant survives a second, fresh app copy and profile
   pointed at the same skink.goose.dataRoot.
+- test_permissions_requests_run_in_order_and_refuse_a_blind_save: a load
+  waits for the save before it, and a save needs a load first.
 - test_pref_on_page_pane_and_overlays_stack_over_it: the shell hosts a web
   page as its own remote pane beside the chat, a chrome-level
   overlay (dialog, popover, dropdown, toast, tooltip) actually paints over
@@ -696,6 +698,35 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.load_permissions(m), saved, "a fresh profile must read the same policy")
         self.save_access(m, [])
         self.assertEqual(self.load_permissions(m)["access"], [])
+
+    def test_permissions_requests_run_in_order_and_refuse_a_blind_save(self):
+        """A load asked for during a save sees that save, and the next save
+        still works. A save before any load, or of an unknown field, is
+        refused and changes nothing."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(
+            lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
+            "the shell's in-process config round trip (data-ready)",
+        )
+        result = self.run_host_script(m, """
+            const outcome = p => p.then(() => "saved", () => "refused");
+            const access = ["https://permissions-test.invalid"];
+            const blind = await outcome(host.request("permissions.save", ["access", access]));
+            const before = await host.request("permissions.load", []);
+            const unknown = await outcome(host.request("permissions.save", ["revision", 7]));
+            const save = host.request("permissions.save", ["access", access]);
+            const during = await host.request("permissions.load", []);
+            await save;
+            const next = await outcome(host.request("permissions.save", ["access", []]));
+            return { blind, before, unknown, during, next };
+        """)
+        self.assertEqual(result["blind"], "refused")
+        self.assertEqual(result["before"]["access"], [])
+        self.assertEqual(result["unknown"], "refused")
+        self.assertEqual(result["during"]["access"], ["https://permissions-test.invalid"],
+                         "a load during a save must not answer with the policy from before it")
+        self.assertEqual(result["next"], "saved")
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the

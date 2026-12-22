@@ -88,6 +88,13 @@ class StorageCheckTest(unittest.TestCase):
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
 
+    def test_import_with_a_comment_inside_is_followed(self):
+        write(self.root, "ui/next/shell.tsx", 'import { a /* one; "two" */ } from "./a.ts";\n')
+        write(self.root, "ui/next/a.ts", 'export const a = localStorage;\n')
+        code, out = run(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("ui/next/a.ts:1: uses localStorage", out)
+
     def test_test_files_are_skipped(self):
         write(self.root, "ui/next/shell.tsx", 'import "./thing.test.ts";\n')
         write(self.root, "ui/next/thing.test.ts", 'export const z = localStorage;\n')

@@ -15,6 +15,7 @@ SPECIFIER = re.compile(
     r"""|\bimport\s*\(\s*["']([^"']+)["']\s*\)""",
     re.M,
 )
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 ENTRY = Path("ui") / "next" / "shell.tsx"
 
 
@@ -52,8 +53,10 @@ def check(root):
         for number, line in enumerate(text.splitlines(), 1):
             for match in FORBIDDEN.finditer(line):
                 hits.append(f"FAIL {rel}:{number}: uses {match.group(1)}")
-        for match in SPECIFIER.finditer(text):
-            specifier = match.group(1) or match.group(2)
+        # Also without comments, which can hide an import. Not only without
+        # them: a "//" inside a string isn't one.
+        specifiers = {m.group(1) or m.group(2) for t in (text, COMMENT.sub("", text)) for m in SPECIFIER.finditer(t)}
+        for specifier in sorted(specifiers):
             if not specifier.startswith("."):
                 # Bare specifiers are packages, out of scope: not followed.
                 continue
@@ -75,7 +78,7 @@ def main(argv):
     if hits:
         for line in hits:
             print(line)
-        print(f"FAIL ui/next's source check: {len(hits)} use(s) of localStorage, sessionStorage or indexedDB in {count} files reachable from {ENTRY.as_posix()}")
+        print(f"FAIL ui/next's source check: {len(hits)} problem(s) in {count} files reachable from {ENTRY.as_posix()}")
         return 1
     print(f"ok   ui/next's source check: {count} files reachable, no localStorage/sessionStorage/indexedDB")
     return 0
