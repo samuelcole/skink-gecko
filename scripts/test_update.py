@@ -163,6 +163,27 @@ class Update(unittest.TestCase):
         verdict = subprocess.run(["spctl", "--assess", "--type", "execute", str(app)], capture_output=True, text=True)
         self.assertEqual(verdict.returncode, 0, verdict.stderr)
 
+    def test_restart_to_update_installs_and_reopens_the_app(self):
+        app = self.installed(self.older)
+        self.publish(build_of(self.newer), self.newer)
+        opened = self.root / "opened"
+        opener = self.root / "open"
+        opener.write_text(f'#!/bin/sh\nprintf %s "$1" > "{opened}.part" && mv "{opened}.part" "{opened}"\n')
+        opener.chmod(0o755)
+        m = self.launch()
+        self.assertEqual(self.check(m, app)["state"], "ready")
+        # The real restart(), with the app's windows open: they close before the quit is confirmed.
+        pid = m.execute_script("""
+            window.testUpdater.opener = arguments[0];
+            window.testUpdater.watchQuit();
+            Services.tm.dispatchToMainThread(() => window.testUpdater.restart());
+            return Services.appinfo.processID;
+        """, script_args=[str(opener)])
+        os.waitpid(pid, 0)
+        self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed", 60)
+        self.wait(opened.exists, "the installer to reopen the app", 30)
+        self.assertEqual(opened.read_text(), str(app))
+
     def test_ignores_releases_that_are_not_newer(self):
         app = self.installed(self.newer)
         self.publish(build_of(self.older), self.older)
