@@ -3265,6 +3265,7 @@ class Native(e2e.Skink):
             self.open_history(1)
             try:
                 self.wait(lambda: "Name a flower." in self.text(), "the question after a reload", 20)
+                self.wait(lambda: note in self.text(), "the note after a reload", 20)
             finally:
                 shot("reloaded.png")
 
@@ -3373,6 +3374,11 @@ class Native(e2e.Skink):
             self.open_history(1)
             try:
                 self.wait(shown, "the refused question after a restart", 20)
+                self.wait(
+                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    "the memory note after a restart",
+                    20,
+                )
             finally:
                 shot("restarted.png")
 
@@ -3856,6 +3862,7 @@ sys.stdin.read()
         self.restart()
         self.open_history(1)
         self.wait(lambda: "Write a detailed 1000 word story about a lighthouse." in self.text(), "the cancelled question", 20)
+        self.wait(lambda: "[Cancelled before finishing.]" in self.text(), "the cancelled note after a restart", 20)
 
     def test_allow(self):
         self.site_action(True)
