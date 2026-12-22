@@ -214,8 +214,17 @@ export async function memoryServices(owner, dir, env, runtimeFolder) {
       if (action === "memory.forget") {
         const [query] = args;
         if (!enabled || typeof query !== "string" || !query.trim() || query.length > 1000)
-          throw new Error("Invalid memory deletion");
-        return (await agent({action:"call", name:"delete", arguments:{query}})).result;
+          throw new Error("Invalid forget request");
+        // Forgetting deletes nothing. The request becomes the newest memory
+        // about the thing, as when the user types it in chat. `forget` sends
+        // it now: other saves wait for the user to be idle.
+        await agent({
+          action:"call", name:"retain", forget:true,
+          arguments:{content:`The user asked to forget ${query.trim()}.`},
+          _meta:{"skink/provenance":{source:"user_turn", chat_id:crypto.randomUUID(),
+            at:new Date().toISOString(), site:null, fragment:null}},
+        });
+        return "Skink will remember that you asked to forget this.";
       }
       const channel = "skink-memory:" + action.slice(7).replace(/[A-Z]/g, c => "-" + c.toLowerCase());
       const handler = handlers.get(channel);

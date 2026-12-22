@@ -1317,27 +1317,25 @@ export class SkinkUIParent extends JSWindowActorParent {
       return this.sendMemory(params);
     }
     const proc = this.proc;
-    if (params.action === "call" && params.name === "retain") return this.retain(params, proc);
-    if (params.action === "call" && params.name === "delete") {
-      const older = [...this.unsentRetains];
+    const {forget, ...call} = params;
+    if (forget) {
+      // Send what's waiting first, so the request is saved after it.
       const waiting = [...this.heldRetains];
       for (const retain of waiting) {
         retain.released = true;
         retain.wake?.();
       }
       await Promise.all(waiting.map(retain => retain.queued));
-      return this.queueMemory(params, proc, () => this.dropRetains(older));
+      return this.queueMemory(call, proc);
     }
+    if (params.action === "call" && params.name === "retain") return this.retain(params, proc);
     return this.queueMemory(params, proc);
   }
 
-  // `done` runs before anything queued behind this call.
-  queueMemory(params, proc, done, held) {
+  queueMemory(params, proc, held) {
     const run = this.memoryQueue.then(async () => {
       check(proc && proc === this.proc && !held?.dropped);
-      const result = await this.sendMemory(params);
-      done?.();
-      return result;
+      return this.sendMemory(params);
     });
     this.memoryQueue = run.catch(() => {});
     return run;
@@ -1357,7 +1355,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         let run;
         try {
           await this.holdRetain(held);
-          run = this.queueMemory(params, proc, null, held);
+          run = this.queueMemory(params, proc, held);
         } finally {
           held.queue();
         }
@@ -1373,8 +1371,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
   }
 
-  // A save that is still waiting must not bring back what a later forget
-  // removed, or arrive after memory is turned off.
+  // A save that is still waiting must not arrive after memory is turned off.
   dropRetains(retains) {
     for (const held of retains) {
       held.dropped = held.released = true;
