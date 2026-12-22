@@ -1186,7 +1186,7 @@ class UINext(unittest.TestCase):
 
             def do_GET(self):
                 asked.append(self.path)
-                self.send_response(404 if self.path == "/missing" else 200)
+                self.send_response(404 if self.path.startswith("/missing") else 200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
                 self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
@@ -1295,9 +1295,17 @@ class UINext(unittest.TestCase):
                          "the missing page must have arrived first")
         time.sleep(2)
         self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
-        self.quit_app(m)
+        # It tries another, then goes back to the first.
         (self.data_root / "hasty").unlink()
         finish.set()
+        go(2)
+        self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing-too" + Keys.ENTER)
+        self.wait(lambda: "/missing-too" in loads(), "Skink to try another page")
+        self.wait(lambda: self.turn_text(m) == f"{site}/missing-too", "the turn to end")
+        self.wait(lambda: showing() == f"{site}/missing", "the page before it")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "going back to a page that isn't there must not keep it")
+        self.quit_app(m)
 
         # Skink tries a page that isn't there, for an item nobody has opened
         # since the restart. An item with two pages leaves the list.
@@ -1336,9 +1344,7 @@ class UINext(unittest.TestCase):
         asked.clear()
         self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
         self.wait(lambda: "/missing" in loads(), "Skink to try the page")
-        self.wait(lambda: (m.execute_script(
-            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip() == f"{site}/missing",
-            "the turn to end")
+        self.wait(lambda: self.turn_text(m) == f"{site}/missing", "the turn to end")
         time.sleep(0.5)
         self.assertEqual(saved()[0], down, "still the page from before")
         self.quit_app(m)
@@ -1364,9 +1370,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
                   "the page to say it can't load")
         self.real_type(m, "[data-testid=composer-input]", "say still here" + Keys.ENTER)
-        self.wait(lambda: "still here" in (m.execute_script(
-            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or ""), "an answer beside it")
+        self.wait(lambda: self.turn_text(m) == "still here", "an answer beside it")
         self.assertEqual(saved()[0], f"{site}/within#part", "a page that didn't load is tried again next time")
+
+    def turn_text(self, m: Marionette) -> str:
+        """The newest answer in the conversation on show."""
+        return (m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip()
 
     def pages_server(self, folder: Path) -> str:
         """Serves `folder`, with a check-you're-human page at /check."""

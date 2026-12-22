@@ -65,8 +65,7 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       }
       // A page that failed to load isn't one to come back to.
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
-        if (b.skinkHeld) b.skinkHeld.address = uri;
-        else landed(b, uri);
+        if (!b.skinkHeld) landed(b, uri);
       }
     },
   };
@@ -295,15 +294,15 @@ const host = {
     return b;
   },
   // Keeps where a page goes to itself, while it isn't known whether there is
-  // anything there. The function it returns ends that: with true the page
-  // counts as the one its task is on, otherwise the one before still does. A
+  // anything there. The function it returns ends that: with true the page on
+  // show there counts as its task's, otherwise the one before still does. A
   // later hold on the same page takes over from this one.
   hold(b) {
     const held = (b.skinkHeld = {});
     return good => {
       if (b.skinkHeld !== held) return;
       b.skinkHeld = null;
-      if (good && held.address) landed(b, held.address);
+      if (good) landed(b, b.currentURI);
     };
   },
   // The agent's page comes to the front of the panes, without raising the window.

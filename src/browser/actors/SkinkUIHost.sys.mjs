@@ -308,7 +308,9 @@ export function connect(window) {
   // The item's page from before a restart, the first time the item is opened.
   function bringBack(session) {
     const record = addresses.get(session);
-    if (!record || record.opened || panes.has(session)) return;
+    // A pane the agent was stopped in may have nothing in it.
+    const browser = panes.get(session)?.browser;
+    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return;
     const page = record.want === undefined ? record.saved : record.want;
     const url = typeof page === "string" && parseWebUrl(page);
     if (!url) return;
@@ -518,8 +520,9 @@ export function connect(window) {
     }));
   }
 
-  // Whether a page the agent opened is one to come back to, when the agent was
-  // stopped before it found out. Asked again if the person has moved on.
+  // Whether the page on show is one to come back to, when the agent was stopped
+  // before it found out, or went back from a page that wasn't there: the one
+  // before may be missing too. Asked again if the person has moved on.
   async function isThere(browser) {
     for (;;) {
       await SkinkAgent._loaded(browser);
@@ -561,7 +564,7 @@ export function connect(window) {
   }
 
   // Opens the page for openPane(). `there` says whether the pane ended up on a
-  // page to come back to, and is left out when that isn't known.
+  // page to come back to, and is left out when it still has to be asked.
   async function visit(session, pane, url, signal) {
     let browser, before, within;
     try {
@@ -586,7 +589,7 @@ export function connect(window) {
     const loaded = webDocument(browser);
     if (!loaded) {
       await takeAway(session, browser);
-      return { text: "The page did not load.", isError: true, there: !!webDocument(browser) };
+      return { text: "The page did not load.", isError: true };
     }
     // Asked of the page's own process: the channel isn't visible from here.
     const status = await askPage(loaded.global, "Skink:ResponseStatus", {}, signal);
@@ -598,8 +601,9 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (NO_SUCH_PAGE.has(status)) await takeAway(session, browser);
-      return { text, isError: true, there: !!webDocument(browser) };
+      if (!NO_SUCH_PAGE.has(status)) return { text, isError: true, there: true };
+      await takeAway(session, browser);
+      return { text, isError: true };
     }
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }), there: true };
   }
