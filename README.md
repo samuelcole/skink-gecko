@@ -130,7 +130,7 @@ Build on the oldest Ubuntu you support: the agent is compiled with the system co
 
 ### Build for Windows
 
-The **Build Skink Gecko for Windows** workflow runs on hosted x86-64 Windows runners. Run it from the Actions tab. Four jobs build the agent, Firefox and the memory runtime, then make the installer. The last job installs it, checks chat in the installed app, installs it again as an update, removes it and checks that the data stays. It uploads `skink-gecko-windows`: the installer and `Skink-Memory-windows-x86_64.tar.gz`.
+The **Build Skink Gecko for Windows** workflow runs on hosted x86-64 Windows runners. Run it from the Actions tab; it takes a little over two hours. Four jobs build the agent, Firefox and the memory runtime, then make the installer. The last job installs it, checks chat in the installed app, installs it again as an update, removes it and checks that the data stays. It uploads `skink-gecko-windows`: the installer and `Skink-Memory-windows-x86_64.tar.gz`.
 
 To build on your own x86-64 Windows PC, install [MozillaBuild](https://firefox-source-docs.mozilla.org/setup/windows_build.html) in `C:\mozilla-build`, Visual Studio's C++ build tools, CMake, Ninja, Node.js, pnpm, 7-Zip, Python 3.12 and [vcpkg](https://vcpkg.io) with `curl:x64-windows`. Set Git's `core.autocrlf` to `false` before cloning, since CRLF line endings break the patches and scripts, and `core.longpaths` to `true`. In Git Bash:
 
@@ -415,7 +415,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
 - Firefox's own menus can still open a normal Firefox window.
-- Builds for Apple silicon Macs and x86-64 Linux. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. Windows isn't built yet.
+- Builds for Apple silicon Macs, x86-64 Linux and x86-64 Windows 11. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. The Windows build was tested on GitHub's hosted x86-64 Windows Server runners, not on a Windows 11 PC. On their two cores the local model reads about 15 tokens a second, so a longer question or one that recalls a memory can pass that two-minute limit; there, installing memory and saving to it are tested, and answering from it isn't.
 
 ### Optional local dictation on macOS
 
