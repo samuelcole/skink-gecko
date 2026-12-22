@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import json
+from datetime import datetime
 import os
 import re
 import socket
@@ -741,6 +742,7 @@ class Native(e2e.Skink):
         forgotten = stored[1]["provenance"]
         self.assertEqual(forgotten["source"], "user_turn")
         self.assertTrue(forgotten["chat_id"] and forgotten["chat_id"] != "first")
+        datetime.fromisoformat(forgotten["at"])
         self.assertIsNone(forgotten["site"])
         self.assertIsNone(forgotten["fragment"])
         self.assertEqual(old.read_text(), original)
@@ -3768,7 +3770,7 @@ class Native(e2e.Skink):
         self.js("""
             window.fits = true;
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget Julie"}})
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget Julie"}, _meta:{"skink/provenance":{}}})
               .then(() => window.forgotten = true);
         """)
         self.wait_js("both saved", "return window.forgotten && window.coffeeSaved")
@@ -3834,11 +3836,30 @@ class Native(e2e.Skink):
         self.assertEqual(self.js("return window.sent"), [])
         self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget y"}});
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget y"}, _meta:{"skink/provenance":{}}});
         """)
         self.wait_js("held retain sent before the forget", "return window.sent.length === 2")
         self.assertEqual(self.js("return window.sent.map(call => call.arguments.content)"), ["y", "forget y"])
         self.assertFalse(self.js("return window.sent.some(call => 'forget' in call)"))
+        # During a reply it waits, then takes its date: the agent dates the reply's message at the end.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            window.sent = [];
+            window.realPrompt = actor.prompt;
+            actor.prompt = {finished: new Promise(resolve => window.endTurn = resolve)};
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget z"}, _meta:{"skink/provenance":{}}});
+        """)
+        time.sleep(2)
+        self.assertEqual(self.js("return window.sent"), [])
+        ended = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.prompt = window.realPrompt;
+            window.endTurn();
+            return Date.now();
+        """)
+        self.wait_js("forget sent after the reply", "return window.sent.length === 1")
+        self.assertGreaterEqual(
+            self.js("return Date.parse(window.sent[0]._meta['skink/provenance'].at)"), ended)
 
     def model_file(self):
         return (

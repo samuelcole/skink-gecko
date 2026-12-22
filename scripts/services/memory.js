@@ -213,16 +213,17 @@ export async function memoryServices(owner, dir, env, runtimeFolder) {
       }
       if (action === "memory.forget") {
         const [query] = args;
-        if (!enabled || typeof query !== "string" || !query.trim() || query.length > 1000)
+        if (!enabled || typeof query !== "string" || !query.trim() || query.length > 900)
           throw new Error("Invalid forget request");
         // Forgetting deletes nothing. The request becomes the newest memory
-        // about the thing, as when the user types it in chat. `forget` sends
-        // it now: other saves wait for the user to be idle.
+        // about the thing, as when the user types it in chat. Other saves wait
+        // for the user to be idle; `forget` waits only for a running reply, and
+        // is dated when it's sent. Recall skips a memory over 1,000 characters.
         await agent({
           action:"call", name:"retain", forget:true,
           arguments:{content:`The user asked to forget ${query.trim()}.`},
           _meta:{"skink/provenance":{source:"user_turn", chat_id:crypto.randomUUID(),
-            at:new Date().toISOString(), site:null, fragment:null}},
+            at:null, site:null, fragment:null}},
         });
         return "Skink will remember that you asked to forget this.";
       }

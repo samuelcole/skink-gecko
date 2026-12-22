@@ -1319,13 +1319,16 @@ export class SkinkUIParent extends JSWindowActorParent {
     const proc = this.proc;
     const {forget, ...call} = params;
     if (forget) {
-      // Send what's waiting first, so the request is saved after it.
+      // It has to be the newest: go after a running reply, whose message is
+      // saved and dated when it ends, and after what's waiting.
+      await this.prompt?.finished;
       const waiting = [...this.heldRetains];
       for (const retain of waiting) {
         retain.released = true;
         retain.wake?.();
       }
       await Promise.all(waiting.map(retain => retain.queued));
+      call._meta["skink/provenance"].at = new Date().toISOString();
       return this.queueMemory(call, proc);
     }
     if (params.action === "call" && params.name === "retain") return this.retain(params, proc);
