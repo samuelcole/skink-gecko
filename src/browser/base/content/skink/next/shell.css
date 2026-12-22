@@ -562,3 +562,48 @@
   white-space: nowrap;
   border: 0;
 }
+
+.skink-choice {
+  width: min(30rem, calc(100vw - 2rem));
+  padding: var(--space-large, 1rem);
+  border: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: 12px;
+  color: inherit;
+  background-color: var(--background-color-canvas, Canvas);
+}
+
+.skink-choice h2 {
+  margin: 0 0 var(--space-medium, 0.75rem);
+  font-size: 1.25rem;
+}
+
+#skink-next-shell .skink-choice-place {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  height: auto;
+  margin: 0 0 var(--space-small, 0.5rem);
+  padding: var(--space-medium, 0.75rem);
+  border: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  white-space: normal;
+  background: none;
+}
+
+#skink-next-shell .skink-choice-place:hover:enabled {
+  background-color: var(--background-color-box, ButtonFace);
+}
+
+.skink-choice small {
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+/* Always there, so a sign-in's progress moves nothing. */
+.skink-choice [role="status"] {
+  min-height: 1.45em;
+  margin: 0;
+}

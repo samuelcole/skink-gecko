@@ -77,7 +77,7 @@ export class TaskList {
   #modelWaitingEntries: ModelWaitingEntry[] = [];
   // There's no model at all, so a run asks where to get one first.
   #modelMissing = false;
-  #askForModel: (() => Promise<boolean>) | undefined;
+  #askForModel: (() => Promise<boolean | string>) | undefined;
   #asking = false;
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
@@ -95,8 +95,9 @@ export class TaskList {
   #disposed = false;
   #stopTask: Unsubscribe;
 
-  /** `askForModel` resolves true once there's a model to use. */
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean>) {
+  /** `askForModel` resolves true once there's a model to use, or to what
+   * went wrong, if anything did. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>) {
     this.#askForModel = askForModel;
     this.#client = client;
     this.#cwd = cwd;
@@ -142,14 +143,14 @@ export class TaskList {
     this.#asking = true;
     const ready = await this.#askForModel!();
     this.#asking = false;
-    if (ready) {
+    if (ready === true) {
       this.setModelState("ready");
       return;
     }
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     const runErrors = { ...this.#state.runErrors };
-    for (const { id } of waiting) runErrors[id] = NO_MODEL;
+    for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) entry.resolve(false);
   }

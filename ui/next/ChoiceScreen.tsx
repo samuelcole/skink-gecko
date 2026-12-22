@@ -5,13 +5,15 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { ModelChoice, Place } from "./choice.ts";
 
+const MAC = navigator.platform.startsWith("Mac");
+
 // The website's own words (skink-web, app/page.tsx).
 const PLACES: { place: Place; name: string; needs: string; detail: string }[] = [
   {
     place: "local",
-    name: "On this Mac",
+    name: MAC ? "On this Mac" : "On this computer",
     needs: "5.1 GB download · Needs 16 GB of memory or more",
-    detail: "Your questions and the pages Skink reads stay on your Mac.",
+    detail: `Your questions and the pages Skink reads stay on your ${MAC ? "Mac" : "computer"}.`,
   },
   {
     place: "otari",

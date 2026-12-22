@@ -29,7 +29,7 @@
 // agent's.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -724,7 +724,46 @@ export function connect(window) {
     emit({ pane: "incomingLink", args: raw });
   }
 
-  window.addEventListener("unload", () => disconnectAgent(), { once: true });
+  let modelJob = null;
+  // The saved copy failed its check, so the next try replaces it.
+  let modelDamaged = false;
+  function cancelModel() {
+    if (!modelJob) return undefined;
+    modelJob.cancelled = true;
+    return modelJob.download?.cancel();
+  }
+
+  async function installLocalModel() {
+    // A cancelled download may still be closing its file.
+    while (modelJob?.cancelled) await modelJob.ended.promise;
+    check(!modelJob);
+    const job = modelJob = {
+      progress: text => emit({ pane: "modelProgress", args: [text] }),
+      ended: Promise.withResolvers(),
+    };
+    try {
+      const result = await installModel(job, modelDamaged);
+      if (job.cancelled) return false;
+      if (result.error) {
+        modelDamaged = !!result.damaged;
+        return result;
+      }
+      modelDamaged = false;
+      Services.prefs.setStringPref("skink.agent.model", result);
+      return true;
+    } catch {
+      return job.cancelled ? false :
+        { error: "Skink couldn’t finish the download. Check your connection and free space, then start this again." };
+    } finally {
+      modelJob = null;
+      job.ended.resolve();
+    }
+  }
+
+  window.addEventListener("unload", () => {
+    disconnectAgent();
+    void cancelModel();
+  }, { once: true });
 
   return {
     async request(action, args = []) {
@@ -781,6 +820,11 @@ export function connect(window) {
         if (id === channel) disconnectAgent();
         return;
       }
+
+      // The agent reads the file at the next prompt, so it isn't restarted.
+      if (action === "chooseProvider" && args[0] === "local") return installLocalModel();
+
+      if (action === "cancelModel") return cancelModel();
 
       // The item on show changed: its pages come with it. The layout is
       // shell.mjs's, so only whether there is a place matters, not where.

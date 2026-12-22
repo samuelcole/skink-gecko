@@ -57,6 +57,9 @@ The to-do list, with a scripted agent, needs no model either:
   model load fails with "model_missing" still lets the list be used; the
   plain-language message appears only once something is run, not as an
   upfront banner.
+- test_a_first_task_waits_for_the_download: with no model, a first task asks
+  where to get one and waits; a no, a broken download and a cancelled one
+  each leave it with a way to retry, and it runs after a good one.
 - test_suggestions_are_offered_started_and_dismissed: with no model, the
   list offers suggestions; dismissing one starts nothing, and starting one
   makes it an ordinary item.
@@ -94,9 +97,11 @@ absolute paths:
       "<path>/Skink Gecko.app" [--output DIR] [--model PATH] [unittest args...]
 """
 
+import hashlib
 import json
 import os
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -329,7 +334,7 @@ while True:
 # object, written by the test itself, at whatever point it wants the load
 # to settle; until it exists the agent keeps answering "loading".
 SCRIPTED_AGENT_MODEL = """#!PYTHON -u
-import json, os, select, sys, threading, time
+import glob, json, os, select, sys, threading, time
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def task(sid, **t):
@@ -398,6 +403,8 @@ while True:
             f.write(text + "\\n")
         update(sid, {"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
         task(sid, status="running")
+        if model.get("reason") == "model_missing" and glob.glob(data + "/service/models/*.gguf"):
+            model = {"state": "ready"}
         if model["state"] == "failed":
             task(sid, status="failed")
             data_fields = {k: model[k] for k in ("reason", "required", "available") if k in model}
@@ -1386,17 +1393,17 @@ class UINext(unittest.TestCase):
             "nothing may announce the failed load before anyone asks Skink for anything")
         self.screenshot(m, f"{self._testMethodName}-before")
 
-        # Adding an item starts it (same as the old UI): this is already
-        # "asking Skink for something", so this is where the message must
-        # show up, not before.
+        # Adding an item starts it, so this is where Skink asks for a model,
+        # and where saying no must leave a message, not before.
         self.run_item(m, "say This never runs.")
+        self.choose(m, "cancel")
         self.wait(
             lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
             not in ("", "Working…"),
             "the message to appear once something was actually asked for",
         )
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
-        self.assertIn("no model on this computer yet", message, f"got: {message!r}")
+        self.assertIn("isn't set up yet", message, f"got: {message!r}")
         self.assertNotIn("model_missing", message, "a raw reason code must never reach the window")
         self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
                           "a run's own failure is never the shared, list-wide banner")
@@ -1455,13 +1462,98 @@ class UINext(unittest.TestCase):
         self.assertFalse((self.data_root / "prompts.log").exists(), "nothing may run until it's started")
 
         self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
+        self.choose(m, "cancel")
         self.wait(lambda: m.execute_script("return document.querySelector('.skink-item-head h1')?.innerText") == texts[0],
                   "a started suggestion to open like an item you typed")
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: [r["name"] for r in self.rows(m)] == [texts[0]], "it to be an ordinary item")
         self.assertEqual(offered(), [texts[2], "Book the dentist."])
-        self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), [texts[0]])
+        self.assertIn("isn't set up yet", self.rows(m)[0]["status"])
         self.screenshot(m, f"{self._testMethodName}-started")
+
+    def choose(self, m: Marionette, answer: str) -> None:
+        """Answers the question of where Skink's AI should run."""
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.real_click(m, f"[data-testid=choice-{answer}]")
+
+    def test_a_first_task_waits_for_the_download(self):
+        """With no model, a first task asks where Skink's AI should run and
+        stays in the list. Saying no, a download that breaks off and one the
+        person cancels each leave it there with a way to retry, and once a
+        download finishes it runs without being typed again."""
+        content = b"not a model" * 40000
+        mode = {"now": "break"}
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content[:len(content) // 2])
+                self.wfile.flush()
+                if mode["now"] == "break":
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                go.wait(60)
+                try:
+                    self.wfile.write(content[len(content) // 2:])
+                except OSError:
+                    pass  # cancelled
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        stand_in = {"url": f"http://127.0.0.1:{server.server_port}/model", "bytes": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest()}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, extra_env={"SKINK_TEST_MODEL": json.dumps(stand_in)},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        models = self.data_root / "service/models"
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+        retry = lambda: self.real_click(m, "[data-testid=item-run]")
+
+        self.add_item(m, "say Hello.")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.assertIn("Waiting for you to choose", status())
+        self.screenshot(m, f"{self._testMethodName}-question")
+        self.choose(m, "cancel")
+        self.wait(lambda: "isn't set up yet" in status(), "a no to leave the task, with what to do")
+
+        retry()
+        self.choose(m, "local")
+        self.wait(lambda: "couldn’t finish the download" in status(), "a broken download to say so on the task")
+        self.assertEqual(list(models.iterdir()), [], "nothing half-downloaded is left")
+        self.screenshot(m, f"{self._testMethodName}-interrupted")
+
+        mode["now"] = "hold"
+        top = lambda: m.execute_script("return document.querySelector('[data-testid=item]').getBoundingClientRect().top")
+        before = top()
+        retry()
+        self.choose(m, "local")
+        downloading = "Downloading 50%. This starts when it’s done."
+        self.wait(lambda: status() == downloading, "the download's progress, on the task")
+        self.assertEqual(top(), before, "a download must not move the page")
+        self.screenshot(m, f"{self._testMethodName}-downloading")
+        # Straight back in, while the stopped download may still be closing.
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-run]')"), "stopping to leave the task")
+        retry()
+        self.choose(m, "local")
+        self.wait(lambda: status() == downloading, "another try")
+        self.wait(lambda: len(list(models.iterdir())) == 1, "the stopped download's file to go")
+        self.assertFalse((self.data_root / "prompts.log").exists(), "nothing may run before there's a model")
+        go.set()
+        self.wait(lambda: (self.data_root / "prompts.log").exists(), "the task to start by itself")
+        self.wait(lambda: status() in ("Ready", "Hello."), "it to finish")
+        self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), ["say Hello."])
+        self.assertEqual([p.read_bytes() for p in models.iterdir()], [content])
+        self.screenshot(m, f"{self._testMethodName}-ran")
 
     def test_too_little_memory_still_lets_the_list_work(self):
         """The other reason a load can fail — too little free memory,

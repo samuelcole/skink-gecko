@@ -14,7 +14,7 @@ import { needsYou, TaskList } from "./list.ts";
 type Message = { id?: number; method: string; params: Record<string, any> };
 
 function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
-                   askForModel?: () => Promise<boolean>) {
+                   askForModel?: () => Promise<boolean | string>) {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
@@ -619,7 +619,7 @@ test("an agent that can't give suggestions still gives the list, with no error",
 
 /** An agent with no model, and the question of where to get one. */
 function withoutModel(seed: Partial<Item>[]) {
-  const answers: ((ready: boolean) => void)[] = [];
+  const answers: ((ready: boolean | string) => void)[] = [];
   const agent = fakeAgent(seed, "loading", [], () => new Promise(resolve => answers.push(resolve)));
   return { ...agent, answers };
 }
@@ -695,4 +695,15 @@ test("too little memory isn't a missing model, so nothing is asked", async () =>
   void list.run("i1");
   await settle();
   assert.deepEqual([answers.length, prompts()], [0, ["a"]]);
+});
+
+test("a setup that failed says why on the task", async () => {
+  const { list, answers } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  answers[0]!("The download stopped.");
+  await settle();
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "The download stopped." });
 });

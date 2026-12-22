@@ -13,7 +13,7 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
+import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -22,6 +22,8 @@ import { boot, type ConnectionPhase } from "./boot.ts";
 import { needsYou, TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
+import { ModelChoice, type ChoiceState } from "./choice.ts";
+import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
@@ -66,7 +68,33 @@ interface Agent {
   list: TaskList;
 }
 
+function modelChoice(wire: SkinkWireClient): ModelChoice {
+  return new ModelChoice({
+    async choose(place, onProgress) {
+      const stop = wire.providers.onModelProgress(onProgress);
+      try {
+        const result = await wire.providers.chooseProvider(place);
+        const error = (result as { error?: unknown } | null)?.error;
+        if (typeof error === "string") throw new Error(error);
+        return result === true;
+      } finally {
+        stop();
+      }
+    },
+    cancel: () => void wire.providers.cancelModel().catch(() => {}),
+  });
+}
+
+/** What a task waiting for a model says. */
+function waitingNote({ asking, working, progress }: ChoiceState): string {
+  if (asking) return "Waiting for you to choose where Skink’s AI runs.";
+  if (!working) return "Starts when the model has loaded.";
+  return `${progress ?? "Starting the download"}. This starts when it’s done.`.replace("….", "…");
+}
+const WaitingNote = createContext("");
+
 function useShell(wire: SkinkWireClient, cwd: string) {
+  const [choice] = useState(() => modelChoice(wire));
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
@@ -80,12 +108,20 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setPhaseState(nextPhase);
       },
       onReady(client, model) {
-        list = new TaskList(client, cwd, model.state);
+        list = new TaskList(client, cwd, model.state,
+          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false));
+        list.setModelState(model.state, model.reason);
+        // The download shows on the tasks waiting for it, so it stops with
+        // the last of them.
+        const { subscribe, getSnapshot } = list;
+        subscribe(() => {
+          if (choice.getSnapshot().working && !getSnapshot().modelWaiting.length) choice.cancel();
+        });
         setAgent({ wire, client, list });
         void list.start();
       },
       onModelState(model) {
-        list?.setModelState(model.state);
+        list?.setModelState(model.state, model.reason);
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
@@ -112,7 +148,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, []);
 
-  return { phase, agent, link, permissionRequest, setPermissionRequest };
+  return { phase, agent, choice, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -358,10 +394,10 @@ function Composer({
 const FADE_MS = 5000;
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState): string {
+function rowStatus(item: Item, state: ListState, waiting: string): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
-  if (state.modelWaiting.includes(id)) return "Starts when the model has loaded.";
+  if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
@@ -418,7 +454,7 @@ function Row({
   const done = item.state === "done";
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
-  const status = rowStatus(item, state);
+  const status = rowStatus(item, state, useContext(WaitingNote));
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -495,7 +531,8 @@ function Row({
               }}
             />
           )}
-          <div aria-live="polite">
+          {/* A download's every percent would be read aloud. */}
+          <div aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
             {status && (
               <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                 {status}
@@ -581,6 +618,7 @@ function Conversation({
   const openLink = useCallback((url: string) => void wire.links.open(url).catch(() => {}), [wire]);
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
+  const waiting = useContext(WaitingNote);
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
 
   useEffect(() => {
@@ -599,8 +637,8 @@ function Conversation({
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
       <Transcript view={view} onLink={openLink} />
-      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
-        {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
+      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
+        {disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status)}
       </p>
       {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
       <Composer
@@ -780,8 +818,9 @@ function ListScreen({
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, agent, choice, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
+  const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
@@ -813,14 +852,17 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
-      <ListScreen
-        agent={agent}
-        disabled={!ready}
-        draft={draft}
-        setDraft={setDraft}
-        permissionRequest={permissionRequest}
-        setPermissionRequest={setPermissionRequest}
-      />
+      <WaitingNote value={waitingNote(choosing)}>
+        <ListScreen
+          agent={agent}
+          disabled={!ready}
+          draft={draft}
+          setDraft={setDraft}
+          permissionRequest={permissionRequest}
+          setPermissionRequest={setPermissionRequest}
+        />
+      </WaitingNote>
+      <ChoiceScreen choice={choice} />
     </div>
   );
 }
