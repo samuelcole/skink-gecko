@@ -11,7 +11,7 @@
 // thin: components that render the list and one item's TaskView
 // (ui/src/agent/task.ts) as they come.
 
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
@@ -238,6 +238,7 @@ function PermissionPrompt({
 }
 
 function Composer({
+  testId = "composer",
   label,
   action,
   disabled,
@@ -247,6 +248,11 @@ function Composer({
   onSend,
   onStay,
 }: {
+  /** The list's own "add an item" box and a conversation's reply box can
+   * both be on screen together now, so each needs its own test-id, not the
+   * shared "composer" default (still used by the reply box, the one every
+   * existing conversation-side check already names). */
+  testId?: string;
   label: string;
   action: string;
   disabled: boolean;
@@ -288,19 +294,19 @@ function Composer({
 
   return (
     <form
-      data-testid="composer"
+      data-testid={testId}
       className="skink-composer"
       onSubmit={event => {
         event.preventDefault();
         void submit();
       }}
     >
-      <label htmlFor="skink-composer-input" className="skink-visually-hidden">
+      <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
       <textarea
-        id="skink-composer-input"
-        data-testid="composer-input"
+        id={`skink-${testId}-input`}
+        data-testid={`${testId}-input`}
         className="skink-composer-input"
         rows={2}
         value={draft}
@@ -315,7 +321,7 @@ function Composer({
           composingRef.current = false;
         }}
       />
-      <button type="submit" data-testid="composer-send" disabled={disabled || busy || sending || draft.trim() === ""}>
+      <button type="submit" data-testid={`${testId}-send`} disabled={disabled || busy || sending || draft.trim() === ""}>
         {action}
       </button>
     </form>
@@ -401,7 +407,9 @@ function Row({
     // since moved to something else stays there.
     const now = document.activeElement;
     if (!now || now === document.body || now === document.documentElement || row?.contains(now)) {
-      document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+      // The list's own box, not a conversation's reply box: the list is
+      // always on screen, so it's always there to receive the keyboard.
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
     }
   }
 
@@ -510,11 +518,8 @@ function Conversation({
   }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
 
   return (
-    <main className="skink-conversation">
+    <main className="skink-conversation" data-testid="conversation">
       <div className="skink-item-head">
-        <button type="button" data-testid="back" onClick={() => void list.show(null)}>
-          ← List
-        </button>
         <h1>{itemName(item)}</h1>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
@@ -540,6 +545,17 @@ function Conversation({
 
 /** The shell lays pages out itself; the wire only needs a place to be given. */
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
+
+// The three-column shell (SKK-431) keeps the list always on screen and, once
+// an item is open, adds its conversation as its own column to the right of
+// #panes's page column — rather than the list and the conversation taking
+// turns in #root the way they used to. One React tree still owns both: the
+// list renders straight into #root as before, and the open conversation is
+// portaled into this separate sibling element (shell.xhtml), which sits
+// after #panes in document order so a page, when there is one, lands
+// between the list and the conversation on screen.
+const CONVERSATION_ROOT = document.getElementById("conversation-root");
+if (!CONVERSATION_ROOT) throw new Error("shell.xhtml is missing #conversation-root");
 
 function ListScreen({
   agent,
@@ -577,6 +593,17 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
+  // The list stays on screen either way (SKK-431): this only says whether
+  // it's full width or a narrow column, and whether a page, if the open
+  // item has one, gets a reserved column of its own between the list and
+  // the conversation. shell.mjs reads this attribute for that reservation;
+  // shell.xhtml's own stylesheet reads it for the list's width. Keyed to
+  // "is an item open", not "does it have a page": a page appearing,
+  // loading or going away for the item that's already open must never
+  // narrow or widen the list, or move the conversation beside it.
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute("open", openId !== undefined);
+  }, [openId]);
   // What's being typed, kept here so moving between the list and an item
   // loses none of it. Replies and edits are by item.
   const [draft, setDraft] = useState("");
@@ -598,50 +625,61 @@ function ListScreen({
           </button>
         )}
       </div>
-      {open ? (
-        <Conversation
-          key={open.identifier}
-          item={open}
-          state={state}
-          agent={agent}
-          disabled={disabled}
-          draft={replies[open.identifier] ?? ""}
-          setDraft={next =>
-            setReplies(all => {
-              const id = open.identifier;
-              return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
-            })
-          }
-          permissionRequest={permissionRequest}
-          setPermissionRequest={setPermissionRequest}
+      {
+        // Always rendered: the list fills the window alone until an item is
+        // open, and narrows to a column beside it afterward (no modal
+        // list<->conversation swap, and no "back" button — switching to a
+        // different item's conversation is just clicking its own row,
+        // below, which stays reachable the whole time).
+      }
+      <main className="skink-list">
+        <h1 data-testid="list-heading">What’s next?</h1>
+        <Composer
+          testId="add"
+          label="What’s next?"
+          action="Go"
+          disabled={disabled || state.items === null}
+          draft={draft}
+          setDraft={setDraft}
+          onSend={text => list.ask(text)}
+          onStay={text => list.ask(text, true)}
         />
-      ) : (
-        <main className="skink-list">
-          <h1 data-testid="list-heading">What’s next?</h1>
-          <Composer
-            label="What’s next?"
-            action="Go"
-            disabled={disabled || state.items === null}
-            draft={draft}
-            setDraft={setDraft}
-            onSend={text => list.ask(text)}
-            onStay={text => list.ask(text, true)}
-          />
-          <ul data-testid="list">
-            {state.items?.map(item => (
-              <Row
-                key={item.identifier}
-                item={item}
-                state={state}
-                list={list}
-                disabled={disabled}
-                draft={edits[item.identifier] ?? null}
-                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
-              />
-            ))}
-          </ul>
-        </main>
-      )}
+        <ul data-testid="list">
+          {state.items?.map(item => (
+            <Row
+              key={item.identifier}
+              item={item}
+              state={state}
+              list={list}
+              disabled={disabled}
+              draft={edits[item.identifier] ?? null}
+              setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+            />
+          ))}
+        </ul>
+      </main>
+      {open &&
+        createPortal(
+          <div className="skink-pane-root">
+            <Conversation
+              key={open.identifier}
+              item={open}
+              state={state}
+              agent={agent}
+              disabled={disabled}
+              draft={replies[open.identifier] ?? ""}
+              setDraft={next =>
+                setReplies(all => {
+                  const id = open.identifier;
+                  return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
+                })
+              }
+              permissionRequest={permissionRequest}
+              setPermissionRequest={setPermissionRequest}
+            />
+          </div>,
+          CONVERSATION_ROOT,
+        )}
     </>
   );
 }
@@ -651,7 +689,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   const ready = phase === "ready";
 
   return (
-    <div id="skink-next-shell" data-goose-version={version}>
+    <div id="skink-next-shell" className="skink-pane-root" data-goose-version={version}>
       <p className="skink-visually-hidden">Skink {version}</p>
       <p
         data-testid="agent-status"

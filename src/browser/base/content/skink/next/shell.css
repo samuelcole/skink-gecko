@@ -6,10 +6,19 @@
    colors and type of Skink's own site; dark mode isn't designed yet, so it
    falls back to Firefox's design-system tokens, loaded by shell.xhtml's
    own global.css link. #root's own sizing is shell.xhtml's; this file only
-   fills the box #root already is. */
+   fills the box #root already is.
+
+   .skink-pane-root (SKK-431): the shared base below used to be scoped to
+   #skink-next-shell alone, when that one div held everything React drew.
+   Now the open item's conversation is portaled into its own sibling
+   element (#conversation-root, shell.xhtml) so the list and the
+   conversation can be on screen together, and both need these tokens and
+   this base layout — so this is a class, on both #skink-next-shell and
+   the conversation's own portal wrapper (ui/next/shell.tsx), instead of
+   an id that only ever matched one of them. */
 
 @media (prefers-color-scheme: light) and (not (forced-colors: active)) {
-  #skink-next-shell {
+  .skink-pane-root {
     --text-color: #183e35;
     --text-color-deemphasized: #466259;
     --background-color-canvas: #fffefa;
@@ -23,7 +32,7 @@
   }
 }
 
-#skink-next-shell {
+.skink-pane-root {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -36,7 +45,7 @@
   background-color: var(--background-color-canvas, Canvas);
 }
 
-#skink-next-shell * {
+.skink-pane-root * {
   box-sizing: border-box;
 }
 
@@ -301,14 +310,14 @@
   background-color: var(--button-background-color-ghost-hover, var(--button-background-color-ghost));
 }
 
-#skink-next-shell h1 {
+.skink-pane-root h1 {
   margin: 0;
   font-family: Georgia, serif;
   font-weight: normal;
   overflow-wrap: anywhere;
 }
 
-#skink-next-shell :is(button, input):focus-visible {
+.skink-pane-root :is(button, input):focus-visible {
   outline: var(--focus-outline, 2px solid Highlight);
   outline-offset: var(--focus-outline-offset, 2px);
 }

@@ -23,15 +23,52 @@
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:style>
     #shell-body { flex: 1; min-height: 0; }
+    /* box-sizing: border-box: these three are siblings in #shell-body, each
+       its own flex item, outside the .skink-pane-root subtree that resets
+       box-sizing for what React draws inside #root and #conversation-root
+       (shell.css) — so they need their own reset, to keep a border (if one
+       is ever added to a fixed-width one of these) from changing its own
+       rendered width. */
+    #root, #panes, #conversation-root { box-sizing: border-box; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
     #root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
-    /* The chat (#root) fills the window until a page opens; then it
-       keeps a fixed width and the pages take the rest, same idea as
-       skink.xhtml's :root[pages] #chat. */
-    :root[pages] #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
+    /* Three columns (SKK-431): the list (#root) is always on screen, full
+       width until an item is open. Once one is, the list's own width
+       depends only on that (the "open" attribute, toggled by shell.tsx),
+       never on whether that item has a page: a page appearing, finishing
+       its own load, or going away must never narrow or widen the list, or
+       move any other control outside the conversation. The list's own
+       border is part of that: always there once [open] matches, so it
+       never itself moves while the item stays open. The conversation is
+       the one thing that does give way for a page — see #conversation-root
+       below — moving once, to its place on the right, when a page first
+       exists beside it; while the item stays open, that's the only time it
+       moves (shell.mjs's own "pages" attribute, which this reads too,
+       doesn't flip again just because the same page is still loading). */
+    :root[open] #root { flex: none; width: 320px; border-inline-end: 1px solid ThreeDShadow; }
+    /* A page shown with no item open at all (an incoming link, say) keeps
+       the list/page split it always had. */
+    :root[pages]:not([open]) #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
     #panes { flex: 1; min-width: 0; background: Canvas; }
+    /* The open item's conversation, portaled here from the React bundle
+       (ui/next/shell.tsx's CONVERSATION_ROOT) rather than sharing #root
+       with the list the way it used to: both are on screen together now.
+       Without a page it gets all the room #panes isn't using (none, since
+       #panes collapses with nothing shown in it, same as it always has);
+       with one, it moves to a column of its own on the right, the same
+       width every time, so closing the page puts it back exactly where it
+       started rather than somewhere new. */
+    /* display:block, not flex: its one child (the portaled .skink-pane-root
+       wrapper, itself display:flex) is a plain block div with no width of
+       its own, the same as #root's own React mount div always has been —
+       a flex *item* doesn't default to filling its container's width the
+       way a block child does, so flex here left the conversation shrunk
+       to its own content width instead of filling this column. */
+    #conversation-root { display: none; }
+    :root[open] #conversation-root { display: block; flex: 1; min-width: 0; }
+    :root[open][pages] #conversation-root { flex: none; width: 420px; border-inline-start: 1px solid ThreeDShadow; }
     /* The UA default ::backdrop for a modal dialog element dims the whole
        viewport, not just the box the dialog itself sits in. That's real,
        expected top-layer behavior, not something to hide — but it would
@@ -44,6 +81,7 @@
   <hbox id="shell-body" flex="1">
     <html:div id="root"/>
     <stack id="panes" flex="1" hidden="true"/>
+    <html:div id="conversation-root"/>
   </hbox>
   <popupset id="mainPopupSet">
     <tooltip id="aHTMLTooltip" page="true"/>

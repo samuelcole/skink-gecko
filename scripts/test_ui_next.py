@@ -36,7 +36,15 @@ The to-do list, with a scripted agent, needs no model either:
   leaves the keyboard in the reply box.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
-  text, and the keyboard is never left nowhere.
+  text, and the keyboard is never left nowhere. There's no back button any
+  more (SKK-431's three-column shell), so a half-written reply's own
+  persistence is exercised by switching to a different item's conversation
+  and back, the way a person actually would.
+- test_three_columns_and_no_back_button: SKK-431's own layout contract —
+  the list and an open item's conversation are both on screen at once,
+  there is no "<- List" button anywhere, and a page appearing or
+  disappearing for the currently-open item never moves the list column or
+  the reply composer, not even by a pixel.
 
 Three more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -507,15 +515,19 @@ class UINext(unittest.TestCase):
         """)
 
     def add_item(self, m: Marionette, text: str) -> None:
-        """Shift-Enter: starts Skink on it, and stays on the list."""
-        self.real_type(m, "[data-testid=composer-input]", text)
-        self.real_type(m, "[data-testid=composer-input]", Keys.SHIFT + Keys.ENTER)
+        """Shift-Enter, in the list's own box: starts Skink on it, and
+        stays on the list (the list is always on screen, so this works
+        whether or not another item's conversation is currently open)."""
+        self.real_type(m, "[data-testid=add-input]", text)
+        self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
         self.wait(lambda: text in [row["name"] for row in self.rows(m)], f"{text!r} on the list")
 
     def run_item(self, m: Marionette, text: str) -> None:
-        """Enter: starts Skink on it and goes to its conversation."""
-        self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"),
+        """Enter, in the list's own box: starts Skink on it and opens its
+        conversation (there's no back button in the three-column shell;
+        switching away is clicking a different item's own row)."""
+        self.real_type(m, "[data-testid=add-input]", text + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
                   "Enter to open the item's conversation")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
@@ -849,13 +861,13 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         focused = "return document.activeElement?.dataset.testid"
-        self.wait(lambda: m.execute_script(focused) == "composer-input", "the box to have focus on open")
+        self.wait(lambda: m.execute_script(focused) == "add-input", "the box to have focus on open")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=list-heading]').innerText"),
                          "What’s next?")
         self.assertEqual(self.rows(m), [])
         self.screenshot(m, f"{self._testMethodName}-first-use")
         self.add_item(m, "fold the laundry")
-        self.assertEqual(m.execute_script(focused), "composer-input", "adding must leave the box ready for more")
+        self.assertEqual(m.execute_script(focused), "add-input", "adding must leave the box ready for more")
         self.add_item(m, "water the plants")
         self.wait(lambda: [(r["name"], r["status"], r["state"], r["run"]) for r in self.rows(m)] ==
                   [("fold the laundry", "Ready", "open", None), ("water the plants", "Ready", "open", None)],
@@ -891,21 +903,25 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "The cafe closes at six.",
             "the item's own conversation")
+        # The list is always on screen too, narrowed to a column — not
+        # replaced by the conversation — with its own box still reading "Go".
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-send]').innerText"), "Go")
         self.real_type(m, "[data-testid=composer-input]", "say On Sundays too." + Keys.ENTER)
         self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length") == 2,
                   "a follow-up in the same conversation")
         self.screenshot(m, f"{self._testMethodName}-conversation")
-        self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: self.rows(m), "the list")
-        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-send]').innerText"), "Go")
+        # There's no back button: starting a new item from the list's own
+        # box, while the first one's conversation is still open, switches
+        # straight to the new item's own conversation.
         self.run_item(m, "say Straight away.")
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "Straight away.",
             "Enter to start the item")
         self.screenshot(m, f"{self._testMethodName}-enter")
-        self.real_click(m, "[data-testid=back]")
+        # Row status is read straight off the always-visible list, with no
+        # need to leave the open conversation to see it.
         self.wait(lambda: [r["status"] for r in self.rows(m)] == [None, "Ready", None],
-                  "the list again: read items say nothing, and a follow-up adds no row")
+                  "read items say nothing, and a follow-up adds no row")
 
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -926,17 +942,15 @@ class UINext(unittest.TestCase):
             const seen = [...area.children].filter(b => b.getBoundingClientRect().width && b.style.visibility === "visible");
             return seen.length ? seen.map(b => b.currentURI.spec).join(" ") : null;
         """)
-        back = lambda: (self.real_click(m, "[data-testid=back]"),
-                        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list"))
         go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
 
         self.run_item(m, "open " + url("a"))
         self.wait(lambda: showing() == url("a"), "the first item's page")
         # The scripted agent can't take a new item until it has answered.
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
-        back()
-        self.wait(lambda: showing() is None, "the list to have the window to itself")
-        # The bug this check is for: a new item opened on the last one's page.
+        # There's no back button: switching straight to a second item, with
+        # no page of its own yet, is the real test for the bug this check is
+        # for — a new item must not land on the last one's page.
         self.run_item(m, f"say **Bold** words and [a link]({url('c')}).")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text] strong')?.innerText") == "Bold",
                   "formatted text")
@@ -945,18 +959,16 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-markdown")
         self.real_click(m, "[data-testid=turn-text] .skink-link")
         self.wait(lambda: showing() == url("c"), "the link, in its own item's page")
-        back()
-        # A page opened in the background stays there.
+        # A third item started in the background, while the second item's
+        # conversation stays open, must not take over the shown pane.
         self.add_item(m, "open " + url("b"))
         self.wait(lambda: self.rows(m)[2]["status"] == "Ready", "the third item to finish")
-        self.assertIsNone(showing(), "a background item must not take over the window")
+        self.assertEqual(showing(), url("c"), "a background item must not take over the window")
         for n, name in ((1, "a"), (3, "b"), (2, "c")):
             go(n)
             self.wait(lambda: showing() == url(name), f"item {n}'s own page")
             self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
                              "showing a page must not take the keyboard from the box")
-            back()
-            self.wait(lambda: showing() is None, "the list alone again")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
@@ -986,9 +998,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "on show" in (m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") or ""), "the shown item's answer")
         self.assertEqual(shown(), url("a"), "the page must stay with the item on show")
-        back = lambda: (self.real_click(m, "[data-testid=back]"),
-                        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list"))
-        back()
+        # There's no back button: switching straight to a different item is
+        # clicking its own row.
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the other item")
         self.assertIsNone(shown(), "the other item has no page")
@@ -1017,12 +1028,18 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.add_item(m, "ask me")
+        # A second, throwaway item (added now, before anything's typed into
+        # the box below, so it doesn't land on top of that half-written
+        # text): queued behind "ask me", it's only here so there's another
+        # row to switch to later, the way a person actually would, since
+        # there's no back button to close a conversation with.
+        self.add_item(m, "say nothing")
         # Typing first, so the question always arrives in the middle of it.
-        self.real_type(m, "[data-testid=composer-input]", "half a thou")
+        self.real_type(m, "[data-testid=add-input]", "half a thou")
         (self.data_root / "go").touch()
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=asking]')"), "the notice")
-        box = "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"
-        self.assertEqual(m.execute_script(box), ["half a thou", True])
+        add_box = "const b = document.querySelector('[data-testid=add-input]'); return [b.value, document.activeElement === b]"
+        self.assertEqual(m.execute_script(add_box), ["half a thou", True])
         self.screenshot(m, f"{self._testMethodName}-notice")
         asked = time.monotonic()
         self.real_click(m, "[data-testid=asking]")
@@ -1034,15 +1051,25 @@ class UINext(unittest.TestCase):
                   "Allow to start working")
         self.assertGreaterEqual(time.monotonic() - asked, 1, "Allow started working too soon")
         self.real_click(m, "[data-testid=permission-deny]")
-        # A half-written reply and a half-written item each wait where they were.
+        # A half-written reply waits where it was, across switching to a
+        # different item's conversation and back — there's no back button,
+        # so this is what exercises "closing" a conversation here, the same
+        # way a person would (clicking another item's row).
         self.real_type(m, "[data-testid=composer-input]", "half a reply")
-        self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: m.execute_script(box)[0] == "half a thou", "the draft, still there")
-        self.real_click(m, "[data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the conversation")
-        self.assertEqual(m.execute_script(box)[0], "half a reply")
-        self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-edit]')"), "the list")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h1')?.innerText")
+                  == "say nothing", "the other item's conversation")
+        # A half-written item waits too, untouched by any of this: the list
+        # (and its own box) never left the screen in the first place.
+        self.assertEqual(m.execute_script(add_box)[0], "half a thou", "the draft, still there")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h1')?.innerText")
+                  == "ask me", "back to the first item's conversation")
+        self.assertEqual(
+            m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
+            "half a reply", "the reply draft, still there")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 1, "the throwaway item removed")
         # Escape drops an edit, and leaves the keyboard on the item.
         self.real_click(m, "[data-testid=item-edit]")
         self.real_type(m, "[data-testid=item-edit-input]", " and more")
@@ -1065,7 +1092,130 @@ class UINext(unittest.TestCase):
         # Removing an item from the keyboard leaves the keyboard in the box.
         self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
         self.wait(lambda: self.rows(m) == [], "the item to be removed")
-        self.wait(lambda: m.execute_script(focus) == "composer-input", "focus in the box")
+        self.wait(lambda: m.execute_script(focus) == "add-input", "focus in the box")
+
+    def test_three_columns_and_no_back_button(self):
+        """SKK-431's own layout contract for the three-column shell: the
+        list is never fully replaced — it and the open item's conversation
+        are both on screen (non-zero size) at once, and there is no "<- List"
+        button anywhere. The list column, and every control outside the
+        conversation, never move for a page appearing, finishing its own
+        load or going away. The conversation is the one thing that gives
+        way for a page: it moves once, to its own column on the right, when
+        a page first exists beside it, not again while that same page is
+        still loading, and closing the page puts it back exactly where it
+        was — without losing its scroll position, its reply draft or the
+        keyboard, and without the conversation itself being re-created
+        (checked by a DOM node identity probe, not just by what's on
+        screen)."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+
+        no_back = lambda: m.execute_script("return document.querySelectorAll('[data-testid=back]').length")
+        self.assertEqual(no_back(), 0, "there is no back button before any item is ever opened")
+
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+        self.assertEqual(no_back(), 0, "there is no back button once an item is open")
+
+        rects = lambda: m.execute_script("""
+            const rect = el => { const r = el.getBoundingClientRect();
+              return { left: r.left, top: r.top, width: r.width, height: r.height }; };
+            return {
+              list: rect(document.getElementById("root")),
+              reply: rect(document.querySelector('[data-testid=composer-input]')),
+              conv: rect(document.querySelector('[data-testid=conversation]')),
+            };
+        """)
+        before = rects()
+        self.assertGreater(before["list"]["width"], 0, "the list column must stay visible once an item is open")
+        self.assertGreater(before["list"]["height"], 0, "the list column must stay visible once an item is open")
+        self.assertGreater(before["conv"]["width"], 0, "the conversation must be visible at the same time as the list")
+        self.assertGreater(before["conv"]["height"], 0, "the conversation must be visible at the same time as the list")
+        self.screenshot(m, f"{self._testMethodName}-list-and-conversation")
+
+        def within(box, outer, label):
+            self.assertGreaterEqual(box["left"], outer["left"] - 0.5, f"{label}: left edge inside its conversation")
+            self.assertLessEqual(box["left"] + box["width"], outer["left"] + outer["width"] + 0.5,
+                                  f"{label}: right edge inside its conversation")
+
+        within(before["reply"], before["conv"], "before a page ever opens")
+
+        # Mark the conversation's own DOM node (not just its test-id), so a
+        # later check can tell "still this element" from "a fresh one that
+        # looks the same" — proof it's never re-created across a page
+        # opening, loading again or closing.
+        m.execute_script("document.querySelector('[data-testid=conversation]').__skkIdentityProbe = 'same node';")
+
+        def identity_kept(moment):
+            self.assertEqual(
+                m.execute_script("return document.querySelector('[data-testid=conversation]')?.__skkIdentityProbe"),
+                "same node", f"the conversation must not be re-created ({moment})")
+
+        # A page appears for the same, already-open item (the reply box is
+        # the only way this scripted agent ever opens one, so sending this
+        # message is also what finishes the earlier, unsent draft — a fresh
+        # one is typed afterward, once the page itself is already open, to
+        # check a draft survives the page loading again and closing).
+        self.real_type(m, "[data-testid=composer-input]", "open " + url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
+                  "the page to open for the open item")
+        after_open = rects()
+        self.screenshot(m, f"{self._testMethodName}-with-page")
+        self.assertEqual(after_open["list"], before["list"], "the list column must not move when a page opens")
+        self.assertLess(after_open["conv"]["width"], before["conv"]["width"],
+                         "the conversation must narrow into its own column once a page is open")
+        self.assertGreater(after_open["conv"]["left"], before["conv"]["left"],
+                            "the conversation must move to the right once a page is open")
+        within(after_open["reply"], after_open["conv"], "once a page is open")
+        identity_kept("once a page is open")
+
+        # A fresh half-written reply, and the keyboard, from here on.
+        self.real_type(m, "[data-testid=composer-input]", "a reply, mid-thought")
+        draft = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value")
+        focused_on_reply = lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input"
+        self.assertEqual(draft(), "a reply, mid-thought")
+        self.assertTrue(focused_on_reply())
+
+        # The same page finishing its own load (a second navigation) must
+        # not move the conversation again, or disturb the draft or focus.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        m.execute_script("window.skinkPaneHost.find(arguments[0]).reload()", script_args=[tab])
+        self.wait(lambda: m.execute_script(
+            "return window.skinkPaneHost.find(arguments[0]).currentURI?.spec", script_args=[tab]) == url,
+            "the page to finish reloading")
+        after_loaded = rects()
+        self.assertEqual(after_loaded["list"], before["list"], "the list column must not move while the page loads")
+        self.assertEqual(after_loaded["conv"], after_open["conv"], "the conversation must not move again while the same page loads")
+        identity_kept("while the same page loads")
+        self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page loading again")
+        self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box while the page loads")
+
+        # The same page closes again, for the same open item: the
+        # conversation goes back to exactly where it started, with the
+        # draft, the keyboard and the conversation's own node all still
+        # there.
+        m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close")
+        after_close = rects()
+        self.screenshot(m, f"{self._testMethodName}-page-closed")
+        self.assertEqual(after_close["list"], before["list"], "the list column must not move when a page closes")
+        self.assertEqual(after_close["conv"], before["conv"], "the conversation must go back exactly where it was when the page closes")
+        within(after_close["reply"], after_close["conv"], "once the page is closed again")
+        identity_kept("once the page is closed again")
+        self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page closing")
+        self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box once the page closes")
+        self.assertEqual(no_back(), 0, "there is still no back button once the page is gone again")
 
     def test_list_survives_a_restart(self):
         self.require_model()
@@ -1375,10 +1525,10 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.wait(
             lambda: m.execute_script("""
-                const el = document.querySelector('[data-testid=composer-input]');
+                const el = document.querySelector('[data-testid=add-input]');
                 return !!el && !el.disabled;
             """),
-            "the composer to be enabled alongside the opened page",
+            "the list's own box to be enabled alongside the opened page (nothing is open here)",
         )
         self.wait(
             lambda: url in (m.execute_script(
