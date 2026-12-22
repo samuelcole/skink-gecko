@@ -2179,7 +2179,7 @@ class UINext(unittest.TestCase):
             return accept && !accept.disabled ? win.document.documentElement.innerText || win.document.documentElement.textContent : null;
         """)
 
-    def answer(self, m, yes, *says):
+    def answer_question(self, m, yes, *says):
         self.wait(lambda: self.question(m), "Gecko's question")
         text = self.question(m)
         for words in says:
@@ -2195,7 +2195,7 @@ class UINext(unittest.TestCase):
         return [line for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
 
     def status(self, m):
-        return m.execute_script("return document.querySelector('[data-testid=agent-status]')?.textContent ?? ''")
+        return m.execute_script("return document.querySelector('[data-testid=agent-status]')?.textContent ?? ''") or ""  # nothing while it reloads
 
     # Nothing in the shell offers another model yet, so the checks that need
     # that talk to a host of their own, as the shell's bundle does.
@@ -2274,7 +2274,7 @@ class UINext(unittest.TestCase):
         """)
         self.assertFalse(shot.startswith("error"), shot)
         (self.output / "online-question.png").write_bytes(base64.b64decode(shot))
-        self.answer(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
+        self.answer_question(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
         self.wait(lambda: "needs your OK to use Otari" in self.status(m), "the shell to say why there's no agent")
         self.screenshot(m, "online-no")
         self.assertEqual(self.agents(), [])
@@ -2282,7 +2282,7 @@ class UINext(unittest.TestCase):
 
         # Yes: only what the person runs is sent.
         m = self.restart(m)
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(server.requests, [], "a yes alone sends nothing either")
         m.execute_script("document.querySelector('[data-testid=composer-input]').focus()")
@@ -2305,7 +2305,7 @@ class UINext(unittest.TestCase):
         self.assertIn("closed", self.status(m))
         before = len(server.requests)
         m = self.restart(m)
-        self.answer(m, False, "Use Otari?")
+        self.answer_question(m, False, "Use Otari?")
         self.wait(lambda: "needs your OK" in self.status(m), "the second no")
         self.assertEqual(len(server.requests), before)
 
@@ -2317,7 +2317,7 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, first)
         self.connect(m)
         opened = self.request(m, "open", 1)
-        self.answer(m, True, "Use Otari?", first.api)
+        self.answer_question(m, True, "Use Otari?", first.api)
         self.assertEqual(opened(), {"value": None})
         session = self.new_session(m)
         # On the list, but never run: no server may ever see it.
@@ -2328,7 +2328,7 @@ class UINext(unittest.TestCase):
 
         # No: the next message still goes to the first server only.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer(m, False, "Share this conversation?", second.api, "earlier messages")
+        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages")
         self.assertEqual(moved(), {"value": None})
         # A prompt that names a route of its own doesn't get it.
         self.assertIn("result", self.say(m, session, "Still here",
@@ -2343,7 +2343,7 @@ class UINext(unittest.TestCase):
 
         # Yes: the second server gets the conversation, and the first no more of it.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True, "Share this conversation?", second.api)
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
         self.assertIn("result", self.say(m, session, "Hello there")())
@@ -2355,11 +2355,11 @@ class UINext(unittest.TestCase):
         # A replaced sign-in there asks again before the next message.
         self.sign_in(m, second, "third-key")
         reply = self.say(m, session, "Must stay private")
-        self.answer(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False, "Share this conversation?", second.api)
         self.assertIn("Not sent.", reply()["error"]["message"])
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
         reply = self.say(m, session, "Go ahead")
-        self.answer(m, True, "Share this conversation?")
+        self.answer_question(m, True, "Share this conversation?")
         self.assertIn("result", reply())
         self.assertEqual((len(second.requests), second.requests[-1]["key"]), (2, "Bearer third-key"))
         self.assertNotIn("Must stay private", second.requests[-1]["body"])
@@ -2375,7 +2375,7 @@ class UINext(unittest.TestCase):
             save(session, {provider: "Otari", destination, account: gatewayIdentity(destination), model: "second-model", name: "second-model"});
         """, script_args=[old, second.api])
         reply = self.say(m, old, "From the old UI")
-        self.answer(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False, "Share this conversation?", second.api)
         self.assertIn("error", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
 
@@ -2398,7 +2398,7 @@ class UINext(unittest.TestCase):
         opened = self.request(m, "open", 1)
         self.wait(lambda: self.question(m), "Gecko's question")
         self.request(m, "close", 1)()
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         opened()
         self.assertEqual(self.agents(), [])
         m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
@@ -2407,13 +2407,13 @@ class UINext(unittest.TestCase):
         opened = self.request(m, "open", 1)
         self.wait(lambda: self.question(m), "Gecko's question")
         self.sign_in(m, first, "replaced-key")
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         self.assertIn("Could not open Otari", opened()["error"])
         self.assertEqual(self.agents(), [])
 
         # A yes to another server, from another window, ends this one's.
         opened = self.request(m, "open", 1)
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         self.assertEqual(opened(), {"value": None})
         session = self.new_session(m)
         m.execute_script("""
@@ -2421,11 +2421,11 @@ class UINext(unittest.TestCase):
               JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
         """, script_args=[second.api])
         reply = self.say(m, session, "Must stay private")
-        self.answer(m, False, "Use Otari?", first.api)
+        self.answer_question(m, False, "Use Otari?", first.api)
         self.assertIn("needs your OK", reply()["error"]["message"])
         self.assertEqual((first.requests, second.requests), ([], []))
         reply = self.say(m, session, "Go ahead")
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         self.assertIn("result", reply())
         self.assertEqual(len(first.requests), 1)
         self.assertNotIn("Must stay private", first.requests[0]["body"])
@@ -2460,11 +2460,11 @@ class UINext(unittest.TestCase):
         sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
         self.connect(m)
         opened = self.request(m, "open", 1)
-        self.answer(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
+        self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
         self.assertIn("needs your OK to use ChatGPT", opened()["error"])
         self.assertEqual((self.agents(), sent()), ([], "[]"))
         opened = self.request(m, "open", 1)
-        self.answer(m, True, "Use ChatGPT?")
+        self.answer_question(m, True, "Use ChatGPT?")
         self.assertEqual(opened(), {"value": None})
         session = self.new_session(m)
         self.assertEqual(sent(), "[]")
@@ -2491,18 +2491,18 @@ class UINext(unittest.TestCase):
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
         opened = self.request(m, "open", 2)
-        self.answer(m, True, "Use Otari?")
+        self.answer_question(m, True, "Use Otari?")
         self.assertEqual(opened(), {"value": None})
         session = self.new_session(m, 2)
         self.assertIn("result", self.say(m, session, "My code word is marigold")())
         there = {"provider": "ChatGPT", "model": "second"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer(m, False, "Share this conversation?", "OpenAI", "earlier messages")
+        self.answer_question(m, False, "Share this conversation?", "OpenAI", "earlier messages")
         self.assertEqual(moved(), {"value": None})
         self.assertIn("result", self.say(m, session, "Still here")())
         self.assertNotIn("marigold", sent())
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer(m, True, "Share this conversation?")
+        self.answer_question(m, True, "Share this conversation?")
         self.assertEqual(moved(), {"value": "ChatGPT · second"})
         before = len(server.requests)
         self.assertIn("result", self.say(m, session, "Hello there")())
