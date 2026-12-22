@@ -82,6 +82,8 @@ done
 "$two" run -- true 2>"$tmp/log.4" & dead=$!
 wait_for 10 waiting 4
 kill -9 "$dead"; wait "$dead" 2>/dev/null || true
+# Nor does a suspended one at the head of the line.
+kill -STOP "${jobs[0]}"
 # Nor does editing the script a job is waiting in break that job.
 { echo '#!/usr/bin/env bash'; seq 1 40 | sed 's/^/# edited /'; cat scripts/slot.sh; } > "$two"
 touch "$tmp/held.go"
@@ -90,9 +92,11 @@ for n in 5 6; do
   "$one" run -- bash -c 'echo "$1" >> "$2"' _ "$n" "$order" 2>"$tmp/log.$n" & jobs+=($!)
   sleep 0.3
 done
+wait_for 10 grep -q 6 "$order" || true
+kill -CONT "${jobs[0]}"
 rc=0; for job in "${jobs[@]}"; do wait "$job" || rc=$?; done
 check "waiting jobs finish cleanly after their script is edited" 0 "$rc"
-check "build slots go in the order asked" "1 2 3 5 6" "$(tr '\n' ' ' < "$order" | sed 's/ $//')"
+check "build slots go in the order asked, past a suspended job" "2 3 5 6 1" "$(tr '\n' ' ' < "$order" | sed 's/ $//')"
 
 # Tools run while every build slot is busy.
 "$one" run -- bash -c "$hold" _ "$tmp/build" 2>/dev/null &
@@ -107,8 +111,10 @@ if [ "$ran" = yes ]; then
   check "the tools tree is configured, so signing runs" 0 "$rc"
   check "worktrees share one tools tree" "$("$one" tool -- pwd 2>/dev/null)" "$("$two" tool -- pwd 2>/dev/null)"
   check "a tool isn't offered the tree to build in" "" "$("$one" tool -- bash -c 'echo "${SKINK_FIREFOX_DIR:-}"' 2>/dev/null)"
-  rc=0; "$one" tool -- ./mach build -j6 2>/dev/null || rc=$?
-  check "a build in the tools tree is refused" 2 "$rc"
+  for build in "build -j6" "-v build" "configure"; do
+    rc=0; "$one" tool -- ./mach $build 2>/dev/null || rc=$?
+    check "mach $build in the tools tree is refused" 2 "$rc"
+  done
   rc=0; "$one" tool -- bash -c 'exit 7' 2>/dev/null || rc=$?
   check "a tool's exit code comes back" 7 "$rc"
   rc=0; SKINK_NOTARY_KEY=secret "$one" tool -- bash -c '[ -z "${SKINK_NOTARY_KEY:-}" ]' 2>/dev/null || rc=$?
@@ -120,6 +126,7 @@ if [ "$ran" = yes ]; then
   sleep 2
   check "tools share the tree up to the cap" "t1 t2" "$(cd "$tmp" && ls -d t[0-9] | tr '\n' ' ' | sed 's/ $//')"
   check "status names the waiting tool" 1 "$("$one" status | grep -c "waiting.*$(cd "$tmp/two" && pwd -P)")"
+  check "status names the running tools" 2 "$("$one" status | grep -c "^tool-.*running.*$(cd "$tmp/two" && pwd -P)")"
   touch "$tmp/t1.go" "$tmp/t2.go" "$tmp/t3.go"
   check "the third runs when one finishes" yes "$(wait_for 10 test -e "$tmp/t3" && echo yes)"
 
@@ -131,4 +138,12 @@ if [ "$ran" = yes ]; then
 fi
 touch "$tmp/build.go"
 wait
+
+# A patch that no longer applies stops the job; it never runs without it.
+sed 's/^ sign: firefox/ sign: moved/' "$tmp/one/patches/sign-agent.patch" > "$tmp/patch"
+cp "$tmp/patch" "$tmp/one/patches/sign-agent.patch"
+for kind in run tool; do
+  rc=0; out=$("$one" "$kind" -- echo ran 2>/dev/null) || rc=$?
+  check "$kind stops when a patch doesn't apply" "failed " "$([ "$rc" -ne 0 ] && echo failed) $out"
+done
 exit "$failed"

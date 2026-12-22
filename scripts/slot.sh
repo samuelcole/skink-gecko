@@ -95,7 +95,7 @@ locked() {
   source "$repo/firefox.txt"
   [ -d "$tree/.git" ] || echo "slot.sh: first use of $slot; fetching Firefox ($FIREFOX_TAG)" >&2
   fetch_firefox "$tree"
-  commit=$(overlay_commit "$tree")
+  commit=$(set -e; overlay_commit "$tree") # bash drops -e inside $(...)
   if git -C "$tree" rev-parse -q --verify HEAD >/dev/null; then
     dirty=$(git -C "$tree" status --porcelain --untracked-files=no)
     if [ -n "$dirty" ]; then
@@ -160,6 +160,7 @@ make_tools() {
   index=$(mktemp)
   rm -f "$index"
   commit=$(
+    set -e # bash drops it inside $(...)
     export GIT_DIR="$tree/.git" GIT_INDEX_FILE="$index"
     export GIT_AUTHOR_NAME=skink-slot GIT_AUTHOR_EMAIL=skink-slot@localhost
     export GIT_COMMITTER_NAME=skink-slot GIT_COMMITTER_EMAIL=skink-slot@localhost
@@ -178,9 +179,10 @@ make_tools() {
 
 # Runs with one of the tool locks held.
 tool_locked() {
-  local ticket=$2 tree
+  local slot=$1 ticket=$2 tree
   shift 2
   rm -f "$ticket"
+  echo "$repo" >"$slot/owner"
   source "$repo/firefox.txt"
   tree=$(tools_tree)
   [ -f "$tree.ready" ] || lockf -k -s "$root/tools/create.lock" "$self" __make_tools "$tree"
@@ -230,12 +232,17 @@ take_ticket() {
 }
 
 # The queue's live tickets, first in line first. A job that was killed leaves
-# its ticket behind; drop it.
+# its ticket behind; drop it. A suspended job keeps its ticket, but the line
+# moves past it.
 tickets() {
   local ticket pid start
   for ticket in "$1"/[0-9]*; do
     { read -r pid && read -r start; } 2>/dev/null <"$ticket" || continue
-    if [ "$start" = "$(started "$pid")" ]; then echo "$ticket"; else rm -f "$ticket"; fi
+    if [ "$start" = "$(started "$pid")" ]; then
+      case $(ps -o stat= -p "$pid") in T*) ;; *) echo "$ticket" ;; esac
+    else
+      rm -f "$ticket"
+    fi
   done
 }
 
@@ -276,7 +283,7 @@ tool_order() {
 is_free() { lockf -k -s -t 0 "$1/lock" true; }
 
 status() {
-  local i slot owner state size kind ticket pid start asked running=0
+  local i slot owner state size kind ticket pid start asked
   for i in $(seq 1 "$count"); do
     slot="$root/slot-$i"
     [ -d "$slot" ] || { echo "slot-$i: unused"; continue; }
@@ -286,9 +293,8 @@ status() {
   done
   wait
   while IFS= read -r slot; do
-    is_free "$slot" || running=$((running + 1))
+    if is_free "$slot"; then echo "tool-${slot##*/}: free"; else echo "tool-${slot##*/}: running, for $(cat "$slot/owner" 2>/dev/null || echo -)"; fi
   done < <(tool_order)
-  echo "tools: $running of $tool_count running"
   for kind in build tool; do
     while IFS= read -r ticket; do
       { read -r pid && read -r start && read -r asked && read -r owner; } 2>/dev/null <"$ticket" || continue
@@ -318,12 +324,11 @@ case "$cmd" in
   tool)
     [ "${1:-}" = "--" ] && shift
     [ $# -gt 0 ] || { echo "usage: scripts/slot.sh tool [--] <command...>" >&2; exit 2; }
-    case " $* " in
-      *"mach build "* | *"mach package "* | *"mach mochitest "* | *"mach test "* | *"mach xpcshell-test "*)
-        echo "slot.sh: that needs a build; use scripts/slot.sh run" >&2
-        exit 2
-        ;;
-    esac
+    builds='mach( -[^ ]+)* (build|build-backend|configure|package|mochitest|test|xpcshell-test) '
+    if [[ " $* " =~ $builds ]]; then
+      echo "slot.sh: that needs a build slot; use scripts/slot.sh run" >&2
+      exit 2
+    fi
     claim tool "$@"
     ;;
   sync) claim build ;;
