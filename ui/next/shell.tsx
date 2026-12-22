@@ -17,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
+import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
@@ -247,6 +248,8 @@ function Composer({
   setDraft,
   onSend,
   onStay,
+  onDone,
+  doneDisabled = false,
 }: {
   /** The list's own "add an item" box and a conversation's reply box can
    * both be on screen together now, so each needs its own test-id, not the
@@ -263,6 +266,10 @@ function Composer({
   onSend: (text: string) => Promise<boolean>;
   /** What Shift-Enter does instead of starting a new line. */
   onStay?: (text: string) => Promise<boolean>;
+  /** Adds a button that finishes the task, or empties the box if there's
+   * anything in it. */
+  onDone?: () => void;
+  doneDisabled?: boolean;
 }) {
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
@@ -324,6 +331,24 @@ function Composer({
       <button type="submit" data-testid={`${testId}-send`} disabled={disabled || busy || sending || draft.trim() === ""}>
         {action}
       </button>
+      {onDone && (
+        <button
+          type="button"
+          data-testid="composer-done"
+          disabled={doneDisabled}
+          onClick={event => {
+            if (draft !== "") {
+              setDraft("");
+              inputRef.current?.focus();
+            } else if (event.detail < 2) {
+              // The second click of a double click on Clear isn't for Done.
+              onDone();
+            }
+          }}
+        >
+          {draft === "" ? "Done" : "Clear"}
+        </button>
+      )}
     </form>
   );
 }
@@ -388,16 +413,18 @@ function Row({
   const id = item.identifier;
   const name = itemName(item);
   const done = item.state === "done";
+  // It can't leave the list until its work has stopped.
+  const busy = state.running === id || state.queued.includes(id);
   const status = rowStatus(item, state);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
-    if (!done || disabled) return;
+    if (!done || busy || disabled) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, disabled, id, list]);
+  }, [done, busy, disabled, id, list]);
 
   async function remove() {
     const row = rowRef.current;
@@ -528,17 +555,18 @@ function Conversation({
         {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
       </p>
       {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
-      {item.sessionId && (
-        <Composer
-          label="Reply"
-          action="Send"
-          disabled={disabled}
-          busy={busy}
-          draft={draft}
-          setDraft={setDraft}
-          onSend={text => list.run(id, text)}
-        />
-      )}
+      <Composer
+        label="Reply"
+        action="Send"
+        // Stopped before it started: there's no conversation to reply to.
+        disabled={disabled || (!busy && !item.sessionId)}
+        busy={busy}
+        draft={draft}
+        setDraft={setDraft}
+        onSend={text => list.run(id, text)}
+        onDone={() => void list.finish(id)}
+        doneDisabled={disabled}
+      />
     </main>
   );
 }
@@ -687,6 +715,17 @@ function ListScreen({
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
   const { phase, message, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
+
+  // Tasks are this window's tabs, so closing one finishes it.
+  useEffect(
+    () =>
+      onCloseKey(() => {
+        const open = agent?.list.getSnapshot().open ?? null;
+        if (open === null) window.close();
+        else void (ready ? agent!.list.finish(open) : agent!.list.show(null));
+      }),
+    [agent, ready],
+  );
 
   return (
     <div id="skink-next-shell" className="skink-pane-root" data-goose-version={version}>

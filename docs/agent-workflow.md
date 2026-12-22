@@ -7,6 +7,7 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | Skill | Outcome |
 | --- | --- |
 | [start](../.agents/skills/start/SKILL.md) | One ready SKK issue, a recorded claim, an isolated worktree, a scope ledger |
+| [start-session](../.agents/skills/start-session/SKILL.md) | A new Rex tab for each issue the maintainer names, with a fresh session running start in it |
 | [orchestrate](../.agents/skills/orchestrate/SKILL.md) | Thin units built red then green, and integrated on the feature branch |
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
 | [approve](../.agents/skills/approve/SKILL.md) | The maintainer's approval of one PR recorded at its exact commit, for a later merge-all |
