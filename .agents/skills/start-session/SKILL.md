@@ -8,7 +8,7 @@ description: Open a new Rex tab with a fresh session that runs start on an SKK i
 This opens tabs. The new session does everything in [start](../start/SKILL.md), claim included, so claim nothing here and make no worktree. Only the maintainer's request opens a session; recommending a ticket doesn't.
 
 1. **Pick the issues.** Use the SKK numbers the maintainer gave, or the ones they just agreed to. With neither, recommend as start's step 1 does, and wait.
-2. **Look before opening.** Read all of them in one `RetrieveEntities`, as the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls) gives it: title, status, blockers and the newest claim. Don't open one that's Done, In Review, or claimed by a live session; say which and why. If one is blocked, or has the **Needs human** label, say so and ask. Check `df -h ~`: each session's worktree takes about 3 GB, and 15 GiB must stay free. If they won't all fit, open the most important and say what's left.
+2. **Look before opening.** Read all of them in one `RetrieveEntities`, as the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls) gives it: title, status, blockers and the newest claim. Comments come oldest first, so if `hasMore` is true, read the last ones too. Don't open one that's Done or In Review, or whose newest claim is under 24 hours old and not released: say which, and who holds it. An older claim with no commit or comment since is abandoned, and start takes it over. If one is blocked, or has the **Needs human** label, say so and ask. Check `df -h ~`: each session's worktree takes about 3 GB, and 15 GiB must stay free. If they won't all fit, open the most important and say what's left.
 3. **Open one tab each,** one after another:
 
    ```sh

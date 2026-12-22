@@ -19,7 +19,7 @@ open=$(rex session inspect --json | jq -r --arg n "$number" \
 # Sessions load their skills from the root checkout, and /start makes the worktree.
 root=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")
 tab=$(rex window new "$name" -c "$root" --focus=false --json)
-block=$(jq -er '.block_ids[0]' <<<"$tab")
+block=$(jq -er '.block_ids[0]' <<<"$tab") || { echo "Tab $name opened, but Rex gave no pane ID: $tab" >&2; exit 1; }
 
 running() { rex block call -b "$block" process </dev/null | jq -r '.foreground.name // ""'; }
 wait_for() { # seconds, pattern
