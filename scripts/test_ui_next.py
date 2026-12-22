@@ -39,15 +39,17 @@ The to-do list, with a scripted agent, needs no model either:
   leaves the keyboard in the reply box.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
-  text, and the keyboard is never left nowhere. There's no back button any
-  more (SKK-431's three-column shell), so a half-written reply's own
-  persistence is exercised by switching to a different item's conversation
-  and back, the way a person actually would.
-- test_three_columns_and_no_back_button: SKK-431's own layout contract —
-  the list and an open item's conversation are both on screen at once,
-  there is no "<- List" button anywhere, and a page appearing or
-  disappearing for the currently-open item never moves the list column or
-  the reply composer, not even by a pixel.
+  text, and the keyboard is never left nowhere. There's no back button, so
+  a half-written reply's own persistence is exercised by switching to a
+  different item's conversation and back, the way a person actually would.
+- test_three_columns_and_no_back_button: the list and an open item's
+  conversation are both on screen at once, there is no "<- List" button
+  anywhere, and a page opening, finishing its own load or closing for the
+  currently-open item never moves the list or any other control outside
+  the conversation — the conversation itself moves once, to its own column
+  on the right, without losing its scroll position, its reply draft, the
+  keyboard or being re-created, and returns exactly to where it was when
+  the page closes.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -976,8 +978,6 @@ class UINext(unittest.TestCase):
         done = "[data-testid=composer-done]"
         box = "[data-testid=composer-input]"
         label = lambda: m.execute_script("return document.querySelector('[data-testid=composer-done]')?.innerText")
-        # No "back" here (SKK-431 removed it): Send and Done are the two
-        # controls this check is actually about, and both still exist.
         places = lambda: m.execute_script("""
             return ["composer-done", "composer-send"].map(id => {
               const {left, top, width, height} = document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
@@ -987,17 +987,8 @@ class UINext(unittest.TestCase):
         states = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
         page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
 
-        def moved_only_with_the_conversation(after, before, msg):
-            """SKK-431 corrected this: a page opening moves the conversation
-            itself once, to its own column on the right — Send and Done move
-            with it (same top, width and height; the same leftward shift as
-            each other), but not on their own."""
-            self.assertEqual([row[1:] for row in after], [row[1:] for row in before], msg)
-            shifts = {before[i][0] - after[i][0] for i in range(len(after))}
-            self.assertEqual(len(shifts), 1, f"{msg}: Send and Done must shift by the same amount")
-
-        # Send and Done move once, together, when a page opens — not again
-        # for Done turning into Clear.
+        # Nothing moves when a page opens, or when Done turns into Clear:
+        # the conversation is a fixed column regardless of a page.
         self.run_item(m, "later " + url)
         self.wait(lambda: label() == "Done", "the Done button, before the task has answered")
         before = places()
@@ -1006,11 +997,10 @@ class UINext(unittest.TestCase):
         self.wait(lambda: page() == url, "the task's page")
         self.wait(lambda: m.execute_script("return document.getElementById('root').getBoundingClientRect().width") < 500,
                   "the page to take its space")
-        after_page = places()
-        moved_only_with_the_conversation(after_page, before, "a page opening must move Send and Done only with their conversation")
+        self.assertEqual(places(), before, "a page opening must not move the buttons")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
         self.real_type(m, box, "half a reply")
-        self.assertEqual((label(), places()), ("Clear", after_page), "Done turning into Clear must not move anything further")
+        self.assertEqual((label(), places()), ("Clear", before), "Done turning into Clear must not move anything")
         self.screenshot(m, f"{self._testMethodName}-with-page")
 
         # Clear empties the box and leaves the task open.
@@ -1046,9 +1036,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: label() == "Done", "Clear to empty the box again")
 
         # With nothing open, Cmd-W closes the window instead of finishing a
-        # task (there's no back button any more; Done, now that the box is
-        # empty, is what reaches "nothing open" — the list.show(null) this
-        # already did on its own once the task was ticked off).
+        # task. Done, now that the box is empty, is what reaches "nothing
+        # open" here: finish() already calls list.show(null) once ticked.
         self.real_click(m, done)
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')") is None,
                   "the list, with nothing open")
@@ -1098,15 +1087,13 @@ class UINext(unittest.TestCase):
         before = lefts()
         self.screenshot(m, f"{self._testMethodName}-working")
         (self.data_root / "go").touch()
-        # The question opens its own task. Go back to see the list.
+        # The question opens its own task; the list reads its marks either way.
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        self.real_click(m, "[data-testid=back]")
         self.wait(lambda: marks() == [True, True], "marks for an answer and for a question")
         self.assertEqual(lefts(), before, "a mark must not move the names")
         self.screenshot(m, f"{self._testMethodName}-marked")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
-        self.real_click(m, "[data-testid=back]")
         self.wait(lambda: marks() == [True, True], "reading an answer to leave its mark")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: marks() == [False, True], "a ticked-off task to lose its mark")
@@ -1117,11 +1104,11 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "say first")
         self.run_item(m, "say second")
-        # Queued, "say second" has its own Stop both on its row (the always-
-        # visible list, SKK-431) and in its open conversation's header — the
-        # same item either way, but a bare [data-testid=item-stop] would hit
-        # "say first"'s row first, since it's running (and so queued or not,
-        # has one too) and sits earlier in the document. Scoped to the open
+        # Queued, "say second" has its own Stop both on its row (the list is
+        # always visible) and in its open conversation's header — the same
+        # item either way, but a bare [data-testid=item-stop] would hit "say
+        # first"'s row first, since it's running (and so queued or not, has
+        # one too) and sits earlier in the document. Scoped to the open
         # conversation picks the one this test actually means.
         self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
         disabled = lambda: m.execute_script("""
@@ -1133,7 +1120,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["open", "done"], "the task, ticked, on the list")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
-                         "the keyboard goes to the list's own box (SKK-431: the list's, not a conversation's)")
+                         "the keyboard goes to the list's own box, not a conversation's")
 
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1194,6 +1181,11 @@ class UINext(unittest.TestCase):
 
             def do_GET(self):
                 if self.path == "/slow.html":
+                    # Set before the wait, not after: a browser's own
+                    # currentURI can lag behind the request actually
+                    # landing here, since nothing (not even headers) has
+                    # gone back yet for it to go on.
+                    slow_requests.append(time.monotonic())
                     slow.wait(60)
                 if self.path == "/nothing":
                     self.send_response(204)
@@ -1207,6 +1199,7 @@ class UINext(unittest.TestCase):
                 self.wfile.write(b"<!doctype html><title>Just a moment...</title><h1>Are you a person?</h1>")
 
         slow = self.slow = threading.Event()
+        slow_requests = self.slow_requests = []
         self.addCleanup(slow.set)
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1249,8 +1242,7 @@ class UINext(unittest.TestCase):
             return [json.loads(line) for line in used.read_text().splitlines()]
 
         showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        listed = lambda: (self.real_click(m, "[data-testid=back]"),
-                          self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list"))
+        listed = lambda: self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
         point = ["webpane_point", {"text": "tue 10 a.m. - 8 p.m."}]
 
         opened, read, pointed, missing = ask([["webpane_open", {"url": hours}], ["webpane_read", {}], point,
@@ -1441,26 +1433,27 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(focus) == "add-input", "focus in the box")
 
     def test_three_columns_and_no_back_button(self):
-        """SKK-431's own layout contract for the three-column shell: the
-        list is never fully replaced — it and the open item's conversation
-        are both on screen (non-zero size) at once, and there is no "<- List"
-        button anywhere. The list column, and every control outside the
-        conversation, never move for a page appearing, finishing its own
-        load or going away. The conversation is the one thing that gives
-        way for a page: it moves once, to its own column on the right, when
-        a page first exists beside it, not again while that same page is
-        still loading, and closing the page puts it back exactly where it
-        was — without losing its scroll position, its reply draft or the
-        keyboard, and without the conversation itself being re-created
-        (checked by a DOM node identity probe, not just by what's on
-        screen)."""
+        """The three-column shell's own layout contract: the list is never
+        fully replaced — it and the open item's conversation are both on
+        screen (non-zero size) at once, and there is no "<- List" button
+        anywhere. The list column, its add box and Go, and a row's
+        checkbox, name, Edit and Remove never move for a page appearing,
+        loading (even mid-load, not just after) or going away. Nor does
+        the conversation: it's a fixed column at the window's right edge
+        whether or not the open item has a page — a page only ever fills
+        the middle, between the list and the conversation. Its box, header,
+        reply box, Send and Done all stay exactly where they were (Stop
+        compared only between alike run states, since it comes and goes
+        with the run). The transcript's scroll position is simply
+        unchanged throughout, since nothing about the conversation ever
+        rewraps; neither is its reply draft, the keyboard, or the
+        conversation's own DOM node (checked by an identity probe, not
+        just by what's on screen)."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
-        server = self.enterContext(
-            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        (folder / "slow.html").write_text("<!doctype html><title>slow</title><h1>Page slow</h1>")
+        base = self.pages_server(folder)
+        url, slow_url = base + "/a.html", base + "/slow.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -1474,21 +1467,62 @@ class UINext(unittest.TestCase):
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
         self.assertEqual(no_back(), 0, "there is no back button once an item is open")
 
+        # A transcript long enough to scroll, so the scroll-position checks
+        # below mean something.
+        for i in range(1, 20):
+            self.real_type(m, "[data-testid=composer-input]", f"say line {i}" + Keys.ENTER)
+            self.wait(lambda i=i: m.execute_script(
+                "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
+                f"turn {i}")
+        transcript = lambda: m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            return { scrollable: el.scrollHeight > el.clientHeight + 10,
+                     atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 4 };
+        """)
+        self.assertTrue(transcript()["scrollable"], "the transcript must be tall enough to scroll for this check")
+        self.assertTrue(transcript()["atBottom"], "a freshly grown transcript starts at the bottom")
+
         rects = lambda: m.execute_script("""
-            const rect = el => { const r = el.getBoundingClientRect();
+            const rect = el => { if (!el) return null;
+              const r = el.getBoundingClientRect();
               return { left: r.left, top: r.top, width: r.width, height: r.height }; };
+            const row = sel => document.querySelector('[data-testid=item]:first-child ' + sel);
             return {
               list: rect(document.getElementById("root")),
-              reply: rect(document.querySelector('[data-testid=composer-input]')),
+              add: rect(document.querySelector('[data-testid=add-input]')),
+              go: rect(document.querySelector('[data-testid=add-send]')),
+              rowCheck: rect(row('[data-testid=item-check]')),
+              rowName: rect(row('[data-testid=item-open]')),
+              rowEdit: rect(row('[data-testid=item-edit]')),
+              rowRemove: rect(row('[data-testid=item-remove]')),
               conv: rect(document.querySelector('[data-testid=conversation]')),
+              header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
+              reply: rect(document.querySelector('[data-testid=composer-input]')),
+              send: rect(document.querySelector('[data-testid=composer-send]')),
+              done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
+        # Compared throughout, since none of these ever move for a page,
+        # whatever its state. The checkbox, name, Edit and Remove stay in
+        # the same run state (not running, nothing queued) for the whole
+        # test, so comparing them against every capture is safe; a
+        # conversation Stop would need comparing only between alike states,
+        # since it comes and goes with the run — this test never starts
+        # one, so it never renders at all and isn't compared.
+        unmoving = ["list", "add", "go", "rowCheck", "rowName", "rowEdit", "rowRemove",
+                    "conv", "header", "reply", "send", "done"]
+
         before = rects()
+        for key in unmoving:
+            self.assertIsNotNone(before[key], f"{key} must be on screen once an item is open")
         self.assertGreater(before["list"]["width"], 0, "the list column must stay visible once an item is open")
-        self.assertGreater(before["list"]["height"], 0, "the list column must stay visible once an item is open")
         self.assertGreater(before["conv"]["width"], 0, "the conversation must be visible at the same time as the list")
         self.assertGreater(before["conv"]["height"], 0, "the conversation must be visible at the same time as the list")
         self.screenshot(m, f"{self._testMethodName}-list-and-conversation")
+
+        def unmoved(after, moment):
+            for key in unmoving:
+                self.assertEqual(after[key], before[key], f"{key} must not move ({moment})")
 
         def within(box, outer, label):
             self.assertGreaterEqual(box["left"], outer["left"] - 0.5, f"{label}: left edge inside its conversation")
@@ -1508,23 +1542,47 @@ class UINext(unittest.TestCase):
                 m.execute_script("return document.querySelector('[data-testid=conversation]')?.__skkIdentityProbe"),
                 "same node", f"the conversation must not be re-created ({moment})")
 
+        def ready_state(tab):
+            # A navigation that's still starting can tear down and recreate
+            # the pane's own WindowGlobal (and so this actor) between one
+            # poll and the next; that's not ready yet either, not a
+            # failure — self.wait's own timeout is still the backstop.
+            try:
+                return self.ui_in_pane(m, tab, "return document.readyState")
+            except AssertionError:
+                return None
+
         # A page appears for the same, already-open item (the reply box is
         # the only way this scripted agent ever opens one, so sending this
         # message is also what finishes the earlier, unsent draft — a fresh
         # one is typed afterward, once the page itself is already open, to
         # check a draft survives the page loading again and closing).
+        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
+        before_scroll = scroll_top()
+
         self.real_type(m, "[data-testid=composer-input]", "open " + url + Keys.ENTER)
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
                   "the page to open for the open item")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.wait(lambda: ready_state(tab) == "complete", "the page to finish its own load")
+        # Settled, not just loaded: the "open" message is itself a run, so
+        # task-status briefly reads "Working…" — comparing rects only once
+        # that's done avoids comparing a mid-run header against an idle one.
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"),
+                  "the open item to stop running")
         after_open = rects()
         self.screenshot(m, f"{self._testMethodName}-with-page")
-        self.assertEqual(after_open["list"], before["list"], "the list column must not move when a page opens")
-        self.assertLess(after_open["conv"]["width"], before["conv"]["width"],
-                         "the conversation must narrow into its own column once a page is open")
-        self.assertGreater(after_open["conv"]["left"], before["conv"]["left"],
-                            "the conversation must move to the right once a page is open")
+        unmoved(after_open, "a page opens")
         within(after_open["reply"], after_open["conv"], "once a page is open")
         identity_kept("once a page is open")
+        # Sending "open <url>" is itself a new turn (the request, and the
+        # tool call it runs as), so the transcript growing and staying
+        # pinned to the bottom is expected here, same as every earlier
+        # turn — it's not the page that moved anything. From here on
+        # nothing sends anything new, so scroll position is simply
+        # unchanged for the rest of this page's lifecycle.
+        self.assertTrue(transcript()["atBottom"], "a transcript at the bottom must stay there once its own open request is answered")
+        before_scroll = scroll_top()
 
         # A fresh half-written reply, and the keyboard, from here on.
         self.real_type(m, "[data-testid=composer-input]", "a reply, mid-thought")
@@ -1533,35 +1591,88 @@ class UINext(unittest.TestCase):
         self.assertEqual(draft(), "a reply, mid-thought")
         self.assertTrue(focused_on_reply())
 
-        # The same page finishing its own load (a second navigation) must
-        # not move the conversation again, or disturb the draft or focus.
-        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
-        m.execute_script("window.skinkPaneHost.find(arguments[0]).reload()", script_args=[tab])
-        self.wait(lambda: m.execute_script(
-            "return window.skinkPaneHost.find(arguments[0]).currentURI?.spec", script_args=[tab]) == url,
-            "the page to finish reloading")
-        after_loaded = rects()
-        self.assertEqual(after_loaded["list"], before["list"], "the list column must not move while the page loads")
-        self.assertEqual(after_loaded["conv"], after_open["conv"], "the conversation must not move again while the same page loads")
-        identity_kept("while the same page loads")
-        self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page loading again")
-        self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box while the page loads")
+        # The same page navigating to a slow address must not move anything
+        # while it's still loading (sampled mid-load — a browser's own
+        # currentURI can still read the old address at this point, since
+        # nothing has come back for it to go on yet, not even headers; the
+        # server having the request at all, before it blocks, is this
+        # test's own real signal that the load has genuinely started) or
+        # again once it's finished loading (document.readyState, a real
+        # completion signal distinct from currentURI, which a plain reload
+        # leaves already true before the new load even starts).
+        m.execute_script("""
+            window.skinkPaneHost.find(arguments[0]).fixupAndLoadURIString(arguments[1],
+                { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+        """, script_args=[tab, slow_url])
+        self.wait(lambda: len(self.slow_requests) > 0, "the server to receive the slow page's own request")
+        during_load = rects()
+        self.screenshot(m, f"{self._testMethodName}-mid-load")
+        unmoved(during_load, "the same page is still loading")
+        identity_kept("while the same page is still loading")
+        self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page's own mid-load")
+        self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box during the page's own mid-load")
+        self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change while the page is loading")
 
-        # The same page closes again, for the same open item: the
-        # conversation goes back to exactly where it started, with the
-        # draft, the keyboard and the conversation's own node all still
-        # there.
+        self.slow.set()
+        self.wait(lambda: ready_state(tab) == "complete", "the slow page to finish loading")
+        after_loaded = rects()
+        unmoved(after_loaded, "the same page finishes loading")
+        identity_kept("once the same page finishes loading")
+        self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page finishing its own load")
+        self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box once the page finishes loading")
+        self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page finishes loading")
+
+        # The same page closes again, for the same open item: nothing about
+        # the conversation moved in the first place, so nothing need be put
+        # back — but the draft, the keyboard and the conversation's own
+        # node must all still be there.
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close")
         after_close = rects()
         self.screenshot(m, f"{self._testMethodName}-page-closed")
-        self.assertEqual(after_close["list"], before["list"], "the list column must not move when a page closes")
-        self.assertEqual(after_close["conv"], before["conv"], "the conversation must go back exactly where it was when the page closes")
+        unmoved(after_close, "a page closes")
         within(after_close["reply"], after_close["conv"], "once the page is closed again")
         identity_kept("once the page is closed again")
         self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page closing")
         self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box once the page closes")
+        self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page closes")
         self.assertEqual(no_back(), 0, "there is still no back button once the page is gone again")
+
+        # Scrolled to the middle instead of the bottom: the scroll position
+        # is simply unchanged across the same page opening and closing
+        # again, since nothing about the conversation ever rewraps. A
+        # pending update from the page having just closed can still land
+        # and re-stick this to the bottom once, shortly after — so this
+        # sets it, waits, and sets it again if that happens, rather than
+        # trusting one fixed-length sleep.
+        def scroll_to_middle():
+            m.execute_script("""
+                const el = document.querySelector('[data-testid=transcript]');
+                // Half of scrollHeight itself can be past the real max (this
+                // content isn't quite twice the viewport's own height), which
+                // clamps straight back to the bottom instead of the middle.
+                el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+            """)
+        scroll_to_middle()
+        self.wait(lambda: (scroll_to_middle(), not transcript()["atBottom"])[1],
+                  "the transcript to leave the bottom once scrolled to the middle")
+        mid_scroll = scroll_top()
+
+        # send_keys only ever adds to what's there — the half-written
+        # draft from earlier is still in the box, so this erases it first
+        # with real backspaces rather than a script-set value, which a
+        # controlled input would just overwrite again from its own state.
+        self.real_type(m, "[data-testid=composer-input]",
+                        Keys.BACK_SPACE * len("a reply, mid-thought") + "open " + url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
+                  "the page to reopen for the open item")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.wait(lambda: ready_state(tab) == "complete", "the reopened page to finish its own load")
+        self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once a page opens")
+
+        m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
+        self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once the page closes again")
 
     def test_list_survives_a_restart(self):
         self.require_model()
@@ -1874,8 +1985,6 @@ class UINext(unittest.TestCase):
         self.run_item(m, "wish Dana a happy birthday")
         finish()
         self.assertEqual(searches, [], "a personal request must not be searched")
-        self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: self.rows(m), "the list")
 
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         answer = finish()

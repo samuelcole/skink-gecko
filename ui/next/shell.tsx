@@ -144,16 +144,36 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
 
 function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
   const ref = useRef<HTMLOListElement | null>(null);
-  const atBottomRef = useRef(true);
+  // Whether to keep following new turns as they arrive. A real scroll event
+  // can fire after this component's own programmatic scrollTop assignment,
+  // and by then a turn arriving in the meantime can have already grown
+  // scrollHeight again — so onScroll (below) only trusts an event that
+  // moved scrollTop somewhere other than where this ref last put it, not
+  // whatever scrollHeight happens to read at that later moment.
+  const stickToBottomRef = useRef(true);
+  const lastSetRef = useRef(0);
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastSetRef.current = el.scrollTop;
+    }
   }, [view]);
 
   function onScroll() {
     const el = ref.current;
-    if (el) atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    if (!el) return;
+    // An echo of this component's own last assignment, not something a
+    // person did — leave stickToBottomRef as it was.
+    if (Math.abs(el.scrollTop - lastSetRef.current) < 1) return;
+    // A real scroll, away from where this last put it. "Close enough to
+    // the bottom" uses a generous tolerance: the status line beside the
+    // transcript (task-status) can wrap onto an extra line for a moment
+    // between turns, nudging clientHeight by a few px with nobody
+    // scrolling anything, and that must not read as leaving the bottom.
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   }
 
   return (
@@ -251,10 +271,9 @@ function Composer({
   onDone,
   doneDisabled = false,
 }: {
-  /** The list's own "add an item" box and a conversation's reply box can
-   * both be on screen together now, so each needs its own test-id, not the
-   * shared "composer" default (still used by the reply box, the one every
-   * existing conversation-side check already names). */
+  /** The list's "add an item" box and a conversation's reply box can both
+   * be on screen at once, so each needs its own test-id; "composer" stays
+   * the default for the reply box. */
   testId?: string;
   label: string;
   action: string;
@@ -417,6 +436,7 @@ function Row({
   const busy = state.running === id || state.queued.includes(id);
   const status = rowStatus(item, state);
   const marked = needsYou(item, state);
+  const open = state.open === id;
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
@@ -459,7 +479,7 @@ function Row({
   }
 
   return (
-    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} className="skink-item">
+    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} data-open={open || undefined} className="skink-item">
       <fieldset disabled={disabled || state.removing.includes(id)}>
         <legend className="skink-visually-hidden">{name}</legend>
         <input
@@ -472,7 +492,7 @@ function Row({
         <span className="skink-item-mark">{marked && <span id={`needs-you-${id}`} role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
@@ -576,16 +596,11 @@ function Conversation({
 /** The shell lays pages out itself; the wire only needs a place to be given. */
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
 
-// The three-column shell (SKK-431) keeps the list always on screen and, once
-// an item is open, adds its conversation as its own column to the right of
-// #panes's page column — rather than the list and the conversation taking
-// turns in #root the way they used to. One React tree still owns both: the
-// list renders straight into #root as before, and the open conversation is
-// portaled into this separate sibling element (shell.xhtml), which sits
-// after #panes in document order so a page, when there is one, lands
-// between the list and the conversation on screen.
-const CONVERSATION_ROOT = document.getElementById("conversation-root");
-if (!CONVERSATION_ROOT) throw new Error("shell.xhtml is missing #conversation-root");
+// The open item's conversation portals here (shell.xhtml), a sibling of
+// #panes, so the list and the conversation can both be on screen at once.
+const conversationRootOrNull = document.getElementById("conversation-root");
+if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversation-root");
+const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 function ListScreen({
   agent,
@@ -623,21 +638,15 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
-  // The list stays on screen either way (SKK-431): this only says whether
-  // it's full width or a narrow column. shell.xhtml's own stylesheet reads
-  // it for the list's width, which depends only on this — never on whether
-  // the open item has a page. shell.mjs's own "pages" attribute is the one
-  // a page's own arrival, loading or departure can affect, and that only
-  // moves the conversation (to its own column on the right), never the
-  // list or anything else outside the conversation.
+  // The list stays on screen either way: this only says whether it's full
+  // width or a narrow column, keyed to whether an item is open. A page
+  // showing beside it (shell.mjs's own "pages" attribute) is unrelated —
+  // it only ever fills the middle, between the list and the conversation.
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", openId !== undefined);
   }, [openId]);
-  // The list's own box never unmounts and remounts any more the way it did
-  // before SKK-431 (when closing a conversation meant the list's Composer
-  // was mounted fresh, which is what used to put the keyboard there on its
-  // own) — so finishing a task from its conversation needs this refocus
-  // itself, the same way Row's own remove() already does.
+  // The list's own box never unmounts, so nothing else puts the keyboard
+  // there on its own when a conversation closes.
   const wasOpenRef = useRef(openId !== undefined);
   useEffect(() => {
     if (wasOpenRef.current && openId === undefined) {
@@ -667,11 +676,9 @@ function ListScreen({
         )}
       </div>
       {
-        // Always rendered: the list fills the window alone until an item is
-        // open, and narrows to a column beside it afterward (no modal
-        // list<->conversation swap, and no "back" button — switching to a
-        // different item's conversation is just clicking its own row,
-        // below, which stays reachable the whole time).
+        // Always rendered: full width until an item is open, then a column
+        // beside it. Switching conversations is clicking a different row,
+        // below, which stays on screen the whole time.
       }
       <main className="skink-list">
         <h1 data-testid="list-heading">What’s next?</h1>

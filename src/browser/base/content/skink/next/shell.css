@@ -8,14 +8,10 @@
    own global.css link. #root's own sizing is shell.xhtml's; this file only
    fills the box #root already is.
 
-   .skink-pane-root (SKK-431): the shared base below used to be scoped to
-   #skink-next-shell alone, when that one div held everything React drew.
-   Now the open item's conversation is portaled into its own sibling
-   element (#conversation-root, shell.xhtml) so the list and the
-   conversation can be on screen together, and both need these tokens and
-   this base layout — so this is a class, on both #skink-next-shell and
-   the conversation's own portal wrapper (ui/next/shell.tsx), instead of
-   an id that only ever matched one of them. */
+   .skink-pane-root: a class, not #skink-next-shell's id, because the open
+   item's conversation is portaled into its own sibling element
+   (#conversation-root, shell.xhtml) and needs these same tokens and base
+   layout too. */
 
 @media (prefers-color-scheme: light) and (not (forced-colors: active)) {
   .skink-pane-root {
@@ -73,12 +69,25 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Without this, the scrollbar only exists once content overflows, and
+     taking its own width out of the line length right at that moment can
+     rewrap a turn just enough to go back under the threshold — removing
+     the scrollbar, undoing the rewrap, and growing past the threshold
+     again, forever. Reserving the gutter up front keeps the width (and
+     every line's wrap) the same whether a scrollbar is showing or not. */
+  scrollbar-gutter: stable;
+  /* The browser's own scroll anchoring also adjusts scrollTop on its own,
+     to counteract layout shifts — fighting this component's own scroll
+     management (ui/next/shell.tsx's Transcript), which already does the
+     same job deliberately. */
+  overflow-anchor: none;
   margin: 0;
   padding: var(--space-medium, 0.75rem);
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-large, 1rem);
+  max-width: 44rem;
 }
 
 .skink-transcript li[data-testid="turn"] {
@@ -361,6 +370,22 @@
 
 .skink-item {
   border-block-start: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+  /* Always reserved and transparent, so marking the open row below never
+     changes this row's own rect, or any other row's. */
+  border-inline-start: 4px solid transparent;
+}
+
+/* The open row: a soft fill edge to edge, plus a solid bar (not a
+   background or box-shadow alone, since forced-colors mode drops both)
+   that's distinct from the needs-you dot, the checkbox and the focus
+   outline — none of which this touches. */
+.skink-item[data-open] {
+  background-color: var(--background-color-box, Canvas);
+  /* SelectedItem, not Highlight (the focus outline's own fallback, used
+     elsewhere in this file): a different system color keeps this from
+     reading as a focus ring in forced-colors mode, where both fall back
+     to a literal color rather than a custom one. */
+  border-inline-start-color: var(--color-accent-primary, SelectedItem);
 }
 
 .skink-item fieldset {
@@ -489,12 +514,12 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  /* Not centered: a page opening beside it narrows the column, and nothing
-     in it may move sideways. */
-  max-width: 44rem;
 }
 
-/* The buttons sit under the box, from the left, for the same reason. */
+/* The conversation's own column is 420px (shell.xhtml): too narrow for the
+   reply box and Send/Done on one line, so the box gets its own full-width
+   row below, same as the list's add box (.skink-list .skink-composer,
+   above). */
 .skink-conversation .skink-composer {
   flex-wrap: wrap;
 }

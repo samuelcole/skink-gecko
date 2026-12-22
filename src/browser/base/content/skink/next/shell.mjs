@@ -117,11 +117,9 @@ window.addEventListener("DOMWindowClose", e => {
 
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
-// shell.xhtml's own stylesheet reads "pages" to give the open item's
-// conversation its place on the right once a page exists beside it
-// (SKK-431), the one layout change a page itself is allowed to cause —
-// and only once, since this attribute doesn't flip again while the same
-// page is merely loading.
+// shell.xhtml's own stylesheet reads "pages" to move the open item's
+// conversation to its own column on the right once a page exists beside
+// it; this attribute doesn't flip again while the same page is loading.
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
