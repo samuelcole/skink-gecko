@@ -118,7 +118,7 @@ if [ -n "$windows" ]; then
   fi
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
-for asset in actors/SkinkObserve.sys.mjs actors/SkinkServices.sys.mjs actors/SkinkUpdate.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
+for asset in actors/SkinkObserve.sys.mjs actors/SkinkProviders.sys.mjs actors/SkinkServices.sys.mjs actors/SkinkUpdate.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
   if has "$res/browser/omni.ja" "$asset"; then
     echo "ok   packaged $asset"
   else
