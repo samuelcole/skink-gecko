@@ -30,7 +30,8 @@
   min-height: 0;
   box-sizing: border-box;
   font: message-box;
-  font-size: var(--font-size-large, 1.1rem);
+  font-size: 15px;
+  line-height: 1.45;
   color: var(--text-color, CanvasText);
   background-color: var(--background-color-canvas, Canvas);
 }
@@ -307,8 +308,28 @@
 }
 
 .skink-item input[type="checkbox"] {
+  appearance: none;
   flex: none;
-  margin: 0.25em 0 0;
+  width: 1.2em;
+  height: 1.2em;
+  margin: 0.125em 0 0;
+  border: 1.5px solid var(--color-accent-primary, currentColor);
+  border-radius: 4px;
+}
+
+.skink-item input[type="checkbox"]:checked {
+  background: var(--color-accent-primary, currentColor);
+}
+
+.skink-item input[type="checkbox"]:checked::after {
+  content: "";
+  display: block;
+  width: 35%;
+  height: 65%;
+  margin: 2% auto 0;
+  border: solid var(--background-color-canvas, Canvas);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
 }
 
 .skink-item-body {
@@ -378,6 +399,16 @@
   .skink-item[data-state="done"] {
     transition: none;
   }
+}
+
+.skink-conversation {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 44rem;
+  margin-inline: auto;
 }
 
 .skink-item-head {

@@ -181,13 +181,16 @@ SCRIPTED_AGENT = """#!PYTHON -u
 import json, os, select, sys
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
-def update(u): out(method="session/update", params={"sessionId": sid, "update": u})
+def update(u):
+    said.setdefault(sid, []).append(u)
+    out(method="session/update", params={"sessionId": sid, "update": u})
 def task(**t):
     for i in items:
         if i.get("sessionId") == sid: i["status"] = t["status"]
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
 items = []
+said = {}
 sid = None
 n = sessions = 0
 while True:
@@ -201,6 +204,9 @@ while True:
     if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new":
         sessions += 1; out(id=m["id"], result={"sessionId": f"s{sessions}"})
+    elif method == "session/load":
+        for u in said.get(p["sessionId"], []): out(method="session/update", params={"sessionId": p["sessionId"], "update": u})
+        out(id=m["id"], result={})
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":

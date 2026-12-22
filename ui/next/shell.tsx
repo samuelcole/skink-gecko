@@ -229,6 +229,13 @@ function Composer({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Ready to type as soon as it can take anything. autoFocus alone misses
+  // the usual case: it mounts disabled, while the list is still loading.
+  useEffect(() => {
+    if (!disabled) inputRef.current?.focus();
+  }, [disabled]);
 
   async function submit() {
     const text = draft.trim();
@@ -267,7 +274,7 @@ function Composer({
         rows={2}
         value={draft}
         disabled={disabled}
-        autoFocus
+        ref={inputRef}
         onChange={event => setDraft(event.target.value)}
         onKeyDown={onKeyDown}
         onCompositionStart={() => {
@@ -426,7 +433,7 @@ function Conversation({
   }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
 
   return (
-    <>
+    <main className="skink-conversation">
       <div className="skink-item-head">
         <button type="button" data-testid="back" onClick={() => void list.show(null)}>
           ← List
@@ -442,7 +449,7 @@ function Conversation({
       {item.sessionId && (
         <Composer label="Reply" action="Send" disabled={disabled} busy={busy} onSend={text => list.run(id, text)} />
       )}
-    </>
+    </main>
   );
 }
 
