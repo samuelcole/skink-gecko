@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -124,6 +125,10 @@ class Update(unittest.TestCase):
             }})().then(done, e => done({{state: "broken", error: String(e)}}));
         """, script_args=[str(app)])
 
+    def exited(self, pid: int) -> None:
+        # Until this parent collects it, an exited process still counts as running.
+        self.wait(lambda: os.waitpid(pid, os.WNOHANG)[0] == pid, "the app to quit", 30)
+
     def helper(self, app: Path, staged: Path, pid=None, relaunch="/usr/bin/true", tries="4", m=None):
         """Run the real install script the way the app does on quit."""
         script, requirement = m.execute_async_script(f"""
@@ -151,8 +156,7 @@ class Update(unittest.TestCase):
             Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit));
             return [Services.appinfo.processID, PathUtils.join(window.testUpdater.folder, "install.log")];
         """)
-        # Until this parent collects it, an exited process still counts as running.
-        os.waitpid(pid, 0)
+        self.exited(pid)
         try:
             self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed after quitting", 60)
         finally:
@@ -179,10 +183,49 @@ class Update(unittest.TestCase):
             Services.tm.dispatchToMainThread(() => window.testUpdater.restart());
             return Services.appinfo.processID;
         """, script_args=[str(opener)])
-        os.waitpid(pid, 0)
+        self.exited(pid)
         self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed", 60)
         self.wait(opened.exists, "the installer to reopen the app", 30)
         self.assertEqual(opened.read_text(), str(app))
+
+    def test_a_refused_restart_leaves_a_later_quit_ordinary(self):
+        app = self.installed(self.older)
+        self.publish(build_of(self.newer), self.newer)
+        opened = self.root / "opened"
+        opener = self.root / "open"
+        opener.write_text(f'#!/bin/sh\ntouch "{opened}"\n')
+        opener.chmod(0o755)
+        m = self.launch()
+        self.assertEqual(self.check(m, app)["state"], "ready")
+        asked = m.execute_script("""
+            window.testUpdater.opener = arguments[0];
+            window.testUpdater.watchQuit();
+            const cancel = subject => subject.QueryInterface(Ci.nsISupportsPRBool).data = true;
+            Services.obs.addObserver(cancel, "quit-application-requested");
+            window.testUpdater.restart();
+            Services.obs.removeObserver(cancel, "quit-application-requested");
+            // Then a window that won't close.
+            let asked = 0;
+            const own = window.browserDOMWindow;
+            window.browserDOMWindow = {
+              QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+              canClose() { asked++; return false; },
+            };
+            window.testUpdater.restart();
+            window.browserDOMWindow = own;
+            return [asked, Services.startup.attemptingQuit];
+        """, script_args=[str(opener)])
+        self.assertEqual(asked, [1, False], "the window must have refused, and the app must stay open")
+        pid, log = m.execute_script("""
+            Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit));
+            return [Services.appinfo.processID, PathUtils.join(window.testUpdater.folder, "install.log")];
+        """)
+        self.exited(pid)
+        self.wait(lambda: Path(log).exists() and "install result: 0" in Path(log).read_text(), "the update to be installed", 60)
+        self.wait(lambda: [p.name for p in app.iterdir()] == ["Contents"], "the installer to clean up", 30)
+        time.sleep(1)
+        self.assertEqual(build_of(app), build_of(self.newer))
+        self.assertFalse(opened.exists(), "an ordinary quit must not reopen the app")
 
     def test_ignores_releases_that_are_not_newer(self):
         app = self.installed(self.newer)
