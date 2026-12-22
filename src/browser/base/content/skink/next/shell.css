@@ -232,7 +232,7 @@
 [data-testid="permission-deny"] {
   background-color: var(--button-background-color-ghost, transparent);
   color: var(--button-text-color-ghost, currentColor);
-  border-color: var(--button-border-color, var(--border-color-deemphasized, ThreeDShadow));
+  border-color: var(--border-color-interactive, ThreeDShadow);
 }
 
 [data-testid="permission-deny"]:hover {

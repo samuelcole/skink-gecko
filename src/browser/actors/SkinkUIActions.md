@@ -64,7 +64,7 @@ absolute path to an existing file; there is no setup, ChatGPT or Otari path
 here. From the bundle, only `initialize`, `session/new`, `session/load`,
 `session/prompt` and `session/cancel` reach the agent, each rebuilt from only
 the fields that method needs rather than whatever else the bundle sent;
-`session/new`'s `cwd` must be the configured working directory. Any other
+`session/new`'s and `session/load`'s `cwd` must be the configured working directory. Any other
 method is refused with a `-32601` JSON-RPC error on the `message` channel,
 never forwarded. A reply the bundle sends back is forwarded only if its `id`
 matches a request skink-agent itself sent and that is still open, and only

@@ -9,7 +9,7 @@ model:
   the skink:app window is the new shell, it reaches `data-ready="true"`, and
   the in-process config round trip (SkinkUIHost.sys.mjs -> computeSkinkConfig())
   actually ran, with the host refusing every other caller and every action
-  beyond "config".
+  it doesn't serve.
 - test_pref_off_loads_the_old_skink_xhtml: with the pref off (the default),
   nothing changed — the window is still the old skink.xhtml, and the host
   refuses it outright.
@@ -406,7 +406,7 @@ class UINext(unittest.TestCase):
               e => done({other, unsupported: "rejected: " + e.message}));
         """)
         self.assertTrue(probe["other"].startswith("refused"), f"another chrome window got a host: {probe}")
-        self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action beyond config: {probe}")
+        self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action it should refuse: {probe}")
         self.assertFalse(
             m.execute_script("return document.documentElement.dataset.localMemory === 'true'"),
             "the shell has no memory service, so config must report localMemory off",

@@ -26,6 +26,7 @@
 // it, so a navigation or a tool change while the user answers a permission
 // prompt can't reach the page. No other page tool exists here.
 
+import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { computeSkinkConfig, startAgent, readAgent, memoryMessage, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
@@ -67,6 +68,17 @@ function parseWebUrl(href) {
     return null;
   }
   return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url : null;
+}
+
+// Closing stdin asks the agent to finish and exit, so it can complete its log.
+// One that doesn't is terminated, then killed.
+async function stopAgent(proc) {
+  await proc.stdin.close().catch(() => {});
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(true), KILL_GRACE_MS); });
+  const stuck = await Promise.race([proc.wait().then(() => false, () => false), late]);
+  clearTimeout(timer);
+  if (stuck) await proc.kill(KILL_GRACE_MS).catch(() => {});
 }
 
 const WEBPANE_OPEN = {
@@ -402,10 +414,8 @@ export function connect(window) {
       registry = null;
     }
     // The pane itself is left open: only the registry is this session's.
-    stopping = pending ? pending.then(async liveProc => {
-      await liveProc.stdin.close().catch(() => {});
-      await liveProc.kill(KILL_GRACE_MS).catch(() => {});
-    }, () => {}) : Promise.resolve();
+    // Chained, so a later open also waits for a process an earlier one stopped.
+    if (pending) stopping = Promise.all([stopping, pending.then(stopAgent, () => {})]);
   }
 
   function makeForward(id, procRef) {
@@ -449,12 +459,10 @@ export function connect(window) {
   function rebuildParams(method, source) {
     const params = asObject(source);
     if (method === "initialize") return {};
-    if (method === "session/new") {
-      check(params.cwd === paths().cwd);
-      return { cwd: params.cwd };
-    }
+    if (method === "session/new" || method === "session/load") check(params.cwd === paths().cwd);
+    if (method === "session/new") return { cwd: params.cwd };
     if (method === "session/load") {
-      check(typeof params.sessionId === "string" && typeof params.cwd === "string");
+      check(typeof params.sessionId === "string");
       return { sessionId: params.sessionId, cwd: params.cwd };
     }
     if (method === "session/prompt") {
@@ -551,12 +559,7 @@ export function connect(window) {
           throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
             : "Could not start skink-agent. Check the installed agent.");
         }
-        if (attempt !== token) {
-          // No longer wanted, and nothing else is tracking this process: kill it directly.
-          liveProc.stdin.close().catch(() => {});
-          liveProc.kill(KILL_GRACE_MS).catch(() => {});
-          return;
-        }
+        if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
         proc = liveProc;
         emit({ channel: id, type: "open" });
