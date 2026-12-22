@@ -2625,6 +2625,39 @@ class Native(e2e.Skink):
         self.click_ui("Use Nemotron")
         self.local_answer()
 
+    def test_gateway_start_needs_yes(self):
+        # Even with a sign-in saved and in use, code that asks for an online
+        # model without the person's yes, or with a made-up one, gets no agent.
+        self.choose_gateway()
+        self.server.received_post = False
+        result = self.m.execute_async_script("""
+            const [api, done] = arguments;
+            (async () => {
+                const { startAgent } = ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs");
+                const secret = new Map(JSON.parse(Services.prefs.getStringPref("skink.otari.providers"))).get(api).secret;
+                const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
+                hash.init(hash.SHA256);
+                const bytes = new TextEncoder().encode(secret);
+                hash.update(bytes, bytes.length);
+                const forged = Object.freeze({ provider: "Otari", destination: api, account: hash.finish(true) });
+                const attempt = async options => {
+                    let spawned = false, error = null, proc;
+                    try {
+                        proc = await startAgent("--gateway", { api, model: "fixture", key: "fixture-key" },
+                            { browserApprovals: false, memory: false, onSpawn: () => spawned = true, ...options });
+                    } catch (e) {
+                        error = e.message;
+                    }
+                    await proc?.kill();
+                    return { spawned, error };
+                };
+                return { none: await attempt({}), forged: await attempt({ grant: forged }) };
+            })().then(done, e => done({ failed: String(e) }));
+        """, script_args=[self.url + "/v1"])
+        refused = {"spawned": False, "error": "Invalid Skink request"}
+        self.assertEqual(result, {"none": refused, "forged": refused})
+        self.assertFalse(self.server.received_post)
+
     def test_gateway_revoke(self):
         log_path = e2e.args.output / "test_gateway_revoke.log"
         log_start = log_path.stat().st_size
@@ -4410,6 +4443,7 @@ if __name__ == "__main__":
                     "Native.test_gateway_composer",
                     "Native.test_provider_switch",
                     "Native.test_gateway_revoke",
+                    "Native.test_gateway_start_needs_yes",
                     "Native.test_gateway_answer",
                     "Native.test_gateway_highlight",
                     "Native.test_gateway_missing_passage",

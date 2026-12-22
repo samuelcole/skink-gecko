@@ -12,9 +12,10 @@ const response = value => new Response(JSON.stringify(value));
 const algorithm = {name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"};
 const pair = crypto.subtle.generateKey({...algorithm, modulusLength:2048,
   publicExponent:new Uint8Array([1,0,1])}, true, ["sign","verify"]);
-const client = "oaiapp_fixture";
+// Set fixture.client to the second one to sign in as somebody else.
+const clients = ["oaiapp_fixture", "oaiapp_second"];
 let auth;
-export const fixture = {mode:"ok", requests:[], revoked:false, models:0, exchanges:0};
+export const fixture = {client:clients[0], mode:"ok", requests:[], senders:[], revoked:false, models:0, exchanges:0};
 
 ChatGPT.open = async url => {
   auth = Object.fromEntries(new URL(url).searchParams);
@@ -22,7 +23,7 @@ ChatGPT.open = async url => {
   if (!url.startsWith(issuer + "/api/accounts/authorize?") || target.hostname !== "127.0.0.1" ||
       target.pathname !== "/auth/callback" || auth.resource !== api || !auth.ext_agent_host_id ||
       auth.code_challenge_method !== "S256") throw new Error("Unexpected authorization");
-  target.search = new URLSearchParams({state:"wrong", client_id:client, code:"fixture"});
+  target.search = new URLSearchParams({state:"wrong", client_id:fixture.client, code:"fixture"});
   fixture.invalid = (await fetch(target.href)).status;
   if (fixture.mode === "hold") return;
   target.searchParams.set("state", auth.state);
@@ -40,38 +41,42 @@ ChatGPT.fetch = async (url, options) => {
   if (url === issuer + "/token") {
     fixture.exchanges++;
     const grant = Object.fromEntries(options.body);
-    if (grant.client_id !== client || grant.resource !== api) throw new Error("Wrong registration");
+    if (!clients.includes(grant.client_id) || grant.resource !== api) throw new Error("Wrong registration");
+    // Each account has tokens of its own, so a mix-up can't pass.
+    const own = grant.client_id === clients[1] ? "-second" : "";
     if (grant.refresh_token) {
-      if (grant.refresh_token !== "refresh1") throw new Error("Wrong refresh token");
-      return response({token_type:"Bearer", access_token:"access2", refresh_token:"refresh2",
+      if (grant.refresh_token !== "refresh1" + own) throw new Error("Wrong refresh token");
+      return response({token_type:"Bearer", access_token:"access2" + own, refresh_token:"refresh2" + own,
         expires_in:3600, scope:"chatgpt.tokens.use.direct resource.invoke"});
     }
     if (auth.redirect_uri !== grant.redirect_uri || grant.code !== "fixture" ||
         encode(await crypto.subtle.digest("SHA-256", bytes(grant.code_verifier))) !== auth.code_challenge)
       throw new Error("PKCE failed");
-    const claims = {iss:issuer, sub:"synthetic", email:"test@example.org", aud:fixture.mode === "array" ? [client] : fixture.mode === "extra" ? [client, "untrusted"] : client,
+    const client = grant.client_id, second = client === clients[1];
+    const claims = {iss:issuer, sub:second ? "synthetic2" : "synthetic", email:second ? "second@example.org" : "test@example.org", aud:fixture.mode === "array" ? [client] : fixture.mode === "extra" ? [client, "untrusted"] : client,
       exp:Math.floor(Date.now()/1000)+300, nonce:fixture.mode === "bad" ? "wrong" : auth.nonce};
     const jwt = json({alg:"RS256",kid:"test"}) + "." + json(claims);
     const signature = await crypto.subtle.sign(algorithm, (await pair).privateKey, bytes(jwt));
     if (fixture.mode === "signature") new Uint8Array(signature)[0] ^= 1;
-    return response({id_token:jwt+"."+encode(signature), token_type:"Bearer", access_token:"access1",
-      refresh_token:"refresh1", expires_in:15, scope:fixture.mode === "identity" ? "openid" : auth.scope});
+    return response({id_token:jwt+"."+encode(signature), token_type:"Bearer", access_token:"access1" + own,
+      refresh_token:"refresh1" + own, expires_in:15, scope:fixture.mode === "identity" ? "openid" : auth.scope});
   }
   if (url === issuer + "/revoke") {
     fixture.revoked = options.body.get("token") === "refresh2";
     return new Response("");
   }
-  if (url === api + "/models" && ["Bearer access1", "Bearer access2"].includes(options.headers.Authorization)) {
+  if (url === api + "/models" && /^Bearer access[12](-second)?$/.test(options.headers.Authorization)) {
     fixture.models++;
     return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"},
       {slug:"second", display_name:"GPT Second", visibility:"list"},
       {slug:"hidden", display_name:"Unavailable", visibility:"hide"}]});
   }
-  if (url !== api + "/responses" || options.headers.Authorization !== "Bearer access2")
+  if (url !== api + "/responses" || !/^Bearer access2(-second)?$/.test(options.headers.Authorization))
     throw new Error("Unexpected destination or credential");
   const body = JSON.parse(options.body);
   if (body.store !== false || !body.stream || !["fixture", "second"].includes(body.model)) throw new Error("Invalid request");
   fixture.requests.push(body);
+  fixture.senders.push(options.headers.Authorization.endsWith("-second") ? clients[1] : clients[0]);
   if (fixture.mode === "drop") throw new Error("Connection lost");
   if (fixture.mode === "stream") return new Promise((_, reject) => {
     options.signal.addEventListener("abort", () => {
