@@ -27,7 +27,7 @@
 // prompt can't reach the page. No other page tool exists here.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths, permissionRequest } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -132,6 +132,13 @@ export function connect(window) {
   let channel = null;
   let attempt = null;
   let stopping = Promise.resolve();
+  // The agent's durable permission-policy store, reached only through the
+  // short-lived --setup process (permissionRequest), never through the live
+  // agent socket above: tracked the same way SkinkUIParent tracks it, with a
+  // chained promise serializing saves against Permissions::replace()'s
+  // revision check.
+  let permissionRevision = null;
+  let permissionWrites = Promise.resolve();
   // Ids of requests skink-agent itself sent (session/request_permission and
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once.
@@ -692,6 +699,24 @@ export function connect(window) {
         links.ready = deliverLink;
         deliverLink();
         return;
+      }
+
+      if (action === "permissions.load") {
+        const policy = await permissionRequest({});
+        permissionRevision = policy.revision;
+        return policy;
+      }
+
+      if (action === "permissions.save") {
+        const [key, value] = args;
+        check(["access", "acting", "tools"].includes(key));
+        const write = permissionWrites.then(async () => {
+          check(permissionRevision !== null);
+          const result = await permissionRequest({ revision: permissionRevision, [key]: value });
+          permissionRevision = result.revision;
+        });
+        permissionWrites = write.catch(() => { permissionRevision = null; });
+        return write;
       }
 
       throw new Error(`"${action}" is not available in the new UI yet`);

@@ -272,7 +272,7 @@ export async function startAgent(model, gateway, options = {}) {
 
 // The agent owns the durable policy. Settings use a model-free ACP process
 // so the same store works before chat connects and after it disconnects.
-async function permissionRequest(params) {
+export async function permissionRequest(params) {
   const proc = await startAgent("--setup");
   try {
     await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skink/permissions", params }) + "\n");

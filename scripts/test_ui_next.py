@@ -2,7 +2,7 @@
 
 Starts a fresh copy of the packaged app, headless, each test with its own
 profile, skink.goose.dataRoot and Marionette port (never the maintainer's own
-app or profile; see AGENTS.md's "Rendered checks" section). Three checks need no
+app or profile; see AGENTS.md's "Rendered checks" section). Four checks need no
 model:
 
 - test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip:
@@ -13,6 +13,11 @@ model:
 - test_pref_off_loads_the_old_skink_xhtml: with the pref off (the default),
   nothing changed — the window is still the old skink.xhtml, and the host
   refuses it outright.
+- test_permissions_load_and_save_round_trip_through_the_agent_store:
+  permissions.load/permissions.save on SkinkUIHost reach the same
+  agent-side permission-policy store SkinkUIParent's own cases already
+  use; a saved grant survives a second, fresh app copy and profile
+  pointed at the same skink.goose.dataRoot.
 - test_pref_on_page_pane_and_overlays_stack_over_it: the shell hosts a web
   page as its own remote pane beside the chat, a chrome-level
   overlay (dialog, popover, dropdown, toast, tooltip) actually paints over
@@ -276,9 +281,15 @@ class UINext(unittest.TestCase):
     model: "Path | None" = None
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False) -> Marionette:
+                again: bool = False, data_root: Path = None) -> Marionette:
         """again: start the copy this test already ran, with the same profile
-        and data, after quit_app()."""
+        and data, after quit_app().
+
+        data_root: a fresh app copy and a fresh profile, but pointed at an
+        already-written skink.goose.dataRoot instead of a new one -- for
+        SKK-449's "grants survive a fresh UI profile pointed at the same
+        agent data". The caller still owns and cleans up that directory
+        (typically a prior run_app()'s own self.data_root)."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -290,8 +301,11 @@ class UINext(unittest.TestCase):
         )
         profile = root / "profile"
         profile.mkdir()
-        data = root / "goose"
-        data.mkdir()
+        if data_root is not None:
+            data = data_root
+        else:
+            data = root / "goose"
+            data.mkdir()
         self.data_root = data
         model_path = ""
         if model:
@@ -553,14 +567,15 @@ class UINext(unittest.TestCase):
             m.execute_script("return !!document.getElementById('root')?.firstElementChild"),
             "the shell's React root never rendered into #root",
         )
-        # The host serves only this document, and only "config".
+        # The host serves only this document, and only its own small set of
+        # actions ("fullscreen" isn't one of them).
         probe = m.execute_async_script("""
             const [done] = arguments;
             const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
             const outcome = f => { try { f(); return "connected"; } catch (e) { return "refused: " + e.message; } };
             const other = outcome(() => connect(Services.appShell.hiddenDOMWindow));
             const host = connect(window);
-            host.request("permissions.load", []).then(
+            host.request("fullscreen", []).then(
               () => done({other, unsupported: "served"}),
               e => done({other, unsupported: "rejected: " + e.message}));
         """)
@@ -600,6 +615,113 @@ class UINext(unittest.TestCase):
             try { connect(window); return "connected"; } catch (e) { return "refused: " + e.message; }
         """)
         self.assertTrue(outcome.startswith("refused"), f"with skink.ui.next off, the host must refuse: {outcome}")
+
+    def run_host_script(self, m: Marionette, script: str):
+        """Runs an async script body against one connect(window) host kept
+        alive for every await inside `script`: SkinkUIHost's own
+        permissionRevision/permissionWrites are scoped to one connect()
+        call, exactly like SkinkUIParent's own this.permissionRevision is
+        scoped to one actor, so a "permissions.save" must follow a
+        "permissions.load" on that very same host object, never a fresh
+        one. `script` is the body of an async arrow function with `host`
+        in scope and must return the value to hand back."""
+        result = m.execute_async_script("""
+            const [done] = arguments;
+            (async () => {
+              const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+              const host = connect(window);
+              """ + script + """
+            })().then(value => done({ok: true, value}), e => done({ok: false, error: String(e && e.message || e)}));
+        """)
+        self.assertTrue(result["ok"], f"host script failed: {result.get('error')}")
+        return result["value"]
+
+    def load_permissions(self, m: Marionette):
+        return self.run_host_script(m, "return await host.request('permissions.load', []);")
+
+    def save_access(self, m: Marionette, access: list):
+        """Loads first (as any real caller must, to learn the current
+        revision) then saves "access" on that same host, mirroring
+        SkinkUIParent's own permissions.save case."""
+        return self.run_host_script(m, f"""
+            await host.request('permissions.load', []);
+            return await host.request('permissions.save', ['access', {json.dumps(access)}]);
+        """)
+
+    def test_permissions_load_and_save_round_trip_through_the_agent_store(self):
+        """permissions.load/save on SkinkUIHost must reach the same
+        agent-side permission-policy store (src/storage/permissions.* in
+        skink-agent) that SkinkUIParent's own "permissions.load"/
+        "permissions.save" cases already use -- through permissionRequest's
+        short-lived --setup process, never through this host's own agent
+        socket (open/send/close), which only ever talks to the live chat
+        agent. A trivial, reversible change (adding then removing one test
+        origin from "access", never touching "acting" or "tools") proves
+        the save really persists past this host's own call and this
+        process, and a second, fresh app copy and profile pointed at the
+        same skink.goose.dataRoot (SKK-449's "grants survive a fresh UI
+        profile pointed at the same agent data") proves it's the agent's
+        own data that persisted, not anything kept by this UI profile."""
+        test_origin = "https://skk449-permissions-host-test.invalid"
+
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(
+            lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
+            "the shell's in-process config round trip (data-ready)",
+        )
+
+        before = self.load_permissions(m)
+        self.assertIsInstance(before.get("revision"), int,
+                               f"permissions.load must return a numeric revision: {before}")
+        access = before.get("access") or []
+        self.assertNotIn(test_origin, access,
+                          "a previous run left its test origin behind; the real store may be polluted")
+
+        try:
+            self.save_access(m, access + [test_origin])
+            after_add = self.load_permissions(m)
+            self.assertIn(test_origin, after_add.get("access") or [],
+                           "permissions.save did not persist the added origin")
+            self.assertGreater(after_add["revision"], before["revision"],
+                                "a save must advance the policy's revision")
+
+            # A quit, so the first app's own supervisor fully releases this
+            # data root before a second, independent app copy opens it.
+            self.quit_app(m)
+            data_root = self.data_root
+            m2 = self.run_app(ui_next=True, data_root=data_root)
+            self.addCleanup(self.screenshot, m2, f"{self._testMethodName}-second-profile")
+            self.wait(
+                lambda: m2.execute_script("return document.documentElement.dataset.ready") == "true",
+                "the second profile's shell to reach data-ready",
+            )
+            seen = self.load_permissions(m2)
+            self.assertIn(test_origin, seen.get("access") or [],
+                           "a fresh UI profile on the same agent data did not see the saved grant")
+            self.assertEqual(seen.get("revision"), after_add.get("revision"),
+                              "a fresh profile's own permissions.load must read the same saved revision")
+
+            self.save_access(m2, [origin for origin in seen.get("access") or [] if origin != test_origin])
+            cleaned = self.load_permissions(m2)
+            self.assertNotIn(test_origin, cleaned.get("access") or [],
+                              "cleanup failed to remove the test origin from the shared store")
+        except Exception:
+            # Best-effort cleanup even if an assertion above already failed,
+            # so a failing run doesn't leave the test origin behind for the
+            # next one (checked by the assertNotIn at the top of this test).
+            for window in (m, locals().get("m2")):
+                if window is None:
+                    continue
+                try:
+                    current = self.load_permissions(window)
+                    remaining = [o for o in (current.get("access") or []) if o != test_origin]
+                    if len(remaining) != len(current.get("access") or []):
+                        self.save_access(window, remaining)
+                    break
+                except Exception:
+                    continue
+            raise
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
