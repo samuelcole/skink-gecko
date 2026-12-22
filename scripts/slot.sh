@@ -221,10 +221,9 @@ tool_locked() {
 }
 
 # Runs with a place's lock held in the model or agent queue: a bare
-# semaphore, not a Firefox tree. No run_in and no nice: model and agent runs
-# need the machine's ordinary priority (an agent build sets its own with
-# nice -n 15 already, in build-agent.sh's re-exec), and there's no tree to
-# strip the environment for.
+# semaphore, not a Firefox tree. No run_in, so the command keeps the caller's
+# environment and priority: a real-model run needs ordinary priority, and an
+# agent compile started by build.sh is already at low priority.
 place_locked() {
   local kind=$1 slot=$2 ticket=$3 var label rc=0
   shift 3
