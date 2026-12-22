@@ -1401,12 +1401,11 @@ class UINext(unittest.TestCase):
             return m
 
         showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        # The list is its own column, always on screen; switching which
+        # item is open is just clicking a different row directly (there's
+        # no back button to close one first).
         go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
-        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation], [data-testid=back]')")
-
-        def back():
-            self.real_click(m, "[data-testid=back]")
-            self.wait(lambda: showing() is None, "the list alone")
+        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')")
 
         self.wait_agent_ready(m)
         for name in ("one", "two", "three"):
@@ -1418,7 +1417,6 @@ class UINext(unittest.TestCase):
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.ui_in_pane(m, tab, "document.querySelector('a').click()")
         self.wait(lambda: showing() == f"{site}/next", "the link clicked in it")
-        back()
         go(3)
         self.wait(lambda: showing() == f"{site}/three", "the third item's page")
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
@@ -1435,13 +1433,11 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
                          "a page coming back must not take the keyboard from the box")
         self.screenshot(m, f"{self._testMethodName}-quit")
-        back()
         for n in (3, 4):
             go(n)
             self.wait(opened, f"item {n}'s conversation")
             time.sleep(0.5)
             self.assertIsNone(showing(), f"item {n} has no page to bring back")
-            self.real_click(m, "[data-testid=back]")
         go(1)
         self.wait(lambda: showing() == f"{site}/next", "the same page")
         self.assertEqual(loads(), ["/next"], "coming back to an item must not load its page again")
@@ -1455,7 +1451,6 @@ class UINext(unittest.TestCase):
         go(1)
         self.wait(lambda: showing() == f"{site}/within#part", "the last page from before the crash")
         self.screenshot(m, f"{self._testMethodName}-crash")
-        back()
         go(2)
         self.wait(lambda: showing() == f"{site}/two", "the second item's own page")
         self.assertEqual(loads(), ["/within", "/two"])
@@ -1514,13 +1509,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: saved()[1] == f"{site}/two", f"a missing page to change nothing, not {saved()}")
         go(2)
         self.wait(lambda: showing() == f"{site}/two", "the second item's page, still")
-        back()
         go(3)
         self.wait(lambda: showing() == f"{site}/three", "the third item's page")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.ui_in_pane(m, tab, "window.open('/popup')")
         self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
-        back()
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
         self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
@@ -1538,7 +1531,6 @@ class UINext(unittest.TestCase):
             self.wait(lambda: self.turn_text(m) == f"{site}/missing", "the turn to end")
             time.sleep(0.5)
             self.assertEqual(saved()[item], address, "still the page from before")
-            self.real_click(m, "[data-testid=back]")
         self.quit_app(m)
         items = file()
         items[0]["page"] = f"{site}/within#part"
@@ -1557,7 +1549,6 @@ class UINext(unittest.TestCase):
         self.wait(opened, "the second item's conversation")
         time.sleep(0.5)
         self.assertIsNone(showing(), "only a web page may come back")
-        self.real_click(m, "[data-testid=back]")
         go(1)
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
                   "the page to say it can't load")
@@ -2872,6 +2863,10 @@ class UINext(unittest.TestCase):
         """)
         self.assertFalse(shot.startswith("error"), shot)
         (self.output / "online-question.png").write_bytes(base64.b64decode(shot))
+        # The question is Firefox's own dialog, a separate top-level window
+        # from the shell's own — this is the shell's own layout underneath
+        # it, which must not move or resize while it's up.
+        self.screenshot(m, "online-question-shell")
         self.answer_question(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
         self.wait(lambda: "needs your OK to use Otari" in self.status(m), "the shell to say why there's no agent")
         self.screenshot(m, "online-no")
