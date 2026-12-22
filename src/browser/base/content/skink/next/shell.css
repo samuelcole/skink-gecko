@@ -389,6 +389,22 @@
   transform: rotate(45deg);
 }
 
+/* Always there, so a mark coming or going moves nothing. */
+.skink-item-mark {
+  flex: none;
+  width: 0.5em;
+  height: 1.45em;
+  display: flex;
+  align-items: center;
+}
+
+.skink-item-mark > span {
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  background: var(--color-accent-primary, currentColor);
+}
+
 .skink-item-body {
   flex: 1;
   min-width: 0;

@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { TaskList, type ListState } from "./list.ts";
+import { needsYou, TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
 import type { TaskStore } from "../src/agent/store.ts";
@@ -460,6 +460,7 @@ function Row({
           checked={done}
           onChange={event => void list.tick(id, event.target.checked)}
         />
+        <span className="skink-item-mark">{needsYou(item, state) && <span role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">
           {draft === null ? (
             <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
