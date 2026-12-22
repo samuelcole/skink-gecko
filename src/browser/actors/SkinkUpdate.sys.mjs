@@ -149,6 +149,8 @@ function newestRelease(releases) {
 
 export class Updater {
   status = { state: "idle" };
+  /** What reopens the app after "Restart to update". A test can put a stand-in here. */
+  opener = "/usr/bin/open";
   #relaunch = false;
   #checking = null;
 
@@ -294,7 +296,7 @@ export class Updater {
       this.app,
       this.#staged(this.status.build),
       this.requirement,
-      this.#relaunch ? "/usr/bin/open" : "/usr/bin/true",
+      this.#relaunch ? this.opener : "/usr/bin/true",
       PathUtils.join(this.folder, "install.log"),
       "120",
     ];
@@ -314,7 +316,8 @@ export class Updater {
     // Not eRestart: that would start the old app again before it could be replaced.
     this.#relaunch = true;
     Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit);
-    if (!Services.startup.shuttingDown) {
+    // Not shuttingDown: that's still false here, while the windows close.
+    if (!Services.startup.attemptingQuit) {
       this.#relaunch = false;
     }
   }

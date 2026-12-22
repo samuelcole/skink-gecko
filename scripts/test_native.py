@@ -175,6 +175,110 @@ class Native(e2e.Skink):
                   "address navigation for the linked chat")
         self.assertFalse(self.server.received_post)
 
+    def menu_settings(self):
+        # Skink's window has no menu bar, so macOS shows the hidden window's.
+        self.js("""
+            const doc = Services.appShell.hiddenDOMWindow.document;
+            Services.tm.dispatchToMainThread(() => doc.getElementById("menu_settings").doCommand());
+        """)
+
+    def settings_shown(self):
+        return self.ui("return !!document.querySelector('[data-testid=settings-models-tab]')?.checkVisibility()")
+
+    def no_firefox_window(self):
+        self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
+
+    @unittest.skipUnless(e2e.MAC, "the application menu is macOS only")
+    def test_gateway_menu_settings(self):
+        self.welcome()
+        self.menu_settings()
+        time.sleep(1)
+        self.no_firefox_window()
+        self.welcome()
+
+        self.choose_gateway()
+        self.assertFalse(self.settings_shown())
+        # A waiting link opens first, so its chat doesn't replace Settings.
+        (self.pages / "queued.html").write_text("<title>queued</title><p>Fixture</p>")
+        self.js("""
+            const { skinkLinks } = ChromeUtils.importESModule(
+                "moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.pending.push(arguments[0]);
+            links.settings = true;
+            links.ready();
+        """, self.url + "/queued.html")
+        self.wait_js("queued link", """
+            return [...document.querySelectorAll("#panes browser")].some(b => b.contentTitle === "queued");
+        """)
+        self.wait(self.settings_shown, "settings after the link", 15)
+        time.sleep(2)
+        self.assertTrue(self.settings_shown())
+        self.click_ui("Back")
+        self.wait(lambda: not self.settings_shown(), "left settings")
+
+        # The page needs no agent, so it opens even after the agent has died.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.disconnectAgent();
+        """)
+        self.menu_settings()
+        self.wait(self.settings_shown, "Skink's settings", 15)
+        self.no_firefox_window()
+        (e2e.args.output / "menu-settings.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # With no window open, the menu item opens one on the same page.
+        self.js("""
+            const hidden = Services.appShell.hiddenDOMWindow;
+            const menu = hidden.document.getElementById("menu_settings");
+            const old = window;
+            hidden.setTimeout(() => {
+                old.close();
+                hidden.setTimeout(() => menu.doCommand(), 1000);
+            }, 0);
+        """)
+        def reopened():
+            handles = self.m.chrome_window_handles
+            return handles and self.window() and self.settings_shown()
+        time.sleep(2)
+        self.wait(reopened, "settings in a new window", 30)
+        self.no_firefox_window()
+
+    def test_gateway_reset_provider(self):
+        self.choose_gateway()
+        self.click_ui("Settings")
+        self.wait(self.settings_shown, "settings", 15)
+        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), "--gateway")
+        self.js("""
+            window.realChooseProvider = window.skinkChooseProvider;
+            window.skinkChooseProvider = () => { throw new Error("test failure"); };
+        """)
+        self.click_ui("Reset Provider and Model")
+        self.wait_js("reset failure notice", """
+            const notice = document.getElementById("notice");
+            return !notice.hidden && notice.textContent.includes("Could not reset the provider");
+        """)
+        self.js("window.skinkChooseProvider = window.realChooseProvider")
+        self.click_ui("Reset Provider and Model")
+        self.wait(lambda: self.js('return Services.prefs.getStringPref("skink.agent.model", "") === ""'),
+                  "cleared provider", 20)
+        self.wait_for_chat_document()
+        self.welcome()
+        # Resetting the choice keeps the saved sign-in.
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved sign-in")
+        (e2e.args.output / "reset-provider.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # Settings chosen from the menu bar during setup doesn't open afterwards.
+        if e2e.MAC:
+            self.menu_settings()
+            time.sleep(1)
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        time.sleep(2)
+        self.assertFalse(self.settings_shown())
+
     def test_external_links(self):
         def panes():
             return self.js("""
@@ -3265,6 +3369,7 @@ class Native(e2e.Skink):
             self.open_history(1)
             try:
                 self.wait(lambda: "Name a flower." in self.text(), "the question after a reload", 20)
+                self.wait(lambda: note in self.text(), "the note after a reload", 20)
             finally:
                 shot("reloaded.png")
 
@@ -3373,6 +3478,11 @@ class Native(e2e.Skink):
             self.open_history(1)
             try:
                 self.wait(shown, "the refused question after a restart", 20)
+                self.wait(
+                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    "the memory note after a restart",
+                    20,
+                )
             finally:
                 shot("restarted.png")
 
@@ -3856,6 +3966,7 @@ sys.stdin.read()
         self.restart()
         self.open_history(1)
         self.wait(lambda: "Write a detailed 1000 word story about a lighthouse." in self.text(), "the cancelled question", 20)
+        self.wait(lambda: "[Cancelled before finishing.]" in self.text(), "the cancelled note after a restart", 20)
 
     def test_allow(self):
         self.site_action(True)
