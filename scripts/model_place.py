@@ -92,5 +92,5 @@ def take(label):
         _end(proc)
         raise RuntimeError(f"slot.sh model --hold ended before it was ready for {label!r}")
     waited = monotonic() - started
-    print(f"model_place: waited {waited:.1f}s for a model place ({label}); not counted toward this run's own time limits", file=sys.stderr)
+    print(f"model_place: waited {waited:.1f}s for a model place ({label}); the test's own time limits start now", file=sys.stderr)
     return _Place(proc)

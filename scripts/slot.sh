@@ -61,6 +61,11 @@ count=${SKINK_SLOT_COUNT:-2}
 tool_count=${SKINK_TOOL_COUNT:-8}
 model_count=${SKINK_MODEL_COUNT:-1}
 agent_count=${SKINK_AGENT_COUNT:-1}
+for n in "$count" "$tool_count" "$model_count" "$agent_count"; do
+  case "$n" in
+    '' | *[!0-9]* | 0*) echo "slot.sh: a SKINK_*_COUNT must be a whole number, 1 or more, not '$n'" >&2; exit 2 ;;
+  esac
+done
 busy=75 # lockf's exit code when the lock is taken
 # The patches that change what a tool does: macos-sign reads its signing
 # config from the tree.
@@ -329,7 +334,7 @@ claim() {
   # The caller's real stdin, saved before the order list below takes over
   # fd 0: without this, a command run through run, tool or model gets the
   # list of places as its own stdin instead.
-  exec 8<&0
+  { exec 8<&0; } 2>/dev/null || exec 8</dev/null # no stdin at all: use an empty one
   while :; do
     [ -e "$ticket" ] || ticket=$(lockf -k -s "$queue/lock" "$self" __ticket "$queue" $$)
     if [ -n "$hold" ]; then

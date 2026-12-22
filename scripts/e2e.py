@@ -545,7 +545,8 @@ class Skink(unittest.TestCase):
             "test_first_run", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
-            if Path(args.gguf).is_file():
+            # test_missing removes the agent, so nothing loads the model.
+            if Path(args.gguf).is_file() and self._testMethodName != "test_missing":
                 self.model_place()
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())

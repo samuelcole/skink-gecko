@@ -506,6 +506,15 @@ print('ok')
 " 2>/dev/null) || true
 check "model_place.take/release work end to end with the real slot.sh" "$(printf 'ready\nok')" "$out"
 
+# A caller with no stdin at all still gets its turn, and a count that can't
+# mean anything is refused rather than leaving every client waiting forever.
+rc=0; "$one" model -- true <&- 2>/dev/null || rc=$?
+check "a caller with stdin closed still gets a place" 0 "$rc"
+for bad in 0 two; do
+  rc=0; SKINK_MODEL_COUNT=$bad "$one" status >/dev/null 2>&1 || rc=$?
+  check "a place count of '$bad' is refused" 2 "$rc"
+done
+
 # --- The agent build queue: a bare semaphore like model's (independent of
 # build slots, tools and the model queue), but with no --hold: nothing
 # parks there without a command, since build-agent.sh's own compile is
@@ -536,11 +545,8 @@ wait_for 10 no_agent_waiters || true
 check "kill -9 of a waiting agent client leaves the line and status" yes "$(no_agent_waiters && echo yes)"
 check "...without disturbing the holder" yes "$([ -e "$tmp/agent.held" ] && echo yes)"
 
-# $held_pid is the top of a run/lockf/__agent_locked chain, not the
-# process actually holding the flock: SIGKILL doesn't reach its children,
-# who'd otherwise survive it and keep the place (same as the model
-# queue's own kill -9 test, below, reads the real holder's PID from the
-# place's owner file rather than the client's own top-level PID).
+# Kill the process that owns the place, not the client at the top of the
+# chain: killing only that one leaves lockf below it running, with the lock.
 owner_pid=$(sed -n 3p "$tmp/slots/agent-builds/1/owner" 2>/dev/null) || true
 [ -n "$owner_pid" ] && kill -9 "$owner_pid" 2>/dev/null
 wait "$held_pid" 2>/dev/null || true
