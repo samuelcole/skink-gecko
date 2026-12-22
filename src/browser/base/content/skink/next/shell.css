@@ -245,7 +245,8 @@
 .skink-composer-input:focus-visible,
 [data-testid="permission-allow"]:focus-visible,
 [data-testid="permission-deny"]:focus-visible,
-[data-testid="composer-send"]:focus-visible {
+[data-testid="composer-send"]:focus-visible,
+[data-testid="composer-done"]:focus-visible {
   outline: var(--focus-outline, 2px solid Highlight);
   outline-offset: var(--focus-outline-offset, 2px);
 }
@@ -257,6 +258,7 @@
    page's own text already does; an accent-colored border still marks
    Send and Allow as the primary action. */
 [data-testid="composer-send"],
+[data-testid="composer-done"],
 [data-testid="permission-allow"],
 [data-testid="permission-deny"] {
   font: inherit;
@@ -287,16 +289,19 @@
    different color pairing — matching that here keeps this button
    legible as a button, in both themes, the same way. */
 [data-testid="composer-send"]:disabled,
+[data-testid="composer-done"]:disabled,
 [data-testid="permission-allow"]:disabled {
   opacity: var(--button-opacity-disabled, 0.5);
 }
 
+[data-testid="composer-done"],
 [data-testid="permission-deny"] {
   background-color: var(--button-background-color-ghost, transparent);
   color: var(--button-text-color-ghost, currentColor);
   border-color: var(--border-color-interactive, ThreeDShadow);
 }
 
+[data-testid="composer-done"]:hover:not(:disabled),
 [data-testid="permission-deny"]:hover {
   background-color: var(--button-background-color-ghost-hover, var(--button-background-color-ghost));
 }
@@ -459,8 +464,23 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  /* Not centered: a page opening beside it narrows the column, and nothing
+     in it may move sideways. */
   max-width: 44rem;
-  margin-inline: auto;
+}
+
+/* The buttons sit under the box, from the left, for the same reason. */
+.skink-conversation .skink-composer {
+  flex-wrap: wrap;
+}
+
+.skink-conversation .skink-composer-input {
+  flex: 1 0 100%;
+}
+
+/* Wide enough for "Done" and "Clear", so changing one for the other moves nothing. */
+[data-testid="composer-done"] {
+  min-width: 6em;
 }
 
 .skink-item-head {

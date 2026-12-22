@@ -225,6 +225,8 @@ def open_page(url):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
         urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
 sid = held = None
+# Unbuffered: select() can't see a second message that a buffer already took.
+stdin = open(0, "rb", 0)
 n = sessions = 0
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
@@ -232,8 +234,8 @@ while True:
     resumed = held is not None and os.path.exists(data + "/go")
     if resumed: line, held = held, None
     else:
-        if not select.select([sys.stdin], [], [], 0.1)[0]: continue
-        line = sys.stdin.readline()
+        if not select.select([stdin], [], [], 0.1)[0]: continue
+        line = stdin.readline().decode()
     if not line: break
     m = json.loads(line)
     method = m.get("method")
@@ -1012,6 +1014,131 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: [r["status"] for r in self.rows(m)] == [None, "Ready", None],
                   "the list again: read items say nothing, and a follow-up adds no row")
+
+    def close_key(self, m: Marionette) -> None:
+        """Cmd-W (Ctrl-W elsewhere), sent to whatever has the keyboard."""
+        m.execute_script("""
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+            const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+            const w = new KeyboardEvent("", {key: "w", code: "KeyW", keyCode: 87});
+            tip.keydown(modifier);
+            tip.keydown(w);
+            if (window.closed) return;
+            tip.keyup(w);
+            tip.keyup(modifier);
+        """, script_args=["Meta" if MAC else "Control"])
+
+    def test_done_finishes_a_task_from_its_conversation(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        closed = False
+        self.addCleanup(lambda: closed or self.screenshot(m, self._testMethodName))
+        self.wait_agent_ready(m)
+        done = "[data-testid=composer-done]"
+        box = "[data-testid=composer-input]"
+        label = lambda: m.execute_script("return document.querySelector('[data-testid=composer-done]')?.innerText")
+        places = lambda: m.execute_script("""
+            return ["composer-done", "composer-send", "back"].map(id => {
+              const {left, top, width, height} = document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
+              return [left, top, width, height].map(Math.round);
+            });
+        """)
+        states = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
+        page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+        # Nothing moves when a page opens, or when Done turns into Clear.
+        self.run_item(m, "later " + url)
+        self.wait(lambda: label() == "Done", "the Done button, before the task has answered")
+        before = places()
+        self.screenshot(m, f"{self._testMethodName}-alone")
+        (self.data_root / "go").touch()
+        self.wait(lambda: page() == url, "the task's page")
+        self.wait(lambda: m.execute_script("return document.getElementById('root').getBoundingClientRect().width") < 500,
+                  "the page to take its space")
+        self.assertEqual(places(), before, "a page opening must not move the buttons")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
+        self.real_type(m, box, "half a reply")
+        self.assertEqual((label(), places()), ("Clear", before))
+        self.screenshot(m, f"{self._testMethodName}-with-page")
+
+        # Clear empties the box and leaves the task open.
+        self.real_click(m, done)
+        self.wait(lambda: label() == "Done", "Clear to empty the box")
+        self.assertEqual(m.execute_script(
+            "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"),
+            ["", True])
+
+        # Done, with a page open; undo keeps the page and starts nothing.
+        self.real_click(m, done)
+        self.wait(lambda: states() == [("later " + url, "done")], "the task, ticked, on the list")
+        self.screenshot(m, f"{self._testMethodName}-ticked")
+        self.real_click(m, "[data-testid=item-check]")
+        self.wait(lambda: states() == [("later " + url, "open")], "undo")
+        time.sleep(5.5)
+        self.assertEqual(states(), [("later " + url, "open")], "an undone task must stay")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: page() == url, "its page again")
+        self.assertEqual(m.execute_script("return document.querySelectorAll('[data-testid=turn]').length"), 1)
+
+        # Cmd-W does the same, from the page too, and undo brings back a reply.
+        self.real_type(m, box, "half a reply")
+        m.execute_script("window.skinkPaneHost.selected().focus()")
+        self.close_key(m)
+        self.wait(lambda: states() == [("later " + url, "done")], "Cmd-W to finish the task")
+        self.real_click(m, "[data-testid=item-check]")
+        self.wait(lambda: states() == [("later " + url, "open")], "undo")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "half a reply",
+                  "the reply, back with the task")
+        self.real_click(m, done)
+
+        # On the list, it closes the window.
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: self.rows(m), "the list")
+        windows = len(m.chrome_window_handles)
+        self.close_key(m)
+        self.wait(lambda: self.proc.poll() is not None or len(m.chrome_window_handles) < windows, "Cmd-W to close the window")
+        closed = True
+
+    def test_done_stops_the_work_first(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "say slow")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Working…",
+                  "the work to start")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: [r["state"] for r in self.rows(m)] == ["done"], "the task, ticked, on the list")
+        # This agent is slow to stop: longer than a ticked-off task takes to fade.
+        time.sleep(6)
+        self.assertEqual([r["state"] for r in self.rows(m)], ["done"], "it can't leave while it's being stopped")
+        (self.data_root / "go").touch()
+        self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
+
+    def test_done_finishes_a_task_that_never_started(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "say first")
+        self.run_item(m, "say second")
+        self.real_click(m, "[data-testid=item-stop]")
+        disabled = lambda: m.execute_script("""
+            return ["composer-input", "composer-send", "composer-done"].map(id =>
+              document.querySelector(`[data-testid=${id}]`).disabled);
+        """)
+        self.wait(lambda: disabled() == [True, True, False], "no box to type a reply nobody can get, but still Done")
+        self.screenshot(m, f"{self._testMethodName}-stopped")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: [r["state"] for r in self.rows(m)] == ["open", "done"], "the task, ticked, on the list")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "the keyboard goes to the list's box")
 
     def test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it(self):
         """SKK-507's own acceptance: the list and the box appear, focused
