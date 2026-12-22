@@ -18,7 +18,8 @@
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
-// link into the one pane this window owns.
+// link into the one pane this window owns. Each item's page address is kept by
+// the agent, and comes back from it when the item is opened after a restart.
 //
 // The pages registry below is this file's own small MCP server binding
 // (SkinkPagesServer): webpane_open, webpane_read and webpane_point, which
@@ -261,6 +262,83 @@ export function connect(window) {
   const panes = new Map();
   let viewing = null; // the session on show; "" for an item with no session yet, null for the list
 
+  // The page each session's item is on, for after a restart: `saved` is what
+  // the agent has, `want` what it should have (null once closed, undefined
+  // when there is nothing to say), and `item` whose it is, once known.
+  const addresses = new Map();
+  let leaving = null; // the session whose pages are closing because its item left the list
+  let failing = null; // the session whose page is closing because nothing was there
+  const saving = new Map(); // id of our own request to the agent -> its record
+
+  function addressOf(session) {
+    if (!addresses.has(session)) addresses.set(session, { opened: false });
+    return addresses.get(session);
+  }
+
+  function learnItem(item) {
+    if (typeof item?.sessionId !== "string" || typeof item.identifier !== "string") return;
+    const record = addressOf(item.sessionId);
+    record.item = item.identifier;
+    record.saved = item.page;
+    saveAddress(record);
+  }
+
+  // One write at a time for each item, so a page that keeps changing its
+  // address can't pile them up. The last one always gets its turn, with the
+  // next agent if this one is gone.
+  function saveAddress(record) {
+    const { item, want } = record;
+    if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
+    const id = "skink-page-" + Services.uuid.generateUUID();
+    record.busy = true;
+    saving.set(id, { record, page: want });
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
+      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {});
+  }
+
+  function addressSaved(reply) {
+    const { record, page } = saving.get(reply.id);
+    saving.delete(reply.id);
+    record.busy = false;
+    if (!reply.error) record.saved = page;
+    // Refused: asking again would only be refused again.
+    else if (record.want === page) record.want = undefined;
+    saveAddress(record);
+  }
+
+  function onFront(session, uri) {
+    if (session === leaving) return;
+    if (!uri && session === failing) {
+      // Nobody closed a page here, so the one from before can still come back.
+      if (addresses.has(session)) addresses.get(session).opened = false;
+      return;
+    }
+    if (uri && !["http", "https"].includes(uri.scheme)) return;
+    // Closed: only a page that was open here, not one that never came back yet.
+    if (!uri && !addresses.get(session)?.opened) return;
+    const record = addressOf(session);
+    record.opened = !!uri;
+    record.want = uri ? Services.io.createExposableURI(uri).spec : null;
+    saveAddress(record);
+  }
+
+  // The item's page from before a restart, the first time the item is opened.
+  function bringBack(session) {
+    const record = addresses.get(session);
+    // A pane the agent was stopped in may have nothing in it.
+    const browser = panes.get(session)?.browser;
+    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return;
+    const page = record.want === undefined ? record.saved : record.want;
+    const url = typeof page === "string" && parseWebUrl(page);
+    if (!url) return;
+    record.opened = true;
+    try {
+      startLoad(ensurePane(session).browser, url.href);
+    } catch {
+      // The conversation shows without it.
+    }
+  }
+
   function createPane(task) {
     let paneBrowser = null;
     let selectionObserver = null;
@@ -311,6 +389,7 @@ export function connect(window) {
   function ensurePane(task) {
     const host = window.skinkPaneHost;
     check(host);
+    host.onFront = onFront;
     const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
     return pane;
@@ -382,7 +461,7 @@ export function connect(window) {
   // A page that isn't there is no use to the person: the one before it comes
   // back, or the pane closes. Any other page stays, even with an error status:
   // it can be a check only a person can pass.
-  async function takeAway(browser) {
+  async function takeAway(session, browser) {
     const history = browser.browsingContext?.sessionHistory;
     let index = history?.count ? history.index : -1;
     // Firefox leaves some failed addresses (a refused port) out of the history,
@@ -390,7 +469,12 @@ export function connect(window) {
     // pass over pages the person never touched, so this goes by index.
     if (index >= 0 && history.getEntryAtIndex(index).URI.equals(browser.currentURI)) index--;
     if (index < 0) {
-      window.skinkPaneHost.close(String(browser.browserId));
+      failing = session;
+      try {
+        window.skinkPaneHost.close(String(browser.browserId));
+      } finally {
+        failing = null;
+      }
       return;
     }
     // Waits for it: a page opened meanwhile would leave this one in the history,
@@ -453,6 +537,19 @@ export function connect(window) {
     }));
   }
 
+  // Whether the page on show is one to come back to, when the agent was stopped
+  // before it found out, or went back from a page that wasn't there: the one
+  // before may be missing too. Asked again if the person has moved on.
+  async function isThere(browser) {
+    for (;;) {
+      await SkinkAgent._loaded(browser);
+      const page = webDocument(browser);
+      if (!page) return false;
+      const status = await askPage(page.global, "Skink:ResponseStatus", {}, new AbortController().signal);
+      if (webDocument(browser)?.global === page.global) return !NO_SUCH_PAGE.has(status);
+    }
+  }
+
   async function openPane(session, args, signal) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
@@ -462,9 +559,32 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    let pane, browser, before, within;
+    let pane;
     try {
       pane = ensurePane(session);
+    } catch {
+      return { text: "The page pane isn't ready.", isError: true };
+    }
+    // Stop, or quitting, can come before it's known whether the page exists.
+    // Until then the page from before stays the one to come back to.
+    const { browser } = pane;
+    const settle = window.skinkPaneHost.hold(browser);
+    let there;
+    try {
+      const { there: found, ...reply } = await visit(session, pane, url, signal);
+      there = found;
+      return reply;
+    } finally {
+      if (there === undefined) isThere(browser).then(settle, () => settle(false));
+      else settle(there);
+    }
+  }
+
+  // Opens the page for openPane(). `there` says whether the pane ended up on a
+  // page to come back to, and is left out when it still has to be asked.
+  async function visit(session, pane, url, signal) {
+    let browser, before, within;
+    try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
       within = url.hash && webDocument(pane.browser)?.uri.specIgnoringRef === url.href.split("#")[0];
       browser = await ensurePaneLoaded(pane, url.href, signal);
@@ -485,7 +605,7 @@ export function connect(window) {
     }
     const loaded = webDocument(browser);
     if (!loaded) {
-      await takeAway(browser);
+      await takeAway(session, browser);
       return { text: "The page did not load.", isError: true };
     }
     // Asked of the page's own process: the channel isn't visible from here.
@@ -498,10 +618,11 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (NO_SUCH_PAGE.has(status)) await takeAway(browser);
+      if (!NO_SUCH_PAGE.has(status)) return { text, isError: true, there: true };
+      await takeAway(session, browser);
       return { text, isError: true };
     }
-    return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
+    return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }), there: true };
   }
 
   async function callPageTool(session, name, binding, args, signal) {
@@ -609,6 +730,8 @@ export function connect(window) {
     proc = null;
     channel = null;
     pendingAgentRequests.clear();
+    for (const { record } of saving.values()) record.busy = false;
+    saving.clear();
     defaultRoute = null;
     chatGPT = new Map();
     turn = null;
@@ -636,6 +759,14 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
+          if (parsed.method === undefined) {
+            if (saving.has(parsed.id)) {
+              addressSaved(parsed);
+              return;
+            }
+            const { items, item } = asObject(parsed.result);
+            for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
+          }
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.add(parsed.id);
           } else if (turn?.sent && parsed.id === turn.id) {
@@ -1026,6 +1157,9 @@ export function connect(window) {
         // show getting its session.
         if (place) {
           if (viewing === "" && session) adoptPage(session);
+          // Before it's viewed: a page that takes the front of the task on
+          // show also takes the keyboard.
+          bringBack(session);
           view(session);
         }
         else if (viewing === session) view(null);
@@ -1035,7 +1169,14 @@ export function connect(window) {
       if (action === "pane.close") {
         const [session] = args;
         check(typeof session === "string" && session);
-        window.skinkPaneHost?.closeTask(session);
+        // Gone from the list, not closed: an item put back has its page.
+        leaving = session;
+        try {
+          window.skinkPaneHost?.closeTask(session);
+        } finally {
+          leaving = null;
+          addresses.delete(session);
+        }
         return;
       }
 
