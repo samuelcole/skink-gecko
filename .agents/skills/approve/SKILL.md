@@ -25,6 +25,6 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). This 
    If the PR depends on an open PR in another repo, tell the maintainer before recording anything, with a link: approving this one lands that one too. Once they've agreed, add a line to the same comment (or as the review's `body`), `with samuelcole/skink-agent#<m> <head SHA>`. Without that line, merge-all won't land either.
 
    Then comment on the SKK issue with the approved head and this session's ID. Leave the issue In Review.
-5. **Say what happens next.** The PR lands at the next `/merge-all`, or now with `/merge`. `main` moving doesn't cancel the approval; a new push to the PR does. This session is no longer needed for the merge.
+5. **Say what happens next.** The PR lands at the next `/merge-all`, or now with `/merge`. `main` moving doesn't cancel the approval; a new push to the PR does. This session isn't needed for the merge: the maintainer can close it now, or leave it, and it closes itself once the PR lands (finalize step 12).
 
 To withdraw an approval of either kind, comment `approval withdrawn` on the PR. The newest of these comments counts, and merge-all reads them again just before it lands each PR.
