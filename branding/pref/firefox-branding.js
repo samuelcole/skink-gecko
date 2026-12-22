@@ -40,6 +40,10 @@ pref("skink.ui.next", false);
 // carry Skink's own signature.
 pref("skink.update.enabled", true);
 pref("skink.update.feed", "https://api.github.com/repos/samuelcole/skink-gecko/releases?per_page=30");
+// A page that asks to send notifications without a click gets a quiet icon in
+// Firefox's address bar. Skink has no address bar: looking for the icon failed,
+// and the page never got its answer. This tells the page no.
+pref("permissions.desktop-notification.postPrompt.enabled", false);
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");

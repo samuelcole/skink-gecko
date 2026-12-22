@@ -6,14 +6,15 @@
      system-principal chrome document, like ../skink.xhtml: SkinkUIHost
      (src/browser/actors/SkinkUIHost.sys.mjs) checks this exact documentURI
      and refuses other documents. #root is the React mount; #panes hosts
-     web pages as remote <browser>s beside it, as skink.xhtml's own
-     #panes does for the old UI, but in a layout with no tab strip (that
-     host's own logic is shell.mjs, a smaller, independent adaptation of
-     ../app.mjs's — see its own top comment). This file is NOT
-     preprocessed (no "*" marker in the content/skink/next/** jar.mn
-     glob), unlike skink.xhtml: a line here may start with "#". -->
+     web pages as remote <browser>s beside it, as the #panes in skink.xhtml
+     does for the old UI, but in a layout with no tab strip (that host's
+     own logic is shell.mjs, a smaller, independent adaptation of
+     ../app.mjs's — see its own top comment). This file is preprocessed
+     ("*" in jar.mn), like skink.xhtml: no line may start with "#", even
+     indented, except an include. -->
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
+        xmlns:xul="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         windowtype="skink:app" title="Skink" width="1280" height="820"
         persist="screenX screenY width height sizemode">
   <!-- Design tokens, dark mode and moz-* component styles, as skink.xhtml
@@ -22,23 +23,26 @@
   <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:style>
-    #shell-body { flex: 1; min-height: 0; }
-    /* #root, #panes and #conversation-root sit outside the .skink-pane-root
-       subtree that resets box-sizing for what React draws (shell.css), so
-       a border on a fixed-width one of them needs its own reset too, or it
-       changes that element's own rendered width. */
-    #root, #panes, #conversation-root { box-sizing: border-box; }
+    hbox#shell-body { flex: 1; min-height: 0; }
+    /* div#root, stack#panes and div#conversation-root sit outside the
+       .skink-pane-root subtree that resets box-sizing for what React draws
+       (shell.css), so a border on a fixed-width one of them needs its own
+       reset too, or it changes that element's own rendered width. */
+    div#root, stack#panes, div#conversation-root { box-sizing: border-box; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
-    #root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
+    div#root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
     /* The list's own width depends only on whether an item is open (the
        "open" attribute, toggled by shell.tsx). */
-    :root[open] #root { flex: none; width: 320px; border-inline-end: 1px solid ThreeDShadow; }
+    :root[open] div#root { flex: none; width: 320px; border-inline-end: 1px solid ThreeDShadow; }
     /* A page shown with no item open at all (an incoming link, say) keeps
        the list/page split it always had. */
-    :root[pages]:not([open]) #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
-    #panes { flex: 1; min-width: 0; background: Canvas; }
+    :root[pages]:not([open]) div#root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
+    stack#panes { flex: 1; min-width: 0; background: Canvas; }
+    /* Page prompts hang from here: the page's own top corner. It has the id
+       of Firefox's address bar icon, which saving a password looks up. */
+    box#identity-icon-box { width: 1px; height: 1px; margin-inline-end: -1px; align-self: flex-start; }
     /* The open item's conversation, portaled here from the React bundle
        (ui/next/shell.tsx's CONVERSATION_ROOT). Always a fixed column at
        the window's right edge once an item is open, whether or not that
@@ -49,8 +53,8 @@
        *item* doesn't default to filling its container's width the way a
        block child does, so flex here left the conversation shrunk to its
        own content width instead of filling this column. */
-    #conversation-root { display: none; }
-    :root[open] #conversation-root {
+    div#conversation-root { display: none; }
+    :root[open] div#conversation-root {
       display: block; flex: none; width: 420px; margin-inline-start: auto;
       border-inline-start: 1px solid ThreeDShadow;
     }
@@ -60,16 +64,27 @@
        otherwise also dim the page outside the overlay-stacking demo's own
        dialog, which only means to show the dialog's own box stacking over
        the pane there. Transparent here keeps the demo to that one point. */
-    #shell-overlay-dialog::backdrop { background: transparent; }
-    #skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
+    dialog#shell-overlay-dialog::backdrop { background: transparent; }
+    div#skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
   </html:style>
   <hbox id="shell-body" flex="1">
     <html:div id="root"/>
+    <box id="identity-icon-box"/>
     <stack id="panes" flex="1" hidden="true"/>
     <html:div id="conversation-root"/>
   </hbox>
+  <!-- The words in Firefox's own prompts, as skink.xhtml loads them. -->
+  <linkset>
+    <html:link rel="localization" href="branding/brand.ftl"/>
+    <html:link rel="localization" href="browser/browser.ftl"/>
+    <html:link rel="localization" href="browser/permissions.ftl"/>
+    <html:link rel="localization" href="browser/webrtcIndicator.ftl"/>
+    <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
+    <html:link rel="localization" href="browser/firefoxRelay.ftl"/>
+  </linkset>
   <popupset id="mainPopupSet">
     <tooltip id="aHTMLTooltip" page="true"/>
+#include ../../popup-notifications.inc.xhtml
   </popupset>
   <!-- External module scripts: browser.xhtml's chrome CSP blocks both an
        inline <script> and window.eval, so the bundle (ui/vite.config.ts)

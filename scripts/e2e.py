@@ -1541,6 +1541,7 @@ class Skink(unittest.TestCase):
             return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
                 !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");
         """, self.url))
+        self.wait(lambda: self.ui("return !!window.wrappedJSObject.electron"), "the chat page's API")
         self.ui("""
             const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
             window.wrappedJSObject.electron.search.web(request).then(result => {
@@ -2130,6 +2131,57 @@ class Skink(unittest.TestCase):
             return true;
         """,
         )
+
+    def test_saved_password(self):
+        """Save, Update and Remove do what they say, not only close the prompt."""
+        logins = lambda: self.m.execute_async_script("""
+            const done = arguments[0];
+            Services.logins.getAllLogins().then(all => done(all.map(l => [l.origin, l.username, l.password])), e => done(String(e)));
+        """)
+        prompt = lambda: self.js("""
+            const panel = document.querySelector('#notification-popup');
+            const prompt = panel.querySelector('popupnotification:not([hidden])');
+            return panel.state === 'open' && prompt?.id.includes('password') ? prompt.getAttribute('label') : null;
+        """)
+
+        def sign_in(password):
+            (self.pages / "done.html").write_text("<title>Submitted</title>")
+            self.open_page(f"""<form action="/done.html" method="post">
+                <input name=user autocomplete=username value="sample">
+                <input name=pass type=password autocomplete=current-password value="{password}">
+                <button style="position:absolute;top:0;left:0;width:160px;height:40px">Log in</button></form>""")
+            self.click()
+            self.title("Submitted")
+            self.wait(prompt, "password prompt")
+            time.sleep(1)  # Firefox ignores a click in a prompt's first half second.
+
+        def answer(what):
+            self.js("const prompt = document.querySelector('#notification-popup popupnotification:not([hidden])');" + what)
+
+        self.js("Services.prefs.setBoolPref('signon.autofillForms', true)")
+        sign_in("first")
+        answer("prompt.button.click()")
+        self.wait(lambda: logins() == [[self.url, "sample", "first"]], "Save to save the password")
+        self.assertIsNone(prompt())
+
+        # Next time, it's filled in.
+        self.open_page("""<form action="/done.html" method="post">
+            <input name=user autocomplete=username><input name=pass type=password autocomplete=current-password></form>""")
+        filled = lambda: self.m.execute_async_script(AGENT + """
+            const done = arguments[0];
+            agent.host.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+              .executeScript("return [...document.querySelectorAll('input')].map(i => i.value)", [],
+                {sandboxName: "login", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+        """)
+        self.wait(lambda: filled() == ["sample", "first"], "the saved password to be filled in")
+
+        sign_in("second")
+        answer("prompt.button.click()")
+        self.wait(lambda: logins() == [[self.url, "sample", "second"]], "Update to change the password")
+
+        sign_in("third")
+        answer("prompt.menupopup.querySelector('menuitem').doCommand()")
+        self.wait(lambda: logins() == [], "Remove to delete the password")
 
     def test_auth_and_leave(self):
         self.open_page('<a href="/auth">Sign in</a>')

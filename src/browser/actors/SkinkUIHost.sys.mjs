@@ -8,8 +8,10 @@
 // connect() checks that, so content and other documents can't.
 //
 // "config" reuses SkinkUIParent's computeSkinkConfig(), reporting no local
-// memory (the shell has no memory service yet). Everything else is a much
-// smaller agent link of its own: "open"/"send"/"close" start skink-agent
+// memory (the shell has no memory service yet). "permissions.load"/"save"
+// reach the agent's grants through SkinkUIParent's permissionRequest(), a
+// separate settings process, so neither the model nor a page can save one.
+// The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS or memory, so the agent itself asks before every
 // site-tool call. Only initialize, session/new, session/load,
@@ -27,9 +29,15 @@
 // prompt can't reach the page. No other page tool exists here: when to look
 // something up, the search itself and the words for each step are the
 // agent's.
+//
+// An online model starts, and a conversation moves to one, only after a yes
+// to one of SkinkProviders' questions. Which model gets a message is decided
+// here for every prompt; the bundle can't name one in a prompt.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths, permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, gatewayCredentials, gatewayIdentity,
+  onlineRoute, sameAccount, saveChatRoute, savedGateway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -40,12 +48,15 @@ const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 const PAGE_ANSWER_MS = 10000;
-// Only the local model runs here, so don't suggest another provider.
+// The new UI has no way to choose another provider yet, so don't suggest one.
 const MEMORY_ADVICE = "Close some apps and try again.";
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
 }
+
+// An error whose message is written for the person to read.
+class Told extends Error {}
 
 function sanitizeHostPort(hostPort) {
   const cleaned = String(hostPort).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -74,6 +85,11 @@ async function askPage(global, message, data, signal) {
 
 function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+// The old UI's saved server, in a route's terms.
+function asOtari({ api, model }) {
+  return { destination: api, model };
 }
 
 async function isExistingFile(path) {
@@ -178,10 +194,19 @@ export function connect(window) {
   let channel = null;
   let attempt = null;
   let stopping = Promise.resolve();
+  // The agent refuses a save that doesn't name the policy's current revision.
+  let permissionRevision = null;
+  let permissionWrites = Promise.resolve();
   // Ids of requests skink-agent itself sent (session/request_permission and
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once.
   const pendingAgentRequests = new Set();
+  let defaultRoute = null; // the provider the live agent was started with
+  // The live agent's ChatGPT adapters, by account. Each keeps its account's
+  // port until the agent stops, so going back to an account uses it again.
+  let chatGPT = new Map();
+  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled}
+  let localVerified = false;
   // Every pages-registry token ever minted this window, so a stale one is
   // still scrubbed from agent output after the registry that issued it is
   // gone.
@@ -592,6 +617,9 @@ export function connect(window) {
     proc = null;
     channel = null;
     pendingAgentRequests.clear();
+    defaultRoute = null;
+    chatGPT = new Map();
+    turn = null;
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
       pendingRegistry = null;
@@ -618,6 +646,8 @@ export function connect(window) {
         if (parsed && typeof parsed === "object") {
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.add(parsed.id);
+          } else if (turn?.sent && parsed.id === turn.id) {
+            turn = null;
           } else if (pendingRegistry && parsed.id === pendingRegistry.requestId) {
             // session/load's reply carries no sessionId; it's already known
             // from the request that started this registry.
@@ -677,6 +707,169 @@ export function connect(window) {
     return { sessionId: params.sessionId };
   }
 
+  function replyToBundle(id, reply) {
+    emit({ channel, type: "message", text: JSON.stringify({ jsonrpc: "2.0", id: id ?? null, ...reply }) });
+  }
+
+  // The adapter answers only the agent it was started for, and only for the
+  // route of the turn that is running.
+  async function startChatGPT() {
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    return ChatGPT.start(() => turn?.route);
+  }
+
+  function closeWith(service, liveProc) {
+    liveProc.wait().finally(() => service.close()).catch(() => {});
+  }
+
+  // Asks if it has to, then starts the saved online provider. Returns null
+  // after a no: nothing has started and no request has been made.
+  async function startOnline(route, token, onSpawn) {
+    const grant = agreeToUse(window, route);
+    if (!grant || attempt !== token) return null;
+    const options = { browserApprovals: false, memory: false, onSpawn, grant };
+    if (route.provider === "Otari") {
+      const { destination: api, model } = route;
+      const { key } = gatewayCredentials(api);
+      return { route, proc: await startAgent("--gateway", { api, model, key }, options) };
+    }
+    const service = await startChatGPT();
+    try {
+      check(service.account === route.account);
+      const { model } = service.gateway;
+      const liveProc = await startAgent("--gateway", service.gateway, options);
+      closeWith(service, liveProc);
+      return { route: { ...route, model, name: service.modelName || model }, proc: liveProc, service };
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+  }
+
+  // The route this conversation's next message takes, asking first if it was
+  // switched online without a yes here, or the sign-in has changed since.
+  async function agreedRoute(session, current) {
+    const record = chatRoute(session);
+    if (!record) {
+      // This agent is tied to the account it started with. Otari's sign-in
+      // is watched (watchSignIns), but ChatGPT has nothing to watch.
+      if (defaultRoute.provider === "ChatGPT") {
+        const now = await onlineRoute(defaultRoute);
+        current();
+        if (!sameAccount(now, defaultRoute)) {
+          throw new Told("Not sent. ChatGPT is signed in to a different account now. Reopen Skink to use it.");
+        }
+      }
+      // Another window may have replaced the yes this agent started with.
+      if (defaultRoute.provider !== "Local" && !agreeToUse(window, defaultRoute)) {
+        throw new Told("Not sent. Skink needs your OK to use " + defaultRoute.provider + ".");
+      }
+      current();
+      return defaultRoute;
+    }
+    if (record.route.provider === "Local") return LOCAL_ROUTE;
+    const route = await onlineRoute(record.route);
+    current();
+    if ((!record.agreed || !sameAccount(record.route, route)) && !agreeToShare(window, session, route)) {
+      throw new Told("Not sent. You chose not to share this conversation with " + route.provider + ".");
+    }
+    current();
+    return route;
+  }
+
+  async function sendPrompt(id, params) {
+    const refuse = message => replyToBundle(id, { error: { code: -32603, message } });
+    check(id != null);
+    // The agent takes one at a time too. Refused here so that the route of
+    // the running turn is never another turn's.
+    if (turn) return refuse("Skink is still working on something else.");
+    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false };
+    const liveProc = proc;
+    const current = () => check(proc === liveProc && turn === mine);
+    let method = "session/prompt";
+    try {
+      const route = mine.route = await agreedRoute(params.sessionId, current);
+      if (!sameAccount(route, defaultRoute) || (route.provider === "Otari" && route.model !== defaultRoute.model)) {
+        method = "_skink/prompt";
+        if (route.provider === "Local") {
+          if (!localVerified) await verifyLocalModel();
+          localVerified = true;
+          params.route = "local";
+        } else if (route.provider === "Otari") {
+          const { destination: api, model } = route;
+          params.route = { api, model, key: gatewayCredentials(api).key };
+        } else {
+          if (!chatGPT.has(route.account)) {
+            const service = await startChatGPT();
+            closeWith(service, liveProc);
+            current();
+            chatGPT.set(service.account, service);
+          }
+          const service = chatGPT.get(route.account);
+          check(service);
+          params.route = service.gateway;
+        }
+      }
+      current();
+    } catch (error) {
+      if (turn !== mine) return; // the agent was stopped; nothing is waiting for an answer
+      turn = null;
+      const provider = mine.route?.provider;
+      return refuse(error instanceof Told ? error.message
+        : provider === "Local" ? "Not sent. The local model isn’t installed, or its file is damaged."
+        : error?.name === "ChatGPTPortBusy" ? "Not sent. ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : "Not sent. Could not use " + (provider ?? "this conversation’s model") + ". Check your sign-in.");
+    }
+    if (mine.cancelled) {
+      turn = null;
+      return replyToBundle(id, { result: { stopReason: "cancelled" } });
+    }
+    mine.sent = true;
+    await liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  }
+
+  // Moves a conversation to another model from its next message on. Returns
+  // its name, or null after a no.
+  async function switchModel(session, target) {
+    check(proc && !turn && typeof session === "string" && session);
+    const liveProc = proc;
+    const record = chatRoute(session);
+    const { provider, destination, model } = asObject(target);
+    const route = provider === "Local" ? LOCAL_ROUTE : await onlineRoute({ provider, destination, model });
+    check(route.model && proc === liveProc && !turn);
+    // Another model from the provider that already has this conversation
+    // needs no new question, as long as the yes to that provider stands.
+    const same = sameAccount(record ? record.route : defaultRoute, route);
+    if (route.provider === "Local" || (record?.agreed && same)) saveChatRoute(session, route);
+    else if (!record && same) {
+      if (!agreeToUse(window, route)) return null;
+      saveChatRoute(session, route);
+    }
+    else if (!agreeToShare(window, session, route)) return null;
+    return route.provider + " · " + route.name;
+  }
+
+  // A sign-in that was removed or replaced stops at once: the yes was for
+  // the old one.
+  const watchSignIns = {
+    observe() {
+      const valid = route => {
+        if (route?.provider !== "Otari") return true;
+        try {
+          return gatewayIdentity(route.destination) === route.account;
+        } catch {
+          return false;
+        }
+      };
+      if (!proc || (valid(defaultRoute) && valid(turn?.route))) return;
+      const [id, liveProc] = [channel, proc];
+      disconnectAgent();
+      liveProc.kill().catch(() => {});
+      emit({ channel: id, type: "close" });
+    },
+  };
+  Services.prefs.addObserver(OTARI_PREF, watchSignIns);
+
   async function sendToAgent(text) {
     let msg;
     try {
@@ -696,11 +889,15 @@ export function connect(window) {
       return;
     }
     if (!AGENT_METHODS.has(msg.method)) {
-      emit({ channel, type: "message", text: JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null,
-        error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
+      replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink Gecko" } });
       return;
     }
     const params = rebuildParams(msg.method, msg.params);
+    if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
+    if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
+      turn.cancelled = true; // it hasn't reached the agent, and now won't
+      return;
+    }
     if (msg.method === "session/new" || msg.method === "session/load") {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
@@ -725,7 +922,10 @@ export function connect(window) {
     emit({ pane: "incomingLink", args: raw });
   }
 
-  window.addEventListener("unload", () => disconnectAgent(), { once: true });
+  window.addEventListener("unload", () => {
+    Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
+    disconnectAgent();
+  }, { once: true });
 
   return {
     async request(action, args = []) {
@@ -741,31 +941,49 @@ export function connect(window) {
         await stopping;
         if (attempt !== token) return; // superseded while the previous process was stopping
         const model = Services.prefs.getStringPref("skink.agent.model", "");
-        const exists = await isExistingFile(model);
-        if (attempt !== token) return; // superseded while checking the model file
-        if (!exists) {
+        const provider = { "--gateway": "Otari", "--chatgpt": "ChatGPT" }[model];
+        let online = null;
+        let problem = provider ? "Could not open " + provider + ". Check your sign-in." : "No local model is set up.";
+        try {
+          if (provider) online = await onlineRoute({ ...(provider === "Otari" ? asOtari(savedGateway()) : {}), provider });
+          else if (await isExistingFile(model)) problem = null;
+          if (online) problem = null;
+        } catch {
+          // Not signed in, or nothing readable was saved.
+        }
+        if (attempt !== token) return; // superseded while checking the saved choice
+        if (problem) {
           attempt = null;
           channel = null;
-          throw new Error("No local model is set up.");
+          throw new Error(problem);
         }
         // Resolves as soon as there is a process to stop, before it says it is ready.
         const { promise: spawned, resolve: onSpawn } = Promise.withResolvers();
         starting = spawned;
-        let liveProc;
+        let started;
         try {
-          liveProc = await startAgent(model, undefined, { browserApprovals: false, memory: false, onSpawn });
+          started = online ? await startOnline(online, token, onSpawn)
+            : { route: LOCAL_ROUTE, proc: await startAgent(model, undefined, { browserApprovals: false, memory: false, onSpawn }) };
+          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Reopen Skink to be asked again.");
         } catch (error) {
           onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
           attempt = null;
           starting = null;
           channel = null;
-          throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
+          throw new Error(error instanceof Told ? error.message
+            : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
+            : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : online ? "Could not open " + provider + ". Check your sign-in."
             : "Could not start skink-agent. Check the installed agent.");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
-        proc = liveProc;
+        const liveProc = proc = started.proc;
+        defaultRoute = started.route;
+        if (started.service) chatGPT.set(started.service.account, started.service);
+        watchSignIns.observe(); // it may have changed while the agent was starting
+        if (proc !== liveProc) return;
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
@@ -777,6 +995,8 @@ export function connect(window) {
         check(proc && id === channel && typeof text === "string" && text.length <= 8 * 1024 * 1024);
         return sendToAgent(text);
       }
+
+      if (action === "selectChatModel") return switchModel(...args);
 
       if (action === "close") {
         const [id] = args;
@@ -824,6 +1044,29 @@ export function connect(window) {
         links.ready = deliverLink;
         deliverLink();
         return;
+      }
+
+      if (action === "permissions.load") {
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          permissionRevision = policy.revision;
+          return policy;
+        });
+        permissionWrites = load.catch(() => {});
+        return load;
+      }
+
+      if (action === "permissions.save") {
+        const [key, value] = args;
+        check(["access", "acting", "tools"].includes(key));
+        const write = permissionWrites.then(async () => {
+          check(permissionRevision !== null);
+          const result = await permissionRequest({ revision: permissionRevision, [key]: value });
+          permissionRevision = result.revision;
+        });
+        permissionWrites = write.catch(() => { permissionRevision = null; });
+        return write;
       }
 
       throw new Error(`"${action}" is not available in the new UI yet`);
