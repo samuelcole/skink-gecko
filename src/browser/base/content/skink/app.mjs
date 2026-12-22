@@ -366,6 +366,9 @@ window.PopupNotifications = new PopupNotifications(
   document.getElementById("notification-popup-box"),
   { getVisibleAnchorElement: () => strip }
 );
+// Firefox's "Password saved" hint, which this window doesn't have. Firefox
+// shows it before it saves, so without this Save closes and saves nothing.
+window.ConfirmationHint = { show() {} };
 installFullScreen(window, { tabs: skinkTabs });
 
 // Downloads save to the user's download folder; the chat says what arrived, where Firefox would open its downloads panel.
