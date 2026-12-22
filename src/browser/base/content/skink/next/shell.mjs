@@ -189,10 +189,11 @@ function render() {
 }
 
 // Tells SkinkUIHost which page a task is on, so it can be brought back after a
-// restart: its address, or null once its last page has closed.
-function frontChanged(task) {
-  const b = front.get(task);
-  if (task !== null && (!b || b.skinkAddress)) host.onFront?.(task, b?.skinkAddress ?? null);
+// restart: its address, or null when the one before has closed and nothing
+// that has loaded took its place.
+function frontChanged(task, closed = false) {
+  const address = front.get(task)?.skinkAddress ?? null;
+  if (task !== null && (address || closed)) host.onFront?.(task, address);
 }
 
 // Brings a page to the front of its own task's pages. Another task's page
@@ -303,12 +304,14 @@ const host = {
       b.skinkChat = null;
     }
     discard(b);
-    if (front.get(b.skinkTask) === b) {
+    const wasFront = front.get(b.skinkTask) === b;
+    if (wasFront) {
       const next = lastOf(b.skinkTask);
       if (next) front.set(b.skinkTask, next);
       else front.delete(b.skinkTask);
-      frontChanged(b.skinkTask);
     }
+    // One behind a page that hasn't loaded yet is still the one last reported.
+    if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
     if (shown === b) {
       shown = front.get(viewing) ?? null;
       shown?.focus();

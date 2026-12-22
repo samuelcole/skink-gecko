@@ -249,6 +249,7 @@ export function connect(window) {
   // the agent has, `want` what it should have (null once closed, undefined
   // when there is nothing to say), and `item` whose it is, once known.
   const addresses = new Map();
+  let leaving = null; // the session whose pages are closing because its item left the list
   const saving = new Map(); // id of our own request to the agent -> its record
 
   function addressOf(session) {
@@ -265,7 +266,8 @@ export function connect(window) {
   }
 
   // One write at a time for each item, so a page that keeps changing its
-  // address can't pile them up; the last one always gets written.
+  // address can't pile them up. The last one always gets its turn, with the
+  // next agent if this one is gone.
   function saveAddress(record) {
     const { item, want } = record;
     if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
@@ -286,7 +288,12 @@ export function connect(window) {
     saveAddress(record);
   }
 
+  function keptAddress({ want, saved }) {
+    return want === undefined ? saved : want;
+  }
+
   function onFront(session, uri) {
+    if (session === leaving) return;
     if (uri && !["http", "https"].includes(uri.scheme)) return;
     // Closed: only a page that was open here, not one that never came back yet.
     if (!uri && !addresses.get(session)?.opened) return;
@@ -300,11 +307,15 @@ export function connect(window) {
   function bringBack(session) {
     const record = addresses.get(session);
     if (!record || record.opened || panes.has(session)) return;
-    const page = record.want === undefined ? record.saved : record.want;
+    const page = keptAddress(record);
     const url = typeof page === "string" && parseWebUrl(page);
     if (!url) return;
     record.opened = true;
-    startLoad(ensurePane(session).browser, url.href);
+    try {
+      startLoad(ensurePane(session).browser, url.href);
+    } catch {
+      // The conversation shows without it.
+    }
   }
 
   function createPane(task) {
@@ -429,7 +440,7 @@ export function connect(window) {
   // A page that isn't there is no use to the person: the one before it comes
   // back, or the pane closes. Any other page stays, even with an error status:
   // it can be a check only a person can pass.
-  async function takeAway(browser) {
+  async function takeAway(browser, record, kept) {
     const history = browser.browsingContext?.sessionHistory;
     let index = history?.count ? history.index : -1;
     // Firefox leaves some failed addresses (a refused port) out of the history,
@@ -437,6 +448,10 @@ export function connect(window) {
     // pass over pages the person never touched, so this goes by index.
     if (index >= 0 && history.getEntryAtIndex(index).URI.equals(browser.currentURI)) index--;
     if (index < 0) {
+      // Nobody closed a page here, so what was kept before stays kept.
+      record.opened = false;
+      if (record.want !== undefined) record.want = kept ?? null;
+      saveAddress(record);
       window.skinkPaneHost.close(String(browser.browserId));
       return;
     }
@@ -509,6 +524,8 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
+    const record = addressOf(session);
+    const kept = keptAddress(record);
     let pane, browser, before, within;
     try {
       pane = ensurePane(session);
@@ -532,7 +549,7 @@ export function connect(window) {
     }
     const loaded = webDocument(browser);
     if (!loaded) {
-      await takeAway(browser);
+      await takeAway(browser, record, kept);
       return { text: "The page did not load.", isError: true };
     }
     // Asked of the page's own process: the channel isn't visible from here.
@@ -545,7 +562,7 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (NO_SUCH_PAGE.has(status)) await takeAway(browser);
+      if (NO_SUCH_PAGE.has(status)) await takeAway(browser, record, kept);
       return { text, isError: true };
     }
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
@@ -880,8 +897,13 @@ export function connect(window) {
         const [session] = args;
         check(typeof session === "string" && session);
         // Gone from the list, not closed: an item put back has its page.
-        addresses.delete(session);
-        window.skinkPaneHost?.closeTask(session);
+        leaving = session;
+        try {
+          window.skinkPaneHost?.closeTask(session);
+        } finally {
+          leaving = null;
+          addresses.delete(session);
+        }
         return;
       }
 
