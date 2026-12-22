@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport } from "../src/agent/connection.ts";
-import { TaskList } from "./list.ts";
+import { needsYou, TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -264,6 +264,60 @@ test("working on a ticked-off item puts it back, so it can't leave the list mid-
   finish("ok");
   await settle();
   assert.equal(list.getSnapshot().items![0]!.state, "open");
+});
+
+test("finishing from the conversation stops the work, ticks the item off and goes back to the list", async () => {
+  const { list, items, prompts } = fakeAgent([]);
+  await list.start();
+  await list.ask("a");
+  await settle();
+  const id = list.getSnapshot().open!;
+  await list.finish(id);
+  await settle();
+  assert.deepEqual([items[0]!.state, list.getSnapshot().open, list.getSnapshot().running], ["done", null, null]);
+  assert.deepEqual(list.getSnapshot().unseen, []);
+  await list.tick(id, false);
+  await settle();
+  assert.deepEqual([items[0]!.state, prompts()], ["open", ["a"]], "undo doesn't start it again");
+});
+
+test("an open item needs the person unless Skink is on it, or it waits its turn", async () => {
+  const { list, finish } = fakeAgent([{ text: "a" }, { text: "b" }, { text: "never run" }, { text: "ticked", state: "archived" }]);
+  await list.start();
+  const marks = () => {
+    const state = list.getSnapshot();
+    return state.items!.map(item => needsYou(item, state));
+  };
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  assert.deepEqual(marks().slice(0, 3), [false, false, true]);
+  finish("an answer");
+  await settle();
+  assert.deepEqual(marks().slice(0, 3), [true, false, true], "an answer is waiting for the person");
+  list.stop("i2");
+  await settle();
+  assert.deepEqual(marks().slice(0, 3), [true, true, true], "stopped, so nobody is on it");
+  const removed = list.remove("i3");
+  assert.equal(marks()[2], false, "on its way out");
+  await removed;
+  await list.show("i1");
+  await list.show(null);
+  assert.equal(marks()[0], true, "looking isn't dealing with it");
+  await list.tick("i1", true);
+  assert.equal(marks()[0], false);
+  const [item] = list.getSnapshot().items!;
+  const asking = { ...list.getSnapshot(), running: item!.identifier };
+  assert.equal(needsYou({ ...item!, state: "open", status: "waiting" }, asking), true, "a question for the person");
+});
+
+test("an item that couldn't be finished stays on show, with the reason", async () => {
+  const { list, items, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  await list.show("i1");
+  failNext({ code: -32603, message: "no" });
+  await list.finish("i1");
+  assert.deepEqual([items[0]!.state, list.getSnapshot().open, list.getSnapshot().error], ["open", "i1", "no"]);
 });
 
 test("a conversation that failed to load is tried again when it's reopened", async () => {
