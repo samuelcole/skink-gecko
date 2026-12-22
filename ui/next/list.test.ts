@@ -1,0 +1,278 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// TaskList over the real AcpClient and a small in-memory agent that keeps
+// the same rules the real one does: one turn at a time, no load, new
+// session or removal during it, and one chat per item.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AcpClient, type Item, type LineTransport } from "../src/agent/connection.ts";
+import { TaskList } from "./list.ts";
+
+type Message = { id?: number; method: string; params: Record<string, any> };
+
+function fakeAgent(seed: Partial<Item>[] = []) {
+  let deliver: (line: string) => void = () => {};
+  let count = 0;
+  const items: Item[] = seed.map(item => ({
+    identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", ...item,
+  }));
+  const sent: Message[] = [];
+  let turn: { id: number; sessionId: string } | null = null;
+  let sessions = 0;
+  let failure: object | null = null;
+  const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
+  const task = (sessionId: string, status: string) =>
+    out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
+  const say = (sessionId: string, sessionUpdate: string, text: string) =>
+    out({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } });
+
+  function answer({ id, method, params }: Message): object | undefined {
+    if (method === "session/cancel") {
+      if (turn?.sessionId === params.sessionId) finish("");
+      return;
+    }
+    if (method === "session/prompt") {
+      assert.equal(turn, null, "the agent refuses a second turn");
+      turn = { id: id!, sessionId: params.sessionId };
+      say(params.sessionId, "user_message_chunk", params.prompt[0].text);
+      task(params.sessionId, "running");
+      return;
+    }
+    if (method === "session/new" || method === "session/load") {
+      assert.equal(turn, null, `${method} during a turn`);
+      if (method === "session/new") return { sessionId: `s${++sessions}` };
+      say(params.sessionId, "user_message_chunk", "earlier question");
+      say(params.sessionId, "agent_message_chunk", "earlier answer");
+      task(params.sessionId, "idle");
+      return {};
+    }
+    assert.equal(method, "skink/items");
+    if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
+    if (params.action === "add") {
+      const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text } as Item;
+      items.push(item);
+      return { item };
+    }
+    const item = items.find(other => other.identifier === params.id)!;
+    if (params.action === "remove") {
+      assert.equal(turn, null, "a removal during a turn");
+      items.splice(items.indexOf(item), 1);
+      return {};
+    }
+    const { action: _action, id: _id, ...change } = params;
+    Object.assign(item, change);
+    return { item };
+  }
+
+  function finish(text: string) {
+    const { id, sessionId } = turn!;
+    turn = null;
+    if (text) say(sessionId, "agent_message_chunk", text);
+    const item = items.find(other => other.sessionId === sessionId);
+    if (item) Object.assign(item, { status: text ? "idle" : "cancelled", result: text });
+    task(sessionId, text ? "idle" : "cancelled");
+    out({ id, result: { stopReason: text ? "end_turn" : "cancelled" } });
+  }
+
+  const transport: LineTransport = {
+    send(line) {
+      const message = JSON.parse(line) as Message;
+      sent.push(message);
+      queueMicrotask(() => {
+        if (failure) {
+          const error = failure;
+          failure = null;
+          out({ id: message.id, error });
+          return;
+        }
+        const result = answer(message);
+        if (result) out({ id: message.id, result });
+      });
+    },
+    onLine(handler) {
+      deliver = handler;
+      return () => {};
+    },
+    onClose: () => () => {},
+    close() {},
+  };
+  const list = new TaskList(new AcpClient(transport), "/work");
+  return {
+    list, items, sent, finish,
+    failNext(error: object) {
+      failure = error;
+    },
+    methods: () => sent.filter(m => m.method !== "skink/items").map(m => m.method),
+    prompts: () => sent.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text),
+  };
+}
+
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+
+test("adding, editing and ticking off change the agent's list and never start a chat", async () => {
+  const { list, items, methods } = fakeAgent();
+  await list.start();
+  assert.deepEqual(list.getSnapshot().items, []);
+  assert.equal(await list.add("  fold the laundry "), true);
+  assert.equal(await list.add("   "), true);
+  assert.deepEqual(items.map(item => item.text), ["fold the laundry"]);
+  await list.edit("i1", "fold the towels");
+  await list.edit("i1", "  ");
+  assert.equal(items[0]!.text, "fold the towels");
+  await list.tick("i1", true);
+  assert.equal(list.getSnapshot().items![0]!.state, "done");
+  await list.tick("i1", false);
+  await list.archive("i1");
+  assert.equal(items[0]!.state, "open", "unticked before it left, so it stays");
+  await list.tick("i1", true);
+  await list.archive("i1");
+  assert.equal(items[0]!.state, "archived");
+  assert.deepEqual(list.getSnapshot().items, []);
+  assert.deepEqual(methods(), []);
+});
+
+test("an item ticked off just before the last close leaves the list at the next start", async () => {
+  const { list, items } = fakeAgent([{ text: "a", state: "done" }, { text: "b" }]);
+  await list.start();
+  assert.equal(items[0]!.state, "archived");
+  assert.deepEqual(list.getSnapshot().items!.map(item => item.text), ["b"]);
+});
+
+test("text the agent can't take is caught here, with a message and nothing sent", async () => {
+  const { list, items, sent } = fakeAgent();
+  await list.start();
+  await list.add("half an emoji \ud83e");
+  assert.equal(items[0]!.text, "half an emoji \ufffd");
+  const before = sent.filter(m => m.params.action).length;
+  assert.equal(await list.add("é".repeat(3000)), false);
+  assert.match(list.getSnapshot().error!, /too long/);
+  assert.equal(sent.filter(m => m.params.action).length, before);
+  await list.add("short");
+  assert.equal(list.getSnapshot().error, null, "the next change that works clears it");
+});
+
+test("items run one at a time, in order, each in its own chat", async () => {
+  const { list, items, finish, prompts } = fakeAgent([{ text: "first" }, { text: "second" }]);
+  await list.start();
+  const one = list.run("i1");
+  const two = list.run("i2");
+  assert.equal(await list.run("i2"), false, "already waiting");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2"]]);
+  assert.equal(list.getSnapshot().items![0]!.status, "running");
+  assert.equal(items[0]!.sessionId, "s1", "linked before it's sent, so a crash can't lose it");
+  finish("done one");
+  assert.equal(await one, true);
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i2", []]);
+  finish("done two");
+  await two;
+  assert.deepEqual(prompts(), ["first", "second"]);
+  assert.deepEqual(list.getSnapshot().items!.map(item => [item.sessionId, item.result]), [["s1", "done one"], ["s2", "done two"]]);
+  assert.equal(list.conversation("i1")!.getSnapshot().turns[0]!.text, "done one");
+});
+
+test("a follow-up to an older chat loads it first, so its page tools are bound again", async () => {
+  const { list, finish, methods } = fakeAgent([{ text: "first" }, { text: "second" }]);
+  await list.start();
+  for (const id of ["i1", "i2"]) {
+    void list.run(id);
+    await settle();
+    finish("ok");
+    await settle();
+  }
+  void list.run("i2", "more");
+  await settle();
+  finish("ok");
+  await settle();
+  void list.run("i1", "and this");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual(methods(), ["session/new", "session/prompt", "session/new", "session/prompt", "session/prompt",
+    "session/load", "session/prompt"]);
+});
+
+test("opening an item from an earlier launch loads its chat once, after any running turn", async () => {
+  const { list, finish, methods } = fakeAgent([{ text: "now" }, { text: "old", sessionId: "s9" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  const shown = list.show("i2");
+  await settle();
+  assert.equal(list.getSnapshot().open, "i2");
+  assert.equal(list.conversation("i2"), null, "waits for the turn to finish");
+  finish("ok");
+  await shown;
+  assert.deepEqual(list.conversation("i2")!.getSnapshot().turns.map(turn => turn.text), ["earlier answer"]);
+  await list.show(null);
+  await list.show("i2");
+  assert.equal(methods().filter(method => method === "session/load").length, 1);
+});
+
+test("stopping, ticking off or removing an item ends its run, waiting or not", async () => {
+  const { list, items, prompts } = fakeAgent([{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }]);
+  await list.start();
+  const runs = ["i1", "i2", "i3"].map(id => list.run(id));
+  await settle();
+  list.stop("i2");
+  await list.tick("i3", true);
+  const removed = list.remove("i1");
+  assert.deepEqual(list.getSnapshot().removing, ["i1"]);
+  assert.equal(await removed, true);
+  assert.deepEqual((await Promise.all(runs)).slice(1), [false, false]);
+  assert.deepEqual(prompts(), ["a"]);
+  assert.deepEqual(items.map(item => item.text), ["b", "c", "d"]);
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued, list.getSnapshot().removing], [null, [], []]);
+});
+
+test("an item stopped before its chat exists is never sent", async () => {
+  const { list, prompts } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const ran = list.run("i1");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(list.getSnapshot().running, "i1");
+  list.stop("i1");
+  await ran;
+  assert.deepEqual(prompts(), []);
+  assert.equal(list.getSnapshot().running, null);
+});
+
+test("removing an item waits for another one's run instead of failing", async () => {
+  const { list, items, finish } = fakeAgent([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  const removed = list.remove("i2");
+  await settle();
+  assert.equal(items.length, 2);
+  finish("ok");
+  assert.equal(await removed, true);
+  assert.deepEqual(items.map(item => item.text), ["a"]);
+});
+
+test("the agent's reasons become messages a person can read, and a failed run frees the queue", async () => {
+  const agent = fakeAgent([{ text: "a" }]);
+  const { list, failNext, finish } = agent;
+  failNext({ code: -32603, message: "x", data: { reason: "items_unreadable" } });
+  await list.start();
+  assert.match(list.getSnapshot().error!, /can't read your list/);
+  assert.equal(list.getSnapshot().items, null, "never shown as an empty list");
+  await list.start();
+  failNext({ code: -32603, message: "x", data: { reason: "other_provider" } });
+  assert.equal(await list.remove("i1"), false);
+  assert.match(list.getSnapshot().error!, /different model/);
+  assert.deepEqual(list.getSnapshot().removing, []);
+  failNext({ code: -32603, message: "no session" });
+  assert.equal(await list.run("i1"), false);
+  assert.equal(list.getSnapshot().running, null);
+  void list.run("i1");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.equal(list.getSnapshot().items![0]!.result, "ok");
+});

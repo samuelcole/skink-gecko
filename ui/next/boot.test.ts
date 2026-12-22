@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createInProcessTransport, type InProcessHost } from "../src/wire/inProcessTransport.ts";
 import { SkinkWireClient } from "../src/wire/client.ts";
-import { boot, sendMessage, type ConnectionPhase } from "./boot.ts";
+import { boot, type ConnectionPhase } from "./boot.ts";
 
 interface Pending {
   resolve(): void;
@@ -104,9 +104,9 @@ test("a link opens while the agent is still starting", async () => {
   const fake = createFakeHost();
   const links: string[] = [];
   const phases: ConnectionPhase[] = [];
-  const handle = boot(new SkinkWireClient(createInProcessTransport(fake.host)), "/tmp/x", {
+  const handle = boot(new SkinkWireClient(createInProcessTransport(fake.host)), {
     onPhase: phase => phases.push(phase),
-    onSession: () => {},
+    onReady: () => {},
     onPermissionRequest: () => {},
     onIncomingLink: url => links.push(url),
   });
@@ -119,14 +119,14 @@ test("a link opens while the agent is still starting", async () => {
   handle.dispose();
 });
 
-test("success: connecting, then initialize/newSession over the channel, then ready with a session, and one initial link arm", async () => {
+test("success: connecting, then initialize over the channel, then ready with a client and no chat, and one initial link arm", async () => {
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const phases: Array<[ConnectionPhase, string | undefined]> = [];
-  const sessions: unknown[] = [];
-  boot(wire, "/work", {
+  const clients: unknown[] = [];
+  boot(wire, {
     onPhase: (phase, message) => phases.push([phase, message]),
-    onSession: session => sessions.push(session),
+    onReady: client => clients.push(client),
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });
@@ -143,20 +143,12 @@ test("success: connecting, then initialize/newSession over the channel, then rea
   fake.pushLine(id, { jsonrpc: "2.0", id: init.id, result: { protocolVersion: 1 } });
   await tick();
 
-  const newSession = findSent(fake, "session/new");
-  assert.deepEqual(JSON.parse(fake.sent.find(s => s.id === id && JSON.parse(s.text).id === newSession.id)!.text).params, {
-    cwd: "/work",
-    mcpServers: [],
-  });
-  fake.pushLine(id, { jsonrpc: "2.0", id: newSession.id, result: { sessionId: "sess-1" } });
-  await tick();
-
   assert.deepEqual(phases, [
     ["connecting", undefined],
     ["ready", undefined],
   ]);
-  assert.equal(sessions.length, 1);
-  assert.equal((sessions[0] as { sessionId: string }).sessionId, "sess-1");
+  assert.equal(clients.length, 1);
+  assert.ok(!fake.sent.some(s => s.text.includes("session/new")), "opening Skink starts no chat");
   assert.equal(fake.nextLinkCount, 1, "the first link is requested exactly once");
 });
 
@@ -164,9 +156,9 @@ test("open refused: a readable message, phase settles on unavailable, and links 
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const phases: Array<[ConnectionPhase, string | undefined]> = [];
-  boot(wire, "/work", {
+  boot(wire, {
     onPhase: (phase, message) => phases.push([phase, message]),
-    onSession: () => assert.fail("must not reach a session"),
+    onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });
@@ -186,9 +178,9 @@ test("close while connecting (before the open push) settles on unavailable, not 
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const phases: Array<[ConnectionPhase, string | undefined]> = [];
-  boot(wire, "/work", {
+  boot(wire, {
     onPhase: (phase, message) => phases.push([phase, message]),
-    onSession: () => assert.fail("must not reach a session"),
+    onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });
@@ -208,10 +200,9 @@ test("close while connecting (before the open push) settles on unavailable, not 
 
 async function bootToReady(fake: ReturnType<typeof createFakeHost>, wire: SkinkWireClient) {
   const phases: Array<[ConnectionPhase, string | undefined]> = [];
-  const sessions: Array<{ client: import("../src/agent/connection.ts").AcpClient; sessionId: string }> = [];
-  const handle = boot(wire, "/work", {
+  const handle = boot(wire, {
     onPhase: (phase, message) => phases.push([phase, message]),
-    onSession: session => sessions.push(session),
+    onReady: () => {},
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });
@@ -222,10 +213,7 @@ async function bootToReady(fake: ReturnType<typeof createFakeHost>, wire: SkinkW
   await tick();
   fake.pushLine(id, { jsonrpc: "2.0", id: findSent(fake, "initialize").id, result: {} });
   await tick();
-  const newSession = findSent(fake, "session/new");
-  fake.pushLine(id, { jsonrpc: "2.0", id: newSession.id, result: { sessionId: "sess-1" } });
-  await tick();
-  return { handle, phases, sessions, id };
+  return { handle, phases, id };
 }
 
 test("close after ready settles on closed, with no message", async () => {
@@ -243,9 +231,9 @@ test("a failure after the channel opens (initialize rejects) closes the transpor
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const phases: Array<[ConnectionPhase, string | undefined]> = [];
-  boot(wire, "/work", {
+  boot(wire, {
     onPhase: (phase, message) => phases.push([phase, message]),
-    onSession: () => assert.fail("must not reach a session"),
+    onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });
@@ -263,45 +251,13 @@ test("a failure after the channel opens (initialize rejects) closes the transpor
   assert.ok(fake.calls.some(c => c.action === "close" && c.args[0] === id), "a failure after open must still close the channel");
 });
 
-test("prompt rejection: sendMessage turns a rejected prompt into a readable outcome, not a thrown error", async () => {
-  const fake = createFakeHost();
-  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
-  const { sessions, id } = await bootToReady(fake, wire);
-  const { client, sessionId } = sessions[0]!;
-
-  const sending = sendMessage(client, sessionId, "hello");
-  await tick();
-  const prompt = findSent(fake, "session/prompt");
-  fake.pushLine(id, { jsonrpc: "2.0", id: prompt.id, error: { code: -32000, message: "the agent is busy" } });
-  const outcome = await sending;
-  assert.deepEqual(outcome, { ok: false, message: "the agent is busy" });
-});
-
-test("prompt success: sendMessage resolves with the agent's own result", async () => {
-  const fake = createFakeHost();
-  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
-  const { sessions, id } = await bootToReady(fake, wire);
-  const { client, sessionId } = sessions[0]!;
-
-  const sending = sendMessage(client, sessionId, "hello");
-  await tick();
-  const prompt = findSent(fake, "session/prompt");
-  assert.deepEqual(JSON.parse(fake.sent.find(s => s.id === id && JSON.parse(s.text).id === prompt.id)!.text).params, {
-    sessionId,
-    prompt: [{ type: "text", text: "hello" }],
-  });
-  fake.pushLine(id, { jsonrpc: "2.0", id: prompt.id, result: { stopReason: "end_turn" } });
-  const outcome = await sending;
-  assert.deepEqual(outcome, { ok: true, result: { stopReason: "end_turn" } });
-});
-
 test("link re-arming: ready, then each incoming link is reported and re-arms the next request", async () => {
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const links: string[] = [];
-  const handle = boot(wire, "/work", {
+  const handle = boot(wire, {
     onPhase: () => {},
-    onSession: () => {},
+    onReady: () => {},
     onPermissionRequest: () => {},
     onIncomingLink: url => links.push(url),
   });
@@ -311,8 +267,6 @@ test("link re-arming: ready, then each incoming link is reported and re-arms the
   fake.pushChannel(id, "open", { slug: "gpt-5" });
   await tick();
   fake.pushLine(id, { jsonrpc: "2.0", id: findSent(fake, "initialize").id, result: {} });
-  await tick();
-  fake.pushLine(id, { jsonrpc: "2.0", id: findSent(fake, "session/new").id, result: { sessionId: "sess-1" } });
   await tick();
   assert.equal(fake.nextLinkCount, 1);
 
@@ -332,9 +286,9 @@ test("link re-arming also works while the agent is unavailable: an incoming link
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const links: string[] = [];
-  boot(wire, "/work", {
+  boot(wire, {
     onPhase: () => {},
-    onSession: () => assert.fail("must not reach a session"),
+    onReady: () => assert.fail("must not reach a session"),
     onPermissionRequest: () => {},
     onIncomingLink: url => links.push(url),
   });
@@ -354,9 +308,9 @@ test("dispose before the sequence settles stops it from reaching ready, and is i
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
   const phases: ConnectionPhase[] = [];
-  const handle = boot(wire, "/work", {
+  const handle = boot(wire, {
     onPhase: phase => phases.push(phase),
-    onSession: () => assert.fail("a disposed boot must never reach a session"),
+    onReady: () => assert.fail("a disposed boot must never reach a session"),
     onPermissionRequest: () => {},
     onIncomingLink: () => {},
   });

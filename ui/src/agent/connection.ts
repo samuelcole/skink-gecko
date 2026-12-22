@@ -154,7 +154,34 @@ export interface PreferencesSnapshot {
   values: unknown;
 }
 
-export class AcpError extends Error {}
+/** One thing on the person's to-do list (`skink/items`), as the agent keeps
+ * it. `sessionId` names the chat that ran it, if one did; `status` and
+ * `result` are read from that chat each time, never stored in the list. */
+export interface Item {
+  identifier: string;
+  created_at: string;
+  updated_at: string;
+  state: "open" | "done" | "archived";
+  text?: string;
+  url?: string;
+  parent?: string;
+  finished_at?: string;
+  sessionId?: string;
+  taskIdentifier?: string;
+  status?: TaskStatus;
+  result?: string;
+}
+
+export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
+
+export class AcpError extends Error {
+  /** The agent's own machine-readable `error.data.reason`, if it gave one. */
+  reason: string | undefined;
+  constructor(message: string, reason?: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 type JsonRpcId = number | string;
 
@@ -167,6 +194,11 @@ function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   const message = (error as { message?: unknown } | null)?.message;
   return typeof message === "string" ? message : JSON.stringify(error);
+}
+
+function errorReason(error: unknown): string | undefined {
+  const reason = (error as { data?: { reason?: unknown } } | null)?.data?.reason;
+  return typeof reason === "string" ? reason : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -435,6 +467,25 @@ export class AcpClient {
     return this.#request("skink/preferences", { revision, values });
   }
 
+  /** Everything on the list, ticked-off items included; archived ones are
+   * off it. */
+  async listItems(): Promise<Item[]> {
+    return (await this.#request<{ items: Item[] }>("skink/items", {})).items;
+  }
+
+  async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {
+    return (await this.#request<{ item: Item }>("skink/items", { action: "add", ...item })).item;
+  }
+
+  async updateItem(id: string, change: ItemChange): Promise<Item> {
+    return (await this.#request<{ item: Item }>("skink/items", { action: "update", id, ...change })).item;
+  }
+
+  /** Deletes the item, everything under it, and their chats. */
+  async removeItem(id: string): Promise<void> {
+    await this.#request("skink/items", { action: "remove", id });
+  }
+
   #handleLine(line: string): void {
     let message: unknown;
     try {
@@ -458,7 +509,7 @@ export class AcpClient {
       const pending = this.#pendingOutgoing.get(id);
       if (!pending) return;
       this.#pendingOutgoing.delete(id);
-      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error)));
+      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error)));
       else pending.resolve(message.result);
     }
   }
