@@ -1179,7 +1179,7 @@ class UINext(unittest.TestCase):
 
             def do_GET(self):
                 asked.append(self.path)
-                self.send_response(200)
+                self.send_response(404 if self.path == "/missing" else 200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
                 self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
@@ -1260,7 +1260,47 @@ class UINext(unittest.TestCase):
         go(2)
         self.wait(lambda: showing() == f"{site}/two", "the second item's own page")
         self.assertEqual(loads(), ["/within", "/two"])
+        # A page of its own that hasn't loaded yet comes to the front, and the
+        # one behind it is closed: that one doesn't come back.
+        m.execute_script("""
+            const host = window.skinkPaneHost, [task, chat] = [host.selected().skinkTask, host.selected()];
+            host.reveal(host.createPane({ task, event() {}, report() {}, stop() {} }));
+            host.close(String(chat.browserId));
+        """)
+        self.wait(lambda: saved()[1] is None, "the closed page to be forgotten")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.quit_app(m)
+
+        # Skink tries a page that isn't there, for an item nobody has opened
+        # since the restart. An item with two pages leaves the list.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        del items[1]["result"]
+        items[2]["page"] = f"{site}/three"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the second item to finish")
+        self.assertIn("/missing", loads())
+        self.wait(lambda: saved()[1] == f"{site}/two", f"a missing page to change nothing, not {saved()}")
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's page, still")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "window.open('/popup')")
+        self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
+        back()
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
+        time.sleep(0.5)
+        self.assertEqual(saved()[2], f"{site}/popup", "leaving the list is not closing the page")
+        self.quit_app(m)
+        items = file()
+        items[2]["state"] = "open"
+        (self.data_root / "items.json").write_text(json.dumps(items))
 
         # The site is gone, and the file holds an address no page may have.
         server.shutdown()
@@ -1276,7 +1316,8 @@ class UINext(unittest.TestCase):
         self.assertIsNone(showing(), "only a web page may come back")
         self.real_click(m, "[data-testid=back]")
         go(1)
-        self.wait(opened, "the first item's conversation")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
+                  "the page to say it can't load")
         self.real_type(m, "[data-testid=composer-input]", "say still here" + Keys.ENTER)
         self.wait(lambda: "still here" in (m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or ""), "an answer beside it")
