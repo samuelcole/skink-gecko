@@ -2,10 +2,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* The new UI's own styling (behind skink.ui.next), built only from
-   Firefox's own design-system tokens, loaded by shell.xhtml's own
-   global.css link. #root's own sizing is shell.xhtml's; this file only
+/* The new UI's own styling (behind skink.ui.next). Light mode uses the
+   colors and type of Skink's own site; dark mode isn't designed yet, so it
+   falls back to Firefox's design-system tokens, loaded by shell.xhtml's
+   own global.css link. #root's own sizing is shell.xhtml's; this file only
    fills the box #root already is. */
+
+@media (prefers-color-scheme: light) and (not (forced-colors: active)) {
+  #skink-next-shell {
+    --text-color: #183e35;
+    --text-color-deemphasized: #466259;
+    --background-color-canvas: #fffefa;
+    --background-color-box: #f0f5ee;
+    --border-color-deemphasized: #dce5dd;
+    --input-background-color: #fffefa;
+    --input-border: 1px solid #466259;
+    --color-accent-primary: #125943;
+    --focus-outline: 2px solid #125943;
+    accent-color: #125943;
+  }
+}
 
 #skink-next-shell {
   display: flex;
@@ -14,7 +30,8 @@
   min-height: 0;
   box-sizing: border-box;
   font: message-box;
-  font-size: var(--font-size-large, 1.1rem);
+  font-size: 15px;
+  line-height: 1.45;
   color: var(--text-color, CanvasText);
   background-color: var(--background-color-canvas, Canvas);
 }
@@ -65,6 +82,57 @@
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.skink-answer > * {
+  margin: 0 0 var(--space-small, 0.5rem);
+}
+
+.skink-answer > :last-child {
+  margin-bottom: 0;
+}
+
+.skink-answer h2 {
+  font-size: inherit;
+}
+
+.skink-answer :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.skink-answer li + li {
+  margin-top: var(--space-xsmall, 0.25rem);
+}
+
+.skink-answer :is(pre, table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.skink-answer :is(th, td) {
+  padding: 0.125rem 0.5rem 0.125rem 0;
+  text-align: start;
+  vertical-align: top;
+}
+
+.skink-answer blockquote {
+  padding-inline-start: 0.75em;
+  border-inline-start: 2px solid var(--border-color-deemphasized, ThreeDShadow);
+}
+
+.skink-link {
+  appearance: none;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  color: var(--color-accent-primary, LinkText);
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
 [data-testid="turn-question"] {
@@ -155,13 +223,6 @@
   border-block-start: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
 }
 
-.skink-composer-error {
-  flex-basis: 100%;
-  order: 1;
-  margin: 0;
-  color: var(--text-color-error, firebrick);
-}
-
 .skink-composer-input {
   flex: 1;
   min-width: 0;
@@ -213,7 +274,7 @@
 }
 
 [data-testid="composer-send"]:hover:not(:disabled),
-[data-testid="permission-allow"]:hover {
+[data-testid="permission-allow"]:hover:not(:disabled) {
   background-color: var(--button-background-color-hover, color-mix(in srgb, currentColor 17%, transparent));
 }
 
@@ -225,7 +286,8 @@
 /* Firefox's own buttons mark "disabled" with opacity alone, not a
    different color pairing — matching that here keeps this button
    legible as a button, in both themes, the same way. */
-[data-testid="composer-send"]:disabled {
+[data-testid="composer-send"]:disabled,
+[data-testid="permission-allow"]:disabled {
   opacity: var(--button-opacity-disabled, 0.5);
 }
 
@@ -237,6 +299,193 @@
 
 [data-testid="permission-deny"]:hover {
   background-color: var(--button-background-color-ghost-hover, var(--button-background-color-ghost));
+}
+
+#skink-next-shell h1 {
+  margin: 0;
+  font-family: Georgia, serif;
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
+#skink-next-shell :is(button, input):focus-visible {
+  outline: var(--focus-outline, 2px solid Highlight);
+  outline-offset: var(--focus-outline-offset, 2px);
+}
+
+.skink-error {
+  flex: none;
+  margin: 0;
+  padding: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
+  color: var(--text-color-error, firebrick);
+}
+
+.skink-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  max-width: 44rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 8vh, 5rem) var(--space-medium, 0.75rem) var(--space-large, 1rem);
+}
+
+.skink-list h1 {
+  padding-inline: var(--space-medium, 0.75rem);
+  font-size: 2rem;
+}
+
+.skink-list .skink-composer {
+  border: none;
+}
+
+.skink-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skink-item {
+  border-block-start: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+}
+
+.skink-item fieldset {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-small, 0.5rem);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-medium, 0.75rem);
+  border: none;
+}
+
+.skink-item input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  width: 1.2em;
+  height: 1.2em;
+  margin: 0.125em 0 0;
+  border: 1.5px solid var(--color-accent-primary, currentColor);
+  border-radius: 4px;
+}
+
+.skink-item input[type="checkbox"]:checked {
+  background: var(--color-accent-primary, currentColor);
+}
+
+.skink-item input[type="checkbox"]:checked::after {
+  content: "";
+  display: block;
+  width: 35%;
+  height: 65%;
+  margin: 2% auto 0;
+  border: solid var(--background-color-canvas, Canvas);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.skink-item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+#skink-next-shell .skink-item button,
+.skink-item-head button,
+.skink-asking {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--color-accent-primary, LinkText);
+  text-align: start;
+}
+
+#skink-next-shell .skink-item button:hover,
+.skink-item-head button:hover {
+  text-decoration: underline;
+}
+
+#skink-next-shell .skink-item .skink-item-name {
+  color: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.skink-item-edit {
+  width: 100%;
+  font: inherit;
+}
+
+.skink-item-note {
+  margin: 0;
+  color: var(--text-color-deemphasized, GrayText);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.skink-item-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-medium, 0.75rem);
+  max-width: 50%;
+}
+
+.skink-item[data-state="done"] {
+  opacity: 0.55;
+  transition: opacity 0.4s;
+}
+
+.skink-item[data-state="done"] .skink-item-name {
+  text-decoration: line-through;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skink-item[data-state="done"] {
+    transition: none;
+  }
+}
+
+.skink-conversation {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 44rem;
+  margin-inline: auto;
+}
+
+.skink-item-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-medium, 0.75rem);
+  padding: var(--space-medium, 0.75rem);
+  border-block-end: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+}
+
+.skink-item-head h1 {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.25rem;
+}
+
+.skink-asking-area {
+  flex: none;
+}
+
+.skink-asking {
+  width: 100%;
+  padding: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
+  background-color: var(--background-color-box, Canvas);
 }
 
 .skink-visually-hidden {

@@ -3,22 +3,15 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The shell's own connection sequence, from an already-connected
-// SkinkWireClient through to a ready TaskStore, and the link-request
+// SkinkWireClient through to a ready AcpClient, and the link-request
 // arm/re-arm loop. No DOM or chrome dependency, so it's testable under
 // Node against a fake InProcessHost (boot.test.ts).
 
 import type { SkinkWireClient } from "../src/wire/client.ts";
-import { AcpClient, type PermissionRequest, type PromptResult, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpClient, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
 import { createChannelTransport, type ChannelTransport } from "../src/agent/channelTransport.ts";
-import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
 
 export type ConnectionPhase = "connecting" | "ready" | "unavailable" | "closed";
-
-export interface BootSession {
-  client: AcpClient;
-  store: TaskStore;
-  sessionId: string;
-}
 
 export interface BootCallbacks {
   /** Called once immediately (with "connecting"), then on every later
@@ -26,7 +19,7 @@ export interface BootCallbacks {
    * readable `message` with "unavailable"; nothing else ever does. */
   onPhase(phase: ConnectionPhase, message?: string): void;
   /** Called exactly once, the moment the phase first becomes "ready". */
-  onSession(session: BootSession): void;
+  onReady(client: AcpClient): void;
   /** Every `session/request_permission` the agent sends while connected,
    * forwarded verbatim. */
   onPermissionRequest(request: PermissionRequest): void;
@@ -35,7 +28,7 @@ export interface BootCallbacks {
 }
 
 export interface BootHandle {
-  /** Stops following the agent channel and the task store, and the
+  /** Stops following the agent channel, and the
    * link-arming subscription. Idempotent. */
   dispose(): void;
 }
@@ -47,16 +40,15 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * Drives the shell's agent connection and link arming. `cwd` is
- * `config.GOOSE_WORKING_DIR`, already read by the caller.
+ * Drives the shell's agent connection and link arming. It starts no chat:
+ * each item on the list gets its own when it runs (./list.ts).
  *
  * Returns a handle synchronously, usable even before the sequence below
  * settles (an unload right after boot() still has something to dispose).
  */
-export function boot(wire: SkinkWireClient, cwd: string, callbacks: BootCallbacks): BootHandle {
+export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandle {
   let disposed = false;
   let phase: ConnectionPhase = "connecting";
-  let store: TaskStore | undefined;
   let transport: ChannelTransport | undefined;
   let stopPermission: Unsubscribe | undefined;
 
@@ -104,18 +96,16 @@ export function boot(wire: SkinkWireClient, cwd: string, callbacks: BootCallback
     try {
       await transport!.opened;
       await client.initialize();
-      const { sessionId } = await client.newSession({ cwd, mcpServers: [] });
       if (disposed) return;
-      store = createTaskStore(sessionId, client);
       setPhase("ready");
-      if (!disposed) callbacks.onSession({ client, store, sessionId });
+      if (!disposed) callbacks.onReady(client);
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no
       // message, and must not be overwritten.
       if (currentPhase() !== "closed") {
         setPhase("unavailable", errorMessage(error));
-        // initialize/newSession can fail after the channel itself opened;
+        // initialize can fail after the channel itself opened;
         // closing it here (idempotent if it's already closed) stops the
         // agent process instead of leaving it running unobserved.
         transport?.close();
@@ -130,24 +120,6 @@ export function boot(wire: SkinkWireClient, cwd: string, callbacks: BootCallback
       stopIncoming();
       stopPermission?.();
       transport?.close();
-      store?.dispose();
     },
   };
-}
-
-/** A composer send, as one step: wraps `client.prompt` with the exact
- * `TextContent[]` shape the wire needs, and turns a rejection into a
- * readable message instead of a thrown error — so the caller (the
- * Composer component) only has to decide what to do with the outcome
- * (clear the draft, or keep it and show the message), with no
- * DOM-dependent logic of its own to test. */
-export type SendOutcome = { ok: true; result: PromptResult } | { ok: false; message: string };
-
-export async function sendMessage(client: AcpClient, sessionId: string, text: string): Promise<SendOutcome> {
-  try {
-    const result = await client.prompt({ sessionId, prompt: [{ type: "text", text }] });
-    return { ok: true, result };
-  } catch (error) {
-    return { ok: false, message: errorMessage(error) };
-  }
 }
