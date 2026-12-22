@@ -313,10 +313,11 @@ class UINext(unittest.TestCase):
     extra_env: dict = {}
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False, extra_prefs: dict = {}, binary: str = None) -> Marionette:
+                again: bool = False, extra_prefs: dict = {}, scripted_model: bool = False) -> Marionette:
         """again: start the copy this test already ran, with the same profile
-        and data, after quit_app(). binary: skink-agent's own test build, whose
-        model makes exactly the calls a message asks for."""
+        and data, after quit_app(). scripted_model: skink-agent's own test build
+        (SKINK_SCRIPTED_AGENT), whose model makes exactly the calls a message
+        asks for."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -348,7 +349,7 @@ class UINext(unittest.TestCase):
             binary.chmod(0o755)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
-        if binary:
+        if scripted_model:
             e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
@@ -1765,7 +1766,7 @@ class UINext(unittest.TestCase):
         opening = dict(name="pages__webpane_open", arguments=dict(url=url))
         reading = dict(name="pages__webpane_read", arguments={})
         tool = dict(name=f"pages__127_0_0_1_{server.server_port}_page__go_on", arguments={})
-        m = self.run_app(ui_next=True, binary=os.environ["SKINK_SCRIPTED_AGENT"])
+        m = self.run_app(ui_next=True, scripted_model=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
@@ -1779,7 +1780,13 @@ class UINext(unittest.TestCase):
             self.run_item(m, words + " CALL " + json.dumps(calls))
             self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
 
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return !!SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
+        """)
+
         ask("Find me shoes.", opening, tool)
+        self.wait(offered, "the check page to offer its tool")
         self.screenshot(m, f"{self._testMethodName}-check")
         self.assertFalse(asks(), "asked to use a tool on a bot check")
         self.assertIn("person", said()[-1])
@@ -1793,10 +1800,7 @@ class UINext(unittest.TestCase):
         solved.set()
         m.execute_script("window.skinkPaneHost.selected().reload()")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Shoes", "the page behind it")
-        self.wait(lambda: m.execute_script("""
-            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
-            return !!SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
-        """), "the page to offer its tool")
+        self.wait(offered, "the page to offer its tool")
         ask("Done.", reading, tool)
         self.assertTrue(asks(), said())
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),

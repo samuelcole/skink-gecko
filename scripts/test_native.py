@@ -830,8 +830,9 @@ class Native(e2e.Skink):
     def test_page_rules(self):
         """The agent's rules about pages, in the current UI: memories stay away
         from pages, a bot check goes to the person, and nothing personal is
-        kept about a site. This UI also has guards of its own, so an agent
-        without the rules fails only the bot check's reply and the last part."""
+        kept about a site. This UI has guards of its own too, so the parts that
+        show the agent's rule by itself are the ones that get past them: the
+        second and the last, and the bot check's reply."""
         asked = []
 
         class Shop(BaseHTTPRequestHandler):
@@ -859,11 +860,16 @@ class Native(e2e.Skink):
             return json.loads(chats.read_text())["native-1"]["turns"] if chats.exists() else []
 
         def ask(words, *calls):
+            # The agent saves a turn before the chat is ready for the next message.
+            self.wait(lambda: not self.ui("""return !!document.querySelector('button[aria-label="Stop"]')"""), "the chat to be idle", 30)
             before = len(turns())
             script = json.dumps([dict(name="pages__" + name, arguments=arguments) for name, arguments in calls])
             # Escaped, so that the person never typed what memory recalled.
             self.send_question(words + " CALL " + script.replace("cedar", "\\u0063edar"))
-            self.wait(lambda: len(turns()) > before, "the turn: " + words, 45)
+            try:
+                self.wait(lambda: len(turns()) > before, "the turn: " + words, 45)
+            except AssertionError as error:
+                self.fail(f"{error}\nThe chat ends: {self.text()[-800:]}")
             return turns()[-1]["assistant"]
 
         self.wait_for_chat()
@@ -874,6 +880,13 @@ class Native(e2e.Skink):
             self.assertEqual([path for path in asked if "cedar" in path], [], "memory reached a page")
             ask("Open the shop.", ("webpane_open", dict(url=origin + "/")))
             self.assertIn("/", asked)
+
+        with self.subTest("nor when this UI's own guard takes the words for typed"):
+            self.ui("""window.wrappedJSObject.electron.memory.noteTyped("native-1", "I prefer cedar bookshelves.")
+                .then(() => document.body.dataset.noted = "yes")""")
+            self.wait(lambda: self.ui("return document.body.dataset.noted"), "the words noted")
+            ask("And the wood?", ("webpane_open", dict(url=origin + "/again?q=I prefer cedar bookshelves.")))
+            self.assertEqual([path for path in asked if "cedar" in path], [], "memory reached a page")
 
         with self.subTest("a bot check goes to the person"):
             answer = ask("Find me shoes.", ("webpane_open", dict(url=origin + "/check")),
