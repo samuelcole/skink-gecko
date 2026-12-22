@@ -45,8 +45,14 @@ principal. That keeps out other documents and the shell loaded in a frame.
 It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
-It serves `config`, `open`, `send`, `close`, `nextLink`, `link`, `pane.place`,
-`pane.close`, `chooseProvider` (for `local`) and `cancelModel`; every other action still rejects with `"<action>" is not available in the new UI yet`.
+It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
+`pane.place`, `pane.close`, `chooseProvider` (for `local`), `cancelModel`, `permissions.load` and `permissions.save`; every other action
+still rejects with `"<action>" is not available in the new UI yet`.
+`permissions.load`/`permissions.save` reach the same agent-side policy store
+as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
+short-lived `--setup` process — never through this host's own, much smaller
+agent socket (`open`/`send`/`close`), which only ever talks to the live chat
+agent.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
 handles.
@@ -59,24 +65,30 @@ service, so it reports `localMemory: false`.
 skink-agent process per shell window, started (and read) with
 `SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
 `memory` both off, so the agent itself asks before every site-tool call and
-never touches local memory, and `backgroundLoad` on, so
+never touches local memory, and `backgroundLoad` on for a local model only
+(an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
 at once instead of waiting for the local model to load, and reports the
 model's own state (`_meta.skink.model` on `initialize`'s result, then at
 most one `_skink/model` push when the background load ends) rather than
-delaying its ready line or refusing to start over it. The old
-UI's own `startAgent` call never sets this option, so its startup and
-memory notice are unchanged. `skink.agent.model`, when it names an absolute
-path, is passed exactly as given, existing or not; empty or relative falls
-back to the same default download location `installModel()` uses. There is
-no setup, ChatGPT or Otari path here, and no check here that a model file
-exists at all — a missing or oversized one is the agent's own background
-load to report, through the model state above and, if something is run
-before it's loaded, a `session/prompt` that fails in-band with
+delaying its ready line or refusing to start over it. The old UI's own
+`startAgent` call never sets this option, so its startup and memory notice
+are unchanged. `skink.agent.model` names the local model (an absolute path
+passed exactly as given, existing or not — empty or relative falls back to
+the same default download location `installModel()` uses, same as
+"chooseProvider"'s own default) or a saved online provider (`--gateway` for
+Otari, `--chatgpt`); for the local model there is no check here that its
+file exists at all — a missing or oversized one is the agent's own
+background load to report, through the model state above and, if something
+is run before it's loaded, a `session/prompt` that fails in-band with
 `error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"`; this
 host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
-note below already did for `"memory"` alone. From the bundle, only
+note below already did for `"memory"` alone. An online model starts, and a
+conversation moves to one, only after a yes to one of `SkinkProviders`'
+questions (see the module's own comment at the top of this file); `open`
+refuses before anything is spawned if that provider isn't signed in, and
+there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
 `session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
@@ -95,11 +107,40 @@ short grace period) and never leave a process that finishes starting after
 it's no longer wanted, tracked by a token of its own rather than by channel
 id (which a later `open` can reuse); they revoke the pages registry but
 leave the pane open, so a later session adopts whatever page is already
-showing. Only `open`, `close` and `unload` start or stop the agent. A
+showing. Only `open`, `close` and `unload` start or stop the agent, and a
+removed or replaced Otari sign-in stops one that was using it. A
 `session/request_permission` for a page tool gains
 `toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
 agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
 answer counts only for that document.
+
+**Online models.** Nothing goes to one without a yes to one of
+`SkinkProviders.sys.mjs`'s questions, which are Gecko's own prompts over the
+window. There are two:
+
+- `open` asks "Use Otari?" or "Use ChatGPT?" before it starts the agent with
+  that provider. `startAgent` refuses an online provider without the grant
+  that a yes returns. The latest yes is kept in `skink.next.onlineYes` with
+  its provider, server and account, so any change asks again. After a no,
+  `open` fails, no agent starts and no request is made. A yes in the old UI
+  doesn't count.
+- `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
+  UI passes a choice from its own menu instead) asks "Share this
+  conversation?" before a conversation moves to another provider, and returns
+  `null` after a no. Moving to the local model, or to another model from the
+  same provider, doesn't ask.
+
+The chosen model is kept per conversation in the old UI's own record
+(`skink.chatRoute.<session>`), so a conversation moved to the local model in
+one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
+old UI writes the record without it. `session/prompt` reads the record every
+time and asks first if it names an online provider without that yes, or if the
+sign-in was replaced since. With ChatGPT as the default, a change of its active
+account is noticed at the next prompt, which is refused until Skink is reopened
+and asks about the new one. After a no, the prompt gets a JSON-RPC error and
+nothing is sent. The bundle can't name a route: the host rebuilds the prompt,
+and it alone sends skink-agent's private `_skink/prompt`. One prompt is
+prepared or answered at a time; another is refused with an error.
 
 `nextLink` opens the next queued open-with link into this window's one
 pane as soon as the load starts, then pushes `incomingLink` as below,
@@ -179,7 +220,7 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `permissions.load` | — | `{revision, access, acting, tools, …} \| null` | |
-| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Serialized: a save started before an earlier one finishes waits for it. |
+| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Loads and saves run one at a time, in the order they were asked for. A save needs an earlier load; after a failed save, load again first. |
 
 ### Panes (the visible webpane a chat is linked to)
 
