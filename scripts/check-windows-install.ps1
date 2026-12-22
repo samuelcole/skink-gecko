@@ -55,6 +55,7 @@ function Install {
 }
 
 $others = Others
+Check 'Mozilla Firefox is here to compare' ($others -match '(?m)^Mozilla Firefox.* True$')
 if ($Step -eq 'install') {
   Install
   Check 'other programs are untouched' ((Others) -eq $others)

@@ -481,6 +481,8 @@ class Native(e2e.Skink):
                 pane.skinkChat.documentId === String(pane.browsingContext.currentWindowGlobal.innerWindowId);
         """, self.url + "/after.html")
         self.title("popup")
+        time.sleep(1)
+        self.assertEqual(self.js("return window.covered.contentTitle"), "", "a covered page must not be told it can ask")
         self.js("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
         self.assertTrue(self.js("return window.skinkPaneHost.selected() === window.covered"))
         self.title("after not-granted")
