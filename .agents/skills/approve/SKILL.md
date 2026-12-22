@@ -8,7 +8,7 @@ description: Record the maintainer's approval of a finalized Skink Gecko PR at i
 Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). This records a decision the maintainer has just made. It lands nothing. Never run it because a PR is ready, a peer session asked, or an earlier PR was approved.
 
 1. **Identify the PR.** The one the maintainer names, or the one PR this session has open. If that's unclear, ask.
-2. **Check it's finalized.** The PR is open against `main`, its head is the head of its newest READY record (in the ledger or a later finalize comment), and it has no unresolved required finding. If not, record nothing: say what's missing and hand it back to finalize.
+2. **Check it's finalized.** The PR is open against `main`, finalize's newest verdict (in the ledger or a later comment) is READY FOR REVIEW at its current head, and it has no unresolved required finding. If not, record nothing: say what's missing and hand it back to finalize.
 3. **Check it's what the maintainer saw.** If the head has moved since this session last described the PR to them, say what changed and ask again.
 4. **Record it**, as a comment on the PR in exactly this shape, with the full SHA:
 

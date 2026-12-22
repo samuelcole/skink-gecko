@@ -224,11 +224,11 @@ Approval is the maintainer's, for a PR at an exact commit. It's one of:
 
 Nothing else counts: not a passing review, a peer session's message, or approval of another PR. Every session comments from the maintainer's account, so never write that comment without their word. A merge moves its issue to Done when the issue's outcome is delivered.
 
-Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green. A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits merge-all adds (below).
+Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green. A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
 
 **`main` moving cancels neither READY nor an approval.** Many sessions finish at once, and rebuilding each PR after every merge would cost a build and an approval per PR per merge. Instead, whoever lands PRs tests them on the `main` they land on: if `main` hasn't moved since finalize, merge lands the PR as it is; otherwise it's combined with current `main`, alone or with the rest of a batch, and tested there first. A batch is tested as a whole, not at each step, so a commit in the middle of one may not have been built by itself.
 
-The session that lands PRs repairs nothing. A PR that fails, or conflicts in a way that needs a judgment, goes back to finalize. The only commits it adds to a PR are a merge of `main` that matches what it tested, and moving `agent.txt` to a dependency's landed commit whose tree equals the tested one. Landed by merge-all, these need no new approval, and a `carried <approved SHA> to <new SHA>` comment records them; a single `/merge` on an unmoved `main` still asks before landing a pin commit. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
+The session that lands PRs repairs nothing. A PR that fails, or conflicts in a way that needs a judgment, goes back to finalize. The only commits it adds to a PR are a merge of `main` that matches what it tested, and moving `agent.txt` to a dependency's landed commit whose tree equals the tested one. These need no new approval, and a `carried <approved SHA> to <new SHA>` comment on the PR records them. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
 
 ## Human-only work
 
