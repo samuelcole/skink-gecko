@@ -153,6 +153,33 @@ class NativeProgressDecision(unittest.TestCase):
             e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path,
                                            base_timeout=5, stall_timeout=5, ceiling=10, poll=lambda: True)
 
+    def test_replays_the_real_skk396_evidence_log(self):
+        # Verbatim progress numbers from the archived SKK-396 evidence (no prompt
+        # or answer text -- see
+        # ~/.skink-dev/evidence/SKK-396/merge-f48523c/screens/test_native_recall.log):
+        # a real run where the native model was correctly, slowly processing a
+        # valid prompt under genuine contention. check_recalled_answer's old flat
+        # 60s wait would have failed here, since the log shows the turn still
+        # short of done a minute in; wait_for_slow_native_turn, reading the same
+        # log, should ride it out instead.
+        path = self.log(
+            "0.06.193.183 I slot launch_slot_: id  0 | task 7 | processing task, is_child = 0",
+            "0.43.730.902 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second",
+            "0.57.128.325 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2859, progress = 0.85, t =  50.94 s / 56.13 tokens per second",
+            "1.05.048.895 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   3276, progress = 0.97, t =  58.86 s / 55.66 tokens per second",
+        )
+        # The archive ends mid-turn. Extrapolating its own ~56 tokens/second rate,
+        # the remaining 3% of the prompt (then a short reply) lands around t=62s.
+        completes_at = 62.0
+        self.assertGreater(completes_at, 60, "the whole point: past the old flat deadline")
+        clock = FakeClock()
+
+        def check():
+            return clock.t >= completes_at
+
+        e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=clock.sleep)
+        self.assertGreaterEqual(clock.t, completes_at)
+
 
 class Native(e2e.Skink):
     def test_voice_preview(self):
