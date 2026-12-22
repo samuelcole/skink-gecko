@@ -70,6 +70,7 @@ returns `null`/throws if no pane is attached.
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
 | `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. |
+| `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
@@ -205,6 +206,7 @@ is `{channel, type, text}`.
 | Pane | Args | Notes |
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
+| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

@@ -102,6 +102,7 @@ window.electron = {
   selectChatModel: (session, choice) => client.providers.selectChatModel(session, choice),
   hasOtari: () => client.providers.hasOtari(),
   chooseProvider: (provider, account) => client.providers.chooseProvider(provider, account),
+  resetProvider: () => client.providers.resetProvider(),
   chatGPTAccounts: () => client.providers.chatGPTAccounts(),
   cancelChatGPT: () => client.providers.cancelChatGPT(),
   signOutChatGPT: id => client.providers.signOutChatGPT(id),
@@ -130,7 +131,8 @@ window.electron = {
   reactReady() { document.documentElement.dataset.skinkReady = "true"; },
   reloadApp() { location.reload(); },
   on(name, handler) {
-    const listener = event => handler(event.detail);
+    // goose's own handler for this one expects Electron's (event, ...args).
+    const listener = event => name === "set-view" ? handler(null, ...event.detail) : handler(event.detail);
     listeners.addEventListener(name, listener);
     return () => listeners.removeEventListener(name, listener);
   },
