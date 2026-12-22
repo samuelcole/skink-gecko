@@ -1621,9 +1621,9 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        def back():
-            self.real_click(m, "[data-testid=back]")
-            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
+        # The list is its own column, always on screen once an item is
+        # open (there's no back button to return to it): switching which
+        # item is open is just clicking another row directly.
         def go(n, path):
             self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
             self.wait(lambda: (shown() or "").endswith(path), f"item {n}'s page")
@@ -1641,7 +1641,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (shown() or "").endswith("quiet.html"), "the second item's page")
         never_prompts("over another site's page")
 
-        back()
         go(1, "eager.html")
         self.wait(lambda: self.prompt(m), "the held prompt, on its own page")
         self.assertIn("localhost", self.prompt(m))
@@ -1651,7 +1650,9 @@ class UINext(unittest.TestCase):
         # The agent opened this page. Prompts must not offer it Skink's own agent.
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.assertEqual(self.ui_in_pane(m, tab, "return typeof window.wrappedJSObject.agent"), "undefined")
-        back()
+        # Switching to another open item's page, not a back button, is how
+        # this page stops being shown.
+        go(2, "quiet.html")
         self.wait(lambda: self.prompt(m) is None, "the prompt to leave with its page")
         go(1, "eager.html")
         self.wait(lambda: self.prompt(m), "the unanswered prompt to come back")
@@ -1671,7 +1672,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.prompt(m) is None and self.pending(m) == 0, "the old site's prompt to be withdrawn")
 
         # A crash takes the question with it; the reloaded page asks for itself.
-        back()
         self.run_item(m, f"open http://localhost:{port}/eager.html")
         self.wait(lambda: self.prompt(m), "another prompt")
         left = lambda: m.execute_script("return window.PopupNotifications.getNotificationsForBrowser(window.gone).length")

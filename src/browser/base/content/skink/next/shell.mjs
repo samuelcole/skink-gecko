@@ -165,9 +165,10 @@ window.addEventListener("DOMWindowClose", e => {
 
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
-// shell.xhtml's own stylesheet reads "pages" to move the open item's
-// conversation to its own column on the right once a page exists beside
-// it; this attribute doesn't flip again while the same page is loading.
+// shell.xhtml's own stylesheet reads "pages" to split the list/page column
+// when no item is open at all; the open item's own conversation is a fixed
+// column regardless of "pages" (its own [open] rule). This attribute
+// doesn't flip again while the same page is loading.
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
