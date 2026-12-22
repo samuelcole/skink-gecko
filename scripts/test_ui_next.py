@@ -21,9 +21,19 @@ model:
   panes in this window rather than a new Firefox window, and a popup pane
   closes via window.close().
 
-Two more drive a real local-model agent end to end through the shell's own
+The to-do list, with a scripted agent, needs no model either:
+
+- test_list_first_use_and_a_chore: an empty list asks what's next with the
+  box focused; a chore is added, edited, ticked off, fades and leaves.
+- test_list_runs_an_item: an item Skink works on shows its progress and
+  result on its row, and opens to its conversation.
+
+Three more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
 without it:
+
+- test_list_survives_a_restart: items, a ticked-off chore and an item's
+  conversation are what the real agent kept, after the app restarts.
 
 - test_intent_end_to_end: an explicit prompt drives the agent to open a
   page and call its own WebMCP tool, with a permission prompt gating the
@@ -165,16 +175,21 @@ MODEL_BYTES = 5_060_482_240
 MODEL_STEP = 120
 
 
-# Asks for permission on every prompt, records the answer, and dies on request.
+# Keeps a list in memory. Asks for permission on every prompt except one that
+# starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
 import json, os, select, sys
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
-def update(u): out(method="session/update", params={"sessionId": "s", "update": u})
-def task(**t): out(method="_skink/task", params={"sessionId": "s", "task": {"identifier": "t", **t}})
+def update(u): out(method="session/update", params={"sessionId": sid, "update": u})
+def task(**t):
+    for i in items:
+        if i.get("sessionId") == sid: i["status"] = t["status"]
+    out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
-turn = None
-n = 0
+items = []
+sid = None
+n = sessions = 0
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
     if not select.select([sys.stdin], [], [], 0.1)[0]: continue
@@ -182,15 +197,34 @@ while True:
     if not line: break
     m = json.loads(line)
     method = m.get("method")
+    p = m.get("params") or {}
     if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
-    elif method == "session/new": out(id=m["id"], result={"sessionId": "s"})
+    elif method == "session/new":
+        sessions += 1; out(id=m["id"], result={"sessionId": f"s{sessions}"})
+    elif method == "skink/items":
+        found = [i for i in items if i["identifier"] == p.get("id")]
+        if p.get("action") == "add":
+            found = [{"identifier": f"i{len(items) + 1}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            items += found
+        elif p.get("action") == "remove": items.remove(found[0])
+        elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
     elif method == "session/prompt":
-        turn = m["id"]; n += 1; call = f"tool-{n}"; ask = f"approval-{n}"; text = m["params"]["prompt"][0]["text"]; title = text if text.startswith("pages__") else "pages__a_b_page__search"
-        update({"sessionUpdate": "user_message_chunk", "content": m["params"]["prompt"][0]})
+        sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
+        update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
         task(status="running")
+        if text.startswith("say "):
+            while not os.path.exists(data + "/go"): select.select([], [], [], 0.1)
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
+            for i in items:
+                if i.get("sessionId") == sid: i["result"] = text[4:]
+            task(status="idle", stopReason="end_turn")
+            out(id=turn, result={"stopReason": "end_turn"})
+            continue
+        call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
-        out(id=ask, method="session/request_permission", params={"sessionId": "s", "options": [
+        out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
             "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
     elif method is None:
@@ -207,8 +241,14 @@ class UINext(unittest.TestCase):
     output: Path
     model: "Path | None" = None
 
-    def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None) -> Marionette:
+    def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
+                again: bool = False) -> Marionette:
+        """again: start the copy this test already ran, with the same profile
+        and data, after quit_app()."""
+        if again:
+            return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = root
         app = root / APP_NAME
         subprocess.run(
             ["ditto", str(self.app_src.resolve()), str(app)] if MAC else ["cp", "-a", str(self.app_src.resolve()), str(app)],
@@ -256,6 +296,10 @@ class UINext(unittest.TestCase):
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )
+        return self.launch(url)
+
+    def launch(self, url: str = None) -> Marionette:
+        root, app, profile, data = self.root, self.root / APP_NAME, self.root / "profile", self.data_root
         env = {
             "HOME": str(root),
             "PATH": "/usr/bin:/bin",
@@ -278,6 +322,7 @@ class UINext(unittest.TestCase):
             start_new_session=True,
         )
         self.addCleanup(self.stop, proc)
+        self.proc = proc
         active_port = profile / "MarionetteActivePort"
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -300,6 +345,12 @@ class UINext(unittest.TestCase):
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
+
+    def quit_app(self, m: Marionette) -> None:
+        """Quit as a person would, and wait until it's gone."""
+        m.execute_script("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit))")
+        self.proc.wait(timeout=30)
+        (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
 
     def stop(self, proc: subprocess.Popen) -> None:
         if proc.poll() is not None:
@@ -413,6 +464,29 @@ class UINext(unittest.TestCase):
             return "clicked";
         """, script_args=[selector])
         self.assertEqual(hit, "clicked", f"{selector} can't be clicked")
+
+    def rows(self, m: Marionette) -> list:
+        """What each row on the list shows, top to bottom."""
+        return m.execute_script("""
+            const text = (row, id) => row.querySelector(`[data-testid=${id}]`)?.innerText ?? null;
+            return [...document.querySelectorAll('[data-testid=item]')].map(row => ({
+              name: text(row, "item-open"), status: text(row, "item-status"), result: text(row, "item-result"),
+              run: text(row, "item-run"), state: row.dataset.state}));
+        """)
+
+    def add_item(self, m: Marionette, text: str) -> None:
+        self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+        self.wait(lambda: text in [row["name"] for row in self.rows(m)], f"{text!r} on the list")
+
+    def run_item(self, m: Marionette, text: str) -> None:
+        """Add an item, start Skink on it and open its conversation."""
+        self.add_item(m, text)
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
+        # A permission request opens it by itself.
+        self.wait(lambda: m.execute_script("""
+            document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')?.click();
+            return !!document.querySelector('[data-testid=back]');
+        """), "the item's conversation")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
         """The tool-call row (test-id contract) whose own text names a
@@ -740,6 +814,82 @@ class UINext(unittest.TestCase):
         # Clean up the second popup directly (not re-testing A1 a second time).
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[popup2_tab])
 
+    def test_list_first_use_and_a_chore(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        focused = "return document.activeElement?.dataset.testid"
+        self.wait(lambda: m.execute_script(focused) == "composer-input", "the box to have focus on open")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=list-heading]').innerText"),
+                         "What’s next?")
+        self.assertEqual(self.rows(m), [])
+        self.screenshot(m, f"{self._testMethodName}-first-use")
+        self.add_item(m, "fold the laundry")
+        self.assertEqual(m.execute_script(focused), "composer-input", "adding must leave the box ready for more")
+        self.add_item(m, "water the plants")
+        self.assertEqual([(r["name"], r["status"], r["result"], r["state"]) for r in self.rows(m)],
+                         [("fold the laundry", None, None, "open"), ("water the plants", None, None, "open")],
+                         "adding an item must not start it")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " today" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["name"] == "fold the laundry today", "the edit")
+        self.screenshot(m, f"{self._testMethodName}-list")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "the chore to be ticked off")
+        self.screenshot(m, f"{self._testMethodName}-ticked")
+        self.wait(lambda: [r["name"] for r in self.rows(m)] == ["water the plants"], "the chore to leave the list")
+        self.real_click(m, "[data-testid=item-remove]")
+        self.wait(lambda: self.rows(m) == [], "the removed item to go")
+
+    def test_list_runs_an_item(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "say The cafe closes at six.")
+        self.add_item(m, "say Later.")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "progress on the row")
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Waiting for its turn…", "the second item to wait")
+        self.screenshot(m, f"{self._testMethodName}-working")
+        (self.data_root / "go").touch()
+        self.wait(lambda: [r["result"] for r in self.rows(m)] == ["The cafe closes at six.", "Later."],
+                  "both results on their rows")
+        self.assertEqual([r["state"] for r in self.rows(m)], ["open", "open"], "a finished item stays until it's ticked off")
+        self.screenshot(m, f"{self._testMethodName}-results")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "The cafe closes at six.",
+            "the item's own conversation")
+        self.real_type(m, "[data-testid=composer-input]", "say On Sundays too." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length") == 2,
+                  "a follow-up in the same conversation")
+        self.screenshot(m, f"{self._testMethodName}-conversation")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: len(self.rows(m)) == 2, "the list again, with no new item")
+
+    def test_list_survives_a_restart(self):
+        self.require_model()
+        m = self.run_app(ui_next=True, model=True)
+        self.wait_agent_ready(m)
+        self.add_item(m, "fold the laundry")
+        self.add_item(m, "Reply with only the word pelican.")
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
+        self.wait(lambda: "pelican" in (self.rows(m)[1]["result"] or "").lower(), "the result", timeout=MODEL_STEP)
+        self.add_item(m, "water the plants")
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[-1]["state"] == "done", "the chore to be ticked off")
+        before = self.rows(m)[:2]
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m) == before, "the same list, without the chore ticked off before")
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.wait(lambda: "pelican" in (m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") or "").lower(),
+            "the item's conversation from before the restart", timeout=60)
+
     def test_an_agent_that_never_answers_is_still_stopped(self):
         """Closing the channel must end the agent's process even when it
         ignores stdin and SIGTERM, whether it got stuck before or after
@@ -782,10 +932,9 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         shown = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
 
-        self.real_type(m, "[data-testid=composer-input]", "first" + Keys.ENTER)
-        self.wait(shown, "the permission prompt")
-        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
-                         "sending must not drop keyboard focus")
+        self.add_item(m, "first")
+        self.real_click(m, "[data-testid=item-run]")
+        self.wait(shown, "the question to open by itself")
         prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
         self.assertIn("pages__a_b_page__search", prompt)
         self.assertIn('"q": "x"', prompt)
@@ -830,7 +979,7 @@ class UINext(unittest.TestCase):
             const pane = window.skinkPaneHost?.selected();
             return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "lookup");
         """), "the page to offer its tool")
-        self.real_type(m, "[data-testid=composer-input]", f"pages__127_0_0_1_{port}_page__lookup" + Keys.ENTER)
+        self.run_item(m, f"pages__127_0_0_1_{port}_page__lookup")
         self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
             "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
             "the prompt to name the page")
@@ -891,11 +1040,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
 
-        self.real_type(
-            m, "[data-testid=composer-input]",
-            f"Open {url} and then use its own lookup tool. Tell me what it returns.",
-        )
-        self.real_click(m, "[data-testid=composer-send]")
+        self.run_item(m, f"Open {url} and then use its own lookup tool. Tell me what it returns.")
 
         self.wait(
             lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-question]')"),
