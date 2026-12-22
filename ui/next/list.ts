@@ -47,6 +47,8 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
+const NO_MODEL = "This hasn't started, because Skink's AI isn't set up yet. Start it again to set that up.";
+
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
 function readable(error: unknown): string {
@@ -73,6 +75,10 @@ export class TaskList {
   // "loading" blocks, not a failed load.
   #modelReady: boolean;
   #modelWaitingEntries: ModelWaitingEntry[] = [];
+  // There's no model at all, so a run asks where to get one first.
+  #modelMissing = false;
+  #askForModel: (() => Promise<boolean>) | undefined;
+  #asking = false;
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -89,7 +95,9 @@ export class TaskList {
   #disposed = false;
   #stopTask: Unsubscribe;
 
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready") {
+  /** `askForModel` resolves true once there's a model to use. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean>) {
+    this.#askForModel = askForModel;
     this.#client = client;
     this.#cwd = cwd;
     this.#modelReady = model !== "loading";
@@ -119,13 +127,34 @@ export class TaskList {
     for (const entry of waiting) entry.resolve(false);
   }
 
-  /** A later `_skink/model` push. "Ready" and "failed" are treated alike;
-   * a failed load reaches the agent through the chain below instead. */
-  setModelState(state: ModelState["state"]): void {
-    const ready = state !== "loading";
-    if (ready === this.#modelReady) return;
-    this.#modelReady = ready;
-    if (!ready) return; // nothing to drain; a regression to "loading" isn't expected
+  /** The model's state, at the start or from a later `_skink/model` push.
+   * A failed load reaches the agent through the chain below, for its own
+   * retry, unless there's no model to load. */
+  setModelState(state: ModelState["state"], reason?: ModelState["reason"]): void {
+    this.#modelMissing = state === "failed" && reason === "model_missing" && !!this.#askForModel;
+    this.#modelReady = state !== "loading" && !this.#modelMissing;
+    if (this.#modelReady) this.#startWaiting();
+    else if (this.#modelWaitingEntries.length) void this.#findModel();
+  }
+
+  async #findModel(): Promise<void> {
+    if (!this.#modelMissing || this.#asking) return;
+    this.#asking = true;
+    const ready = await this.#askForModel!();
+    this.#asking = false;
+    if (ready) {
+      this.setModelState("ready");
+      return;
+    }
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    const runErrors = { ...this.#state.runErrors };
+    for (const { id } of waiting) runErrors[id] = NO_MODEL;
+    this.#set({ modelWaiting: [], runErrors });
+    for (const entry of waiting) entry.resolve(false);
+  }
+
+  #startWaiting(): void {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     this.#set({ modelWaiting: [] });
@@ -366,6 +395,7 @@ export class TaskList {
       return new Promise<boolean>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, resolve });
         this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
+        void this.#findModel();
       });
     }
     return this.#enqueue(id, followUp);

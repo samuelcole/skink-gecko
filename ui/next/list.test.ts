@@ -13,7 +13,8 @@ import { needsYou, TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
-function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = []) {
+function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
+                   askForModel?: () => Promise<boolean>) {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
@@ -105,7 +106,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", model);
+  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel);
   return {
     list, items, suggestions, sent, finish,
     failNext(...errors: object[]) {
@@ -614,4 +615,84 @@ test("an agent that can't give suggestions still gives the list, with no error",
   assert.equal(list.getSnapshot().error, null);
   assert.equal(list.getSnapshot().items!.length, 1);
   assert.deepEqual(offered(list), []);
+});
+
+/** An agent with no model, and the question of where to get one. */
+function withoutModel(seed: Partial<Item>[]) {
+  const answers: ((ready: boolean) => void)[] = [];
+  const agent = fakeAgent(seed, "loading", [], () => new Promise(resolve => answers.push(resolve)));
+  return { ...agent, answers };
+}
+
+test("with no model, starting tasks asks once, and they run in order once there is one", async () => {
+  const { list, answers, prompts, finish } = withoutModel([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  assert.equal(answers.length, 0, "nothing is asked before a task is started");
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  assert.equal(answers.length, 1);
+  assert.deepEqual([list.getSnapshot().modelWaiting, prompts()], [["i1", "i2"], []]);
+  answers[0]!(true);
+  await settle();
+  assert.deepEqual(prompts(), ["a"]);
+  finish("ok");
+  await settle();
+  assert.deepEqual(prompts(), ["a", "b"]);
+  finish("ok");
+  await settle();
+  void list.run("i1", "more");
+  await settle();
+  assert.equal(answers.length, 1, "it isn't asked again");
+});
+
+test("a task started while the model loads is held, and asked about, if there turns out to be none", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  void list.run("i1");
+  list.setModelState("failed", "model_missing");
+  await settle();
+  assert.deepEqual([answers.length, prompts()], [1, []]);
+});
+
+test("no answer leaves the task in the list with a way to retry, which asks again", async () => {
+  const { list, answers, items, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  const ran = list.run("i1");
+  await settle();
+  answers[0]!(false);
+  assert.equal(await ran, false);
+  const { modelWaiting, runErrors } = list.getSnapshot();
+  assert.deepEqual([modelWaiting, items.length, prompts()], [[], 1, []]);
+  assert.match(runErrors.i1!, /hasn't started/);
+  void list.run("i1");
+  await settle();
+  assert.equal(answers.length, 2);
+  assert.deepEqual(list.getSnapshot().runErrors, {});
+  answers[1]!(true);
+  await settle();
+  assert.deepEqual(prompts(), ["a"]);
+});
+
+test("a task stopped during the question doesn't run or complain after it", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  list.stop("i1");
+  answers[0]!(false);
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().runErrors], [[], {}]);
+});
+
+test("too little memory isn't a missing model, so nothing is asked", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "memory");
+  void list.run("i1");
+  await settle();
+  assert.deepEqual([answers.length, prompts()], [0, ["a"]]);
 });
