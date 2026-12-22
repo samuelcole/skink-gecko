@@ -175,6 +175,66 @@ class Native(e2e.Skink):
                   "address navigation for the linked chat")
         self.assertFalse(self.server.received_post)
 
+    def menu_settings(self):
+        # Skink's window has no menu bar, so macOS shows the hidden window's.
+        self.js("""
+            const doc = Services.appShell.hiddenDOMWindow.document;
+            Services.tm.dispatchToMainThread(() => doc.getElementById("menu_settings").doCommand());
+        """)
+
+    def settings_shown(self):
+        return self.ui("return !!document.querySelector('[data-testid=settings-models-tab]')?.checkVisibility()")
+
+    def no_firefox_window(self):
+        self.assertFalse(self.js('return !!Services.wm.getMostRecentWindow("navigator:browser")'))
+
+    @unittest.skipUnless(e2e.MAC, "the application menu is macOS only")
+    def test_gateway_menu_settings(self):
+        self.welcome()
+        self.menu_settings()
+        time.sleep(1)
+        self.no_firefox_window()
+        self.welcome()
+
+        self.choose_gateway()
+        # A request made during setup doesn't surprise the user afterwards.
+        self.assertFalse(self.settings_shown())
+        self.menu_settings()
+        self.wait(self.settings_shown, "Skink's settings", 15)
+        self.no_firefox_window()
+        (e2e.args.output / "menu-settings.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # With no window open, the menu item opens one on the same page.
+        self.js("""
+            const hidden = Services.appShell.hiddenDOMWindow;
+            const menu = hidden.document.getElementById("menu_settings");
+            const old = window;
+            hidden.setTimeout(() => {
+                old.close();
+                hidden.setTimeout(() => menu.doCommand(), 1000);
+            }, 0);
+        """)
+        def reopened():
+            handles = self.m.chrome_window_handles
+            return handles and self.window() and self.settings_shown()
+        time.sleep(2)
+        self.wait(reopened, "settings in a new window", 30)
+        self.no_firefox_window()
+
+    def test_gateway_reset_provider(self):
+        self.choose_gateway()
+        self.click_ui("Settings")
+        self.wait(self.settings_shown, "settings", 15)
+        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), "--gateway")
+        self.click_ui("Reset Provider and Model")
+        self.wait(lambda: self.js('return Services.prefs.getStringPref("skink.agent.model", "") === ""'),
+                  "cleared provider", 20)
+        self.wait_for_chat_document()
+        self.welcome()
+        # Resetting the choice keeps the saved sign-in.
+        self.wait(lambda: "Use saved Otari" in self.text(), "saved sign-in")
+        (e2e.args.output / "reset-provider.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
     def test_external_links(self):
         def panes():
             return self.js("""
