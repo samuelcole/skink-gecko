@@ -2334,6 +2334,12 @@ class UINext(unittest.TestCase):
         self.assertIn("result", self.say(m, session, "Still here",
                                          route={"api": second.api, "model": "second-model", "key": "second-key"})())
         self.assertEqual((len(first.requests), second.requests), (2, []))
+        # The agent ignores a route there anyway, but not in its own private
+        # method, which only the host may use.
+        reply = self.rpc(m, "_skink/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "Still here"}],
+                                              "route": {"api": second.api, "model": "second-model", "key": "second-key"}})()
+        self.assertEqual(reply["error"]["code"], -32601)
+        self.assertEqual((len(first.requests), second.requests), (2, []))
 
         # Yes: the second server gets the conversation, and the first no more of it.
         moved = self.request(m, "selectChatModel", session, there)
@@ -2424,6 +2430,14 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(first.requests), 1)
         self.assertNotIn("Must stay private", first.requests[0]["body"])
 
+        # Another model from the same provider is no new destination.
+        moved = self.request(m, "selectChatModel", session,
+                             {"provider": "Otari", "destination": first.api, "model": "second-model"})
+        self.assertEqual(moved(), {"value": "Otari · second-model"})
+        self.assertIn("result", self.say(m, session, "Again")())
+        self.assertIsNone(self.question(m))
+        self.assertEqual([json.loads(r["body"])["model"] for r in first.requests], ["fixture", "second-model"])
+
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
         fixture = """
@@ -2456,6 +2470,21 @@ class UINext(unittest.TestCase):
         self.assertEqual(sent(), "[]")
         self.assertIn("result", self.say(m, session, "Name a flower")())
         self.assertIn("Name a flower", sent())
+
+        # Another account is active now: the yes wasn't for that one.
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.realAccounts = ChatGPT.accounts;
+            ChatGPT.accounts = async () => [{id: "another", label: "another@example.org", connected: true, active: true}];
+        """)
+        before = sent()
+        self.assertIn("different account", self.say(m, session, "Must stay private")()["error"]["message"])
+        self.assertEqual(sent(), before)
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.accounts = ChatGPT.realAccounts;
+        """)
+        self.assertIn("result", self.say(m, session, "Go ahead")(), "a refused message must not block the next")
 
         # A conversation that starts on Otari reaches ChatGPT only after a yes.
         server = self.stand_in()

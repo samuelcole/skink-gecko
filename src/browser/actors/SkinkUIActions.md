@@ -114,7 +114,9 @@ The chosen model is kept per conversation in the old UI's own record
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
 old UI writes the record without it. `session/prompt` reads the record every
 time and asks first if it names an online provider without that yes, or if the
-sign-in was replaced since. After a no, the prompt gets a JSON-RPC error and
+sign-in was replaced since. With ChatGPT as the default, a change of its active
+account is noticed at the next prompt, which is refused until Skink is reopened
+and asks about the new one. After a no, the prompt gets a JSON-RPC error and
 nothing is sent. The bundle can't name a route: the host rebuilds the prompt,
 and it alone sends skink-agent's private `_skink/prompt`. One prompt is
 prepared or answered at a time; another is refused with an error.

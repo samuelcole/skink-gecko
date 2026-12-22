@@ -749,6 +749,15 @@ export function connect(window) {
   async function agreedRoute(session, current) {
     const record = chatRoute(session);
     if (!record) {
+      // This agent is tied to the account it started with. Otari's sign-in
+      // is watched (watchSignIns), but ChatGPT has nothing to watch.
+      if (defaultRoute.provider === "ChatGPT") {
+        const now = await onlineRoute(defaultRoute);
+        current();
+        if (!sameAccount(now, defaultRoute)) {
+          throw new Told("Not sent. ChatGPT is signed in to a different account now. Reopen Skink to use it.");
+        }
+      }
       // Another window may have replaced the yes this agent started with.
       if (defaultRoute.provider !== "Local" && !agreeToUse(window, defaultRoute)) {
         throw new Told("Not sent. Skink needs your OK to use " + defaultRoute.provider + ".");
@@ -788,7 +797,7 @@ export function connect(window) {
           const { destination: api, model } = route;
           params.route = { api, model, key: gatewayCredentials(api).key };
         } else {
-          if (!chatGPT) {
+          if (chatGPT?.account !== route.account) {
             const service = await startChatGPT();
             closeWith(service, liveProc);
             current();
