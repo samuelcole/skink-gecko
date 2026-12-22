@@ -169,7 +169,7 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `permissions.load` | — | `{revision, access, acting, tools, …} \| null` | |
-| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Loads and saves run one at a time, in the order they were asked for. A save needs an earlier load, and another one after a failed save. |
+| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Loads and saves run one at a time, in the order they were asked for. A save needs an earlier load; after a failed save, load again first. |
 
 ### Panes (the visible webpane a chat is linked to)
 

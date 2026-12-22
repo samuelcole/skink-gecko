@@ -93,7 +93,7 @@ scripts/build.sh        # build the renderer and Firefox in a shared build slot,
 scripts/check.sh "dist/Skink Gecko.app"
 ```
 
-`cd ui && npm test` type-checks the new UI, runs the client, in-process transport and bridge tests, and runs the drift check. `scripts/check.sh` also fails if the packaged new-UI bundle's module list (`skink/next/bundle/modules.json`) names a file from goose.
+`cd ui && npm test` type-checks the new UI, runs the client, in-process transport and bridge tests, and runs the drift check. `scripts/check.sh` also fails if the packaged new-UI bundle's module list (`skink/next/bundle/modules.json`) names a file from goose, or if the new UI's source, or anything it imports, uses web storage (`scripts/check-ui-next-storage.py`).
 
 To check the new UI's shell on a packaged app (both pref states, and that its in-process host refuses other callers):
 
@@ -411,6 +411,7 @@ The default asks for approval of the whole batch. Guide mode blocks actions. If 
   - `task.ts` is a pure reducer from the agent's updates (live, or replayed by `session/load`) and its `_skink/task` status to a `TaskView`: turns, tool calls with their permission outcome, and whether it's waiting.
   - `store.ts` gives React a snapshot of one session. It attaches as soon as it's created, so a replay that lands before React subscribes isn't lost.
   - Preferences are read and replaced through `skink/preferences`, by revision. Nothing goes to web storage.
+  - Site permissions are read and saved through `skink/permissions`, also by revision, in a separate settings process, so neither the model nor a page can save one. Both UIs share them. Nothing in the new UI sets them yet.
   - `npm test` in `ui/` checks the reducer against recorded agent transcripts (`ui/src/agent/fixtures/`), and `npm run test:live` (with `SKINK_AGENT` and `SKINK_TEST_MODEL`) checks a live turn and its replay against a real agent.
   - The old UI doesn't use this layer yet; it still talks to the agent through goose's own session code.
 - `scripts/build-renderer.sh` uses the pinned checkout's Node and pnpm tools, lockfile, ACP client and message catalogs. The Vite plugin in `scripts/renderer` applies Gecko adaptations to temporary copies. Firefox packages the bundle in `omni.ja`. Both it and `scripts/services/build.mjs` treat `ui/` as an overlay on goose's own `src/`; `node scripts/check-module-moves.mjs` checks that invariant against the current working tree (`ui/moved-from-goose.txt` lists the paths this repo has taken over from goose so far) and that a brand-new overlay file still resolves when imported from an overlay sibling, a goose file, a services `"skink/"` alias, a plain relative import from outside both trees, or a bare package found only in goose/ui/desktop's own `node_modules`.
