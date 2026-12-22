@@ -32,7 +32,8 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
-const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel"]);
+const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
+  "skink/items"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -141,7 +142,6 @@ export function connect(window) {
   const tokens = new Set();
   let registry = null; // the pages registry bound to the live session, once known
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
-  let selectionObserver = null;
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
   // so a permission request also carries the page's real address. An answer
   // counts only for the document the request named: callPageTool() refuses
@@ -157,9 +157,9 @@ export function connect(window) {
     return [WEBPANE_OPEN];
   }
 
-  function computeTools() {
+  function computeTools(pane) {
     const tools = baseTools();
-    const browser = pane.browser;
+    const browser = pane?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) return tools;
     const uri = browser.currentURI;
     if (!uri || !["http", "https"].includes(uri.scheme)) return tools;
@@ -194,54 +194,84 @@ export function connect(window) {
   }
 
   // The chat-like object skinkPaneHost.createPane() takes (shell.mjs):
-  // `.browser` it reads and (on crash recovery) reassigns, `.event()` for
-  // loading/closed notifications, `.report()` on every load and navigation,
-  // and `.stop()` on close. Reused as the one pane this window owns, kept
-  // open across an agent disconnect or a later session: only the registry
-  // is session-scoped.
-  let paneBrowser = null;
-  const pane = {
-    // shell.mjs replaces the browser after a crash, so watch whichever is current.
-    get browser() {
-      return paneBrowser;
-    },
-    set browser(browser) {
-      paneBrowser = browser;
-      selectionObserver?.disconnect();
-      selectionObserver = null;
-      if (browser) watchSelection(browser);
-    },
-    report() {
-      (registry ?? pendingRegistry)?.update(computeTools());
-    },
-    event(type) {
-      if (type === "closed") {
-        this.browser = null;
-        (registry ?? pendingRegistry)?.update(baseTools());
-      }
-    },
-    stop() {
-      // Nothing of our own to cancel here: a site-tool call's own abort
-      // signal (from SkinkPagesServer's "notifications/cancelled") already
-      // reaches PageActions:Abort directly, and skink-agent's own approval
-      // wait isn't ours to interrupt.
-    },
-  };
+  // `.task` says whose page it is, `.browser` it reads and (on crash
+  // recovery) reassigns, `.event()` for loading/closed notifications,
+  // `.report()` on every load and navigation, and `.stop()` on close. One
+  // per session, kept open across an agent disconnect or another session's
+  // turn; the null one holds links opened from outside.
+  const panes = new Map();
+  let viewing = null; // the session on show; "" for an item with no session yet, null for the list
 
-  // The tools offered depend on whether this pane is the shown one
-  // (computeTools() above); nothing else tells this window when that
-  // changes, so watch the one DOM signal shell.mjs's render() itself
-  // flips (the browser's own visibility) and republish on every change.
-  function watchSelection(browser) {
-    selectionObserver = new window.MutationObserver(() => pane.report());
-    selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
+  function createPane(task) {
+    let paneBrowser = null;
+    let selectionObserver = null;
+    const pane = {
+      task,
+      // shell.mjs replaces the browser after a crash, so watch whichever is current.
+      get browser() {
+        return paneBrowser;
+      },
+      set browser(browser) {
+        paneBrowser = browser;
+        selectionObserver?.disconnect();
+        selectionObserver = null;
+        // The tools offered depend on whether this pane is the shown one
+        // (computeTools() above); nothing else tells this window when that
+        // changes, so watch the one DOM signal shell.mjs's render() itself
+        // flips (the browser's own visibility) and republish on every change.
+        if (browser) {
+          selectionObserver = new window.MutationObserver(() => pane.report());
+          selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
+        }
+      },
+      report() {
+        // Only the live session's own page has tools to offer it.
+        if (registry && registry.sessionId === pane.task) registry.update(computeTools(pane));
+      },
+      event(type) {
+        if (type === "closed") {
+          this.browser = null;
+          panes.delete(this.task);
+          this.report();
+        }
+      },
+      stop() {
+        // Nothing of our own to cancel here: a site-tool call's own abort
+        // signal (from SkinkPagesServer's "notifications/cancelled") already
+        // reaches PageActions:Abort directly, and skink-agent's own approval
+        // wait isn't ours to interrupt.
+      },
+    };
+    panes.set(task, pane);
+    return pane;
   }
 
-  function ensureBrowser() {
+  function ensurePane(task) {
     const host = window.skinkPaneHost;
     check(host);
+    const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
-    return pane.browser;
+    return pane;
+  }
+
+  function view(session) {
+    viewing = session;
+    window.skinkPaneHost?.view(session || null);
+  }
+
+  // An item opened from the list, with a page beside it, takes that page.
+  // Only the UI knows which item is on show: another one's session can start
+  // first, so this waits for the UI to name the session (pane.place).
+  function adoptPage(sessionId) {
+    if (panes.has(sessionId)) return;
+    const pane = panes.get(null);
+    if (pane) {
+      panes.delete(null);
+      pane.task = sessionId;
+      panes.set(sessionId, pane);
+    }
+    window.skinkPaneHost?.adopt(sessionId);
+    pane?.report();
   }
 
   function startLoad(browser, href) {
@@ -251,8 +281,8 @@ export function connect(window) {
     window.skinkPaneHost.reveal(browser);
   }
 
-  async function ensurePaneLoaded(url, signal) {
-    const browser = ensureBrowser();
+  async function ensurePaneLoaded(pane, url, signal) {
+    const { browser } = pane;
     let status;
     const progress = {
       QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
@@ -289,7 +319,7 @@ export function connect(window) {
     return { browser, status };
   }
 
-  async function openPane(args, signal) {
+  async function openPane(session, args, signal) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
     }
@@ -298,9 +328,10 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    let browser, status;
+    let pane, browser, status;
     try {
-      ({ browser, status } = await ensurePaneLoaded(url.href, signal));
+      pane = ensurePane(session);
+      ({ browser, status } = await ensurePaneLoaded(pane, url.href, signal));
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
@@ -326,9 +357,9 @@ export function connect(window) {
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
   }
 
-  async function callPageTool(name, binding, args, signal) {
+  async function callPageTool(session, name, binding, args, signal) {
     const { documentId, rawName, revision } = binding;
-    const browser = pane.browser;
+    const browser = panes.get(session)?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
       return { text: "The page is no longer shown.", isError: true };
     }
@@ -368,9 +399,12 @@ export function connect(window) {
     }
   }
 
-  async function dispatchTool(name, args, binding, signal) {
-    if (binding?.kind === "open") return openPane(asObject(args), signal);
-    if (binding?.kind === "page") return callPageTool(name, binding, asObject(args), signal);
+  // `session` is the one the registry was made for, so a late call can only
+  // reach that session's own page.
+  async function dispatchTool(session, name, args, binding, signal) {
+    if (!session) return { text: "The page pane isn't ready.", isError: true };
+    if (binding?.kind === "open") return openPane(session, asObject(args), signal);
+    if (binding?.kind === "page") return callPageTool(session, name, binding, asObject(args), signal);
     return { text: "The page tool is no longer available.", isError: true };
   }
 
@@ -388,11 +422,11 @@ export function connect(window) {
       revokeRegistryRecord(registry);
       registry = null;
     }
-    const created = SkinkPagesServer.bindRegistry(dispatchTool, dispatchFrame);
+    const record = { sessionId: null };
+    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame);
     tokens.add(created.token);
-    // The pane (if any) is kept across sessions; a new one adopts it as-is.
-    created.update(computeTools());
-    pendingRegistry = { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update, sessionId: null };
+    created.update(baseTools());
+    pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
     return [{ name: "pages", type: "http", url: created.url, headers: [{ name: "Authorization", value: "Bearer " + created.token }] }];
   }
 
@@ -460,6 +494,7 @@ export function connect(window) {
             if (!parsed.error && typeof sessionId === "string") {
               pendingRegistry.sessionId = sessionId;
               registry = pendingRegistry;
+              registry.update(computeTools(panes.get(sessionId)));
             } else {
               revokeRegistryRecord(pendingRegistry);
             }
@@ -501,6 +536,10 @@ export function connect(window) {
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
       return { sessionId: params.sessionId, prompt: params.prompt };
+    }
+    if (method === "skink/items") {
+      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId"];
+      return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     check(typeof params.sessionId === "string"); // session/cancel
     return { sessionId: params.sessionId };
@@ -546,9 +585,7 @@ export function connect(window) {
     const url = parseWebUrl(raw);
     if (url) {
       try {
-        const browser = ensureBrowser();
-        startLoad(browser, url.href);
-        SkinkAgent._loaded(browser).then(() => pane.report()).catch(() => {});
+        startLoad(ensurePane(null).browser, url.href);
       } catch {
         // Best effort: still tell the shell a link arrived even if the pane didn't accept it.
       }
@@ -613,6 +650,36 @@ export function connect(window) {
         const [id] = args;
         if (id === channel) disconnectAgent();
         return;
+      }
+
+      // The item on show changed: its pages come with it. The layout is
+      // shell.mjs's, so only whether there is a place matters, not where.
+      if (action === "pane.place") {
+        const [session, place] = args;
+        check(typeof session === "string");
+        // "" straight to a session, with no null between, is the item on
+        // show getting its session.
+        if (place) {
+          if (viewing === "" && session) adoptPage(session);
+          view(session);
+        }
+        else if (viewing === session) view(null);
+        return;
+      }
+
+      if (action === "pane.close") {
+        const [session] = args;
+        check(typeof session === "string" && session);
+        window.skinkPaneHost?.closeTask(session);
+        return;
+      }
+
+      // A link the person clicked in an answer opens in that item's page.
+      if (action === "link") {
+        const url = parseWebUrl(args[0]);
+        check(url);
+        startLoad(ensurePane(viewing || null).browser, url.href);
+        return { ok: true };
       }
 
       if (action === "nextLink") {

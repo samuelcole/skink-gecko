@@ -45,8 +45,8 @@ principal. That keeps out other documents and the shell loaded in a frame.
 It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
-It serves `config`, `open`, `send`, `close` and `nextLink`; every other
-action still rejects with `"<action>" is not available in the new UI yet`.
+It serves `config`, `open`, `send`, `close`, `nextLink`, `link`, `pane.place`
+and `pane.close`; every other action still rejects with `"<action>" is not available in the new UI yet`.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
 handles.
@@ -62,9 +62,11 @@ skink-agent process per shell window, started (and read) with
 never touches local memory. `skink.agent.model` must already name an
 absolute path to an existing file; there is no setup, ChatGPT or Otari path
 here. From the bundle, only `initialize`, `session/new`, `session/load`,
-`session/prompt` and `session/cancel` reach the agent, each rebuilt from only
-the fields that method needs rather than whatever else the bundle sent;
-`session/new`'s and `session/load`'s `cwd` must be the configured working directory. Any other
+`session/prompt`, `session/cancel` and `skink/items` (the to-do list) reach
+the agent, each rebuilt from only the fields that method needs rather than
+whatever else the bundle sent. `skink/items` stays out of `SkinkUIParent`'s
+own `METHODS`: the old UI's renderer has no use for the list. For
+`session/new` and `session/load`, `cwd` must be the configured working directory. Any other
 method is refused with a `-32601` JSON-RPC error on the `message` channel,
 never forwarded. A reply the bundle sends back is forwarded only if its `id`
 matches a request skink-agent itself sent and that is still open, and only

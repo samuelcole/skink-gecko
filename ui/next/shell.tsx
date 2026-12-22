@@ -3,22 +3,25 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The entry point of the new UI's own bundle, behind skink.ui.next. Working
-// skeleton, not the final design: plain, legible, accessible, using only
-// Firefox's own design-system tokens, with no bubbles, avatars or invented
-// copy — this is a user agent, not a chatbot.
+// skeleton, not the final design. It opens to the person's to-do list, not
+// an empty chat: this is a user agent, not a chatbot.
 //
-// Sequencing lives in ./boot.ts, which has no DOM dependency of its own and
-// is tested under Node (boot.test.ts); everything below is thin — React
-// state that mirrors boot()'s callbacks, and components that render a
-// TaskView (ui/src/agent/task.ts) as it comes.
+// Connecting lives in ./boot.ts and what the list does in ./list.ts. Both
+// have no DOM dependency and are tested under Node; everything below is
+// thin: components that render the list and one item's TaskView
+// (ui/src/agent/task.ts) as they come.
 
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
-import { boot, sendMessage, type BootSession, type ConnectionPhase } from "./boot.ts";
-import type { AcpClient, PermissionRequest } from "../src/agent/connection.ts";
+import { boot, type ConnectionPhase } from "./boot.ts";
+import { TaskList, type ListState } from "./list.ts";
+import { Markdown } from "./markdown.ts";
+import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
+import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
 
@@ -50,43 +53,58 @@ function taskStatusMessage(status: TaskView["status"]): string {
   }
 }
 
+interface Agent {
+  wire: SkinkWireClient;
+  client: AcpClient;
+  list: TaskList;
+}
+
 function useShell(wire: SkinkWireClient, cwd: string) {
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [message, setMessage] = useState<string | undefined>(undefined);
-  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
   const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
-  const clientRef = useRef<AcpClient | null>(null);
-  const storeRef = useRef<BootSession["store"] | null>(null);
 
   useEffect(() => {
-    const handle = boot(wire, cwd, {
+    let list: TaskList | undefined;
+    const handle = boot(wire, {
       onPhase(nextPhase, nextMessage) {
         setPhaseState(nextPhase);
         setMessage(nextMessage);
       },
-      onSession(session) {
-        clientRef.current = session.client;
-        storeRef.current = session.store;
-        setSessionId(session.sessionId);
+      onReady(client) {
+        list = new TaskList(client, cwd);
+        setAgent({ wire, client, list });
+        void list.start();
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
+        // A question waits only so long, so show it unless the person is
+        // in the middle of something else.
+        const state = list?.getSnapshot();
+        const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+        const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
+        if (state?.running && state.open === null && !typing) void list!.show(state.running);
       },
       onIncomingLink(url) {
         setLink(url);
+        void list?.show(null); // the link's page shows beside the list
       },
     });
-    const onUnload = () => handle.dispose();
-    window.addEventListener("unload", onUnload, { once: true });
-    return () => {
-      window.removeEventListener("unload", onUnload);
+    const dispose = () => {
       handle.dispose();
+      list?.dispose();
+    };
+    window.addEventListener("unload", dispose, { once: true });
+    return () => {
+      window.removeEventListener("unload", dispose);
+      dispose();
     };
   }, []);
 
-  return { phase, message, sessionId, link, permissionRequest, setPermissionRequest, clientRef, storeRef };
+  return { phase, message, agent, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -94,18 +112,22 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 // read as a change on every render and loop forever.
 const EMPTY_VIEW = initialTaskView();
 
-function useTaskView(store: BootSession["store"] | null): TaskView {
+function useTaskView(store: TaskStore | null): TaskView {
   return useSyncExternalStore(
     listener => (store ? store.subscribe(listener) : () => {}),
     () => (store ? store.getSnapshot() : EMPTY_VIEW),
   );
 }
 
-function Turn({ turn }: { turn: TurnView }) {
+function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
   return (
     <li data-testid="turn">
       {turn.question && <p data-testid="turn-question">{turn.question}</p>}
-      {turn.text && <p data-testid="turn-text">{turn.text}</p>}
+      {turn.text && (
+        <div data-testid="turn-text" className="skink-answer">
+          <Markdown text={turn.text} onLink={onLink} />
+        </div>
+      )}
       {turn.toolCalls.length > 0 && (
         <ul className="skink-tool-calls">
           {turn.toolCalls.map(call => (
@@ -119,7 +141,7 @@ function Turn({ turn }: { turn: TurnView }) {
   );
 }
 
-function Transcript({ view }: { view: TaskView }) {
+function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
   const ref = useRef<HTMLOListElement | null>(null);
   const atBottomRef = useRef(true);
 
@@ -138,7 +160,7 @@ function Transcript({ view }: { view: TaskView }) {
       {view.turns.map((turn, index) => (
         // Turns have no id of their own on the wire; position is stable
         // for a view that only ever appends or edits its own last turn.
-        <Turn key={index} turn={turn} />
+        <Turn key={index} turn={turn} onLink={onLink} />
       ))}
     </ol>
   );
@@ -148,6 +170,23 @@ interface PermissionToolCall {
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
   _meta?: { skink?: { page?: { site: string; tool: string } | null } };
+}
+
+/** How long Allow takes to work, like Firefox's own permission dialogs: the
+ * question can appear under a click that was already on its way. */
+const ALLOW_DELAY_MS = 1000;
+
+function AllowButton({ onAllow }: { onAllow: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), ALLOW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <button type="button" data-testid="permission-allow" disabled={!armed} onClick={onAllow}>
+      Allow once
+    </button>
+  );
 }
 
 function PermissionPrompt({
@@ -189,9 +228,7 @@ function PermissionPrompt({
         {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
       </div>
       <div className="skink-permission-actions">
-        <button type="button" data-testid="permission-allow" onClick={() => answer(true)}>
-          Allow once
-        </button>
+        <AllowButton key={waiting.requestId} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" onClick={() => answer(false)}>
           Deny
         </button>
@@ -201,39 +238,52 @@ function PermissionPrompt({
 }
 
 function Composer({
+  label,
+  action,
   disabled,
-  busy,
+  busy = false,
+  draft,
+  setDraft,
   onSend,
+  onStay,
 }: {
+  label: string;
+  action: string;
   disabled: boolean;
-  busy: boolean;
-  onSend: (text: string) => Promise<{ ok: boolean; message?: string }>;
+  busy?: boolean;
+  draft: string;
+  setDraft: Dispatch<SetStateAction<string>>;
+  /** False keeps the text, for another try. */
+  onSend: (text: string) => Promise<boolean>;
+  /** What Shift-Enter does instead of starting a new line. */
+  onStay?: (text: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  async function submit() {
+  // Ready to type as soon as it can take anything. autoFocus alone misses
+  // the usual case: it mounts disabled, while the list is still loading.
+  useEffect(() => {
+    if (!disabled) inputRef.current?.focus();
+  }, [disabled]);
+
+  async function submit(send = onSend) {
     const text = draft.trim();
     if (!text || disabled || busy || sending) return;
     setSending(true);
-    setError(null);
     setDraft("");
-    const outcome = await onSend(text);
+    const sent = await send(text);
     setSending(false);
-    if (!outcome.ok) {
-      setError(outcome.message || "Sending failed.");
-      // Only restore the sent text if the user hasn't typed something new.
-      setDraft(current => (current === "" ? text : current));
-    }
+    // Only restore the sent text if the user hasn't typed something new.
+    if (!sent) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || (event.shiftKey && !onStay)) return;
     if (event.nativeEvent.isComposing || composingRef.current) return;
     event.preventDefault();
-    void submit();
+    void submit(event.shiftKey ? onStay : onSend);
   }
 
   return (
@@ -246,7 +296,7 @@ function Composer({
       }}
     >
       <label htmlFor="skink-composer-input" className="skink-visually-hidden">
-        Message
+        {label}
       </label>
       <textarea
         id="skink-composer-input"
@@ -255,6 +305,7 @@ function Composer({
         rows={2}
         value={draft}
         disabled={disabled}
+        ref={inputRef}
         onChange={event => setDraft(event.target.value)}
         onKeyDown={onKeyDown}
         onCompositionStart={() => {
@@ -264,34 +315,350 @@ function Composer({
           composingRef.current = false;
         }}
       />
-      {error && (
-        <p className="skink-composer-error" role="alert">
-          {error}
-        </p>
-      )}
       <button type="submit" data-testid="composer-send" disabled={disabled || busy || sending || draft.trim() === ""}>
-        Send
+        {action}
       </button>
     </form>
   );
 }
 
-function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, message, sessionId, link, permissionRequest, setPermissionRequest, clientRef, storeRef } = useShell(wire, cwd);
-  const view = useTaskView(storeRef.current);
-  const busyTurn = view.status === "running" || view.status === "waiting";
-  const ready = phase === "ready";
+/** How long a ticked-off item stays, faded, so a slip can be undone. */
+const FADE_MS = 5000;
+
+/** What a row says about its run. Nothing for an item nobody has run. */
+function rowStatus(item: Item, state: ListState): string {
+  const id = item.identifier;
+  if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
+  if (state.queued.includes(id)) return "Waiting for its turn…";
+  if (item.status === "waiting") return "Needs your answer";
+  if (state.running === id) return "Working…";
+  if (item.status === "failed") return "This didn't work.";
+  if (item.status === "cancelled") return "Stopped.";
+  if (state.unseen.includes(id)) return "Ready";
+  return "";
+}
+
+function itemName(item: Item): string {
+  return item.text ?? item.url ?? "";
+}
+
+/** Stop while Skink is on it. Items start by themselves, so the rest is for
+ * ones that didn't finish, or were still waiting when Skink closed. */
+function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
+  const id = item.identifier;
+  const name = itemName(item);
+  if (state.running === id || state.queued.includes(id)) {
+    return (
+      <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
+        Stop
+      </button>
+    );
+  }
+  if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  const label = item.sessionId ? "Try again" : "Start";
+  return (
+    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
+      {label}
+    </button>
+  );
+}
+
+function Row({
+  item,
+  state,
+  list,
+  disabled,
+  draft,
+  setDraft,
+}: {
+  item: Item;
+  state: ListState;
+  list: TaskList;
+  disabled: boolean;
+  /** The edit in progress, or null when there isn't one. */
+  draft: string | null;
+  setDraft: (draft: string | null) => void;
+}) {
+  const id = item.identifier;
+  const name = itemName(item);
+  const done = item.state === "done";
+  const status = rowStatus(item, state);
+  const nameRef = useRef<HTMLButtonElement | null>(null);
+  const savingRef = useRef(false);
+  const rowRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
-    if (permissionRequest && view.waiting?.requestId !== permissionRequest.requestId) {
+    if (!done || disabled) return;
+    const timer = setTimeout(() => void list.archive(id), FADE_MS);
+    return () => clearTimeout(timer);
+  }, [done, disabled, id, list]);
+
+  async function remove() {
+    const row = rowRef.current;
+    const wasHere = !!row?.contains(document.activeElement);
+    if (!(await list.remove(id)) || !wasHere) return;
+    // The button is gone; don't leave the keyboard nowhere. Focus that has
+    // since moved to something else stays there.
+    const now = document.activeElement;
+    if (!now || now === document.body || now === document.documentElement || row?.contains(now)) {
+      document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    }
+  }
+
+  // Closing the field from the keyboard leaves focus on the item's name.
+  function close(refocus: boolean) {
+    const saving = savingRef.current;
+    savingRef.current = true; // the field going away must not save it
+    flushSync(() => setDraft(null));
+    savingRef.current = saving;
+    if (refocus) nameRef.current?.focus();
+  }
+
+  async function save(refocus: boolean) {
+    if (draft === null || savingRef.current) return;
+    savingRef.current = true;
+    const saved = await list.edit(id, draft);
+    savingRef.current = false;
+    if (saved) close(refocus); // otherwise what they typed stays, to fix
+  }
+
+  return (
+    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} className="skink-item">
+      <fieldset disabled={disabled || state.removing.includes(id)}>
+        <legend className="skink-visually-hidden">{name}</legend>
+        <input
+          type="checkbox"
+          data-testid="item-check"
+          aria-label={`Done: ${name}`}
+          checked={done}
+          onChange={event => void list.tick(id, event.target.checked)}
+        />
+        <div className="skink-item-body">
+          {draft === null ? (
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
+              {name}
+            </button>
+          ) : (
+            <input
+              data-testid="item-edit-input"
+              aria-label={`Edit: ${name}`}
+              className="skink-item-edit"
+              autoFocus
+              value={draft}
+              onChange={event => setDraft(event.target.value)}
+              onBlur={() => void save(false)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") void save(true);
+                if (event.key === "Escape") close(true);
+              }}
+            />
+          )}
+          <div aria-live="polite">
+            {status && (
+              <p data-testid="item-status" className="skink-item-note">
+                {status}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="skink-item-actions">
+          <RunButton item={item} state={state} list={list} />
+          {!done && (
+            <button type="button" data-testid="item-edit" aria-label={`Edit: ${name}`} onClick={() => setDraft(item.text ?? "")}>
+              Edit
+            </button>
+          )}
+          <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => void remove()}>
+            Remove
+          </button>
+        </div>
+      </fieldset>
+    </li>
+  );
+}
+
+function Conversation({
+  item,
+  state,
+  agent,
+  disabled,
+  draft,
+  setDraft,
+  permissionRequest,
+  setPermissionRequest,
+}: {
+  item: Item;
+  state: ListState;
+  agent: Agent;
+  disabled: boolean;
+  draft: string;
+  setDraft: Dispatch<SetStateAction<string>>;
+  permissionRequest: PermissionRequest | null;
+  setPermissionRequest: (request: PermissionRequest | null) => void;
+}) {
+  const { wire, client, list } = agent;
+  const openLink = useCallback((url: string) => void wire.links.open(url).catch(() => {}), [wire]);
+  const id = item.identifier;
+  const view = useTaskView(list.conversation(id));
+  const busy = state.running === id || state.queued.includes(id);
+
+  useEffect(() => {
+    if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
       setPermissionRequest(null);
     }
-  }, [permissionRequest, view.waiting, setPermissionRequest]);
+  }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
+
+  return (
+    <main className="skink-conversation">
+      <div className="skink-item-head">
+        <button type="button" data-testid="back" onClick={() => void list.show(null)}>
+          ← List
+        </button>
+        <h1>{itemName(item)}</h1>
+        {!disabled && <RunButton item={item} state={state} list={list} />}
+      </div>
+      <Transcript view={view} onLink={openLink} />
+      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
+        {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
+      </p>
+      {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
+      {item.sessionId && (
+        <Composer
+          label="Reply"
+          action="Send"
+          disabled={disabled}
+          busy={busy}
+          draft={draft}
+          setDraft={setDraft}
+          onSend={text => list.run(id, text)}
+        />
+      )}
+    </main>
+  );
+}
+
+/** The shell lays pages out itself; the wire only needs a place to be given. */
+const HERE = { left: 0, top: 0, width: 0, height: 0 };
+
+function ListScreen({
+  agent,
+  disabled,
+  permissionRequest,
+  setPermissionRequest,
+}: {
+  agent: Agent;
+  disabled: boolean;
+  permissionRequest: PermissionRequest | null;
+  setPermissionRequest: (request: PermissionRequest | null) => void;
+}) {
+  const { wire, list } = agent;
+  const state = useSyncExternalStore(list.subscribe, list.getSnapshot);
+  const open = state.items?.find(item => item.identifier === state.open);
+  // An item's pages show with it, and close when it leaves the list.
+  const viewed = open ? (open.sessionId ?? "") : null;
+  const openId = open?.identifier;
+  const viewedRef = useRef<string | null>(null);
+  useEffect(() => {
+    viewedRef.current = viewed;
+    if (viewed !== null) void wire.panes.place(viewed, HERE).catch(() => {});
+  }, [wire, viewed, openId]);
+  // Only when the item changes, not when it gets its session: that is how
+  // the host knows a page beside the list now belongs to this item.
+  useEffect(() => () => {
+    if (viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
+  }, [wire, openId]);
+  const sessionsRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (!state.items) return;
+    const sessions = state.items.flatMap(item => item.sessionId ?? []);
+    for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
+      void wire.panes.close(gone).catch(() => {});
+    }
+    sessionsRef.current = sessions;
+  }, [wire, state.items]);
+  // What's being typed, kept here so moving between the list and an item
+  // loses none of it. Replies and edits are by item.
+  const [draft, setDraft] = useState("");
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const [edits, setEdits] = useState<Record<string, string | null>>({});
+  const asking = state.items?.find(item => item.status === "waiting" && item !== open);
+
+  return (
+    <>
+      {state.error && (
+        <p data-testid="list-error" className="skink-error" role="alert">
+          {state.error}
+        </p>
+      )}
+      <div role="alert" className="skink-asking-area">
+        {asking && !disabled && (
+          <button type="button" data-testid="asking" className="skink-asking" onClick={() => void list.show(asking.identifier)}>
+            Needs your answer: {itemName(asking)}
+          </button>
+        )}
+      </div>
+      {open ? (
+        <Conversation
+          key={open.identifier}
+          item={open}
+          state={state}
+          agent={agent}
+          disabled={disabled}
+          draft={replies[open.identifier] ?? ""}
+          setDraft={next =>
+            setReplies(all => {
+              const id = open.identifier;
+              return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
+            })
+          }
+          permissionRequest={permissionRequest}
+          setPermissionRequest={setPermissionRequest}
+        />
+      ) : (
+        <main className="skink-list">
+          <h1 data-testid="list-heading">What’s next?</h1>
+          <Composer
+            label="What’s next?"
+            action="Go"
+            disabled={disabled || state.items === null}
+            draft={draft}
+            setDraft={setDraft}
+            onSend={text => list.ask(text)}
+            onStay={text => list.ask(text, true)}
+          />
+          <ul data-testid="list">
+            {state.items?.map(item => (
+              <Row
+                key={item.identifier}
+                item={item}
+                state={state}
+                list={list}
+                disabled={disabled}
+                draft={edits[item.identifier] ?? null}
+                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+              />
+            ))}
+          </ul>
+        </main>
+      )}
+    </>
+  );
+}
+
+function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
+  const { phase, message, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const ready = phase === "ready";
 
   return (
     <div id="skink-next-shell" data-goose-version={version}>
       <p className="skink-visually-hidden">Skink {version}</p>
-      <p data-testid="agent-status" role="status" data-state={phase} className="skink-status">
+      <p
+        data-testid="agent-status"
+        role="status"
+        data-state={phase}
+        className={ready ? "skink-visually-hidden" : "skink-status"}
+      >
         {phaseMessage(phase, message)}
       </p>
       {link && (
@@ -299,22 +666,14 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
-      <Transcript view={view} />
-      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
-        {ready ? taskStatusMessage(view.status) : ""}
-      </p>
-      {ready && clientRef.current && (
-        <PermissionPrompt view={view} request={permissionRequest} client={clientRef.current} />
+      {agent && (
+        <ListScreen
+          agent={agent}
+          disabled={!ready}
+          permissionRequest={permissionRequest}
+          setPermissionRequest={setPermissionRequest}
+        />
       )}
-      <Composer
-        disabled={!ready || !clientRef.current || !sessionId}
-        busy={busyTurn}
-        onSend={async text => {
-          const client = clientRef.current;
-          if (!client || !sessionId) return { ok: false, message: "The agent isn't connected." };
-          return sendMessage(client, sessionId, text);
-        }}
-      />
     </div>
   );
 }

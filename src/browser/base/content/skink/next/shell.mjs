@@ -20,6 +20,12 @@ const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent
 
 const panes = document.getElementById("panes");
 let shown = null;
+// Every page belongs to a task (its agent session's ID), or to null: a link
+// opened from outside, which shows beside the list. Only the viewed task's
+// pages can show; each task remembers which of its pages was last in front.
+let viewing = null;
+const front = new Map();
+const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default
@@ -31,8 +37,9 @@ const PANE_ATTRS = {
   manualactiveness: "true", tooltip: "aHTMLTooltip", flex: "1",
 };
 
-function create({ openWindowInfo, name, remoteType } = {}) {
+function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
   const b = document.createXULElement("browser");
+  b.skinkTask = task;
   for (const [k, v] of Object.entries(PANE_ATTRS)) {
     b.setAttribute(k, v);
   }
@@ -61,7 +68,7 @@ Services.prefs.getDefaultBranch("").setBoolPref("print.prefer_system_dialog", tr
 window.browserDOMWindow = {
   QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
   openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
-    const b = create();
+    const b = create({ task: taskOf(openWindowInfo) });
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
     show(b);
     return b.browsingContext;
@@ -77,7 +84,8 @@ window.browserDOMWindow = {
       }
       return window.PrintUtils.handleStaticCloneCreatedForPrint(params.openWindowInfo);
     }
-    const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType });
+    const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType,
+      task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo) });
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
       show(b);
     } else {
@@ -117,17 +125,24 @@ function render() {
     b.docShellIsActive = on;
     b.renderLayers = on;
   }
-  const any = panes.children.length > 0;
+  const any = !!shown;
   panes.hidden = !any;
   document.documentElement.toggleAttribute("pages", any);
 }
 
+// Brings a page to the front of its own task's pages. Another task's page
+// waits there until that task is viewed.
 function show(browser) {
-  shown = browser;
-  if (browser) {
+  front.set(browser.skinkTask, browser);
+  if (browser.skinkTask === viewing) {
+    shown = browser;
     browser.focus();
   }
   render();
+}
+
+function lastOf(task) {
+  return [...panes.children].findLast(b => b.skinkTask === task) ?? null;
 }
 
 const host = {
@@ -139,7 +154,7 @@ const host = {
     render();
   },
   createPane(chat) {
-    const b = create();
+    const b = create({ task: chat.task });
     b.skinkChat = chat;
     const progress = {
       QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
@@ -168,6 +183,26 @@ const host = {
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
+  // Leaves the keyboard where it is: the person chose a task, not its page.
+  view(task) {
+    viewing = task;
+    shown = front.get(task) ?? null;
+    render();
+  },
+  // The pages opened beside the list become the task's own.
+  adopt(task) {
+    for (const b of panes.children) {
+      if (b.skinkTask === null) b.skinkTask = task;
+    }
+    if (front.has(null)) front.set(task, front.get(null));
+    front.delete(null);
+  },
+  closeTask(task) {
+    for (const b of [...panes.children].filter(b => b.skinkTask === task)) {
+      host.close(String(b.browserId));
+    }
+    front.delete(task);
+  },
   async open(url, { window: newWindow } = {}) {
     const b = create();
     b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
@@ -199,8 +234,14 @@ const host = {
       b.skinkChat = null;
     }
     b.remove();
+    if (front.get(b.skinkTask) === b) {
+      const next = lastOf(b.skinkTask);
+      if (next) front.set(b.skinkTask, next);
+      else front.delete(b.skinkTask);
+    }
     if (shown === b) {
-      show(panes.lastElementChild);
+      shown = front.get(viewing) ?? null;
+      shown?.focus();
     }
     render();
   },
@@ -217,7 +258,7 @@ window.addEventListener("oop-browser-crashed", e => {
     return;
   }
   const url = old.currentURI?.spec;
-  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create();
+  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create({ task: old.skinkTask });
   if (old.skinkChat) {
     old.skinkChat.stop();
     old.skinkChat.browser = fresh;
@@ -225,6 +266,7 @@ window.addEventListener("oop-browser-crashed", e => {
   }
   panes.insertBefore(fresh, old);
   const wasShown = shown === old;
+  if (front.get(old.skinkTask) === old) front.set(old.skinkTask, fresh);
   old.remove();
   if (SkinkAgent.current === old) {
     SkinkAgent.current = fresh;
