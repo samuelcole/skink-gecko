@@ -1,0 +1,548 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// A typed ACP (Agent Client Protocol) client over JSON-RPC 2.0, one message
+// per line. Holds no persistent state of its own: pending request ids are
+// forgotten once answered, and a permission request is forgotten once this
+// client answers it or the connection closes. The task's own state (what a
+// reconnect must rebuild) lives in ./task.ts and ./store.ts, built from the
+// messages this class delivers; this file only knows the wire shape.
+//
+// No DOM or Node dependency: this class talks only to the LineTransport
+// interface below, so the real transport (eventually the existing agent
+// socket in ui/src/wire/client.ts, which already carries raw ACP JSON-RPC
+// lines) and a test's stdio transport are interchangeable.
+
+export type Unsubscribe = () => void;
+
+declare const reportError: ((error: unknown) => void) | undefined;
+
+/** `reportError` is the DOM's own "report, don't throw, and don't stop
+ * whoever's dispatching" primitive; it isn't defined running under Node's
+ * test runner, so fall back to `console.error` there. One throwing handler
+ * must not stop a push from reaching the rest, or stop this class's own
+ * dispatch loop. */
+function reportOrLog(error: unknown): void {
+  if (typeof reportError === "function") reportError(error);
+  else console.error(error);
+}
+
+/** The minimum a transport must do: send one line out, deliver each line
+ * that arrives to every current subscriber, and say when the underlying
+ * connection has gone away — whether this side asked it to (closing a
+ * socket, ending a child process's stdin) or the other side did. */
+export interface LineTransport {
+  send(line: string): void;
+  onLine(handler: (line: string) => void): Unsubscribe;
+  onClose(handler: () => void): Unsubscribe;
+  close(): void;
+}
+
+// ---------------------------------------------------------------------
+// Wire shapes, exactly as the agent brief fixes them.
+// ---------------------------------------------------------------------
+
+export interface TextContent {
+  type: "text";
+  text: string;
+}
+
+/** A `session/update` message chunk's own `content`. Loosened from
+ * `TextContent`: the agent may carry a content kind this client doesn't
+ * act on (see ./task.ts's reducer, which folds only `type === "text"` and
+ * ignores the rest), and a push with some *other* well-formed content kind
+ * is not malformed just because it isn't text. */
+export interface ChunkContent {
+  type: string;
+  text?: string;
+}
+
+export interface NewSessionParams {
+  cwd: string;
+  mcpServers: unknown[];
+}
+export interface NewSessionResult {
+  sessionId: string;
+}
+
+export interface LoadSessionParams {
+  sessionId: string;
+  cwd: string;
+  mcpServers: unknown[];
+}
+
+export interface PromptParams {
+  sessionId: string;
+  prompt: TextContent[];
+}
+export interface PromptResult {
+  stopReason: string;
+}
+
+/** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
+export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
+
+/** One `session/update` push's `update` field. Fields this client doesn't
+ * use (a `tool_call_update`'s `content`, anything else the agent adds) are
+ * still accepted here — unused, never invented — so an unrecognized extra
+ * field can't make parsing fail. `tool_call_update`'s `status` is optional:
+ * a partial update may carry only `content` or `_meta`, leaving a tool
+ * call's existing status alone (see ./task.ts). */
+export type SessionUpdate =
+  | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
+  | { sessionUpdate: "agent_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "tool_call";
+      toolCallId: string;
+      title: string;
+      kind: string;
+      status: string;
+      rawInput?: unknown;
+    }
+  | {
+      sessionUpdate: "tool_call_update";
+      toolCallId: string;
+      status?: string;
+      content?: unknown;
+      _meta?: { skink?: { permission?: PermissionOutcome } };
+    };
+
+export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
+
+export interface TaskWaiting {
+  requestId: string;
+  toolCallId: string;
+  title: string;
+}
+
+/** A `_skink/task` push's `task` field. */
+export interface TaskNotification {
+  identifier: string;
+  status: TaskStatus;
+  stopReason?: string;
+  waiting?: TaskWaiting;
+}
+
+export interface PermissionOption {
+  optionId: string;
+  [key: string]: unknown;
+}
+
+/** A `session/request_permission` request from the agent, normalized:
+ * `requestId` is this request's own JSON-RPC id, turned into a string so it
+ * can key a map and travel through a view without caring whether the wire
+ * used a number or a string for it. The same `requestId` comes back on a
+ * `_skink/task` push's `waiting.requestId` while this request is open,
+ * including when the agent re-sends it after a `session/load` replay. */
+export interface PermissionRequest {
+  requestId: string;
+  sessionId: string;
+  toolCall: unknown;
+  options: PermissionOption[];
+}
+
+/** `skink/preferences` read with `{}`, and what a replace returns: the
+ * agent's own `{revision, identifier, updated_at, values}` — `identifier`
+ * is minted once and kept for every later revision, `values` stays
+ * `unknown` since its own shape is this client's caller's concern, not
+ * this one's. */
+export interface PreferencesSnapshot {
+  revision: number;
+  identifier: string;
+  updated_at: string;
+  values: unknown;
+}
+
+export class AcpError extends Error {}
+
+type JsonRpcId = number | string;
+
+interface PendingOutgoing {
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+}
+
+function errorMessage(error: unknown): string {
+  if (typeof error === "string") return error;
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : JSON.stringify(error);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isContentLike(value: unknown): value is ChunkContent {
+  return isRecord(value) && typeof value.type === "string";
+}
+
+function isPermissionOption(value: unknown): value is PermissionOption {
+  return isRecord(value) && typeof value.optionId === "string";
+}
+
+const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running", "waiting", "cancelled", "failed"]);
+const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
+  "allowed",
+  "denied",
+  "expired",
+  "cancelled",
+]);
+
+function isTaskStatus(value: unknown): value is TaskStatus {
+  return typeof value === "string" && TASK_STATUSES.has(value);
+}
+
+function isPermissionOutcome(value: unknown): value is PermissionOutcome {
+  return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
+}
+
+/** A `tool_call_update`'s own `_meta.skink.permission`, if present, must be
+ * one of the outcomes the wire defines — absent is fine, since most
+ * updates carry no permission at all. */
+function hasValidPermissionMeta(meta: unknown): boolean {
+  if (meta === undefined) return true;
+  if (!isRecord(meta)) return false;
+  const skink = meta.skink;
+  if (skink === undefined) return true;
+  if (!isRecord(skink)) return false;
+  return skink.permission === undefined || isPermissionOutcome(skink.permission);
+}
+
+/** The shape check a `session/update` push's own `update` field must pass
+ * before this class dispatches it: every field this client reads for the
+ * push's own `sessionUpdate` tag must be the type it's read as. A push
+ * whose tag this client doesn't know, or whose known fields don't match —
+ * such as an `agent_message_chunk` with no `content` at all — is
+ * malformed: dropped, and counted, not dispatched. */
+function isSessionUpdate(value: unknown): value is SessionUpdate {
+  if (!isRecord(value)) return false;
+  switch (value.sessionUpdate) {
+    case "user_message_chunk":
+    case "agent_message_chunk":
+      return isContentLike(value.content);
+    case "tool_call":
+      return (
+        typeof value.toolCallId === "string" &&
+        typeof value.title === "string" &&
+        typeof value.kind === "string" &&
+        typeof value.status === "string"
+      );
+    case "tool_call_update":
+      return (
+        typeof value.toolCallId === "string" &&
+        (value.status === undefined || typeof value.status === "string") &&
+        hasValidPermissionMeta(value._meta)
+      );
+    default:
+      return false;
+  }
+}
+
+/** The shape check a `_skink/task` push's own `task` field must pass. */
+function isTaskNotification(value: unknown): value is TaskNotification {
+  if (!isRecord(value)) return false;
+  if (typeof value.identifier !== "string" || !isTaskStatus(value.status)) return false;
+  if (value.stopReason !== undefined && typeof value.stopReason !== "string") return false;
+  if (value.waiting !== undefined) {
+    if (!isRecord(value.waiting)) return false;
+    const { requestId, toolCallId, title } = value.waiting;
+    if (typeof requestId !== "string" || typeof toolCallId !== "string" || typeof title !== "string") return false;
+  }
+  return true;
+}
+
+/** `#pendingIncoming`'s own map key: the id's type folded in with its
+ * value, not just `String(id)`, so a JSON-RPC request keyed by the number
+ * `100` and one keyed by the string `"100"` — open at once — don't
+ * overwrite each other. The public, caller-facing `requestId` stays
+ * `String(id)` (see `PermissionRequest`): it has to match whatever a
+ * `_skink/task` push's own `waiting.requestId` carries, which is already
+ * just the agent's plain string, with no type tag of its own to match. */
+function pendingKey(id: JsonRpcId): string {
+  return `${typeof id}:${JSON.stringify(id)}`;
+}
+
+/**
+ * One ACP connection. Every typed method either sends a JSON-RPC request
+ * and resolves with its `result` (rejecting with an `AcpError` on `error`),
+ * or — for `cancel` and `answerPermission` — sends a one-way message with
+ * nothing to await, matching the brief's wire shapes exactly.
+ */
+export class AcpClient {
+  #transport: LineTransport;
+  #nextId = 0;
+  #closed = false;
+  #droppedCount = 0;
+  #pendingOutgoing = new Map<number, PendingOutgoing>();
+  // Keyed by pendingKey(id) — see that function's own comment.
+  #pendingIncoming = new Map<string, JsonRpcId>();
+  #stopListening: Unsubscribe;
+  #stopClosing: Unsubscribe;
+  #updateHandlers = new Set<(sessionId: string, update: SessionUpdate) => void>();
+  #taskHandlers = new Set<(sessionId: string, task: TaskNotification) => void>();
+  #permissionHandlers = new Set<(request: PermissionRequest) => void>();
+
+  constructor(transport: LineTransport) {
+    this.#transport = transport;
+    this.#stopListening = transport.onLine(line => this.#handleLine(line));
+    this.#stopClosing = transport.onClose(() => this.#teardown());
+  }
+
+  /** A `session/update` or `_skink/task` push whose own shape didn't match
+   * what this client reads from it — dropped rather than dispatched. */
+  get droppedMessageCount(): number {
+    return this.#droppedCount;
+  }
+
+  /** Stop listening for lines and for the transport's own close, and tear
+   * down exactly as a transport close does (see `#teardown`). A caller
+   * that owns the transport's lifetime still closes it itself; this only
+   * stops this client reacting to it. Safe to call more than once. */
+  dispose(): void {
+    this.#teardown();
+    this.#stopListening();
+    this.#stopClosing();
+  }
+
+  /** Shared by a transport's own close notification and `dispose()`:
+   * reject every request still waiting on a reply, forget every permission
+   * request still open (there is no connection left to answer one on),
+   * and make every later request reject immediately instead of sending
+   * anything. Idempotent, so it doesn't matter which of the two happens
+   * first, or if both do. */
+  #teardown(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    for (const pending of this.#pendingOutgoing.values()) {
+      pending.reject(new AcpError("the connection closed"));
+    }
+    this.#pendingOutgoing.clear();
+    this.#pendingIncoming.clear();
+  }
+
+  /** Every `session/update` push, for every session. */
+  onSessionUpdate(handler: (sessionId: string, update: SessionUpdate) => void): Unsubscribe {
+    this.#updateHandlers.add(handler);
+    return () => {
+      this.#updateHandlers.delete(handler);
+    };
+  }
+
+  /** Every `_skink/task` push, for every session. */
+  onTask(handler: (sessionId: string, task: TaskNotification) => void): Unsubscribe {
+    this.#taskHandlers.add(handler);
+    return () => {
+      this.#taskHandlers.delete(handler);
+    };
+  }
+
+  /** Every `session/request_permission` request from the agent, including a
+   * re-sent one with a `requestId` already seen (a mid-turn `session/load`
+   * replay re-sends it with the same underlying JSON-RPC id). */
+  onPermissionRequest(handler: (request: PermissionRequest) => void): Unsubscribe {
+    this.#permissionHandlers.add(handler);
+    return () => {
+      this.#permissionHandlers.delete(handler);
+    };
+  }
+
+  #send(method: string, params?: unknown): number {
+    const id = ++this.#nextId;
+    this.#transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    return id;
+  }
+
+  #request<T>(method: string, params?: unknown): Promise<T> {
+    if (this.#closed) return Promise.reject(new AcpError("the connection is closed"));
+    const id = this.#send(method, params);
+    return new Promise<T>((resolve, reject) => {
+      this.#pendingOutgoing.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    });
+  }
+
+  #notify(method: string, params?: unknown): void {
+    if (this.#closed) return;
+    this.#transport.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
+  }
+
+  #sendError(id: JsonRpcId, code: number, message: string): void {
+    if (this.#closed) return;
+    this.#transport.send(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
+  }
+
+  initialize(params?: unknown): Promise<unknown> {
+    return this.#request("initialize", params ?? {});
+  }
+
+  newSession(params: NewSessionParams): Promise<NewSessionResult> {
+    return this.#request("session/new", params);
+  }
+
+  /** Resolves once the agent has finished replaying this session's log as
+   * `session/update` pushes (and, for a mid-turn session, re-sent the
+   * pending permission request) — see the brief's wire format. */
+  loadSession(params: LoadSessionParams): Promise<unknown> {
+    return this.#request("session/load", params);
+  }
+
+  prompt(params: PromptParams): Promise<PromptResult> {
+    return this.#request("session/prompt", params);
+  }
+
+  /** `session/cancel` is a notification: the agent answers by ending the
+   * turn through the ordinary `session/update`/`_skink/task` pushes and the
+   * outstanding `prompt()` call's own result, not by a reply to this. */
+  cancel(sessionId: string): void {
+    this.#notify("session/cancel", { sessionId });
+  }
+
+  listSessions(): Promise<unknown> {
+    return this.#request("session/list");
+  }
+
+  deleteSession(sessionId: string): Promise<unknown> {
+    return this.#request("session/delete", { sessionId });
+  }
+
+  /** Answer an open `session/request_permission` request by its normalized
+   * `requestId`. Returns whether there was one to answer: a stale or
+   * already-answered id (the UI acted on a view that's since moved on), or
+   * one left over from before the connection closed, is a silent no-op,
+   * not an error — but the caller can still tell the two apart from the
+   * return value if it needs to. */
+  answerPermission(requestId: string, allow: boolean): boolean {
+    for (const [key, id] of this.#pendingIncoming) {
+      if (String(id) !== requestId) continue;
+      this.#pendingIncoming.delete(key);
+      this.#transport.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: { outcome: { outcome: "selected", optionId: allow ? "allow" : "deny" } },
+        }),
+      );
+      return true;
+    }
+    return false;
+  }
+
+  readPreferences(): Promise<PreferencesSnapshot> {
+    return this.#request("skink/preferences", {});
+  }
+
+  replacePreferences(revision: number, values: unknown): Promise<PreferencesSnapshot> {
+    return this.#request("skink/preferences", { revision, values });
+  }
+
+  #handleLine(line: string): void {
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!isRecord(message)) return;
+
+    if (typeof message.method === "string" && "id" in message) {
+      this.#handleIncomingRequest(message.id as JsonRpcId, message.method, message.params);
+      return;
+    }
+    if (typeof message.method === "string") {
+      this.#handleNotification(message.method, message.params);
+      return;
+    }
+    if ("id" in message) {
+      const id = message.id;
+      if (typeof id !== "number") return;
+      const pending = this.#pendingOutgoing.get(id);
+      if (!pending) return;
+      this.#pendingOutgoing.delete(id);
+      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error)));
+      else pending.resolve(message.result);
+    }
+  }
+
+  /** Every agent-to-client request gets a reply, even one this client
+   * doesn't understand or can't use: an unknown method gets JSON-RPC's own
+   * "method not found" (-32601); a `session/request_permission` whose
+   * params don't match the shape it needs gets "invalid params" (-32602).
+   * There is no third option where this silently drops the request and
+   * the agent waits forever for a reply that's never coming. */
+  #handleIncomingRequest(id: JsonRpcId, method: string, params: unknown): void {
+    // The only agent-to-client request the brief defines.
+    if (method !== "session/request_permission") {
+      this.#sendError(id, -32601, `unsupported method: ${method}`);
+      return;
+    }
+    if (!isRecord(params)) {
+      this.#sendError(id, -32602, "session/request_permission needs an object params");
+      return;
+    }
+    const { sessionId, toolCall, options } = params;
+    if (typeof sessionId !== "string" || !Array.isArray(options) || !options.every(isPermissionOption)) {
+      this.#sendError(id, -32602, "session/request_permission needs a sessionId and an options array");
+      return;
+    }
+    const requestId = String(id);
+    this.#pendingIncoming.set(pendingKey(id), id);
+    const request: PermissionRequest = { requestId, sessionId, toolCall, options: options as PermissionOption[] };
+    this.#dispatchPermission(request);
+  }
+
+  #handleNotification(method: string, params: unknown): void {
+    if (!isRecord(params)) return;
+    if (method === "session/update") {
+      const { sessionId, update } = params;
+      if (typeof sessionId !== "string" || !isSessionUpdate(update)) {
+        this.#droppedCount++;
+        return;
+      }
+      this.#dispatchUpdate(sessionId, update);
+      return;
+    }
+    if (method === "_skink/task") {
+      const { sessionId, task } = params;
+      if (typeof sessionId !== "string" || !isTaskNotification(task)) {
+        this.#droppedCount++;
+        return;
+      }
+      this.#dispatchTask(sessionId, task);
+    }
+  }
+
+  // Each dispatch loop below isolates every handler in its own try/catch —
+  // like a real EventTarget's dispatch — so one throwing handler can't
+  // stop the push from reaching the rest, or unwind back through this
+  // class's own line handling.
+
+  #dispatchUpdate(sessionId: string, update: SessionUpdate): void {
+    for (const handler of [...this.#updateHandlers]) {
+      try {
+        handler(sessionId, update);
+      } catch (error) {
+        reportOrLog(error);
+      }
+    }
+  }
+
+  #dispatchTask(sessionId: string, task: TaskNotification): void {
+    for (const handler of [...this.#taskHandlers]) {
+      try {
+        handler(sessionId, task);
+      } catch (error) {
+        reportOrLog(error);
+      }
+    }
+  }
+
+  #dispatchPermission(request: PermissionRequest): void {
+    for (const handler of [...this.#permissionHandlers]) {
+      try {
+        handler(request);
+      } catch (error) {
+        reportOrLog(error);
+      }
+    }
+  }
+}
