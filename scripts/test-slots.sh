@@ -145,6 +145,16 @@ wait
 no_model_waiters() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" = 0 ]; }
 model_has_waiter() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" -ge 1 ]; }
 
+# A command's own exit code 75 must not be read as "place busy": the model
+# queue's lock-held function doesn't go through run_in's mapping of that
+# code, and without its own fix a command that happens to exit 75 would
+# look like a lock conflict and get silently retried on another place
+# instead of being returned as the failure it is.
+rm -f "$tmp/model75.count"
+rc=0; "$one" model -- bash -c 'echo x >> "$1"; exit 75' _ "$tmp/model75.count" 2>/dev/null || rc=$?
+check "a model command's exit code 75 isn't read as busy" 1 "$rc"
+check "...and it ran exactly once" 1 "$(wc -l < "$tmp/model75.count" 2>/dev/null | tr -d ' ')"
+
 # 1. With one place, a second --hold client becomes ready only once the
 # first closes stdin, and its waiting message names the first's worktree
 # and label.
@@ -167,6 +177,38 @@ exec 3>&- # release alpha (keep fd3's read side closed too by not reopening it)
 wait_for 10 grep -q ready "$tmp/model.b.out" || true
 check "second --hold client becomes ready once the first releases" ready "$(cat "$tmp/model.b.out" 2>/dev/null)"
 exec 4>&-
+wait
+
+# 1a. A --hold waiter's parent check must treat a momentarily empty `ps`
+# result (the machine is overloaded) as "unknown", not "the parent died":
+# a fake ps that answers empty exactly once, for the one `-o ppid=` query
+# that check makes, must not make the waiter give up while its place is
+# still wanted.
+mkdir -p "$tmp/fakebin"
+cat > "$tmp/fakebin/ps" <<'FAKEPS'
+#!/usr/bin/env bash
+if [[ "$*" == *"-o ppid="* && -n "${SKK_TEST_PS_EMPTY_ONCE:-}" && -e "$SKK_TEST_PS_EMPTY_ONCE" ]]; then
+  rm -f "$SKK_TEST_PS_EMPTY_ONCE"
+  exit 0 # prints nothing, like a ps call that couldn't answer in time
+fi
+exec /bin/ps "$@"
+FAKEPS
+chmod +x "$tmp/fakebin/ps"
+
+mkfifo "$tmp/pipe.pse.h" "$tmp/pipe.pse.w"
+exec 5<>"$tmp/pipe.pse.h" 6<>"$tmp/pipe.pse.w"
+"$one" model --hold <"$tmp/pipe.pse.h" >"$tmp/model.pse.h.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
+wait_for 10 grep -q ready "$tmp/model.pse.h.out" || true
+touch "$tmp/ps-empty-once"
+PATH="$tmp/fakebin:$PATH" SKK_TEST_PS_EMPTY_ONCE="$tmp/ps-empty-once" "$two" model --hold <"$tmp/pipe.pse.w" >"$tmp/model.pse.w.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
+wait_for 10 test -e "$tmp/ps-empty-once" -o -s "$tmp/model.pse.w.out" || true
+sleep 1.2 # give the waiter a couple of polls, so it's sure to hit the faked empty reading
+check "a waiter that saw one empty ps reading is still waiting, not given up" "" "$(cat "$tmp/model.pse.w.out" 2>/dev/null)"
+check "...and the sentinel was actually consumed" yes "$([ ! -e "$tmp/ps-empty-once" ] && echo yes)"
+exec 5>&- # release the holder
+wait_for 10 grep -q ready "$tmp/model.pse.w.out" || true
+check "...then it gets its place once the holder releases" ready "$(cat "$tmp/model.pse.w.out" 2>/dev/null)"
+exec 6>&-
 wait
 
 # 2. FIFO across three waiters: served in the order they asked, not the
@@ -371,27 +413,84 @@ check "model_place.take raises if slot.sh never prints ready" raised "$out"
 # leak the subprocess it already started: take() only returns a handle
 # once it actually holds a place, so the cleanup has to happen on the way
 # out, not rely on a caller who never got one.
+#
+# A plain `&` job in this (non-interactive) script starts with SIGINT and
+# SIGQUIT both ignored, so our kill -INT below would never reach Python at
+# all, and the checks would only ever pass once the fake slot.sh's own 30s
+# sleep ended on its own: not a real signal delivered promptly. The client
+# restores the default SIGINT disposition itself so the signal actually
+# arrives, and the test is on the interrupt, not a 30s timeout.
+# Ignores stdin on purpose, unlike the real model --hold client: closing
+# take()'s end of the pipe (its cleanup's first step) can't make this one
+# exit, so a leaked copy of it only ever ends on its own 30s sleep,
+# whatever closed file descriptors its dead parent left behind - making a
+# leak reliably visible below, in the mutant check. It still proves
+# promptness: take()'s own cleanup escalates from a bare wait (a pause for
+# an already-exited client) to SIGTERM within a few seconds, a lot sooner
+# than this script's own 30s.
 cat > "$tmp/fake_blocking_slot.sh" <<'FAKE'
 #!/usr/bin/env bash
 sleep 30
 FAKE
 chmod +x "$tmp/fake_blocking_slot.sh"
-cat > "$tmp/interrupt_test.py" <<PYEOF
-import sys, pathlib
-sys.path.insert(0, "$PWD/scripts")
+make_interrupt_client() { # make_interrupt_client <script path> <model_place dir>
+  cat > "$1" <<PYEOF
+import signal, sys, pathlib
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.path.insert(0, "$2")
 import model_place
 model_place.SLOT_SH = pathlib.Path("$tmp/fake_blocking_slot.sh")
-model_place.take("interrupted")
-print("no-exception")
+try:
+    model_place.take("interrupted")
+    print("no-exception")
+except KeyboardInterrupt:
+    print("keyboard-interrupt")
+except BaseException as e:
+    print("other-exception " + type(e).__name__)
 PYEOF
-python3 -u -B "$tmp/interrupt_test.py" >"$tmp/interrupt.out" 2>"$tmp/interrupt.err" &
-ipid=$!
-wait_for 10 pgrep -f "$tmp/fake_blocking_slot.sh" >/dev/null || true
-sleep 0.2 # give take()'s readline() a moment to actually start blocking
-kill -INT "$ipid" 2>/dev/null || true
-rc=0; wait "$ipid" 2>/dev/null || rc=$?
-check "an interrupted wait for a place exits instead of continuing" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+}
+run_interrupt_client() { # run_interrupt_client <script> <out> <err>: prints elapsed seconds
+  python3 -u -B "$1" >"$2" 2>"$3" &
+  local ipid=$! start
+  wait_for 10 pgrep -f "$tmp/fake_blocking_slot.sh" >/dev/null || true
+  sleep 0.2 # give take()'s readline() a moment to actually start blocking
+  start=$(date +%s)
+  kill -INT "$ipid" 2>/dev/null || true
+  wait "$ipid" 2>/dev/null || true
+  echo $(( $(date +%s) - start ))
+}
+
+make_interrupt_client "$tmp/interrupt_test.py" "$PWD/scripts"
+elapsed=$(run_interrupt_client "$tmp/interrupt_test.py" "$tmp/interrupt.out" "$tmp/interrupt.err")
+check "an interrupted wait raises KeyboardInterrupt, not some other exit" keyboard-interrupt "$(cat "$tmp/interrupt.out" 2>/dev/null)"
+check "...and ends promptly, not after the 30s the fake slot.sh blocks for" yes "$([ "$elapsed" -lt 10 ] && echo yes)"
 check "an interrupted wait doesn't leak the subprocess it started" 0 "$(pgrep -f "$tmp/fake_blocking_slot.sh" | wc -l | tr -d ' ')"
+
+# Prove the three checks above actually catch a missing cleanup: a
+# model_place.py with take()'s `except BaseException: _end(proc); raise`
+# removed, run through the identical client and kill, leaks the
+# subprocess instead of ending it.
+mutant_dir="$tmp/mutant"
+mkdir -p "$mutant_dir"
+cp scripts/model_place.py "$mutant_dir/model_place.py"
+python3 - "$mutant_dir/model_place.py" <<'PY'
+import re, sys
+path = sys.argv[1]
+src = open(path).read()
+mutant = re.sub(
+    r"    try:\n        line = proc\.stdout\.readline\(\)\n    except BaseException:\n(?:.*\n)*?        raise\n",
+    "    line = proc.stdout.readline()\n",
+    src,
+    count=1,
+)
+assert mutant != src, "take()'s readline try/except no longer matches; update the mutation"
+open(path, "w").write(mutant)
+PY
+make_interrupt_client "$tmp/interrupt_test_mutant.py" "$mutant_dir"
+run_interrupt_client "$tmp/interrupt_test_mutant.py" "$tmp/interrupt.mutant.out" "$tmp/interrupt.mutant.err" >/dev/null
+leaked=$(pgrep -f "$tmp/fake_blocking_slot.sh" | head -1)
+check "the mutant (no cleanup on interrupt) leaks the subprocess the real code frees" yes "$([ -n "$leaked" ] && echo yes)"
+[ -n "$leaked" ] && kill -9 "$leaked" 2>/dev/null
 
 # take() logs how long it waited to stderr by default; that line is
 # expected (and timing-dependent), so only stdout is checked here.
@@ -406,6 +505,57 @@ h.release()
 print('ok')
 " 2>/dev/null) || true
 check "model_place.take/release work end to end with the real slot.sh" "$(printf 'ready\nok')" "$out"
+
+# --- The agent build queue: a bare semaphore like model's (independent of
+# build slots, tools and the model queue), but with no --hold: nothing
+# parks there without a command, since build-agent.sh's own compile is
+# always the client.
+no_agent_waiters() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for an agent slot')" = 0 ]; }
+agent_has_waiter() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for an agent slot')" -ge 1 ]; }
+
+rm -f "$tmp/agent.held" "$tmp/agent.waiting"
+"$one" agent -- bash -c "$hold" _ "$tmp/agent.held" 2>/dev/null &
+held_pid=$!
+wait_for 10 test -e "$tmp/agent.held"
+"$two" agent -- bash -c "$hold" _ "$tmp/agent.waiting" 2>"$tmp/agent.wait.log" &
+wait_pid=$!
+wait_for 10 agent_has_waiter
+check "agent places queue at a count of 1" "" "$([ -e "$tmp/agent.waiting" ] && echo started-early)"
+check "the waiting message names the holder" 1 "$(grep -c "$(cd "$tmp/one" && pwd -P)" "$tmp/agent.wait.log" 2>/dev/null)"
+check "status shows the held and the waiting agent place" "1 1" "$("$one" status | grep -c '^agent-1: held') $("$one" status | grep -c 'waiting for an agent slot')"
+
+# kill -9 of the waiter leaves the line and status, without disturbing the
+# holder; kill -9 of the holder frees the place for the next client.
+kill -9 "$wait_pid" 2>/dev/null || true
+wait "$wait_pid" 2>/dev/null || true
+wait_for 10 no_agent_waiters || true
+check "kill -9 of a waiting agent client leaves the line and status" yes "$(no_agent_waiters && echo yes)"
+check "...without disturbing the holder" yes "$([ -e "$tmp/agent.held" ] && echo yes)"
+
+kill -9 "$held_pid" 2>/dev/null || true
+wait "$held_pid" 2>/dev/null || true
+rc=0
+"$two" agent -- bash -c 'echo got > "$1"' _ "$tmp/agent.after.out" 2>/dev/null || rc=$?
+check "kill -9 of the holder frees its place" "0 yes" "$rc $([ -f "$tmp/agent.after.out" ] && echo yes)"
+
+# A model place and an agent build don't block each other: separate queues.
+mkfifo "$tmp/pipe.mab"
+exec 5<>"$tmp/pipe.mab"
+"$one" model --hold <"$tmp/pipe.mab" >"$tmp/model.mab.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
+wait_for 10 grep -q ready "$tmp/model.mab.out" || true
+"$one" agent -- bash -c 'echo ran > "$1"' _ "$tmp/agent-model-ran" 2>/dev/null || true
+check "an agent build runs while the model place is held" yes "$([ -f "$tmp/agent-model-ran" ] && echo yes)"
+exec 5>&-
+wait
+
+# Like model's, the agent queue's lock-held function doesn't go through
+# run_in's mapping of exit 75 away from "busy"; without its own fix, a
+# command that happens to exit 75 would look like a lock conflict and be
+# silently retried on another place.
+rm -f "$tmp/agent75.count"
+rc=0; "$one" agent -- bash -c 'echo x >> "$1"; exit 75' _ "$tmp/agent75.count" 2>/dev/null || rc=$?
+check "an agent command's exit code 75 isn't read as busy" 1 "$rc"
+check "...and it ran exactly once" 1 "$(wc -l < "$tmp/agent75.count" 2>/dev/null | tr -d ' ')"
 
 # An edit in the shared tools tree stops the next tool instead of being
 # used. This, and the patch sabotage below, each break "tool" (or "run")
