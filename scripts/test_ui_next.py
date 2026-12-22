@@ -1559,6 +1559,38 @@ class UINext(unittest.TestCase):
             "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order",
         )
 
+    def test_first_start_with_the_real_agent(self):
+        """The packaged agent, nothing set up: the list opens with three
+        suggestions and no question. A dismissed one stays gone after a
+        restart, and starting one asks where Skink's AI should run."""
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        offered = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=suggestion-name]')].map(el => el.innerText)")
+        first = ["Find a simple weeknight pasta recipe and open it.",
+                 "Open today's top news story and sum it up in three lines.",
+                 "Find a well-reviewed book to read this weekend."]
+        self.wait(lambda: sorted(offered()) == sorted(first), "the three first-day suggestions")
+        self.assertEqual(self.rows(m), [], "suggestions aren't items")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"),
+                         "nothing may ask about a model before a task starts")
+        self.screenshot(m, f"{self._testMethodName}-first")
+        gone, *left = offered()
+        self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-dismiss]")
+        self.wait(lambda: offered() == left, "the dismissed one to go")
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: offered() == left, "the other two after a restart, without the dismissed one")
+        self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
+        self.choose(m, "cancel")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: [row["name"] for row in self.rows(m)] == left[:1], "it to be an ordinary item")
+        self.wait(lambda: "isn't set up yet" in (self.rows(m)[0]["status"] or ""), "a no to leave it, with what to do")
+        self.assertEqual(offered(), left[1:])
+
     def test_a_missing_model_still_lets_the_list_work(self):
         """When the model can't load (a missing file here; too little
         memory is the same code path with a different reason, covered
