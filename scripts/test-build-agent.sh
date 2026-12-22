@@ -59,6 +59,7 @@ if [ "$(uname)" = Darwin ]; then
   test ! -e ../gecko/.agent-build
   CXXFLAGS=-DSETTING=3 SKINK_SHARED_AGENT=1 build second-3b
   test -e ../gecko/.agent-build
+  SKINK_SHARED_AGENT=1 build second-2b
 fi
 
 # A failed readiness check must leave the previous executable intact.
