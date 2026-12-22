@@ -43,10 +43,13 @@ interface ModelWaitingEntry {
 }
 
 /** Whether an item waits for the person: it's open, and Skink isn't on it or
- * about to be. That includes one Skink stopped on to ask something. */
+ * about to be. That includes one Skink stopped on to ask something, or
+ * whose run just failed. An item still waiting for the model to load is
+ * Skink's own to do, not marked, the same as a queued one. */
 export function needsYou(item: Item, state: ListState): boolean {
   const id = item.identifier;
-  if (item.state !== "open" || state.removing.includes(id) || state.queued.includes(id)) return false;
+  if (item.state !== "open" || state.removing.includes(id) ||
+      state.queued.includes(id) || state.modelWaiting.includes(id)) return false;
   return item.status === "waiting" || state.running !== id;
 }
 

@@ -524,3 +524,22 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
   list.stop("i1");
   assert.deepEqual(list.getSnapshot().runErrors, {});
 });
+
+test("an item waiting for the model isn't marked, but one whose run failed is", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }], "loading");
+  await list.start();
+  const marked = (id: string) => {
+    const state = list.getSnapshot();
+    return needsYou(state.items!.find(item => item.identifier === id)!, state);
+  };
+  const ran = list.run("i1");
+  await settle();
+  assert.deepEqual(list.getSnapshot().modelWaiting, ["i1"]);
+  assert.equal(marked("i1"), false, "waiting for the model is Skink's own to do, not the person's");
+
+  failNext({ code: -32000, message: "Unsupported or failed agent request", data: { reason: "turn_failed" } });
+  list.setModelState("ready");
+  assert.equal(await ran, false);
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "This didn't work. Try again." });
+  assert.equal(marked("i1"), true, "a failed run needs the person's attention");
+});
