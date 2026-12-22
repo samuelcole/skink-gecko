@@ -39,6 +39,7 @@ function show(browser) {
     browser.focus();
   }
   render();
+  browser?.skinkChat?.offerPermissions();
 }
 // The pane's site from Gecko's navigation state: a page controls its title, never this.
 function identity(browser) {

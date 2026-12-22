@@ -333,6 +333,54 @@ class Native(e2e.Skink):
         """)
         self.title("not-granted")
 
+    def test_gateway_page_permissions_covered(self):
+        # A sign-in popup covers the chat's page, sends it somewhere new and closes.
+        self.choose_gateway()
+        script = """<!doctype html><script>
+            const list = () => agent.permissions.list().then(
+              result => document.title = NAME + result.scopes["model:prompt"],
+              error => document.title = NAME + error.name);
+            if (window.agent) list();
+            else addEventListener("skink-permissions-ready", list, {once:true});
+            </script>"""
+        (self.pages / "before.html").write_text(script.replace("NAME", '"before "') + """
+            <button style="width:200px;height:60px">Sign in</button><script>
+            document.querySelector("button").onclick = () => {
+              window.open("popup.html");
+              location = "after.html";
+            };
+            </script>""")
+        (self.pages / "popup.html").write_text("<!doctype html><title>popup</title>")
+        (self.pages / "after.html").write_text(script.replace("NAME", '"after "'))
+        self.incoming("-url", self.url + "/before.html")
+        self.title("before not-granted")
+        self.js("window.covered = window.skinkPaneHost.selected()")
+        # Showing the page has to be enough, without the chat placing it again.
+        self.js("""
+            const chat = window.covered.skinkChat, request = chat.request;
+            chat.request = function(method, ...rest) {
+              return method === "pane.place" ? undefined : request.call(this, method, ...rest);
+            };
+        """)
+
+        def opened():
+            # A click is lost if the pane hasn't painted yet.
+            if self.js("return window.skinkPaneHost.selected() === window.covered"):
+                self.click()
+                time.sleep(0.5)
+            return self.js("return window.skinkPaneHost.selected() !== window.covered")
+
+        self.wait(opened, "popup")
+        self.wait_js("covered page moved on", """
+            const pane = window.covered;
+            return pane.currentURI.spec === arguments[0] && !pane.webProgress.isLoadingDocument &&
+                pane.skinkChat.documentId === String(pane.browsingContext.currentWindowGlobal.innerWindowId);
+        """, self.url + "/after.html")
+        self.title("popup")
+        self.js("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
+        self.assertTrue(self.js("return window.skinkPaneHost.selected() === window.covered"))
+        self.title("after not-granted")
+
     def test_page_apis(self):
         self.choose_gateway()
         (self.pages / "probe.html").write_text("""<!doctype html>

@@ -54,7 +54,8 @@ class Runtime {
     if (!this.digest) throw new Error("This build has no published memory runtime");
     const parent = PathUtils.parent(this.root);
     await IOUtils.makeDirectory(parent, {permissions: 0o700});
-    const stage = join(parent, crypto.randomUUID());
+    // Short, because Windows limits a whole path to 259 characters.
+    const stage = join(parent, crypto.randomUUID().slice(0, 8));
     const archive = stage + PLATFORM.asset.slice(PLATFORM.asset.indexOf("."));
     await IOUtils.makeDirectory(stage, {permissions: 0o700});
     try {

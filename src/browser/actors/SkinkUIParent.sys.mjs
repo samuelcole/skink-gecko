@@ -604,8 +604,8 @@ class ChatPages {
     this.permissions = null;
   }
 
-  // Only the page on show gets an answer, so a page that loads before its pane
-  // appears isn't told it can ask until then.
+  // Only the page on show gets an answer, so a page that loads out of sight
+  // isn't told it can ask until its host shows it.
   offerPermissions() {
     const browser = this.browser;
     const global = browser?.browsingContext?.currentWindowGlobal;
@@ -786,10 +786,7 @@ class ChatPages {
           for (const call of this.live.values()) call.controller.abort();
         }
         this.placement = value;
-        if (this.browser) {
-          this.host.place(this.browser, value);
-          this.offerPermissions();
-        }
+        if (this.browser) this.host.place(this.browser, value);
         return;
       case "pane.close":
         this.stop();
