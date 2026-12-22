@@ -5,7 +5,7 @@ description: Review and verify a Skink Gecko change against its acceptance at an
 
 # Finalize
 
-Rules: [the workflow](../../../docs/agent-workflow.md). This is the gate between a builder's claim and the maintainer's decision. It never consents to a merge. It hands over a PR that is ready to land as it stands: merge only checks that nothing changed since, and merges.
+Rules: [the workflow](../../../docs/agent-workflow.md). This is the gate between a builder's claim and the maintainer's decision. It never consents to a merge. It hands over a PR that is ready to land as it stands. READY holds until the PR itself changes: when `main` moves, the session that lands the PR tests it on the new `main`, so don't rebuild a READY PR just to keep up.
 
 1. **Freeze the scope.** Record the base and head, and `git diff <base>...HEAD`. Record uncommitted work separately. Review the whole change against the current SKK acceptance. Any later push reopens the claims it touches.
 2. **Review at the workflow's tier.** At standard tier, dispatch one fresh [skink-finder](../../../docs/harness-agents.md#codex) with **correctness** first, and copy, docs, coverage and effects in other files second. Add finders only for distinct risk areas. What pages can reach, permissions, the agent's link to the browser, memory and secrets are deep at minimum. Report a review you did yourself as self-review. Record the tier, why, and what actually ran.
@@ -26,6 +26,6 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This is the gate between
 
    Without authorization, preserve the branch and ask.
 10. **Wait for CI.** skink-gecko has no PR CI; repos that do (skink-agent) must pass on the PR and on every PR it depends on, at their pushed heads. A failure is repaired here, at the fix's scope, and every gate it touches reruns. Don't give READY while CI is pending or red.
-11. **Present.** Update the ledger with the PR, the head, the gated `main`, each dependency's head and CI result, and the evidence. Attach the PR link to the issue, and move it to **In Review** (state IDs in the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls)). Give a verdict, **READY FOR REVIEW** or **BLOCKED: <reason>**, and stop.
+11. **Present.** Update the ledger with the PR, the head, the gated `main`, each dependency's head and CI result, and the evidence. Attach the PR link to the issue, and move it to **In Review** (state IDs in the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls)). Another session may review and land the PR from the ledger alone, so give the exact command for the issue's own check there, and what it needs. Give a verdict, **READY FOR REVIEW** at the full head SHA or **BLOCKED: <reason>**, and record it in the ledger. After a later push, record the new verdict too: the newest one decides. For a READY PR, say the maintainer can type `/approve` (land it with the next batch) or `/merge` (land it now), then stop.
 
 Any push after READY, including one the maintainer asks for, comes back through finalize from step 1, at the scope of what it touches, before the PR is ready again.
