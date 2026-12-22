@@ -380,6 +380,8 @@ export class SkinkWireClient {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
     chooseProvider: (provider: "local" | "chatgpt" | "otari", account?: string): Promise<ChooseProviderResult> =>
       this.request("chooseProvider", provider, account),
+    /** Reloads the window into setup, so a success may never be answered. */
+    resetProvider: (): Promise<unknown> => this.request("resetProvider"),
     chatGPTAccounts: (): Promise<unknown[]> => this.request("chatGPTAccounts"),
     cancelChatGPT: (): Promise<void> => this.request("cancelChatGPT"),
     signOutChatGPT: (id: string): Promise<unknown> => this.request("signOutChatGPT", id),
@@ -422,6 +424,9 @@ export class SkinkWireClient {
     /** The sandbox proxy for a linked site's MCP App frames
      * (scripts/services/appProxy.js). Pass "" for the shared secret. */
     appProxy: (site: string): Promise<AppProxy> => this.request("appProxy", site),
+    /** Pushed when the menu bar asks for a page (`pane:"set-view", args:[view]`). */
+    onSetView: (handler: (view: string) => void): Unsubscribe =>
+      this.on("set-view", args => handler((args as [string])[0])),
   };
 
   // --- links --------------------------------------------------------------
