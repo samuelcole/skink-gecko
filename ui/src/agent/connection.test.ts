@@ -515,6 +515,22 @@ test("a tool_call_update whose _meta.skink.permission is outside the known set i
   assert.equal(client.droppedMessageCount, 1);
 });
 
+test("a tool call whose _meta.skink.step isn't text is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  const call = { toolCallId: "c1", title: "search", kind: "other", status: "pending" };
+  for (const step of [{ words: 1 }, "Searching the web"]) {
+    for (const sessionUpdate of ["tool_call", "tool_call_update"]) {
+      const update = { sessionUpdate, ...call, _meta: { skink: { step } } };
+      fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update } }));
+    }
+  }
+  assert.equal(updates.length, 2);
+  assert.equal(client.droppedMessageCount, 2);
+});
+
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
