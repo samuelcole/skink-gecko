@@ -26,7 +26,7 @@ The to-do list, with a scripted agent, needs no model either:
 - test_list_first_use_and_a_chore: an empty list asks what's next with the
   box focused; a chore is added, edited, ticked off, fades and leaves.
 - test_list_runs_an_item: an item Skink works on shows its progress and
-  result on its row, and opens to its conversation.
+  readiness on its row, and opens to its conversation.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
@@ -194,12 +194,16 @@ def task(**t):
 print("skink-agent 0.2.0", flush=True)
 items = []
 said = {}
-sid = None
+sid = held = None
 n = sessions = 0
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
-    if not select.select([sys.stdin], [], [], 0.1)[0]: continue
-    line = sys.stdin.readline()
+    # A held turn goes on once "go" exists; the list still answers meanwhile.
+    resumed = held is not None and os.path.exists(data + "/go")
+    if resumed: line, held = held, None
+    else:
+        if not select.select([sys.stdin], [], [], 0.1)[0]: continue
+        line = sys.stdin.readline()
     if not line: break
     m = json.loads(line)
     method = m.get("method")
@@ -220,10 +224,13 @@ while True:
         out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
     elif method == "session/prompt":
         sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
-        update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
-        task(status="running")
-        if text.startswith("say "):
-            while not os.path.exists(data + "/go"): select.select([], [], [], 0.1)
+        if not resumed:
+            update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
+            task(status="running")
+        if text.startswith(("say ", "ask ")) and not os.path.exists(data + "/go"):
+            held = line
+            continue
+        if text.startswith(("say ", "fold ", "water ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -479,23 +486,21 @@ class UINext(unittest.TestCase):
         return m.execute_script("""
             const text = (row, id) => row.querySelector(`[data-testid=${id}]`)?.innerText ?? null;
             return [...document.querySelectorAll('[data-testid=item]')].map(row => ({
-              name: text(row, "item-open"), status: text(row, "item-status"), result: text(row, "item-result"),
+              name: text(row, "item-open"), status: text(row, "item-status"),
               run: text(row, "item-run"), state: row.dataset.state}));
         """)
 
     def add_item(self, m: Marionette, text: str) -> None:
-        self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+        """Shift-Enter: starts Skink on it, and stays on the list."""
+        self.real_type(m, "[data-testid=composer-input]", text)
+        self.real_type(m, "[data-testid=composer-input]", Keys.SHIFT + Keys.ENTER)
         self.wait(lambda: text in [row["name"] for row in self.rows(m)], f"{text!r} on the list")
 
     def run_item(self, m: Marionette, text: str) -> None:
-        """Add an item, start Skink on it and open its conversation."""
-        self.add_item(m, text)
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
-        # A permission request opens it by itself.
-        self.wait(lambda: m.execute_script("""
-            document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')?.click();
-            return !!document.querySelector('[data-testid=back]');
-        """), "the item's conversation")
+        """Enter: starts Skink on it and goes to its conversation."""
+        self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"),
+                  "Enter to open the item's conversation")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
         """The tool-call row (test-id contract) whose own text names a
@@ -836,9 +841,9 @@ class UINext(unittest.TestCase):
         self.add_item(m, "fold the laundry")
         self.assertEqual(m.execute_script(focused), "composer-input", "adding must leave the box ready for more")
         self.add_item(m, "water the plants")
-        self.assertEqual([(r["name"], r["status"], r["result"], r["state"]) for r in self.rows(m)],
-                         [("fold the laundry", None, None, "open"), ("water the plants", None, None, "open")],
-                         "adding an item must not start it")
+        self.wait(lambda: [(r["name"], r["status"], r["state"], r["run"]) for r in self.rows(m)] ==
+                  [("fold the laundry", "Ready", "open", None), ("water the plants", "Ready", "open", None)],
+                  "both to be done without a click")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
         self.real_type(m, "[data-testid=item-edit-input]", " today" + Keys.ENTER)
         self.wait(lambda: self.rows(m)[0]["name"] == "fold the laundry today", "the edit")
@@ -856,14 +861,14 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "say The cafe closes at six.")
         self.add_item(m, "say Later.")
-        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-run]")
         self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "progress on the row")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
         self.wait(lambda: self.rows(m)[1]["status"] == "Waiting for its turn…", "the second item to wait")
         self.screenshot(m, f"{self._testMethodName}-working")
         (self.data_root / "go").touch()
-        self.wait(lambda: [r["result"] for r in self.rows(m)] == ["The cafe closes at six.", "Later."],
-                  "both results on their rows")
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready", "Ready"], "both rows to say they're ready")
+        self.assertNotIn("The cafe closes at six.", m.execute_script(
+            "return document.querySelector('[data-testid=list]').innerText").replace("say The cafe closes at six.", ""),
+            "the answer belongs in the conversation, not on the row")
         self.assertEqual([r["state"] for r in self.rows(m)], ["open", "open"], "a finished item stays until it's ticked off")
         self.screenshot(m, f"{self._testMethodName}-results")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
@@ -875,7 +880,16 @@ class UINext(unittest.TestCase):
                   "a follow-up in the same conversation")
         self.screenshot(m, f"{self._testMethodName}-conversation")
         self.real_click(m, "[data-testid=back]")
-        self.wait(lambda: len(self.rows(m)) == 2, "the list again, with no new item")
+        self.wait(lambda: self.rows(m), "the list")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-send]').innerText"), "Go")
+        self.run_item(m, "say Straight away.")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "Straight away.",
+            "Enter to start the item")
+        self.screenshot(m, f"{self._testMethodName}-enter")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == [None, "Ready", None],
+                  "the list again: read items say nothing, and a follow-up adds no row")
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -884,7 +898,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "ask me")
         # Typing first, so the question always arrives in the middle of it.
         self.real_type(m, "[data-testid=composer-input]", "half a thou")
-        m.execute_script("document.querySelector('[data-testid=item-run]').click()")
+        (self.data_root / "go").touch()
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=asking]')"), "the notice")
         box = "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"
         self.assertEqual(m.execute_script(box), ["half a thou", True])
@@ -936,19 +950,19 @@ class UINext(unittest.TestCase):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)
         self.wait_agent_ready(m)
-        self.add_item(m, "fold the laundry")
+        self.add_item(m, "Reply with only the word heron.")
         self.add_item(m, "Reply with only the word pelican.")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-run]")
-        self.wait(lambda: "pelican" in (self.rows(m)[1]["result"] or "").lower(), "the result", timeout=MODEL_STEP)
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready", "Ready"], "both answers", timeout=MODEL_STEP)
         self.add_item(m, "water the plants")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[-1]["state"] == "done", "the chore to be ticked off")
-        before = self.rows(m)[:2]
+        names = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
+        before = names()[:2]
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.wait(lambda: self.rows(m) == before, "the same list, without the chore ticked off before")
+        self.wait(lambda: names() == before, "the same list, without the chore ticked off before")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: "pelican" in (m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") or "").lower(),
@@ -996,9 +1010,8 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         shown = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
 
-        self.add_item(m, "first")
-        self.real_click(m, "[data-testid=item-run]")
-        self.wait(shown, "the question to open by itself")
+        self.run_item(m, "first")
+        self.wait(shown, "the question")
         prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
         self.assertIn("pages__a_b_page__search", prompt)
         self.assertIn('"q": "x"', prompt)

@@ -110,13 +110,9 @@ function fakeAgent(seed: Partial<Item>[] = []) {
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
-test("adding, editing and ticking off change the agent's list and never start a chat", async () => {
-  const { list, items, methods } = fakeAgent();
+test("editing and ticking off change the agent's list and never start a chat", async () => {
+  const { list, items, methods } = fakeAgent([{ text: "fold the laundry" }]);
   await list.start();
-  assert.deepEqual(list.getSnapshot().items, []);
-  assert.equal(await list.add("  fold the laundry "), true);
-  assert.equal(await list.add("   "), true);
-  assert.deepEqual(items.map(item => item.text), ["fold the laundry"]);
   await list.edit("i1", "fold the towels");
   await list.edit("i1", "  ");
   assert.equal(items[0]!.text, "fold the towels");
@@ -142,13 +138,14 @@ test("an item ticked off just before the last close leaves the list at the next 
 test("text the agent can't take is caught here, with a message and nothing sent", async () => {
   const { list, items, sent } = fakeAgent();
   await list.start();
-  await list.add("half an emoji \ud83e");
+  await list.ask("half an emoji \ud83e");
+  await settle();
   assert.equal(items[0]!.text, "half an emoji \ufffd");
   const before = sent.filter(m => m.params.action).length;
-  assert.equal(await list.add("é".repeat(3000)), false);
+  assert.equal(await list.ask("é".repeat(3000)), false);
   assert.match(list.getSnapshot().error!, /too long/);
   assert.equal(sent.filter(m => m.params.action).length, before);
-  await list.add("short");
+  await list.ask("short");
   assert.equal(list.getSnapshot().error, null, "the next change that works clears it");
 });
 
@@ -287,6 +284,44 @@ test("a change's own error isn't replaced by the reread after it failing too", a
   failNext({ code: -32603, message: "the change" }, { code: -32603, message: "the reread" });
   assert.equal(await list.edit("i1", "b"), false);
   assert.equal(list.getSnapshot().error, "the change");
+});
+
+test("asking adds the item, opens it and starts it, or keeps the text if it can't", async () => {
+  const { list, finish, prompts, failNext } = fakeAgent([]);
+  await list.start();
+  assert.equal(await list.ask("  who won? "), true);
+  const { items, open } = list.getSnapshot();
+  assert.deepEqual([items!.length, items![0]!.text, open], [1, "who won?", items![0]!.identifier]);
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().running], [["who won?"], open]);
+  // A second one waits, and is the one on show.
+  assert.equal(await list.ask("next"), true);
+  const second = list.getSnapshot();
+  assert.deepEqual([second.queued, second.open], [[second.items![1]!.identifier], second.items![1]!.identifier]);
+  finish("ok");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual(prompts(), ["who won?", "next"]);
+  await list.show(null);
+  assert.equal(await list.ask("  "), true);
+  failNext({ code: -32603, message: "no" });
+  assert.equal(await list.ask("lost?"), false);
+  assert.deepEqual([list.getSnapshot().items!.length, list.getSnapshot().open, list.getSnapshot().error], [2, null, "no"]);
+});
+
+test("staying on the list starts the item too, and says when it's ready until it's opened", async () => {
+  const { list, finish, prompts } = fakeAgent([]);
+  await list.start();
+  assert.equal(await list.ask("who won?", true), true);
+  await settle();
+  const id = list.getSnapshot().items![0]!.identifier;
+  assert.deepEqual([prompts(), list.getSnapshot().open, list.getSnapshot().unseen], [["who won?"], null, []]);
+  finish("ok");
+  await settle();
+  assert.deepEqual(list.getSnapshot().unseen, [id]);
+  await list.show(id);
+  assert.deepEqual(list.getSnapshot().unseen, []);
 });
 
 test("a new failure replaces an old message", async () => {

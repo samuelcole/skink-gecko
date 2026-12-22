@@ -17,6 +17,8 @@ export interface ListState {
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
   removing: string[];
+  /** Finished since this window opened, and not looked at yet. */
+  unseen: string[];
   /** The item whose conversation is showing, if any. */
   open: string | null;
   error: string | null;
@@ -37,7 +39,7 @@ function readable(error: unknown): string {
 export class TaskList {
   #client: AcpClient;
   #cwd: string;
-  #state: ListState = { items: null, running: null, queued: [], removing: [], open: null, error: null };
+  #state: ListState = { items: null, running: null, queued: [], removing: [], unseen: [], open: null, error: null };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
   // The session the browser's page tools are bound to: the last one created
@@ -154,11 +156,19 @@ export class TaskList {
     return clean;
   }
 
-  add(text: string): Promise<boolean> {
-    return this.#try(async () => {
+  /** Adds an item and has Skink start on it, and goes to its conversation
+   * unless `stay`. True once it's on the list. */
+  async ask(text: string, stay = false): Promise<boolean> {
+    let id = "";
+    const added = await this.#try(async () => {
       const clean = this.#clean(text);
-      if (clean) await this.#client.addItem({ text: clean });
+      if (clean) id = (await this.#client.addItem({ text: clean })).identifier;
     });
+    if (added && this.#item(id)) {
+      if (!stay) void this.show(id);
+      void this.run(id);
+    }
+    return added;
   }
 
   edit(id: string, text: string): Promise<boolean> {
@@ -215,7 +225,7 @@ export class TaskList {
     return this.#inTurn(async () => {
       if (this.#tickets.get(id) !== ticket) return false; // stopped while waiting
       this.#tickets.delete(id);
-      this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id });
+      this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
       this.#stopped = false;
       const ran = await this.#try(async () => {
         const item = this.#item(id);
@@ -227,7 +237,8 @@ export class TaskList {
         if (this.#stopped) return;
         await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }] });
       });
-      this.#set({ running: null });
+      const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
+      this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
       return ran;
     });
   }
@@ -259,7 +270,7 @@ export class TaskList {
 
   /** Shows an item's conversation, or the list again with null. */
   async show(id: string | null): Promise<void> {
-    this.#set({ open: id, error: null });
+    this.#set({ open: id, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;
     if (!session || this.#stores.has(session)) return;
     await this.#inTurn(async () => {

@@ -378,13 +378,6 @@
   overflow: hidden;
 }
 
-/* The model's words, which can quote a page, never pass for Skink's own
-   status. */
-[data-testid="item-result"]::before {
-  content: "Answer: ";
-  font-weight: var(--font-weight-semibold, 600);
-}
-
 .skink-item-actions {
   flex: none;
   display: flex;

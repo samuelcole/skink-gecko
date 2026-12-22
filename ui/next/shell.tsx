@@ -238,6 +238,7 @@ function Composer({
   draft,
   setDraft,
   onSend,
+  onStay,
 }: {
   label: string;
   action: string;
@@ -247,6 +248,8 @@ function Composer({
   setDraft: Dispatch<SetStateAction<string>>;
   /** False keeps the text, for another try. */
   onSend: (text: string) => Promise<boolean>;
+  /** What Shift-Enter does instead of starting a new line. */
+  onStay?: (text: string) => Promise<boolean>;
 }) {
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
@@ -258,22 +261,22 @@ function Composer({
     if (!disabled) inputRef.current?.focus();
   }, [disabled]);
 
-  async function submit() {
+  async function submit(send = onSend) {
     const text = draft.trim();
     if (!text || disabled || busy || sending) return;
     setSending(true);
     setDraft("");
-    const sent = await onSend(text);
+    const sent = await send(text);
     setSending(false);
     // Only restore the sent text if the user hasn't typed something new.
     if (!sent) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || (event.shiftKey && !onStay)) return;
     if (event.nativeEvent.isComposing || composingRef.current) return;
     event.preventDefault();
-    void submit();
+    void submit(event.shiftKey ? onStay : onSend);
   }
 
   return (
@@ -324,6 +327,7 @@ function rowStatus(item: Item, state: ListState): string {
   if (state.running === id) return "Working…";
   if (item.status === "failed") return "This didn't work.";
   if (item.status === "cancelled") return "Stopped.";
+  if (state.unseen.includes(id)) return "Ready";
   return "";
 }
 
@@ -331,6 +335,8 @@ function itemName(item: Item): string {
   return item.text ?? item.url ?? "";
 }
 
+/** Stop while Skink is on it. Items start by themselves, so the rest is for
+ * ones that didn't finish, or were still waiting when Skink closed. */
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const id = item.identifier;
   const name = itemName(item);
@@ -342,7 +348,7 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
-  const label = item.sessionId ? "Try again" : "Ask Skink";
+  const label = item.sessionId ? "Try again" : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
       {label}
@@ -442,16 +448,10 @@ function Row({
             />
           )}
           <div aria-live="polite">
-            {status ? (
+            {status && (
               <p data-testid="item-status" className="skink-item-note">
                 {status}
               </p>
-            ) : (
-              item.result && (
-                <p data-testid="item-result" className="skink-item-note">
-                  {item.result}
-                </p>
-              )
             )}
           </div>
         </div>
@@ -587,11 +587,12 @@ function ListScreen({
           <h1 data-testid="list-heading">What’s next?</h1>
           <Composer
             label="What’s next?"
-            action="Add"
+            action="Go"
             disabled={disabled || state.items === null}
             draft={draft}
             setDraft={setDraft}
-            onSend={text => list.add(text)}
+            onSend={text => list.ask(text)}
+            onStay={text => list.ask(text, true)}
           />
           <ul data-testid="list">
             {state.items?.map(item => (
