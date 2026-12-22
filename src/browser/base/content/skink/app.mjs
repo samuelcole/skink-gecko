@@ -10,6 +10,8 @@ import { installContextMenu } from "chrome://browser/content/skink/contextmenu.m
 import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
+const { startUpdates } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
+startUpdates();
 
 const panes = document.getElementById("panes");
 const strip = document.getElementById("strip");
