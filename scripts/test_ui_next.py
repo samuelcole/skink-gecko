@@ -2534,6 +2534,7 @@ class UINext(unittest.TestCase):
             self.answer_question(m, True, "Share this conversation?", label)
             self.assertIn("result", reply(), label)
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
+            self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
 
 
 def alive(pid):
