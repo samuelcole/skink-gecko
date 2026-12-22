@@ -64,7 +64,7 @@ never touches local memory, and `backgroundLoad` on, so
 at once instead of waiting for the local model to load, and reports the
 model's own state (`_meta.skink.model` on `initialize`'s result, then at
 most one `_skink/model` push when the background load ends) rather than
-delaying its ready line or refusing to start over it (SKK-507). The old
+delaying its ready line or refusing to start over it. The old
 UI's own `startAgent` call never sets this option, so its startup and
 memory notice are unchanged. `skink.agent.model`, when it names an absolute
 path, is passed exactly as given, existing or not; empty or relative falls

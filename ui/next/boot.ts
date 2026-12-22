@@ -90,6 +90,20 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   stopPermission = client.onPermissionRequest(request => {
     if (!disposed) callbacks.onPermissionRequest(request);
   });
+  // Subscribed before `initialize` is even sent: a model load that fails
+  // fast (a missing file) can have the agent answer `initialize` and send
+  // `_skink/model` in the same synchronous read, so a push can be fully
+  // dispatched before the `await` on `initialize()` below ever resumes. A
+  // handler registered only after that await would simply never see it.
+  // `latestModel` remembers whichever state arrived first, push or not, so
+  // `onReady` always carries the latest one, and a push already folded into
+  // it is never replayed through `onModelState` too.
+  let latestModel: ModelState | null = null;
+  let readyModelCaptured = false;
+  stopModel = client.onModelState(state => {
+    latestModel = state;
+    if (readyModelCaptured && !disposed) callbacks.onModelState(state);
+  });
 
   transport.onClose(() => {
     // A close before "ready" is already covered by `opened` rejecting
@@ -105,14 +119,8 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       if (disposed) return;
       setPhase("ready");
       if (disposed) return;
-      // Subscribed only now, so a push that arrives before `initialize`
-      // resolves (it shouldn't, but nothing here assumes it can't) is
-      // simply not double-counted against the state `onReady` already
-      // carries — it would just repeat the agent's own last word anyway.
-      stopModel = client.onModelState(state => {
-        if (!disposed) callbacks.onModelState(state);
-      });
-      callbacks.onReady(client, readModelState(result));
+      readyModelCaptured = true;
+      callbacks.onReady(client, latestModel ?? readModelState(result));
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no

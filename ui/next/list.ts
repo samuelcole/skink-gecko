@@ -28,6 +28,12 @@ export interface ListState {
   /** The item whose conversation is showing, if any. */
   open: string | null;
   error: string | null;
+  /** A run's own failure, by item id: shown on that item (its row and its
+   * conversation), not the shared banner above — "the message appears
+   * where you asked for something". Cleared by that item's next run, or by
+   * Stop. `error` above stays the shared banner for add, edit, tick and
+   * remove, which aren't any one item's own run. */
+  runErrors: Record<string, string>;
 }
 
 interface ModelWaitingEntry {
@@ -44,6 +50,7 @@ function readable(error: unknown): string {
     if (error.reason === "other_provider") {
       return "This was done with a different model, so it can't be removed while you're using this one.";
     }
+    if (error.reason === "turn_failed") return "This didn't work. Try again.";
   }
   return error instanceof Error ? error.message : String(error);
 }
@@ -53,6 +60,7 @@ export class TaskList {
   #cwd: string;
   #state: ListState = {
     items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+    runErrors: {},
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -158,6 +166,34 @@ export class TaskList {
     return error === null;
   }
 
+  /** A run's own change (the actual prompt, and whatever session/new or
+   * session/load it needed first): its failure shows on that item, not the
+   * shared banner. */
+  async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    let error: string | null = null;
+    try {
+      await change();
+    } catch (caught) {
+      error = readable(caught);
+    }
+    if (error !== (this.#state.runErrors[id] ?? null)) {
+      const runErrors = { ...this.#state.runErrors };
+      if (error === null) delete runErrors[id];
+      else runErrors[id] = error;
+      this.#set({ runErrors });
+    }
+    await this.#refresh(false);
+    return error === null;
+  }
+
+  /** Clears a run error for an item that's about to run again, or stop. */
+  #clearRunError(id: string): Partial<ListState> {
+    if (!(id in this.#state.runErrors)) return {};
+    const runErrors = { ...this.#state.runErrors };
+    delete runErrors[id];
+    return { runErrors };
+  }
+
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
     const next = this.#chain.then(work);
     this.#chain = next.catch(() => {});
@@ -236,7 +272,7 @@ export class TaskList {
 
   /** Takes a ticked-off item off the list, unless it was unticked since. */
   async archive(id: string): Promise<void> {
-    if (this.#state.running === id || this.#tickets.has(id)) return;
+    if (this.#state.running === id || this.#tickets.has(id) || this.#state.modelWaiting.includes(id)) return;
     if (this.#item(id)?.state === "done") await this.#try(() => this.#update(id, { state: "archived" }));
   }
 
@@ -259,14 +295,16 @@ export class TaskList {
   /** Stops an item that's running, waiting for its turn, or waiting for the
    * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
+    const cleared = this.#clearRunError(id);
     const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
-      this.#set({ modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
+      this.#set({ ...cleared, modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
       entry!.resolve(false);
       return;
     }
-    if (this.#tickets.delete(id)) this.#set({ queued: this.#state.queued.filter(other => other !== id) });
+    if (this.#tickets.delete(id)) this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
+    else if ("runErrors" in cleared) this.#set(cleared);
     const session = this.#item(id)?.sessionId;
     if (this.#state.running !== id) return;
     this.#stopped = true;
@@ -290,7 +328,7 @@ export class TaskList {
     if (!this.#modelReady) {
       return new Promise<boolean>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, resolve });
-        this.#set({ modelWaiting: [...this.#state.modelWaiting, id] });
+        this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
       });
     }
     return this.#enqueue(id, followUp);
@@ -299,13 +337,13 @@ export class TaskList {
   #enqueue(id: string, followUp: string | undefined): Promise<boolean> {
     const ticket = Symbol(id);
     this.#tickets.set(id, ticket);
-    this.#set({ queued: [...this.#state.queued, id] });
+    this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
     return this.#inTurn(async () => {
       if (this.#tickets.get(id) !== ticket) return false; // stopped while waiting
       this.#tickets.delete(id);
       this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
       this.#stopped = false;
-      const ran = await this.#try(async () => {
+      const ran = await this.#tryRun(id, async () => {
         const item = this.#item(id);
         const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
         if (!item || !text) return;

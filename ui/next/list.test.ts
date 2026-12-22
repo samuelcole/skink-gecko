@@ -467,12 +467,30 @@ test("the agent's reasons become messages a person can read, and a failed run fr
   assert.equal(await list.remove("i1"), false);
   assert.match(list.getSnapshot().error!, /different model/);
   assert.deepEqual(list.getSnapshot().removing, []);
+  const bannerBefore = list.getSnapshot().error;
   failNext({ code: -32603, message: "no session" });
   assert.equal(await list.run("i1"), false);
   assert.equal(list.getSnapshot().running, null);
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "no session" }, "a run's own failure shows on the item, not the shared banner");
+  assert.equal(list.getSnapshot().error, bannerBefore, "the shared banner is untouched by a run's own failure");
   void list.run("i1");
   await settle();
+  assert.deepEqual(list.getSnapshot().runErrors, {}, "the next run clears the item's own failure");
   finish("ok");
   await settle();
   assert.equal(list.getSnapshot().items![0]!.result, "ok");
+});
+
+test("turn_failed becomes a plain-language message, on the item, cleared by Stop too", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32000, message: "Unsupported or failed agent request", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i1"), false);
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "This didn't work. Try again." });
+  assert.equal(list.getSnapshot().error, null, "never the shared banner");
+
+  // Stop, even on an item that isn't running, waiting its turn or waiting
+  // for the model right now, still clears its own last failure.
+  list.stop("i1");
+  assert.deepEqual(list.getSnapshot().runErrors, {});
 });

@@ -350,6 +350,44 @@ test("onReady carries the model state initialize's own result named, and a later
   assert.deepEqual(models, [{ state: "ready" }, { state: "failed", reason: "load_failed" }], "pushes apply in arrival order");
 });
 
+test("a model state push delivered in the same synchronous burst as initialize's own reply is never dropped", async () => {
+  const fake = createFakeHost();
+  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
+  const models: unknown[] = [];
+  let readyModel: unknown;
+  boot(wire, {
+    onPhase: () => {},
+    onReady: (_client, model) => {
+      readyModel = model;
+    },
+    onModelState: state => models.push(state),
+    onPermissionRequest: () => {},
+    onIncomingLink: () => {},
+  });
+  await tick();
+  const id = fake.channelId();
+  fake.resolveOpen(id);
+  fake.pushChannel(id, "open", { slug: "gpt-5" });
+  await tick();
+  const init = findSent(fake, "initialize");
+  // Both lines delivered synchronously, back to back, with no await in
+  // between: exactly a fast-failing load's own race, where the agent
+  // answers initialize and pushes _skink/model in the same read. Nothing
+  // here has resumed the pending `client.initialize()` promise yet, since
+  // that always needs a microtask turn even once its own line is in.
+  fake.pushLine(id, {
+    jsonrpc: "2.0",
+    id: init.id,
+    result: { protocolVersion: 1, _meta: { skink: { model: { state: "loading" } } } },
+  });
+  fake.pushLine(id, { jsonrpc: "2.0", method: "_skink/model", params: { state: "failed", reason: "model_missing" } });
+  await tick();
+
+  assert.deepEqual(readyModel, { state: "failed", reason: "model_missing" },
+    "onReady must carry the push's own state, not the stale one initialize's result named");
+  assert.deepEqual(models, [], "the push onReady already carried must not also be replayed through onModelState");
+});
+
 test("an agent that carries no model state at all in initialize's result reads as ready", async () => {
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));

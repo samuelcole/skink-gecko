@@ -37,27 +37,28 @@ The to-do list, with a scripted agent, needs no model either:
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
-- test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it (SKK-507):
-  the list and the box appear, focused and typeable, with no "Connecting to
+- test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it: the
+  list and the box appear, focused and typeable, with no "Connecting to
   the agent…" text, before a scripted agent's own model ever says it's
   ready; a run started meanwhile waits, says so on the row and in its
-  conversation, and starts by itself, in order, once the model is.
-- test_a_missing_model_still_lets_the_list_work (SKK-507): a scripted
-  agent whose model load fails with "model_missing" still lets the list be
-  used; the plain-language message appears only once something is run, not
-  as an upfront banner.
-- test_the_agent_failing_to_start_says_what_to_do (SKK-507): an agent that
-  exits immediately leaves the window saying, in plain words, that Skink
+  conversation, offers Stop, and starts by itself, in order, once the
+  model is — while the list itself, and other items, keep working.
+- test_a_missing_model_still_lets_the_list_work: a scripted agent whose
+  model load fails with "model_missing" still lets the list be used; the
+  plain-language message appears only once something is run, not as an
+  upfront banner.
+- test_the_agent_failing_to_start_says_what_to_do: an agent that exits
+  immediately leaves the window saying, in plain words, that Skink
   couldn't start and what to do about it.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
 without it:
 
-- test_list_is_usable_while_the_model_loads (SKK-507): the issue's own
-  check, with a forced model-load delay (SKINK_TEST_LOAD_SECONDS). Measures
-  the time until the list is usable and asserts it's a small fraction of
-  that delay; fails on the app built before this unit.
+- test_list_is_usable_while_the_model_loads: the issue's own check, with a
+  forced model-load delay (SKINK_TEST_LOAD_SECONDS). Times the shell
+  document's own clock from navigation to a usable, loaded list, and
+  separately reports (not asserts) how long the app took to launch.
 - test_list_survives_a_restart: items, a ticked-off chore and an item's
   conversation are what the real agent kept, after the app restarts.
 
@@ -286,16 +287,14 @@ while True:
 """
 
 
-# A second scripted agent, for SKK-507's own checks: it always answers
-# initialize() at once (never waiting on a model), reports the model's own
-# background-load state through initialize's _meta.skink.model and then
-# exactly one _skink/model push, and fails session/prompt in-band — with the
-# exact reason named in DATA/model-state, read by a background thread — once
-# that load has failed. DATA/model-state holds one JSON object, written by
-# the test itself, at whatever point in the test it wants the load to
-# settle; until it exists the agent keeps answering "loading", matching the
-# brief ("the agent prints its ready line at once" — here, more simply,
-# initialize() itself, since this fake has no real model to actually load).
+# A second scripted agent, for the model's own background-load checks: it
+# answers initialize() at once (never waiting on a model), reports the
+# model's own background-load state through initialize's _meta.skink.model
+# and then exactly one _skink/model push, and fails session/prompt in-band
+# — with the exact reason named in DATA/model-state, read by a background
+# thread — once that load has failed. DATA/model-state holds one JSON
+# object, written by the test itself, at whatever point it wants the load
+# to settle; until it exists the agent keeps answering "loading".
 SCRIPTED_AGENT_MODEL = """#!PYTHON -u
 import json, os, select, sys, threading, time
 data = "DATA"
@@ -350,6 +349,8 @@ while True:
     elif method == "session/prompt":
         sid = p["sessionId"]
         text = p["prompt"][0]["text"]
+        with open(data + "/prompts.log", "a") as f:
+            f.write(text + "\\n")
         update(sid, {"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
         task(sid, status="running")
         if model["state"] == "failed":
@@ -419,7 +420,7 @@ class UINext(unittest.TestCase):
             "skink.ui.next": ui_next,
             # Most checks here never need a live agent anyway, so they skip
             # a model entirely for speed. An unset or relative pref no
-            # longer means "unavailable" for the new UI (SKK-507): the host
+            # longer means "unavailable" for the new UI: the host
             # falls back to the default download location and starts the
             # agent regardless, which then reports the model missing
             # through the model state, not through a refusal to start.
@@ -1141,12 +1142,13 @@ class UINext(unittest.TestCase):
                          "the keyboard goes to the list's box")
 
     def test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it(self):
-        """SKK-507's own acceptance: the list and the box appear, focused
-        and typeable, without waiting for the model; "Connecting to the
-        agent…" never appears; a run started while the model is still
-        loading waits, says so in plain words on the row and in the
-        conversation, and starts by itself once the model becomes ready,
-        with nothing typed lost."""
+        """The list and the box appear, focused and typeable, without
+        waiting for the model; "Connecting to the agent…" never appears; a
+        run started while the model is still loading waits, says so in
+        plain words on the row and in the conversation, offers Stop, and
+        starts by itself once the model becomes ready, with nothing typed
+        lost. The list itself — opening, editing, ticking and removing any
+        item — keeps working throughout."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         # The model never settles until this test says so, below — so
@@ -1175,26 +1177,62 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
                          "a second run started while still loading waits too, in order")
 
+        # A third item, stopped while still waiting: Stop must be offered in
+        # place of Start, and stopping it must keep it off the agent
+        # entirely — never sent, not even once the model is ready.
+        self.add_item(m, "check the weather")
+        self.wait(lambda: self.rows(m)[2]["status"] == "Starts when the model has loaded.",
+                  "the third item to wait for the model too")
+        self.assertIsNotNone(
+            m.execute_script("return document.querySelectorAll('[data-testid=item]')[2].querySelector('[data-testid=item-stop]')"),
+            "a waiting item offers Stop, not Start, which would do nothing")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-stop]")
+        self.wait(lambda: self.rows(m)[2]["status"] in (None, ""), "stopping it while it waits clears its status")
+
+        # The list stays itself while two items still wait: open an earlier
+        # one's conversation, edit it, tick it off and on, then remove it —
+        # none of that needs the model either.
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.innerText") == "Starts when the model has loaded.",
+            "the second item's own conversation, also waiting")
+        self.real_click(m, "[data-testid=back]")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[1]["name"] == "fold the laundry (edited)", "editing a waiting item")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "done", "ticking a waiting item off stops its own wait")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "open", "and undo")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 2, "removing a waiting item, leaving the first and the stopped one")
+
         (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
         self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when the model has loaded."),
                   "the first waiting run to start by itself once the model is ready")
-        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready", "Ready"],
-                  "both runs to finish, in the order they were asked for")
-        self.assertEqual(self.rows(m)[1].get("name"), "fold the laundry")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "it finishes")
+        self.assertIn(self.rows(m)[1]["status"], (None, ""), "the stopped item is never restarted by itself")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "The answer.",
             "the waiting run's own answer, once it was free to actually run")
         self.screenshot(m, f"{self._testMethodName}-ready")
+        self.assertEqual(
+            (self.data_root / "prompts.log").read_text().splitlines(),
+            ["say The answer."],
+            "the stopped item, and the edited-then-removed one, must never have reached the agent at all",
+        )
 
     def test_a_missing_model_still_lets_the_list_work(self):
-        """SKK-507's own acceptance: when the model can't load (a missing
-        file; "too little memory" is the same code path with a different
-        reason, covered at the unit level in ui/next/list.test.ts and
+        """When the model can't load (a missing file; "too little
+        memory" is the same code path with a different reason, covered at
+        the unit level in ui/next/list.test.ts and
         ui/src/agent/connection.test.ts, not repeated here against a real
         window), the list still works, and the plain-language message this
         host rewrote onto the in-band failure (SkinkUIHost.sys.mjs) appears
-        only once something is actually run — not as an upfront banner."""
+        only once something is actually run — on that item, its row and
+        its conversation, not as an upfront banner, and not the shared
+        list-wide one either."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "model-state").write_text(json.dumps({"state": "failed", "reason": "model_missing"}))
@@ -1209,16 +1247,20 @@ class UINext(unittest.TestCase):
         # show up, not before.
         self.run_item(m, "say This never runs.")
         self.wait(
-            lambda: (m.execute_script("return document.querySelector('[data-testid=list-error]')?.innerText") or "") != "",
+            lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
+            not in ("", "Working…"),
             "the message to appear once something was actually asked for",
         )
-        message = m.execute_script("return document.querySelector('[data-testid=list-error]').innerText")
+        message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
         self.assertIn("no model on this computer yet", message, f"got: {message!r}")
         self.assertNotIn("model_missing", message, "a raw reason code must never reach the window")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
+                          "a run's own failure is never the shared, list-wide banner")
         self.screenshot(m, f"{self._testMethodName}-failed")
 
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: self.rows(m) != [], "the list keeps working after the failure too")
+        self.assertEqual(self.rows(m)[0]["status"], message, "the same message on the row")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
         self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
         self.wait(lambda: self.rows(m)[0]["name"] == "say This never runs. (edited)", "editing still works after the failure")
@@ -1228,9 +1270,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
 
     def test_the_agent_failing_to_start_says_what_to_do(self):
-        """SKK-507's own acceptance: "Connecting to the agent…" is gone,
-        and if the agent can't start at all, the window says what's wrong
-        and what to do, in plain words."""
+        """"Connecting to the agent…" is gone, and if the agent can't
+        start at all, the window says what's wrong and what to do, in
+        plain words."""
         m = self.run_app(ui_next=True, agent="#!PYTHON -u\nimport sys\nsys.exit(1)\n")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         def status():
@@ -1409,36 +1451,81 @@ class UINext(unittest.TestCase):
         with a forced background-load delay (SKINK_TEST_LOAD_SECONDS,
         test-only, forwarded by SkinkUIParent.sys.mjs's startAgent only
         under skink.goose.dataRoot). Needs --model; skips without it like
-        every other real-agent check here (require_model). Measures the
-        time from launch to the list being usable and asserts it's a small
-        fraction of the forced delay — this must fail against the app
-        built before SKK-507, where "ready" itself (and so the list) waits
-        for the full model load."""
+        every other real-agent check here (require_model).
+
+        Timed from the shell document's own clock (performance.now()), not
+        Python's wall clock across the whole app launch: a loaded Mac makes
+        that span flaky for reasons that have nothing to do with this.
+        Process launch time is still reported, just not asserted. This must
+        fail against an app where "ready" itself (and so the list) waits
+        for the full model load.
+
+        Also checks, during the delay: an existing conversation (seeded at
+        ordinary speed first, then reopened on a slow relaunch) opens with
+        no run needed, and edit, tick and remove all still work."""
         self.require_model()
         load_seconds = 6
+
+        m = self.run_app(ui_next=True, model=True)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Reply with only the word heron.")
+        self.wait(lambda: self.rows(m) and self.rows(m)[0]["status"] == "Ready", "the seed item to finish",
+                  timeout=MODEL_STEP)
+        self.real_click(m, "[data-testid=back]")
+        seeded = self.rows(m)[0]["name"]
+        self.quit_app(m)
+
         started = time.monotonic()
-        m = self.run_app(ui_next=True, model=True, extra_env={"SKINK_TEST_LOAD_SECONDS": str(load_seconds)})
+        m = self.run_app(ui_next=True, model=True, again=True, extra_env={"SKINK_TEST_LOAD_SECONDS": str(load_seconds)})
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        print(f"[{self._testMethodName}] process launch to window: {time.monotonic() - started:.1f}s (reported, not asserted)")
 
         def usable():
             return m.execute_script("""
                 const composer = document.querySelector('[data-testid=composer-input]');
-                return !!composer && !composer.disabled && document.activeElement === composer;
+                const ready = !!composer && !composer.disabled && document.activeElement === composer;
+                const loaded = document.querySelector('[data-testid=item]') !== null;
+                return ready && loaded ? performance.now() : null;
             """)
-        self.wait(usable, "the list and box to become usable", timeout=load_seconds - 1)
-        elapsed = time.monotonic() - started
+        deadline = time.monotonic() + load_seconds - 1
+        elapsed_ms = None
+        while time.monotonic() < deadline:
+            elapsed_ms = usable()
+            if elapsed_ms is not None:
+                break
+            time.sleep(0.1)
+        if elapsed_ms is None:
+            self.fail("the list and box never became usable")
         self.screenshot(m, f"{self._testMethodName}-usable")
         self.assertLess(
-            elapsed, load_seconds / 2,
-            f"the list took {elapsed:.1f}s to become usable against a {load_seconds}s model load; "
-            "it must not wait for the model at all",
+            elapsed_ms / 1000, load_seconds / 2,
+            f"the list took {elapsed_ms / 1000:.1f}s, by the shell document's own clock, to become usable "
+            f"against a {load_seconds}s model load; it must not wait for the model at all",
         )
+
+        # During the delay: the existing conversation opens with no run
+        # needed, and edit, tick and remove all still work.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: bool(m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText")),
+            "the existing conversation's own answer, with no run needed to see it")
+        self.real_click(m, "[data-testid=back]")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["name"] == seeded + " (edited)", "editing during the delay")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking during the delay")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "and undo")
+
         self.add_item(m, "Reply with only the word heron.")
-        self.assertEqual(self.rows(m)[0]["status"], "Starts when the model has loaded.",
+        self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
                          "the run must wait for the model rather than fail or hang")
         self.screenshot(m, f"{self._testMethodName}-waiting")
-        self.wait(lambda: self.rows(m)[0]["status"] == "Ready",
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
 
     def test_list_survives_a_restart(self):
         self.require_model()

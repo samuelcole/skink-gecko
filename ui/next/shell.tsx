@@ -26,12 +26,14 @@ import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
 
-// Plain, short, for someone who isn't a developer, and never "agent" — see
-// the unit's own report for why each one reads the way it does.
+// Plain, short, for someone who isn't a developer, and never "agent". The
+// one place either sentence lives: "unavailable" always shows CANT_START,
+// whatever boot.ts's own message says (a live agent's own initialize
+// failure, or anything else behind the scenes, is never shown verbatim).
 const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 
-function phaseMessage(phase: ConnectionPhase, message: string | undefined): string {
+function phaseMessage(phase: ConnectionPhase): string {
   switch (phase) {
     // Nothing in words: the list and the box are already on screen, and a
     // blank status line for the brief moment this takes would only flash.
@@ -41,7 +43,7 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined): stri
     case "closed":
       return CLOSED;
     case "unavailable":
-      return message || CANT_START;
+      return CANT_START;
   }
 }
 
@@ -68,7 +70,6 @@ interface Agent {
 
 function useShell(wire: SkinkWireClient, cwd: string) {
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
-  const [message, setMessage] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
@@ -77,9 +78,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   useEffect(() => {
     let list: TaskList | undefined;
     const handle = boot(wire, {
-      onPhase(nextPhase, nextMessage) {
+      onPhase(nextPhase) {
         setPhaseState(nextPhase);
-        setMessage(nextMessage);
       },
       onReady(client, model) {
         list = new TaskList(client, cwd, model.state);
@@ -114,7 +114,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, []);
 
-  return { phase, message, agent, link, permissionRequest, setPermissionRequest };
+  return { phase, agent, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -367,6 +367,7 @@ function rowStatus(item: Item, state: ListState): string {
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
+  if (state.runErrors[id]) return state.runErrors[id];
   if (item.status === "failed") return "This didn't work.";
   if (item.status === "cancelled") return "Stopped.";
   if (state.unseen.includes(id)) return "Ready";
@@ -382,7 +383,7 @@ function itemName(item: Item): string {
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const id = item.identifier;
   const name = itemName(item);
-  if (state.running === id || state.queued.includes(id)) {
+  if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id)) {
     return (
       <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
         Stop
@@ -418,7 +419,7 @@ function Row({
   const name = itemName(item);
   const done = item.state === "done";
   // It can't leave the list until its work has stopped.
-  const busy = state.running === id || state.queued.includes(id);
+  const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
@@ -538,7 +539,7 @@ function Conversation({
   const openLink = useCallback((url: string) => void wire.links.open(url).catch(() => {}), [wire]);
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
-  const busy = state.running === id || state.queued.includes(id);
+  const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -581,6 +582,7 @@ const HERE = { left: 0, top: 0, width: 0, height: 0 };
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+  runErrors: {},
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
@@ -648,6 +650,26 @@ function ListScreen({
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
+  // The main composer is never disabled: it's enabled and focused from the
+  // first frame, whether or not there's a list yet to take anything — only
+  // sending waits. Enter (or Go) before the list exists keeps what was
+  // typed and sends it the moment `list` shows up, unless it was edited
+  // since (compared against the live `draft` itself, not a stale copy).
+  const pendingSendRef = useRef<{ text: string; stay: boolean } | null>(null);
+  useEffect(() => {
+    const pending = pendingSendRef.current;
+    if (!list || !pending) return;
+    pendingSendRef.current = null;
+    if (draft !== pending.text) return;
+    setDraft("");
+    void list.ask(pending.text, pending.stay);
+  }, [list, draft, setDraft]);
+  function trySend(text: string, stay: boolean): Promise<boolean> {
+    if (list) return list.ask(text, stay);
+    pendingSendRef.current = { text, stay };
+    return Promise.resolve(false); // Composer restores the text; the effect above sends it later
+  }
+
   return (
     <>
       {state.error && (
@@ -685,11 +707,11 @@ function ListScreen({
           <Composer
             label="What’s next?"
             action="Go"
-            disabled={disabled || !list || state.items === null}
+            disabled={false}
             draft={draft}
             setDraft={setDraft}
-            onSend={text => (list ? list.ask(text) : Promise.resolve(false))}
-            onStay={text => (list ? list.ask(text, true) : Promise.resolve(false))}
+            onSend={text => trySend(text, false)}
+            onStay={text => trySend(text, true)}
           />
           <ul data-testid="list">
             {list &&
@@ -712,7 +734,7 @@ function ListScreen({
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, message, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
@@ -738,7 +760,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         data-state={phase}
         className={ready ? "skink-visually-hidden" : "skink-status"}
       >
-        {phaseMessage(phase, message)}
+        {phaseMessage(phase)}
       </p>
       {link && (
         <p data-testid="incoming-link" className="skink-incoming-link">

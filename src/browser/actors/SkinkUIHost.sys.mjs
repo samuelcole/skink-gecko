@@ -39,7 +39,6 @@ const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 // Only the local model runs here, so don't suggest another provider.
 const MEMORY_ADVICE = "Close some apps and try again.";
-const CANT_START_MESSAGE = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -504,11 +503,8 @@ export function connect(window) {
             parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
             text = JSON.stringify(parsed);
           } else if (parsed.method === undefined && parsed.error?.data?.reason === "model_missing") {
-            // A session/prompt retried the background load and found no
-            // model file there at all — the same plain-language rewrite
-            // "memory" gets above, for the brief's other load_failed reason
-            // this host knows how to word (SKK-507). "turn_failed" is left
-            // as the agent's own message: it isn't about the model at all.
+            // Same plain-language rewrite as the memory refusal above, for
+            // a retried background load that found no model file at all.
             parsed.error.message = modelMissingMessage();
             text = JSON.stringify(parsed);
           }
@@ -610,11 +606,9 @@ export function connect(window) {
         if (attempt !== token) return; // superseded while the previous process was stopping
         // No existence check here, unlike the old UI's own "open": a missing
         // or unreadable file is the agent's own background load to report,
-        // through _meta.skink.model and the later _skink/model push, not a
-        // reason to refuse starting at all (SKK-507). The pref's own value
-        // is used exactly as given when absolute; empty or relative falls
-        // back to where a downloaded model would be, same as "chooseProvider"'s
-        // own default elsewhere.
+        // not a reason to refuse starting. The pref's own value is used as
+        // given when absolute; empty or relative falls back to where a
+        // downloaded model would be, same as "chooseProvider"'s own default.
         const model = Services.prefs.getStringPref("skink.agent.model", "");
         const resolvedModel = PathUtils.isAbsolute(model) ? model : modelPath();
         // Resolves as soon as there is a process to stop, before it says it is ready.
@@ -630,8 +624,12 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
+          // The shell always shows its own can't-start wording for
+          // "unavailable" (ui/next/shell.tsx's CANT_START is the one place
+          // that text lives), except for a memory refusal, which keeps its
+          // own specific reason.
           throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
-            : CANT_START_MESSAGE);
+            : "could not start skink-agent");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
