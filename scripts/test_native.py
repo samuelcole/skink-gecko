@@ -198,6 +198,25 @@ class Native(e2e.Skink):
 
         self.choose_gateway()
         self.assertFalse(self.settings_shown())
+        # A waiting link opens first, so its chat doesn't replace Settings.
+        (self.pages / "queued.html").write_text("<title>queued</title><p>Fixture</p>")
+        self.js("""
+            const { skinkLinks } = ChromeUtils.importESModule(
+                "moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.pending.push(arguments[0]);
+            links.settings = true;
+            links.ready();
+        """, self.url + "/queued.html")
+        self.wait_js("queued link", """
+            return [...document.querySelectorAll("#panes browser")].some(b => b.contentTitle === "queued");
+        """)
+        self.wait(self.settings_shown, "settings after the link", 15)
+        time.sleep(2)
+        self.assertTrue(self.settings_shown())
+        self.click_ui("Back")
+        self.wait(lambda: not self.settings_shown(), "left settings")
+
         # The page needs no agent, so it opens even after the agent has died.
         self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
