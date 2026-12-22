@@ -747,7 +747,38 @@
        retainAfterSuccessfulTurn(sessionId, userMessage);
        void learnMapsAfterTurn(sessionId)
          .then((learned) => distillAfterTurn(sessionId, learned))
-@@ -268,7 +282,19 @@
+@@ -243,7 +257,29 @@
+       return;
+     }
+ 
+-    const message = isAcpTurnError(error) ? undefined : formatAcpError(error);
++    // Said below the question: a toast would cover the first one in a new chat.
++    // The agent saves its own note for a failed turn, but doesn't send it.
++    const reason = (error as { data?: { reason?: string } } | null)?.data?.reason;
++    const notice = isAcpTurnError(error)
++      ? "Something went wrong, so this turn didn't finish."
++      : reason === 'memory'
++        ? formatAcpError(error)
++        : undefined;
++    if (notice && acpChatSessionActions.isCurrentPromptAttempt(sessionId, promptAttemptId)) {
++      acpChatSessionActions.setMessages(sessionId, [
++        ...(options.getCurrentSnapshot()?.messages ?? []),
++        {
++          id: uuidv7(),
++          role: 'assistant',
++          created: Math.floor(Date.now() / 1000),
++          content: [
++            { type: 'systemNotification', notificationType: 'inlineMessage', msg: notice },
++          ],
++          metadata: { userVisible: true, agentVisible: false },
++        },
++      ]);
++    }
++    const message = notice ? undefined : formatAcpError(error);
+     if (acpChatSessionActions.finishPromptAttemptIfCurrent(sessionId, promptAttemptId)) {
+       void options.onFinish({ status: 'failed', message });
+     }
+@@ -268,7 +304,19 @@
    endPointTurn(sessionId);
    startPointNudge(sessionId);
    try {
@@ -1022,3 +1053,24 @@
 +
  export function revokeSiteTools(origin: string): void {
    const current = load();
+--- a/src/acp/chatSessionStore.ts
++++ b/src/acp/chatSessionStore.ts
+@@ -454,6 +454,18 @@
+     notification
+   ) => {
+     const entry = getOrCreateEntry(notification.sessionId);
++    // The agent sends each question back, for windows that didn't ask it. This
++    // one drew it on submit, so adding the echo would show it twice. (/clear
++    // is sent without being drawn, so its echo stays.)
++    if (
++      notification.update.sessionUpdate === 'user_message_chunk' &&
++      !notification.update.messageId &&
++      (entry.activePromptAttemptId || entry.pendingCancelPromptAttemptId) &&
++      entry.messages.at(-1)?.role === 'user' &&
++      entry.chatState !== ChatState.LoadingConversation
++    ) {
++      return snapshotFromEntry(entry);
++    }
+     if (shouldClearProgressMessage(notification)) {
+       entry.progressMessage = undefined;
+     }

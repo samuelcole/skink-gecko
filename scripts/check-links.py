@@ -23,7 +23,7 @@ Exec) are checked by scripts/check.sh, not here: they don't need a running
 app, and check.sh is the gate every PR already runs.
 
 Usage, from a Firefox tree (see AGENTS.md's "Rendered checks" and "Build"):
-  scripts/slot.sh run -- ./mach python "$PWD/scripts/check-links.py" \
+  scripts/slot.sh tool -- ./mach python "$PWD/scripts/check-links.py" \
       "<packaged app>" <GGUF model> [output dir]
 
 Pass "unused" for the model to skip the two checks that need a local model

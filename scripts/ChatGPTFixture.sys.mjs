@@ -72,6 +72,7 @@ ChatGPT.fetch = async (url, options) => {
   const body = JSON.parse(options.body);
   if (body.store !== false || !body.stream || !["fixture", "second"].includes(body.model)) throw new Error("Invalid request");
   fixture.requests.push(body);
+  if (fixture.mode === "drop") throw new Error("Connection lost");
   if (fixture.mode === "stream") return new Promise((_, reject) => {
     options.signal.addEventListener("abort", () => {
       fixture.stopped = true;

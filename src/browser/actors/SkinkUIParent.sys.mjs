@@ -196,11 +196,20 @@ async function gatewayModels(win, api) {
   }
 }
 
-// The agent refuses below its estimate plus 1 GiB of headroom, and reports only the estimate.
-function memoryMessage({ required, available }) {
+// The agent refuses when free memory is below its estimate, and reports both.
+function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
   const gb = bytes => (bytes / 2 ** 30).toFixed(1);
   return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
-    `${gb(required + 2 ** 30)} GB and ${gb(available)} GB is free. Close some apps and try again, or use Otari.`;
+    `${gb(required)} GB and ${gb(available)} GB is free. ${advice}`;
+}
+
+// The agent's structured refusal in a failed reply, or null for any other failure.
+function memoryRefusal(reply) {
+  const data = reply.error?.data;
+  if (data?.reason !== "memory" || !Number.isSafeInteger(data.required) || !Number.isSafeInteger(data.available))
+    return null;
+  const { required, available } = data;
+  return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
 }
 
 // Subprocess passes exactly these and nothing of the app's own environment.
@@ -1246,12 +1255,16 @@ export class SkinkUIParent extends JSWindowActorParent {
     const id = "meeting-" + Services.uuid.generateUUID();
     const win = this.window();
     return new Promise((resolve, reject) => {
-      const finish = result => {
+      const finish = (result, refusal) => {
         if (this.meeting?.id !== id) return;
         this.meeting = null;
         win.clearTimeout(timer);
         if (result?.trim()) resolve(result.trim());
-        else reject(new Error("Meeting summary unavailable"));
+        else if (refusal) {
+          // Summaries only ever run on this device, so don't suggest Otari.
+          refusal.message = memoryMessage(refusal, "Close some apps and try again.");
+          reject(refusal);
+        } else reject(new Error("Meeting summary unavailable"));
       };
       const timer = win.setTimeout(() => finish(), 90000);
       this.meetingIds.add(id);
@@ -1270,17 +1283,21 @@ export class SkinkUIParent extends JSWindowActorParent {
   memoryQueue = Promise.resolve();
 
   heldRetains = new Set();
+  unsentRetains = new Set();
 
   // Retains run the local model, so they wait until the user steps away, or until a forget
-  // must follow them. The memory host times a retain out at 5 minutes, so stop before then.
+  // must follow them. The memory host stops waiting for a retain at 5 minutes, so try before
+  // then. A refused one goes on after that: the host only logs the timeout.
   async holdRetain(held) {
     const idle = Cc["@mozilla.org/widget/useridleservice;1"].getService(Ci.nsIUserIdleService);
     const win = this.window();
     const deadline = Date.now() + 4 * 60 * 1000;
+    const retryAt = held.refused
+      ? Date.now() + Services.prefs.getIntPref("skink.memory.retrySeconds", 30) * 1000 : 0;
     this.heldRetains.add(held);
     try {
-      while (!held.released && Date.now() < deadline &&
-             idle.idleTime < Services.prefs.getIntPref("skink.memory.backgroundIdleSeconds", 60) * 1000)
+      while (!held.released && (Date.now() < retryAt || Date.now() < deadline &&
+             idle.idleTime < Services.prefs.getIntPref("skink.memory.backgroundIdleSeconds", 60) * 1000))
         await new Promise(resolve => { held.wake = resolve; win.setTimeout(resolve, 2000); });
     } finally {
       this.heldRetains.delete(held);
@@ -1288,36 +1305,74 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   async memoryRequest(params) {
-    if (params.action === "disable") return this.sendMemory(params);
+    if (params.action === "disable") {
+      this.dropRetains(this.unsentRetains);
+      return this.sendMemory(params);
+    }
     const proc = this.proc;
-    let held;
-    // Defer sampling outside the queue. The running prompt can itself
-    // be waiting for a map or site tool from that queue.
-    if (params.action === "call" && params.name === "retain") {
-      if (this.prompt) await this.prompt.finished;
-      held = { released: false };
-      held.queued = new Promise(resolve => { held.queue = resolve; });
-      try {
-        await this.holdRetain(held);
-      } catch (error) {
-        held.queue();
-        throw error;
-      }
-    } else if (params.action === "call" && params.name === "delete") {
+    if (params.action === "call" && params.name === "retain") return this.retain(params, proc);
+    if (params.action === "call" && params.name === "delete") {
+      const older = [...this.unsentRetains];
       const waiting = [...this.heldRetains];
       for (const retain of waiting) {
         retain.released = true;
         retain.wake?.();
       }
       await Promise.all(waiting.map(retain => retain.queued));
+      return this.queueMemory(params, proc, () => this.dropRetains(older));
     }
+    return this.queueMemory(params, proc);
+  }
+
+  // `done` runs before anything queued behind this call.
+  queueMemory(params, proc, done, held) {
     const run = this.memoryQueue.then(async () => {
-      check(proc && proc === this.proc);
-      return this.sendMemory(params);
+      check(proc && proc === this.proc && !held?.dropped);
+      const result = await this.sendMemory(params);
+      done?.();
+      return result;
     });
     this.memoryQueue = run.catch(() => {});
-    held?.queue();
     return run;
+  }
+
+  // Defer sampling outside the queue. The running prompt can itself
+  // be waiting for a map or site tool from that queue.
+  async retain(params, proc) {
+    const held = { dropped: false, refused: false };
+    this.unsentRetains.add(held);
+    try {
+      while (true) {
+        if (this.prompt) await this.prompt.finished;
+        check(!held.dropped);
+        held.released = false;
+        held.queued = new Promise(resolve => { held.queue = resolve; });
+        let run;
+        try {
+          await this.holdRetain(held);
+          run = this.queueMemory(params, proc, null, held);
+        } finally {
+          held.queue();
+        }
+        try {
+          return await run;
+        } catch (error) {
+          if (error.name !== "SkinkNotEnoughMemory" || held.dropped) throw error;
+          held.refused = true;
+        }
+      }
+    } finally {
+      this.unsentRetains.delete(held);
+    }
+  }
+
+  // A save that is still waiting must not bring back what a later forget
+  // removed, or arrive after memory is turned off.
+  dropRetains(retains) {
+    for (const held of retains) {
+      held.dropped = held.released = true;
+      held.wake?.();
+    }
   }
 
   async sendMemory(params) {
@@ -1763,7 +1818,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             const request = this.memoryRequests.get(reply.id);
             if (request && !reply.method) {
               this.memoryRequests.delete(reply.id);
-              if (reply.error) request.reject(new Error("Memory unavailable"));
+              if (reply.error) request.reject(memoryRefusal(reply) ?? new Error("Memory unavailable"));
               else request.resolve(reply.result);
               return;
             }
@@ -1783,13 +1838,13 @@ export class SkinkUIParent extends JSWindowActorParent {
             const reply = JSON.parse(text);
             // A late private completion must never reach chat, even after timeout.
             if (!reply.method && this.meetingIds.delete(reply.id)) {
-              if (reply.id === this.meeting?.id) this.meeting.finish(reply.result?.text);
+              if (reply.id === this.meeting?.id) this.meeting.finish(reply.result?.text, memoryRefusal(reply));
               return;
             }
             if (!reply.method && this.prompt && reply.id === this.prompt.id) {
-              const data = reply.error?.data;
-              if (data?.reason === "memory" && Number.isSafeInteger(data.required) && Number.isSafeInteger(data.available)) {
-                reply.error.message = memoryMessage(data);
+              const refusal = memoryRefusal(reply);
+              if (refusal) {
+                reply.error.message = refusal.message;
                 text = JSON.stringify(reply);
               }
               if (this.prompt.speech && reply.result?._meta?.skinkPreviewUsed)

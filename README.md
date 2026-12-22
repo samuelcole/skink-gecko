@@ -34,7 +34,7 @@ On Windows, running a newer installer updates the app in place. Removing it unde
 
 To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink Gecko under **System Settings → Desktop & Dock → Default web browser**; on Windows, choose it under **Settings → Apps → Default apps**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. Each link opens in its own chat.
 
-On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`%LOCALAPPDATA%\Skink\models` on Windows, `~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. Before loading the model, the agent compares its estimated footprint plus 1 GB of headroom with memory that's actually free. If it doesn't fit, Skink says how much it needs and how much is free, at setup or in the chat, instead of loading it into swap. After 10 minutes without a local reply the model is unloaded, and the next message loads it again. **Manage providers…** restarts the chat window and returns to setup.
+On first launch, choose **Otari**, **Local** or **ChatGPT**. The local option downloads [Nemotron 3.5 Bolt E4B](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/tree/b738967d6da3441a7d1c71fcec15e49e32e16ecd) from Hugging Face (5.1 GB, UD-Q4_K_XL). We recommend 16 GB of memory or more. You can cancel and restart the download. Skink checks the size and SHA-256 digest before installing it in `~/Library/Application Support/Skink/models` (`%LOCALAPPDATA%\Skink\models` on Windows, `~/.local/share/skink/models` on Linux) and reuses the model on subsequent launches. Saved local selections from earlier builds still work. Before loading the model, the agent compares its estimated footprint with memory that's actually free. If it doesn't fit, Skink says how much it needs and how much is free, at setup or in the chat, instead of loading it into swap. After 10 minutes without a local reply the model is unloaded, and the next message loads it again. **Manage providers…** restarts the chat window and returns to setup.
 
 Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your default browser opens [OpenAI’s sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). Allow Skink to use your ChatGPT plan and return to Skink. You don't need Codex or an API key. A plan that permits direct access is required. Skink chooses the first listed model. Messages, tool definitions and tool results can include page content. Local memories and learned site notes stay on your device. Cancel or decline to return to setup.
 
@@ -42,7 +42,7 @@ Skink encrypts account registrations and rotating credentials in the Firefox pro
 
 **Settings → App → Memory** controls memory for this Skink across local clients. If you have memories in this browser profile and the Skink has no store yet, choose **Copy memory from this browser profile** before turning memory on. Skink checks the copy and leaves the original in place. Copying does not turn on memory. A failed copy leaves the profile usable. The browser never combines two existing stores.
 
-With memory on, the agent looks up relevant records before a typed turn and saves the user's message after the turn succeeds. Saving to memory, including your message and what Skink notices on pages, waits until you've been idle for a minute (at most four minutes) and while the system reports high memory pressure. A recall in the meantime may not see it yet. **Forget** first saves anything waiting, so it can't come back afterwards. Use **Forget** to ask the memory engine to remove matching information. This leaves chat transcripts and the original profile copy alone. Turning off memory keeps the store for later. Visible answers stay in chat history, including any facts the model mentioned. Hidden recall blocks are excluded from replay.
+With memory on, the agent looks up relevant records before a typed turn and saves the user's message after the turn succeeds. Saving to memory, including your message and what Skink notices on pages, waits until you've been idle for a minute (at most four minutes) and while the system reports high memory pressure. A recall in the meantime may not see it yet. If the local model doesn't fit in free memory, Skink keeps the save and tries again, at most every 30 seconds and with the same wait for you to be idle, until the chat closes or its model changes. **Forget** first saves anything waiting, so it can't come back afterwards; a save that still can't be made by then is dropped. Use **Forget** to ask the memory engine to remove matching information. This leaves chat transcripts and the original profile copy alone. Turning off memory keeps the store for later and drops any waiting saves. Visible answers stay in chat history, including any facts the model mentioned. Hidden recall blocks are excluded from replay.
 
 **Sign in to Otari** works directly from setup without a model download or CLI. The default server is `https://otari.ai`. A bare address uses `/api/v1` for sign-in. Include `/v1` explicitly for a server that uses that path. After signing in, choose **Use saved Otari** and confirm the destination to start chat. Cancel leaves the sign-in available. Disconnect a chat-only sign-in from setup.
 
@@ -98,14 +98,16 @@ scripts/check.sh "dist/Skink Gecko.app"
 To check the new UI's shell on a packaged app (both pref states, and that its in-process host refuses other callers):
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_ui_next.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_next.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
 ```
 
 Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 
 Run `scripts/build-agent.sh dist/bin` twice to check incremental compilation. The second run should reuse compiled objects without compiling or linking. Each checkout keeps build trees in `.agent-build/` by pin and configuration, separate from `dist/`. The key includes the generator options, compiler flags, SDK and tool paths. Clear the cache with builds stopped after changing a toolchain in place or to reclaim space. If a build is killed, verify no build is running before removing its leftover lock directory. Run `scripts/test-build-agent.sh` to exercise reuse and changes to the pin, flags and include paths with a small offline project.
 
-`scripts/build.sh` doesn't build in the checkout. It takes one of two shared Firefox trees (build slots) in `~/Code/skink-gecko-builds/slot-<N>`, locks it, sets it to the pinned Firefox release (`firefox.txt`) with this checkout's `src/`, `branding/` and `patches/` applied, and builds there. Syncing rewrites only files that differ, so a build after another checkout used the slot is incremental. However many checkouts or worktrees exist, builds use about 22 GB per slot. `scripts/build.sh --faster` runs `mach build faster` for front-end changes. `scripts/slot.sh run -- <command>` runs any other command in a synced slot, and `scripts/slot.sh status` shows the slots. `SKINK_SLOT_ROOT` and `SKINK_SLOT_COUNT` change where the slots live and how many there are.
+`scripts/build.sh` doesn't build in the checkout. It takes one of two shared Firefox trees (build slots) in `~/Code/skink-gecko-builds/slot-<N>`, locks it, sets it to the pinned Firefox release (`firefox.txt`) with this checkout's `src/`, `branding/` and `patches/` applied, and builds there. Syncing rewrites only files that differ, so a build after another checkout used the slot is incremental. However many checkouts or worktrees exist, builds use about 22 GB per slot. `scripts/build.sh --faster` runs `mach build faster` for front-end changes. `scripts/slot.sh run -- <command>` runs any other command that needs a build in a synced slot. Waiting builds get a slot in the order they asked.
+
+Tests on a packaged app and code signing need Firefox's source tools but no build. `scripts/slot.sh tool -- <command>` runs them in a separate source tree (`~/Code/skink-gecko-builds/tools`, about 6 GB, made on first use) that every checkout shares, up to three at once, so they never wait for a build. `scripts/slot.sh status` shows the slots, the running tools and who is waiting. `SKINK_SLOT_ROOT`, `SKINK_SLOT_COUNT` and `SKINK_TOOL_COUNT` change where the trees live and how many jobs run. A new Firefox release or signing patch gets its own tools tree; delete the old one when no checkout uses it. `scripts/test-slots.sh` checks all this with a small offline stand-in for Firefox.
 
 To build in the checkout instead, run `scripts/fetch.sh` (a shallow clone of the pinned release into `./firefox`) and `scripts/apply.sh` first; `scripts/build.sh` then uses `./firefox`.
 
@@ -185,7 +187,7 @@ There's no way to pull back a published build: apps never go to a lower number, 
 `scripts/test_update.py` checks all this against two published builds, unpacked from their `Skink-Gecko.zip`. It changes only temporary copies. To include the notarization check, set `SKINK_UNNOTARIZED_APP` (with `env`, after `--`) to a build signed by Skink but not notarized; without it that check is skipped:
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
+scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
 ```
 
 ### Update or roll back local memory
@@ -197,7 +199,7 @@ To update, run the standalone tests and check the contract, licenses and compati
 ```sh
 scripts/check.sh "dist/Skink Gecko.app" --signed
 export SKINK_MEMORY_ARCHIVE="$PWD/dist/Skink-Memory.zip"
-scripts/slot.sh run -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$(mktemp -d)" Native.test_memory_install Native.test_memory_bad_archive
+scripts/slot.sh tool -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$(mktemp -d)" Native.test_memory_install Native.test_memory_bad_archive
 ```
 
 The install test substitutes a local file for the download and checks it against the packaged digest. For development apps without a manifest, the test supplies a temporary digest, which cannot verify release integrity.
@@ -250,8 +252,8 @@ Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3
 ```sh
 app="$PWD/dist/Skink Gecko.app"
 python3 "$SKINK_AGENT_SOURCE/tests/integration/compat.py" "$app/Contents/Resources/bin/skink-agent" "$MODEL"
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_allow Native.test_deny
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_allow Native.test_deny
 ```
 
 ### Test on Linux
@@ -282,7 +284,7 @@ scripts/check-windows-install.ps1 update-remove
 Run this from the Gecko checkout with a new output directory. Set `PACKAGE_REV` and `AGENT_REV` to the full Git commit IDs from the candidate build. For a clean local build these are `git rev-parse HEAD` and the contents of `agent.txt` at build time.
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/parity.py "$app" "$MODEL" "$PWD"/dist/parity-run \
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/parity.py "$app" "$MODEL" "$PWD"/dist/parity-run \
   --package-revision "$PACKAGE_REV" --agent-revision "$AGENT_REV"
 ```
 
@@ -297,7 +299,7 @@ An interrupted report stays incomplete. A package failure stops the run. A faile
 Use a disposable macOS package and a local Nemotron model. The gateway fixture runs on loopback.
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis Native.test_gateway_page_permissions
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/links Native.test_external_ready Native.test_external_links Native.test_gateway_external_link Native.test_page_apis Native.test_gateway_page_permissions
 ```
 
 | Surface | Observed in standalone Gecko |
@@ -322,7 +324,7 @@ Only the selected chat pane can ask. Frames receive no API of their own. As with
 New profiles follow the system appearance. Choosing a theme in Settings overrides it. Tool calls start as compact rows. Press Return on a row to inspect the call, or choose the detailed response style in Settings. Keyboard focus has a blue outline in light and dark themes and uses the system highlight in forced colors. The visible chat sends one accessibility announcement when a reply finishes, including after browser tools run.
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/keyboard Native.test_gateway_focus Native.test_gateway_spoken_reply Native.test_gateway_reply_focus Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/keyboard Native.test_gateway_focus Native.test_gateway_spoken_reply Native.test_gateway_reply_focus Native.test_gateway_keyboard Native.test_gateway_appearance Native.test_gateway_composer
 ```
 
 The keyboard check tabs through Otari and Local to ChatGPT from a fresh window and opens the confirmation. It cancels, connects to a loopback provider, checks the composer name in Firefox’s accessibility tree, submits with Return and checks the formatted reply. From New Chat it tabs to Settings and opens it. Inspect `focus-light.png`, `focus-dark.png` and `keyboard.png` for focus. Run `Native.test_composer_focus` with the local model to check the model selector, Send and the toolbar. The Mac tests observe accessibility events. Verify audible speech separately.
@@ -334,7 +336,7 @@ For a Mac acceptance pass, use VoiceOver to navigate setup, chat and Settings wi
 The chat composer has one action button. It changes from **Send** to **Stop** during a turn, including while an approval is pending. Type a draft and press Enter to queue it. Stop cancels the current turn, pauses queued messages and leaves an unsent draft in place. The button returns to Send when the queue finishes or pauses.
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/composer Native.test_gateway_composer
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/composer Native.test_gateway_composer
 ```
 
 The loopback gateway holds each reply so the check can inspect the queue between turns. It verifies the button and polite status in Firefox’s accessibility tree, including “Working on it…” and “Done”, and checks cancellation and a failed response. Inspect `queued.png` for the visible queue. Spoken output still needs a screen reader check.
@@ -342,8 +344,8 @@ The loopback gateway holds each reply so the check can inspect the queue between
 To check first-run selection with an existing model, run
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/installed Native.test_installed_model
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_chatgpt_memory
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/installed Native.test_installed_model
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/consent Native.test_first_run Native.test_provider_switch Native.test_gateway_revoke Native.test_memory_consent Native.test_chatgpt_memory
 ```
 
 Use the Nemotron build named above. The check links the file into a temporary cache with no saved provider, clicks **Use Nemotron**, verifies the selected path and waits for an assistant reply. A missing or wrong-size file fails before launch. The app checks the digest. The separate `Native.test_choose_local` check starts with a broken saved path to test recovery. Neither check needs Ollama or a download.
@@ -353,7 +355,7 @@ The default gateway test uses an encrypted fixture and a loopback server. It ope
 To require additional tools, pass their exact names separated by commas. This example also requires the saved tool list. The report lists missing requirements. If open or read is unavailable, the partial report includes the last catalog and the number of tool results. A failure before the provider responds leaves no new report. No model download or hosted account is needed.
 
 ```sh
-scripts/slot.sh run -- env SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/native-results Native.test_gateway
+scripts/slot.sh tool -- env SKINK_REQUIRE_TOOLS=pages__webpane_tool_list ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/native-results Native.test_gateway
 ```
 
 Select `Native.test_gateway_permission` to verify the approval prompt and search result against the public Tale site using the same simulated gateway.
@@ -361,7 +363,7 @@ Select `Native.test_gateway_permission` to verify the approval prompt and search
 For offline ChatGPT checks with signed synthetic tokens, a real loopback callback and simulated OpenAI responses, run
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_chatgpt Native.test_chatgpt_refusal Native.test_chatgpt_stop Native.test_chatgpt_tools
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" "$MODEL" "$PWD"/dist/native-results Native.test_chatgpt Native.test_chatgpt_refusal Native.test_chatgpt_stop Native.test_chatgpt_tools
 ```
 
 For live acceptance with a fresh profile, continue with ChatGPT, authorize plan access in the system browser, ask for a flower name, restart, send another message and sign out.
@@ -375,7 +377,7 @@ After a page lookup, Skink may ask the model to highlight the supporting passage
 To check a linked site's MCP App with a loopback provider and a fixture site, run
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/site-app Native.test_gateway_site_app
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/site-app Native.test_gateway_site_app
 ```
 
 It checks that the frame appears from the site's tool list, calls the site's next tool from inside the frame, stays apart from the chat and the site, can't reach a loopback service through a name that resolves to 127.0.0.1, turns its messages into a draft within the limits, and closes on navigation and revocation. It also sends refused requests straight to the chat's pages server and the sandbox proxy. Inspect `site-app.png` for the rendered frame.
@@ -383,7 +385,7 @@ It checks that the frame appears from the site's tool list, calls the site's nex
 To check page restoration with a loopback provider, run
 
 ```sh
-scripts/slot.sh run -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/restore Native.test_gateway_restore
+scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_native.py "$app" unused "$PWD"/dist/restore Native.test_gateway_restore
 ```
 
 The fixture checks five visible page reads, restarts the app and records each page request. It verifies the selected chat, explicit close, missing and temporary responses, and a delayed 404 that arrives after the user opens another page. Inspect `restored.png` for the reopened chat and page.

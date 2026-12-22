@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SKINK_SIGNING_IDENTITY:?}" "${SKINK_NOTARY_KEY:?}" "${SKINK_NOTARY_KEY_ID:?}" "${SKINK_NOTARY_ISSUER:?}"
 app="$PWD/dist/Skink Gecko.app"
-# mach's signing command runs in a Firefox tree: SKINK_FIREFOX_DIR, ./firefox, or a build slot.
+# mach's signing command runs in a Firefox tree: SKINK_FIREFOX_DIR, ./firefox, or the shared tools tree.
 # mach logs its whole environment, and only notarytool below needs the notary credentials.
 sign=(env -u SKINK_NOTARY_KEY -u SKINK_NOTARY_KEY_ID -u SKINK_NOTARY_ISSUER ./mach macos-sign -v -a "$app" -s "$SKINK_SIGNING_IDENTITY" -e production-without-restricted -c release)
 if [ -n "${SKINK_FIREFOX_DIR:-}" ]; then
@@ -17,7 +17,7 @@ if [ -n "${SKINK_FIREFOX_DIR:-}" ]; then
 elif [ -d firefox/.git ]; then
   (cd firefox && "${sign[@]}")
 else
-  scripts/slot.sh run -- "${sign[@]}"
+  scripts/slot.sh tool -- "${sign[@]}"
 fi
 codesign --verify --strict "$app/Contents/Resources/bin/skink-agent"
 ditto -c -k --keepParent "$app" dist/notarize.zip
