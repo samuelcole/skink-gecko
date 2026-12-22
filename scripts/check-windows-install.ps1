@@ -56,7 +56,9 @@ Install
 $p = Start-Process "$app\uninstall\helper.exe" -ArgumentList '/S', "_?=$app\uninstall" -Wait -PassThru
 Check 'the uninstaller succeeds' ($p.ExitCode -eq 0)
 Check 'the app is gone' (-not (Test-Path "$app\skink.exe"))
-Check 'the agent is gone' (-not (Test-Path "$app\bin"))
+# The uninstaller can't delete its own folder while it runs from there.
+$left = @(Get-ChildItem $app -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$app\uninstall\*" })
+Check "no files are left $($left.FullName)" ($left.Count -eq 0)
 Check 'Installed apps no longer lists it' (@(Uninstallers).Count -eq 0)
 Check 'Default apps no longer lists it' (@(Browsers).Count -eq 0)
 foreach ($folder in $data) { Check "kept $folder" (Test-Path "$folder\keep.txt") }

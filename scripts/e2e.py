@@ -20,6 +20,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from marionette_driver.errors import NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
@@ -430,7 +431,7 @@ class Skink(unittest.TestCase):
             "test_external_links", "test_page_apis", "test_installed_model",
             "test_first_run", "test_download", "test_bad_cache",
         ):
-            prefs["skink.agent.model"] = args.gguf
+            prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )
@@ -493,9 +494,12 @@ class Skink(unittest.TestCase):
 
     def window(self):
         for handle in self.m.chrome_window_handles:
-            self.m.switch_to_window(handle)
-            if self.js("return document.documentElement.getAttribute('windowtype')") == "skink:app":
-                return True
+            try:
+                self.m.switch_to_window(handle)
+                if self.js("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                    return True
+            except NoSuchWindowException:
+                pass  # It closed since it was listed, as some do at startup.
 
     def js(self, code, *values):
         return self.m.execute_script(code, script_args=list(values))
@@ -511,6 +515,10 @@ class Skink(unittest.TestCase):
                     return
             except ChatReloading:
                 pass
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+                # Windows refuses to open a file while the agent is replacing it.
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
 

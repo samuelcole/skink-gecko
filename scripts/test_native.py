@@ -300,6 +300,30 @@ class Native(e2e.Skink):
         self.wait_js("withdraw on close", 'return document.getElementById("notification-popup").state === "closed"')
         self.assertFalse(self.server.received_post)
 
+    def test_gateway_page_permissions_early(self):
+        # The page loads before the chat's layout says where its pane goes.
+        self.choose_gateway()
+        (self.pages / "early.html").write_text("""<!doctype html><script>
+            const list = () => agent.permissions.list().then(
+              result => document.title = result.scopes["model:prompt"], error => document.title = error.name);
+            if (window.agent) list();
+            else addEventListener("skink-permissions-ready", list, {once:true});
+            </script>""")
+        self.js("""
+            const host = window.skinkPaneHost;
+            window.place = host.place;
+            host.place = browser => { window.held = browser; };
+        """)
+        self.incoming("-url", self.url + "/early.html")
+        self.wait_js("page loaded unseen", "return window.held?.skinkChat?.documentId && !window.held.webProgress.isLoadingDocument")
+        time.sleep(0.5)
+        self.js("""
+            const chat = window.held.skinkChat;
+            window.skinkPaneHost.place = window.place;
+            chat.request("pane.place", chat.placement ?? {left:420, top:40, width:600, height:600});
+        """)
+        self.title("not-granted")
+
     def test_page_apis(self):
         self.choose_gateway()
         (self.pages / "probe.html").write_text("""<!doctype html>
@@ -2196,7 +2220,7 @@ class Native(e2e.Skink):
 
     def test_provider_switch(self):
         self.connect_search()
-        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), e2e.args.gguf)
+        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), str(Path(e2e.args.gguf)))
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
         self.js('document.getElementById("model-file").click()')
         self.wait(lambda: self.js("""

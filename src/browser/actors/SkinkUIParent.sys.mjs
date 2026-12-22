@@ -595,6 +595,17 @@ class ChatPages {
     this.permissions = null;
   }
 
+  // Only the page on show gets an answer, so a page that loads before its pane
+  // appears isn't told it can ask until then.
+  offerPermissions() {
+    const browser = this.browser;
+    const global = browser?.browsingContext?.currentWindowGlobal;
+    if (!this.documentId || this.permissionsOffered === this.documentId ||
+        String(global?.innerWindowId) !== this.documentId || this.host.selected() !== browser) return;
+    this.permissionsOffered = this.documentId;
+    global.getActor("SkinkPage").sendAsyncMessage("Skink:InstallPermissions");
+  }
+
   stop() {
     this.revokePermissions();
     this.cancelActions();
@@ -687,7 +698,7 @@ class ChatPages {
       this.closeRelay();
       this.revokePermissions();
       this.documentId = documentId;
-      global.getActor("SkinkPage").sendAsyncMessage("Skink:InstallPermissions");
+      this.offerPermissions();
       global.getActor("SkinkPage").observe().catch(() => {});
 
       if (this.paneTools) this.publishTools();
@@ -766,7 +777,10 @@ class ChatPages {
           for (const call of this.live.values()) call.controller.abort();
         }
         this.placement = value;
-        if (this.browser) this.host.place(this.browser, value);
+        if (this.browser) {
+          this.host.place(this.browser, value);
+          this.offerPermissions();
+        }
         return;
       case "pane.close":
         this.stop();

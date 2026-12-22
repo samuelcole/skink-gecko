@@ -226,7 +226,8 @@ jobs:
           python scripts/test_native.py "C:/Program Files/Skink Gecko" unused "$PWD/results" \
             Native.test_gateway Native.test_gateway_environment Native.test_gateway_stop \
             Native.test_gateway_restore Native.test_gateway_history \
-            Native.test_gateway_page_permissions Native.test_gateway_switch_failure
+            Native.test_gateway_page_permissions Native.test_gateway_page_permissions_early \
+            Native.test_gateway_switch_failure
 
       - name: Update, then remove
         if: success() || failure()
