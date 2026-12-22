@@ -127,3 +127,90 @@ export function checkGrant(grant) {
 export function grantSavedChoice(target) {
   return grantFor(target);
 }
+
+// The new UI's questions. A yes given in the old UI doesn't count here: that
+// UI keeps no record of one that says so, and these keep their own.
+//
+// A route is {provider, destination, account, model, name}, as in the old UI.
+const YES_PREF = "skink.next.onlineYes";
+const CHAT_ROUTE_PREF = "skink.chatRoute.";
+
+export const LOCAL_ROUTE = Object.freeze({ provider: "Local", model: "local", name: "Local model",
+  destination: Services.appinfo.OS === "Darwin" ? "This Mac" : "This device" });
+
+export function sameAccount(a, b) {
+  // ChatGPT's destination is a label, and changes when a second account with
+  // the same address is added. Its account ID is the account.
+  return !!a && !!b && a.provider === b.provider && a.account === b.account &&
+    (a.provider !== "Otari" || a.destination === b.destination);
+}
+
+// Fills in who `provider` is signed in as now. Throws when nobody is.
+export async function onlineRoute({ provider, destination, model }) {
+  check(model === undefined ? provider === "ChatGPT" : typeof model === "string" && /^[!-~]{1,256}$/.test(model));
+  if (provider === "Otari") {
+    return { provider, destination, account: gatewayIdentity(destination), model, name: model };
+  }
+  check(provider === "ChatGPT");
+  const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+  const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
+  check(account);
+  return { provider, destination: "OpenAI · " + account.label, account: account.id, model, name: model };
+}
+
+function stillSignedIn(route) {
+  if (route.provider === "Otari") check(gatewayIdentity(route.destination) === route.account);
+}
+
+// Asks once for each provider and account. Only the latest yes is kept, so a
+// change of provider, server or sign-in asks again. Returns the grant that
+// startAgent needs, or null after a no.
+export function agreeToUse(win, route) {
+  let yes = null;
+  try {
+    yes = JSON.parse(Services.prefs.getStringPref(YES_PREF, "null"));
+  } catch {
+    // Unreadable is not a yes.
+  }
+  if (!sameAccount(yes, route)) {
+    const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
+    if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
+      "When you run a to-do item or send a message, Skink will send it to " + route.destination + using +
+      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
+      "Items you don’t run aren’t sent. " +
+      "Skink asks again if you change the provider, server or account.")) return null;
+    // The sign-in can be replaced while the question is open.
+    stillSignedIn(route);
+    const { provider, destination, account } = route;
+    Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
+  }
+  return grantFor(route);
+}
+
+// The model this conversation was switched to, or null if it never was. Both
+// UIs keep it in the same record, so a chat switched to the local model in
+// one never goes online in the other. `agreed` is the new UI's own yes; the
+// old UI writes the record without it.
+export function chatRoute(session) {
+  check(typeof session === "string" && session && session.length <= 256);
+  const saved = Services.prefs.getStringPref(CHAT_ROUTE_PREF + session, "");
+  if (!saved) return null;
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  const record = JSON.parse(cipher.decryptString(saved));
+  check(record.session === session && record.route?.provider);
+  return { route: record.route, agreed: record.agreed === true };
+}
+
+export function saveChatRoute(session, route) {
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  Services.prefs.setStringPref(CHAT_ROUTE_PREF + session,
+    cipher.encryptString(JSON.stringify({ session, route, agreed: true })));
+}
+
+// Asks before this conversation's earlier messages go to `route`.
+export function agreeToShare(win, session, route) {
+  if (!confirmShare(win, route)) return false;
+  stillSignedIn(route);
+  saveChatRoute(session, route);
+  return true;
+}

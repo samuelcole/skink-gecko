@@ -5,7 +5,7 @@
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { OTARI_PREF, checkGrant, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
+import { LOCAL_ROUTE, OTARI_PREF, checkGrant, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
   gatewayIdentity, gatewayModels, grantSavedChoice, saveGateway, savedGateway, savedGateways,
 } from "resource:///actors/SkinkProviders.sys.mjs";
 
@@ -50,7 +50,7 @@ function check(ok) {
 const MAC = Services.appinfo.OS === "Darwin";
 const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
-const LOCAL = MAC ? "This Mac" : "This device";
+const LOCAL = LOCAL_ROUTE.destination;
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
@@ -79,6 +79,11 @@ function modelPath() {
 async function cachedModel() {
   const path = modelPath();
   return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === BYTES;
+}
+
+// Throws unless the installed model is there and is the one Skink ships for.
+export async function verifyLocalModel() {
+  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
 }
 
 async function installModel(job, replace) {
@@ -1096,7 +1101,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     msg.method = "_skink/prompt";
     if (route.provider === "Local") {
       if (!this.localVerified) {
-        check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
+        await verifyLocalModel();
         this.localVerified = true;
       }
       msg.params.route = "local";
