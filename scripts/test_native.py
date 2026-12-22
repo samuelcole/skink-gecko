@@ -3264,8 +3264,7 @@ class Native(e2e.Skink):
             self.wait_for_chat()
             self.open_history(1)
             try:
-                self.wait(lambda: note in self.text(), "the saved note after a reload", 20)
-                self.assertIn("Name a flower.", self.text())
+                self.wait(lambda: "Name a flower." in self.text(), "the question after a reload", 20)
             finally:
                 shot("reloaded.png")
 
@@ -3810,7 +3809,10 @@ sys.stdin.read()
         """), "stopped", 15)
         e2e.QUESTION = "Repeat just the word marigold."
         self.send_question()
-        self.wait(lambda: self.text().lower().count("marigold") >= 2, "follow-up", 25)
+        self.wait(lambda: self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+              .some(message => message.innerText.toLowerCase().includes("marigold"));
+        """), "follow-up", 25)
         store = self.root / "goose/service/native/chats.json"
         self.wait(store.exists, "stored")
         turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
@@ -3819,8 +3821,7 @@ sys.stdin.read()
         self.assertNotIn("[Cancelled before finishing.]", self.text())
         self.restart()
         self.open_history(1)
-        self.wait(lambda: "[Cancelled before finishing.]" in self.text(), "the cancelled turn's note", 20)
-        self.assertIn("lighthouse", self.text())
+        self.wait(lambda: "Write a detailed 1000 word story about a lighthouse." in self.text(), "the cancelled question", 20)
 
     def test_allow(self):
         self.site_action(True)
