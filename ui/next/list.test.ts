@@ -266,6 +266,30 @@ test("working on a ticked-off item puts it back, so it can't leave the list mid-
   assert.equal(list.getSnapshot().items![0]!.state, "open");
 });
 
+test("finishing from the conversation stops the work, ticks the item off and goes back to the list", async () => {
+  const { list, items, prompts } = fakeAgent([]);
+  await list.start();
+  await list.ask("a");
+  await settle();
+  const id = list.getSnapshot().open!;
+  await list.finish(id);
+  await settle();
+  assert.deepEqual([items[0]!.state, list.getSnapshot().open, list.getSnapshot().running], ["done", null, null]);
+  assert.deepEqual(list.getSnapshot().unseen, []);
+  await list.tick(id, false);
+  await settle();
+  assert.deepEqual([items[0]!.state, prompts()], ["open", ["a"]], "undo doesn't start it again");
+});
+
+test("an item that couldn't be finished stays on show, with the reason", async () => {
+  const { list, items, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  await list.show("i1");
+  failNext({ code: -32603, message: "no" });
+  await list.finish("i1");
+  assert.deepEqual([items[0]!.state, list.getSnapshot().open, list.getSnapshot().error], ["open", "i1", "no"]);
+});
+
 test("a conversation that failed to load is tried again when it's reopened", async () => {
   const { list, failNext } = fakeAgent([{ text: "old", sessionId: "s9" }]);
   await list.start();
