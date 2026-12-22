@@ -27,7 +27,7 @@
 // prompt can't reach the page. No other page tool exists here.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -36,6 +36,8 @@ const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "ses
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
+// Only the local model runs here, so don't suggest another provider.
+const MEMORY_ADVICE = "Close some apps and try again.";
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -444,6 +446,11 @@ export function connect(window) {
             }
             pendingRegistry = null;
           }
+          const refusal = parsed.method === undefined && memoryRefusal(parsed);
+          if (refusal) {
+            parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
+            text = JSON.stringify(parsed);
+          }
         }
         text = scrub(text);
       }
@@ -556,7 +563,7 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
-          throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
+          throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : "Could not start skink-agent. Check the installed agent.");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
