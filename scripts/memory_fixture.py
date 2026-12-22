@@ -5,6 +5,10 @@ from pathlib import Path
 
 store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "fixture-facts.json"
 memories = json.loads(store.read_text()) if store.exists() else []
+# Site maps too, when the check asks for them: what the agent sends is what's kept.
+map_store = store.with_name("fixture-maps.json")
+maps = {} if Path(__file__).with_name("maps").exists() else None
+MAP_TOOLS = ("map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete")
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -16,7 +20,18 @@ for line in sys.stdin:
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                            for name in ("retain", "recall", "delete", "consolidate")]}
+                            for name in ("retain", "recall", "delete", "consolidate", *(MAP_TOOLS if maps is not None else ()))]}
+    elif method == "tools/call" and params["name"] in MAP_TOOLS:
+        origin = params["arguments"].get("origin")
+        if params["name"] == "map_put":
+            maps[origin] = params["arguments"]["body"]
+            tmp = map_store.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"maps": maps}))
+            tmp.replace(map_store)
+        kept = maps.get(origin)
+        content = {"map_list": {"maps": [{"origin": o, "body": b} for o, b in maps.items()]},
+                   "map_get": {"map": kept and {"origin": origin, "body": kept}}}.get(params["name"], {})
+        result = {"content": [], "structuredContent": content}
     elif method == "tools/call":
         if params["name"] == "retain":
             provenance = params["_meta"]["skink/provenance"]
