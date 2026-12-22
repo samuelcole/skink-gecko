@@ -103,6 +103,10 @@ class SlowNativeTurn(unittest.TestCase):
     def test_no_answer_fails(self):
         self.assert_fails(self.run_turn(self.SLOW), "finished 15s ago without it", at=81.7)
 
+    def test_second_task_without_an_answer_fails(self):
+        second = [(seconds + 67, line.replace("task 7", "task 9")) for seconds, line in self.SLOW]
+        self.assert_fails(self.run_turn(self.SLOW + second), "finished 15s ago without it", at=148.7)
+
     def test_early_finish_without_an_answer_fails(self):
         self.assert_fails(self.run_turn([(0, self.LAUNCH), (5, self.RELEASE)]), "finished 55s ago without it", at=60)
 

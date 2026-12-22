@@ -91,7 +91,9 @@ def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=
 
     Any task counts as activity, because one turn can run several. The model logs nothing until
     its first batch is done, and the agent ends each request after 120 seconds (complete() in
-    skink-agent's inference.cpp), so only a longer silence means a stall.
+    skink-agent's inference.cpp), so only a longer silence means a stall. Use this only for a
+    question that needs no tools: a tool that runs longer than `release_grace` logs nothing
+    here and looks like a finished turn.
     """
     log = NativeLog(log_path, offset)
     start = active = now()
