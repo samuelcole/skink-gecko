@@ -307,19 +307,6 @@ export function connect(window) {
 
   async function ensurePaneLoaded(pane, url, signal) {
     const { browser } = pane;
-    let status;
-    const progress = {
-      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
-      onStateChange(webProgress, request, flags) {
-        const listener = Ci.nsIWebProgressListener;
-        if (!webProgress.isTopLevel || !(flags & listener.STATE_STOP) || !(flags & listener.STATE_IS_REQUEST)) return;
-        try {
-          status = request.QueryInterface(Ci.nsIHttpChannel).responseStatus;
-        } catch {
-          // Not an HTTP response: a net error, or a redirect to a non-HTTP scheme.
-        }
-      },
-    };
     let onAbort;
     if (signal) {
       onAbort = () => {
@@ -331,16 +318,14 @@ export function connect(window) {
       };
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    browser.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_STATE_REQUEST);
     try {
       startLoad(browser, url);
       await SkinkAgent._loaded(browser);
     } finally {
-      browser.removeProgressListener(progress);
       if (onAbort) signal.removeEventListener("abort", onAbort);
     }
     pane.report();
-    return { browser, status };
+    return browser;
   }
 
   // The document a session's own page shows, or null: no page, one that
@@ -359,9 +344,21 @@ export function connect(window) {
   // A page that isn't there is no use to the person: the one before it comes
   // back, or the pane closes. Any other page stays, even with an error status:
   // it can be a check only a person can pass.
-  function takeAway(browser) {
-    if (browser.canGoBack) browser.goBack();
-    else window.skinkPaneHost.close(String(browser.browserId));
+  async function takeAway(browser) {
+    const history = browser.browsingContext?.sessionHistory;
+    let index = history?.count ? history.index : -1;
+    // Firefox leaves some failed addresses (a refused port) out of the history,
+    // which then still points at the page before. Its back button would also
+    // pass over pages the person never touched, so this goes by index.
+    if (index >= 0 && history.getEntryAtIndex(index).URI.equals(browser.currentURI)) index--;
+    if (index < 0) {
+      window.skinkPaneHost.close(String(browser.browserId));
+      return;
+    }
+    // Waits for it: a page opened meanwhile would leave this one in the history,
+    // and the next failure would come back to it.
+    browser.gotoIndex(index);
+    await SkinkAgent._loaded(browser);
   }
 
   async function readPage(session, signal) {
@@ -421,10 +418,10 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    let pane, browser, status;
+    let pane, browser;
     try {
       pane = ensurePane(session);
-      ({ browser, status } = await ensurePaneLoaded(pane, url.href, signal));
+      browser = await ensurePaneLoaded(pane, url.href, signal);
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
@@ -434,14 +431,20 @@ export function connect(window) {
     }
     const loaded = webDocument(browser);
     if (!loaded) {
-      takeAway(browser);
+      await takeAway(browser);
       return { text: "The page did not load.", isError: true };
+    }
+    // Asked of the page's own process: the channel isn't visible from here.
+    const status = await loaded.global.getActor("SkinkPage").sendQuery("Skink:ResponseStatus").catch(() => null);
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    if (webDocument(browser)?.global !== loaded.global) {
+      return { text: "The page pane changed before it finished loading.", isError: true };
     }
     // A redirect can add credentials to the address; the agent doesn't get them.
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (NO_SUCH_PAGE.has(status)) takeAway(browser);
+      if (NO_SUCH_PAGE.has(status)) await takeAway(browser);
       return { text, isError: true };
     }
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };

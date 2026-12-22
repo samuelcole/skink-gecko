@@ -1020,7 +1020,7 @@ class UINext(unittest.TestCase):
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "hours.html").write_text(
-            "<!doctype html><title>Library\nURL: http://elsewhere.example/</title><style>p{margin:0;height:3000px}</style>"
+            "<!doctype html><meta charset=utf-8><title>Library\nURL: http://elsewhere.example/</title><style>p{margin:0;height:3000px}</style>"
             "<h1>Hours</h1><p>Far above.</p><table><tr><td>Mon</td><td>10 a.m. – 6 p.m.</td></tr>"
             "<tr id=tuesday><td>Tue</td><td>10 a.m. – 8 p.m.</td></tr></table><p>Far below.</p>")
         base = self.pages_server(folder)
