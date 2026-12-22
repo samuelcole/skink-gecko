@@ -28,7 +28,8 @@ The to-do list, with a scripted agent, needs no model either:
 - test_list_runs_an_item: an item Skink works on shows its progress and
   result on its row, and opens to its conversation.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
-  half-typed item alone, and a refused edit keeps its text.
+  half-typed item alone, half-written replies and refused edits keep their
+  text, and the keyboard is never left nowhere.
 
 Three more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -888,14 +889,33 @@ class UINext(unittest.TestCase):
         box = "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"
         self.assertEqual(m.execute_script(box), ["half a thou", True])
         self.screenshot(m, f"{self._testMethodName}-notice")
+        asked = time.monotonic()
         self.real_click(m, "[data-testid=asking]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
                   "the question")
         self.assertTrue(m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
                         "Allow must not work the moment it appears")
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
+                  "Allow to start working")
+        self.assertGreaterEqual(time.monotonic() - asked, 1, "Allow started working too soon")
         self.real_click(m, "[data-testid=permission-deny]")
+        # A half-written reply and a half-written item each wait where they were.
+        self.real_type(m, "[data-testid=composer-input]", "half a reply")
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: m.execute_script(box)[0] == "half a thou", "the draft, still there")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the conversation")
+        self.assertEqual(m.execute_script(box)[0], "half a reply")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-edit]')"), "the list")
+        # Escape drops an edit, and leaves the keyboard on the item.
+        self.real_click(m, "[data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " and more")
+        self.real_type(m, "[data-testid=item-edit-input]", Keys.ESCAPE)
+        focus = "return document.activeElement?.dataset.testid ?? null"
+        self.wait(lambda: m.execute_script(focus) == "item-open", "focus on the item's name")
+        time.sleep(0.5)  # long enough for a save that shouldn't happen
+        self.assertEqual([row["name"] for row in self.rows(m)], ["ask me"])
         # An edit the agent refuses keeps what was typed.
         self.real_click(m, "[data-testid=item-edit]")
         m.execute_script("""
@@ -906,6 +926,11 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=item-edit-input]", Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "the error")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=item-edit-input]')?.value.length"), 5000)
+        self.real_type(m, "[data-testid=item-edit-input]", Keys.ESCAPE)
+        # Removing an item from the keyboard leaves the keyboard in the box.
+        self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
+        self.wait(lambda: self.rows(m) == [], "the item to be removed")
+        self.wait(lambda: m.execute_script(focus) == "composer-input", "focus in the box")
 
     def test_list_survives_a_restart(self):
         self.require_model()

@@ -106,7 +106,7 @@ export class TaskList {
       error = readable(caught);
     }
     if (error !== this.#state.error) this.#set({ error });
-    await this.refresh();
+    await this.#refresh(error !== null);
     return error === null;
   }
 
@@ -116,7 +116,13 @@ export class TaskList {
     return next;
   }
 
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    return this.#refresh(false);
+  }
+
+  /** `keepError` when a change has just failed: its message says more than
+   * this read failing too. */
+  async #refresh(keepError: boolean): Promise<void> {
     const turn = ++this.#refreshes;
     try {
       const items = await this.#client.listItems();
@@ -124,7 +130,7 @@ export class TaskList {
       const open = items.some(item => item.identifier === this.#state.open) ? this.#state.open : null;
       this.#set({ items, open });
     } catch (error) {
-      if (turn === this.#refreshes) this.#set({ error: this.#state.error ?? readable(error) });
+      if (turn === this.#refreshes && !keepError) this.#set({ error: readable(error) });
     }
   }
 

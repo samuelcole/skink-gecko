@@ -289,6 +289,16 @@ test("a change's own error isn't replaced by the reread after it failing too", a
   assert.equal(list.getSnapshot().error, "the change");
 });
 
+test("a new failure replaces an old message", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "the old one" });
+  assert.equal(await list.edit("i1", "b"), false);
+  failNext({ code: -32603, message: "the new one" });
+  await list.refresh();
+  assert.equal(list.getSnapshot().error, "the new one");
+});
+
 test("removing an item waits for another one's run instead of failing", async () => {
   const { list, items, finish } = fakeAgent([{ text: "a" }, { text: "b" }]);
   await list.start();

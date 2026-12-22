@@ -350,14 +350,29 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   );
 }
 
-function Row({ item, state, list, disabled }: { item: Item; state: ListState; list: TaskList; disabled: boolean }) {
+function Row({
+  item,
+  state,
+  list,
+  disabled,
+  draft,
+  setDraft,
+}: {
+  item: Item;
+  state: ListState;
+  list: TaskList;
+  disabled: boolean;
+  /** The edit in progress, or null when there isn't one. */
+  draft: string | null;
+  setDraft: (draft: string | null) => void;
+}) {
   const id = item.identifier;
   const name = itemName(item);
   const done = item.state === "done";
   const status = rowStatus(item, state);
-  const [draft, setDraft] = useState<string | null>(null);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
+  const rowRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
     if (!done || disabled) return;
@@ -366,17 +381,23 @@ function Row({ item, state, list, disabled }: { item: Item; state: ListState; li
   }, [done, disabled, id, list]);
 
   async function remove() {
-    if (!(await list.remove(id))) return;
-    // The button is gone; don't leave the keyboard nowhere.
-    if (document.activeElement === document.body || !document.activeElement) {
-      document.getElementById("skink-composer-input")?.focus();
+    const row = rowRef.current;
+    const wasHere = !!row?.contains(document.activeElement);
+    if (!(await list.remove(id)) || !wasHere) return;
+    // The button is gone; don't leave the keyboard nowhere. Focus that has
+    // since moved to something else stays there.
+    const now = document.activeElement;
+    if (!now || now === document.body || now === document.documentElement || row?.contains(now)) {
+      document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     }
   }
 
   // Closing the field from the keyboard leaves focus on the item's name.
   function close(refocus: boolean) {
-    if (refocus) flushSync(() => setDraft(null));
-    else setDraft(null);
+    const saving = savingRef.current;
+    savingRef.current = true; // the field going away must not save it
+    flushSync(() => setDraft(null));
+    savingRef.current = saving;
     if (refocus) nameRef.current?.focus();
   }
 
@@ -389,7 +410,7 @@ function Row({ item, state, list, disabled }: { item: Item; state: ListState; li
   }
 
   return (
-    <li data-testid="item" data-state={item.state} data-status={item.status ?? ""} className="skink-item">
+    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} className="skink-item">
       <fieldset disabled={disabled || state.removing.includes(id)}>
         <legend className="skink-visually-hidden">{name}</legend>
         <input
@@ -455,6 +476,8 @@ function Conversation({
   state,
   agent,
   disabled,
+  draft,
+  setDraft,
   permissionRequest,
   setPermissionRequest,
 }: {
@@ -462,13 +485,14 @@ function Conversation({
   state: ListState;
   agent: Agent;
   disabled: boolean;
+  draft: string;
+  setDraft: Dispatch<SetStateAction<string>>;
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
 }) {
   const { client, list } = agent;
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
-  const [draft, setDraft] = useState("");
   const busy = state.running === id || state.queued.includes(id);
 
   useEffect(() => {
@@ -520,8 +544,11 @@ function ListScreen({
   const { list } = agent;
   const state = useSyncExternalStore(list.subscribe, list.getSnapshot);
   const open = state.items?.find(item => item.identifier === state.open);
-  // Kept here, so opening an item doesn't lose what was being typed.
+  // What's being typed, kept here so moving between the list and an item
+  // loses none of it. Replies and edits are by item.
   const [draft, setDraft] = useState("");
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const [edits, setEdits] = useState<Record<string, string | null>>({});
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
   return (
@@ -545,6 +572,13 @@ function ListScreen({
           state={state}
           agent={agent}
           disabled={disabled}
+          draft={replies[open.identifier] ?? ""}
+          setDraft={next =>
+            setReplies(all => {
+              const id = open.identifier;
+              return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
+            })
+          }
           permissionRequest={permissionRequest}
           setPermissionRequest={setPermissionRequest}
         />
@@ -561,7 +595,15 @@ function ListScreen({
           />
           <ul data-testid="list">
             {state.items?.map(item => (
-              <Row key={item.identifier} item={item} state={state} list={list} disabled={disabled} />
+              <Row
+                key={item.identifier}
+                item={item}
+                state={state}
+                list={list}
+                disabled={disabled}
+                draft={edits[item.identifier] ?? null}
+                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+              />
             ))}
           </ul>
         </main>
