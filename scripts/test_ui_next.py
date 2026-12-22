@@ -1016,6 +1016,45 @@ class UINext(unittest.TestCase):
         (self.data_root / "go").touch()
         self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
 
+    def test_the_list_marks_what_needs_you(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # What's drawn: each row's mark, and where its name starts.
+        marks = lambda: m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=item]')].map(row => {
+              const mark = row.querySelector('[role=img][aria-label="Needs you"]');
+              const box = mark?.getBoundingClientRect();
+              const seen = !!(box?.width && box.height && getComputedStyle(mark).visibility === "visible");
+              // The name says it too, for someone who can't see the dot.
+              const described = row.querySelector('[data-testid=item-open]').getAttribute("aria-describedby");
+              if (described !== (mark?.id ?? null)) throw new Error(`the name is described by ${described}`);
+              return seen;
+            });
+        """)
+        lefts = lambda: m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=item-open]')].map(name => name.getBoundingClientRect().left);
+        """)
+        self.add_item(m, "say The cafe closes at six.")
+        self.add_item(m, "ask me")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "the first to start")
+        self.assertEqual(marks(), [False, False], "Skink is on one, and the other waits its turn")
+        before = lefts()
+        self.screenshot(m, f"{self._testMethodName}-working")
+        (self.data_root / "go").touch()
+        # The question opens its own task. Go back to see the list.
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: marks() == [True, True], "marks for an answer and for a question")
+        self.assertEqual(lefts(), before, "a mark must not move the names")
+        self.screenshot(m, f"{self._testMethodName}-marked")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: marks() == [True, True], "reading an answer to leave its mark")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: marks() == [False, True], "a ticked-off task to lose its mark")
+
     def test_done_finishes_a_task_that_never_started(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
