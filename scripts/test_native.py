@@ -58,9 +58,9 @@ class SlowNativeTurn(unittest.TestCase):
 
         sleep(0)
         try:
-            e2e.wait_for_slow_native_turn(
+            self.status = e2e.wait_for_slow_native_turn(
                 lambda: self.clock >= answer_at, "saved answer", self.path, offset,
-                exited=lambda: self.clock >= exit_at, sleep=sleep, now=lambda: self.clock)
+                exited=lambda: 3 if self.clock >= exit_at else None, sleep=sleep, now=lambda: self.clock)
         except e2e.StalledProgress as error:
             return str(error)
         return None
@@ -87,6 +87,11 @@ class SlowNativeTurn(unittest.TestCase):
 
     def test_slow_answer_passes(self):
         self.assertIsNone(self.run_turn(self.SLOW, answer_at=66.7))
+
+    def test_a_saved_failure_keeps_the_model_status(self):
+        # The agent saves a failure note when it ends a slow request at 120 seconds.
+        self.assertIsNone(self.run_turn(self.SLOW[:2], answer_at=120))
+        self.assertEqual(self.status, "reading the prompt, task 7, tokens 1671, progress 0.76, rate 33.84")
 
     def test_slow_first_batch_passes(self):
         # Nothing is logged between the launch and the first batch.
@@ -126,7 +131,7 @@ class SlowNativeTurn(unittest.TestCase):
         self.assert_fails(self.run_turn(lines), "still running at the limit", at=240)
 
     def test_app_exit_fails(self):
-        self.assert_fails(self.run_turn([(0, self.LAUNCH)], exit_at=3), "app exited", at=3)
+        self.assert_fails(self.run_turn([(0, self.LAUNCH)], exit_at=3), "app exited with 3", at=3)
 
     def test_errors_omit_other_log_text(self):
         private = "user: private question | assistant: private answer"
@@ -743,11 +748,11 @@ class Native(e2e.Skink):
         offset = self.native_log_offset()
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
         store = self.root / "goose/service/native/chats.json"
-        self.wait_slow(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
-                       "saved answer", offset)
+        status = self.wait_slow(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
+                                "saved answer", offset)
         turn = json.loads(store.read_text())["native-1"]["turns"][0]
         self.assertNotIn("cedar", turn["user"].lower())
-        self.assertIn("cedar", turn["assistant"].lower())
+        self.assertIn("cedar", turn["assistant"].lower(), f"Last model status: {status}")
         self.wait(lambda: "cedar" in self.text().lower(), "rendered recalled answer")
 
     def say(self, words):

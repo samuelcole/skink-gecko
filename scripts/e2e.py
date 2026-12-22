@@ -78,10 +78,17 @@ class NativeLog:
         return events
 
 
+def native_status(event):
+    if event is None:
+        return "none"
+    return ", ".join([event[0], *(f"{name} {value}" for name, value in event[1].items())])
+
+
 def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=60, stall_timeout=130,
-                              release_grace=15, ceiling=240, exited=lambda: False,
+                              release_grace=15, ceiling=240, exited=lambda: None,
                               sleep=time.sleep, now=time.monotonic):
-    """Wait for check(), giving a slow local model longer than a stalled one.
+    """Wait for check(), giving a slow local model longer than a stalled one, and return the
+    model's last status.
 
     A CPU model on a busy machine can read a valid prompt for more than a minute. After
     `base_timeout`, raise StalledProgress if the model never started, has logged nothing for
@@ -99,16 +106,17 @@ def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=
     start = active = now()
     last = None
     while True:
-        if exited():
-            raise StalledProgress(f"The app exited while waiting for {label}. See {log_path}")
+        if (code := exited()) is not None:
+            raise StalledProgress(f"The app exited with {code} while waiting for {label}. See {log_path}")
         try:
-            if check():
-                return
+            passed = check()
         except ChatReloading:
-            pass
+            passed = False
         current = now()
         if events := log.new_events():
             last, active = events[-1], current
+        if passed:
+            return native_status(last)
         waited, idle = current - start, current - active
         reason = None
         if waited >= ceiling:
@@ -121,11 +129,9 @@ def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=
             elif idle >= stall_timeout:
                 reason = f"the local model has logged nothing for {idle:.0f}s"
         if reason:
-            detail = "none" if last is None else ", ".join(
-                [last[0], *(f"{name} {value}" for name, value in last[1].items())])
             raise StalledProgress(
                 f"Timed out waiting for {label} after {waited:.0f}s: {reason}. "
-                f"Last model status: {detail}. See {log_path}")
+                f"Last model status: {native_status(last)}. See {log_path}")
         sleep(0.1)
 
 
@@ -600,10 +606,10 @@ class Skink(unittest.TestCase):
         # native_log_offset() before sending the question.
         scale = float(os.environ.get("SKINK_TEST_TIMEOUT_SCALE", "1"))
         try:
-            wait_for_slow_native_turn(
+            return wait_for_slow_native_turn(
                 condition, label, args.output / f"{self._testMethodName}.log", offset,
                 base_timeout=60 * scale, stall_timeout=130 * scale, release_grace=15 * scale,
-                ceiling=240 * scale, exited=lambda: self.app.poll() is not None)
+                ceiling=240 * scale, exited=self.app.poll)
         except StalledProgress as error:
             self.fail(str(error))
 
