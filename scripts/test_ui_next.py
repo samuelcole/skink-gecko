@@ -30,6 +30,10 @@ The to-do list, with a scripted agent, needs no model either:
 - test_each_item_keeps_its_own_page: pages belong to the item that opened
   them, close with it, and never show over the list or another item. Also
   checks that answers are formatted and their links open in the item's page.
+- test_a_page_stays_with_the_item_on_show: a link's page goes to the item
+  on show, not to another that starts first.
+- test_an_opening_page_does_not_interrupt_typing: a page the agent opens
+  leaves the keyboard in the reply box.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
@@ -238,11 +242,11 @@ while True:
         if not resumed:
             update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
             task(status="running")
-        if text.startswith(("say ", "ask ")) and not os.path.exists(data + "/go"):
+        if text.startswith(("say ", "ask ", "later ")) and not os.path.exists(data + "/go"):
             held = line
             continue
-        if text.startswith("open "): open_page(text[5:])
-        if text.startswith(("say ", "fold ", "water ", "open ")):
+        if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
+        if text.startswith(("say ", "fold ", "water ", "open ", "later ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -928,6 +932,8 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, "open " + url("a"))
         self.wait(lambda: showing() == url("a"), "the first item's page")
+        # The scripted agent can't take a new item until it has answered.
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
         back()
         self.wait(lambda: showing() is None, "the list to have the window to itself")
         # The bug this check is for: a new item opened on the last one's page.
@@ -955,6 +961,56 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
+
+    def test_a_page_stays_with_the_item_on_show(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("a", "b"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>Page {name}</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = lambda name: f"http://127.0.0.1:{server.server_port}/{name}.html"
+        m = self.run_app(ui_next=True, url=url("a"), agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        self.wait(lambda: shown() == url("a"), "the outside link's page")
+        # Two items wait behind a running one. The second is on show, so the
+        # page is its own, though the first gets its session sooner.
+        self.add_item(m, "say running")
+        self.add_item(m, "say waiting")
+        self.run_item(m, "say on show")
+        self.assertEqual(shown(), url("a"))
+        (self.data_root / "go").touch()
+        self.wait(lambda: "on show" in (m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") or ""), "the shown item's answer")
+        self.assertEqual(shown(), url("a"), "the page must stay with the item on show")
+        back = lambda: (self.real_click(m, "[data-testid=back]"),
+                        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list"))
+        back()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the other item")
+        self.assertIsNone(shown(), "the other item has no page")
+
+    def test_an_opening_page_does_not_interrupt_typing(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "later " + url)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "the reply box")
+        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+        (self.data_root / "go").touch()
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, "the agent's page")
+        self.assertEqual(m.execute_script("return [document.activeElement?.dataset.testid, document.activeElement?.value]"),
+                         ["composer-input", "half a thought"])
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)

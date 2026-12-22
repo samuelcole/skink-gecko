@@ -21,6 +21,11 @@ function webUrl(href: string): URL | null {
   }
 }
 
+/** Whether a link's words are plainly its own address, so it needs no note. */
+function namesItself(text: string, url: URL): boolean {
+  return !/\s/.test(text) && (webUrl(text) ?? webUrl(`https://${text}`))?.host === url.host;
+}
+
 type OnLink = (url: string) => void;
 
 function children(tokens: Token[] | undefined, onLink: OnLink): ReactNode[] {
@@ -77,7 +82,7 @@ function render(token: Token, onLink: OnLink): ReactNode {
       return h(Fragment, null,
         h("button", { type: "button", className: "skink-link", title: url.href, onClick: () => onLink(url.href) }, inner()),
         // The words are the model's; say where it really goes.
-        text.includes(url.host) ? null : ` (${url.host})`);
+        namesItself(text, url) ? null : ` (${url.host})`);
     }
     case "text":
       return (token as Tokens.Text).tokens ? inner() : (token as Tokens.Text).text;

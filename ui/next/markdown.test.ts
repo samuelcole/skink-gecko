@@ -31,6 +31,10 @@ test("images load nothing", () => {
 test("a link says where it goes, and only web addresses are links", () => {
   assert.match(html("[your bank](https://evil.example/x)"), /<button[^>]*title="https:\/\/evil\.example\/x"[^>]*>your bank<\/button> \(evil\.example\)/);
   assert.match(html("https://example.com/a"), /<button[^>]*>https:\/\/example\.com\/a<\/button><\/p>/);
+  assert.match(html("[www.example.com/a](https://www.example.com/a)"), /<\/button><\/p>/);
+  for (const label of ["paypal.com - evil.example", "https://paypal.com@evil.example", "https://paypal.com/evil.example"]) {
+    assert.match(html(`[${label}](https://evil.example/)`), /<\/button> \(evil\.example\)/, label);
+  }
   for (const href of ["javascript:alert(1)", "chrome://browser/content/", "file:///etc/passwd", "data:text/html,x",
     "https://user:pass@example.com/", "/relative"]) {
     assert.equal(html(`[words](${href})`), "<p>words</p>", href);

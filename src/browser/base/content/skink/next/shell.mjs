@@ -25,7 +25,7 @@ let shown = null;
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
 const front = new Map();
-const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask;
+const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default

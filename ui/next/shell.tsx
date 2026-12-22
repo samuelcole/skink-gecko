@@ -557,11 +557,17 @@ function ListScreen({
   const open = state.items?.find(item => item.identifier === state.open);
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? (open.sessionId ?? "") : null;
+  const openId = open?.identifier;
+  const viewedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (viewed === null) return;
-    void wire.panes.place(viewed, HERE).catch(() => {});
-    return () => void wire.panes.place(viewed, null).catch(() => {});
-  }, [wire, viewed]);
+    viewedRef.current = viewed;
+    if (viewed !== null) void wire.panes.place(viewed, HERE).catch(() => {});
+  }, [wire, viewed, openId]);
+  // Only when the item changes, not when it gets its session: that is how
+  // the host knows a page beside the list now belongs to this item.
+  useEffect(() => () => {
+    if (viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
+  }, [wire, openId]);
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!state.items) return;

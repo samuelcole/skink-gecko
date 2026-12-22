@@ -260,8 +260,10 @@ export function connect(window) {
   }
 
   // An item opened from the list, with a page beside it, takes that page.
+  // Only the UI knows which item is on show: another one's session can start
+  // first, so this waits for the UI to name the session (pane.place).
   function adoptPage(sessionId) {
-    if (viewing !== "") return;
+    if (panes.has(sessionId)) return;
     const pane = panes.get(null);
     if (pane) {
       panes.delete(null);
@@ -269,7 +271,7 @@ export function connect(window) {
       panes.set(sessionId, pane);
     }
     window.skinkPaneHost?.adopt(sessionId);
-    view(sessionId);
+    pane?.report();
   }
 
   function startLoad(browser, href) {
@@ -492,7 +494,6 @@ export function connect(window) {
             if (!parsed.error && typeof sessionId === "string") {
               pendingRegistry.sessionId = sessionId;
               registry = pendingRegistry;
-              if (registry.method === "session/new") adoptPage(sessionId);
               registry.update(computeTools(panes.get(sessionId)));
             } else {
               revokeRegistryRecord(pendingRegistry);
@@ -656,7 +657,12 @@ export function connect(window) {
       if (action === "pane.place") {
         const [session, place] = args;
         check(typeof session === "string");
-        if (place) view(session);
+        // "" straight to a session, with no null between, is the item on
+        // show getting its session.
+        if (place) {
+          if (viewing === "" && session) adoptPage(session);
+          view(session);
+        }
         else if (viewing === session) view(null);
         return;
       }
