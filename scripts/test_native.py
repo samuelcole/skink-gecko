@@ -60,7 +60,7 @@ class SlowNativeTurn(unittest.TestCase):
         try:
             self.status = e2e.wait_for_slow_native_turn(
                 lambda: self.clock >= answer_at, "saved answer", self.path, offset,
-                exited=lambda: 3 if self.clock >= exit_at else None, sleep=sleep, now=lambda: self.clock)
+                exited=lambda: 0 if self.clock >= exit_at else None, sleep=sleep, now=lambda: self.clock)
         except e2e.StalledProgress as error:
             return str(error)
         return None
@@ -131,7 +131,7 @@ class SlowNativeTurn(unittest.TestCase):
         self.assert_fails(self.run_turn(lines), "still running at the limit", at=240)
 
     def test_app_exit_fails(self):
-        self.assert_fails(self.run_turn([(0, self.LAUNCH)], exit_at=3), "app exited with 3", at=3)
+        self.assert_fails(self.run_turn([(0, self.LAUNCH)], exit_at=3), "app exited with 0", at=3)
 
     def test_errors_omit_other_log_text(self):
         private = "user: private question | assistant: private answer"
