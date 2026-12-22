@@ -62,9 +62,11 @@ skink-agent process per shell window, started (and read) with
 never touches local memory. `skink.agent.model` must already name an
 absolute path to an existing file; there is no setup, ChatGPT or Otari path
 here. From the bundle, only `initialize`, `session/new`, `session/load`,
-`session/prompt` and `session/cancel` reach the agent, each rebuilt from only
-the fields that method needs rather than whatever else the bundle sent;
-`session/new`'s and `session/load`'s `cwd` must be the configured working directory. Any other
+`session/prompt`, `session/cancel` and `skink/items` (the to-do list) reach
+the agent, each rebuilt from only the fields that method needs rather than
+whatever else the bundle sent. `skink/items` stays out of `SkinkUIParent`'s
+own `METHODS`: the old UI's renderer has no use for the list. For
+`session/new` and `session/load`, `cwd` must be the configured working directory. Any other
 method is refused with a `-32601` JSON-RPC error on the `message` channel,
 never forwarded. A reply the bundle sends back is forwarded only if its `id`
 matches a request skink-agent itself sent and that is still open, and only
