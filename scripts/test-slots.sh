@@ -47,7 +47,10 @@ for name in one two; do
 +sign: agent
 PATCH
 done
-export SKINK_SLOT_ROOT="$tmp/slots" SKINK_SLOT_COUNT=1 SKINK_TOOL_COUNT=2
+# SKINK_MODEL_COUNT is explicit, not the default: that default is only
+# provisional until measured, and will change.
+export SKINK_SLOT_ROOT="$tmp/slots" SKINK_SLOT_COUNT=1 SKINK_TOOL_COUNT=2 SKINK_MODEL_COUNT=1
+export PYTHONDONTWRITEBYTECODE=1 # no scripts/__pycache__ (it isn't gitignored)
 one="$tmp/one/scripts/slot.sh"
 two="$tmp/two/scripts/slot.sh"
 
@@ -129,46 +132,32 @@ if [ "$ran" = yes ]; then
   check "status names the running tools" 2 "$("$one" status | grep -c "^tool-.*running.*$(cd "$tmp/two" && pwd -P)")"
   touch "$tmp/t1.go" "$tmp/t2.go" "$tmp/t3.go"
   check "the third runs when one finishes" yes "$(wait_for 10 test -e "$tmp/t3" && echo yes)"
-
-  # An edit in the shared tree stops the next tool instead of being used.
-  tree=$("$one" tool -- pwd 2>/dev/null)
-  echo edited >> "$tree/taskcluster/config.yml"
-  rc=0; "$one" tool -- true 2>/dev/null || rc=$?
-  check "an edited tools tree is refused" 1 "$rc"
 fi
 touch "$tmp/build.go"
 wait
 
-# A patch that no longer applies stops the job; it never runs without it.
-sed 's/^ sign: firefox/ sign: moved/' "$tmp/one/patches/sign-agent.patch" > "$tmp/patch"
-cp "$tmp/patch" "$tmp/one/patches/sign-agent.patch"
-for kind in run tool; do
-  rc=0; out=$("$one" "$kind" -- echo ran 2>/dev/null) || rc=$?
-  check "$kind stops when a patch doesn't apply" "failed " "$([ "$rc" -ne 0 ] && echo failed) $out"
-done
-
 # --- The model queue: a bare semaphore (no Firefox tree), independent of
-# build slots and tools. Each --hold client here reads its stdin from a
-# FIFO we already hold open for read+write (fd N<>fifo never blocks, and
-# keeps a writer on it so the client can't see EOF until we close fd N):
-# opening the client's end only afterward would otherwise race a client
-# that exits immediately (as every one here does before slot.sh has a
-# `model` command), and sometimes never see a reader again.
-# Every poll and teardown below is guarded (|| true): set -e must not turn a
-# genuine, expected red result into a silent early exit.
+# build slots and tools. Each --hold client reads its stdin from a FIFO we
+# open read+write ourselves first (fd N<>fifo), so our later close(N) is
+# always the EOF it sees, with no race against a client that exits at once.
+# Every poll and teardown below is guarded (|| true): a genuine, expected
+# red result must not trip set -e into a silent early exit.
 no_model_waiters() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" = 0 ]; }
 model_has_waiter() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" -ge 1 ]; }
 
 # 1. With one place, a second --hold client becomes ready only once the
 # first closes stdin, and its waiting message names the first's worktree
 # and label.
+# Every backgrounded --hold below also closes fds 3-8 on itself: fork()
+# would otherwise hand it its own copy of our FIFO fd, a writer our own
+# close() can't reach, so it would never see EOF.
 mkfifo "$tmp/pipe.a" "$tmp/pipe.b"
 exec 3<>"$tmp/pipe.a" 4<>"$tmp/pipe.b"
-SKINK_MODEL_LABEL=alpha "$one" model --hold <"$tmp/pipe.a" >"$tmp/model.a.out" 2>"$tmp/model.a.err" &
+SKINK_MODEL_LABEL=alpha "$one" model --hold <"$tmp/pipe.a" >"$tmp/model.a.out" 2>"$tmp/model.a.err" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 grep -q ready "$tmp/model.a.out" || true
 check "first --hold client becomes ready" ready "$(cat "$tmp/model.a.out" 2>/dev/null)"
 
-SKINK_MODEL_LABEL=beta "$two" model --hold <"$tmp/pipe.b" >"$tmp/model.b.out" 2>"$tmp/model.b.err" &
+SKINK_MODEL_LABEL=beta "$two" model --hold <"$tmp/pipe.b" >"$tmp/model.b.out" 2>"$tmp/model.b.err" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 test -s "$tmp/model.b.err" || true
 check "second --hold client isn't ready while the first holds" "" "$(cat "$tmp/model.b.out" 2>/dev/null)"
 check "its waiting message names the holder's worktree" 1 "$(grep -c "$(cd "$tmp/one" && pwd -P)" "$tmp/model.b.err" 2>/dev/null)"
@@ -184,14 +173,14 @@ wait
 # order a place happens to free.
 mkfifo "$tmp/pipe.h" "$tmp/pipe.w1" "$tmp/pipe.w2" "$tmp/pipe.w3"
 exec 5<>"$tmp/pipe.h" 6<>"$tmp/pipe.w1" 7<>"$tmp/pipe.w2" 8<>"$tmp/pipe.w3"
-SKINK_MODEL_LABEL=holder "$one" model --hold <"$tmp/pipe.h" >"$tmp/model.h.out" 2>/dev/null &
+SKINK_MODEL_LABEL=holder "$one" model --hold <"$tmp/pipe.h" >"$tmp/model.h.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 grep -q ready "$tmp/model.h.out" || true
 
-SKINK_MODEL_LABEL=w1 "$two" model --hold <"$tmp/pipe.w1" >"$tmp/model.w1.out" 2>"$tmp/model.w1.err" &
+SKINK_MODEL_LABEL=w1 "$two" model --hold <"$tmp/pipe.w1" >"$tmp/model.w1.out" 2>"$tmp/model.w1.err" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 test -s "$tmp/model.w1.err" || true
-SKINK_MODEL_LABEL=w2 "$two" model --hold <"$tmp/pipe.w2" >"$tmp/model.w2.out" 2>"$tmp/model.w2.err" &
+SKINK_MODEL_LABEL=w2 "$two" model --hold <"$tmp/pipe.w2" >"$tmp/model.w2.out" 2>"$tmp/model.w2.err" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 test -s "$tmp/model.w2.err" || true
-SKINK_MODEL_LABEL=w3 "$two" model --hold <"$tmp/pipe.w3" >"$tmp/model.w3.out" 2>"$tmp/model.w3.err" &
+SKINK_MODEL_LABEL=w3 "$two" model --hold <"$tmp/pipe.w3" >"$tmp/model.w3.out" 2>"$tmp/model.w3.err" 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 test -s "$tmp/model.w3.err" || true
 
 exec 5>&- # release the holder
@@ -211,9 +200,9 @@ wait
 # line and status.
 mkfifo "$tmp/pipe.s.h" "$tmp/pipe.s.w"
 exec 5<>"$tmp/pipe.s.h" 6<>"$tmp/pipe.s.w"
-SKINK_MODEL_LABEL=stat "$one" model --hold <"$tmp/pipe.s.h" >"$tmp/model.sh.out" 2>/dev/null &
+SKINK_MODEL_LABEL=stat "$one" model --hold <"$tmp/pipe.s.h" >"$tmp/model.sh.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 grep -q ready "$tmp/model.sh.out" || true
-"$two" model --hold <"$tmp/pipe.s.w" >/dev/null 2>/dev/null &
+"$two" model --hold <"$tmp/pipe.s.w" >/dev/null 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 waiter=$!
 wait_for 10 model_has_waiter || true
 check "status names the held model place" 1 "$("$one" status 2>/dev/null | grep -c "model-1: held by.*stat.*PID")"
@@ -229,7 +218,7 @@ wait
 # though it never closed stdin.
 mkfifo "$tmp/pipe.k"
 exec 5<>"$tmp/pipe.k"
-"$one" model --hold <"$tmp/pipe.k" >"$tmp/model.k.out" 2>/dev/null &
+"$one" model --hold <"$tmp/pipe.k" >"$tmp/model.k.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 grep -q ready "$tmp/model.k.out" || true
 holder_pid=$(sed -n 3p "$tmp/slots/models/1/owner" 2>/dev/null) || true
 [ -n "$holder_pid" ] && kill -9 "$holder_pid" 2>/dev/null
@@ -239,10 +228,71 @@ check "kill -9 of a holder frees its place" "0 yes" "$rc $([ -f "$tmp/model.afte
 exec 5>&-
 wait
 
+# 4a. The same two kills, but of a python3 client that called
+# model_place.take() itself, not of slot.sh: killing it, not its pipe,
+# is what a crashed real test run actually does.
+python3 -B -c "
+import sys, pathlib, time
+sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.SLOT_SH = pathlib.Path('$one')
+model_place.take('pyholder')
+print('ready', flush=True)
+time.sleep(60)
+" >"$tmp/py.holder.out" 2>/dev/null &
+pyholder=$!
+wait_for 10 grep -q ready "$tmp/py.holder.out" || true
+kill -9 "$pyholder" 2>/dev/null || true
+wait "$pyholder" 2>/dev/null || true
+rc=0
+"$two" model -- bash -c 'echo got > "$1"' _ "$tmp/py.after.out" 2>/dev/null || rc=$?
+check "kill -9 of a python client frees the place it holds" "0 yes" "$rc $([ -f "$tmp/py.after.out" ] && echo yes)"
+wait
+
+mkfifo "$tmp/pipe.pyw"
+exec 5<>"$tmp/pipe.pyw"
+SKINK_MODEL_LABEL=pywaitholder "$one" model --hold <"$tmp/pipe.pyw" >"$tmp/model.pyw.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
+wait_for 10 grep -q ready "$tmp/model.pyw.out" || true
+python3 -B -c "
+import sys, pathlib, time
+sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.SLOT_SH = pathlib.Path('$two')
+model_place.take('pywaiter')
+print('ready', flush=True)
+time.sleep(60)
+" >"$tmp/py.waiter.out" 2>/dev/null &
+pywaiter=$!
+wait_for 10 model_has_waiter || true
+check "a python client's own slot.sh shows as waiting" 1 "$("$one" status 2>/dev/null | grep -c "waiting for a model slot.*$(cd "$tmp/two" && pwd -P)")"
+kill -9 "$pywaiter" 2>/dev/null || true
+wait "$pywaiter" 2>/dev/null || true
+wait_for 10 no_model_waiters || true
+check "kill -9 of a waiting python client leaves the line and status" yes "$(no_model_waiters && echo yes)"
+exec 5>&-
+wait
+
+# 4b. `model -- <command>` (not --hold) keeps its place in line even once
+# the shell that started it in the background has exited: only a --hold
+# waiter's parent is watched, since model_place.py is the only --hold
+# client and always stays alive until it's granted.
+mkfifo "$tmp/pipe.bg"
+exec 5<>"$tmp/pipe.bg"
+"$one" model --hold <"$tmp/pipe.bg" >"$tmp/model.bg.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
+wait_for 10 grep -q ready "$tmp/model.bg.out" || true
+( "$two" model -- bash -c 'echo got > "$1"' _ "$tmp/model.bg.after.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- & disown ) &
+subshell=$!
+wait "$subshell" 2>/dev/null || true
+wait_for 10 model_has_waiter || true
+exec 5>&- # release the holder; the backgrounded command's parent shell is long gone
+wait_for 10 test -f "$tmp/model.bg.after.out" || true
+check "model -- <command> keeps its place after its own shell exits" yes "$([ -f "$tmp/model.bg.after.out" ] && echo yes)"
+wait
+
 # 5. A tool runs while the model place is held: separate queues.
 mkfifo "$tmp/pipe.t"
 exec 5<>"$tmp/pipe.t"
-"$one" model --hold <"$tmp/pipe.t" >"$tmp/model.th.out" 2>/dev/null &
+"$one" model --hold <"$tmp/pipe.t" >"$tmp/model.th.out" 2>/dev/null 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- &
 wait_for 10 grep -q ready "$tmp/model.th.out" || true
 "$one" tool -- ./mach python -c 'echo ran > "$0"' "$tmp/model-tool-ran" 2>/dev/null || true
 check "a tool runs while the model place is held" yes "$([ -f "$tmp/model-tool-ran" ] && echo yes)"
@@ -252,7 +302,7 @@ wait
 # 6. A nested `slot.sh model -- slot.sh tool -- ...` whose command itself
 # calls model_place.take() returns at once: the place is already held
 # (SKINK_MODEL_PLACE), so the nested take is a no-op, not a second wait.
-out=$("$one" model -- "$one" tool -- python3 -c "
+out=$("$one" model -- "$one" tool -- python3 -B -c "
 import sys
 sys.path.insert(0, '$PWD/scripts')
 import model_place
@@ -265,11 +315,12 @@ check "a nested model place inside model -> tool no-ops without deadlock" nested
 # 7. A command's stdin reaches it through run, tool and model (the bug
 # where lockf's command inherited the slot list as its stdin).
 check "stdin reaches a command through run" hello "$(echo hello | "$one" run -- cat 2>/dev/null)"
-check "stdin reaches a command through tool" hello "$(echo hello | "$one" tool -- ./mach python -c 'import sys; sys.stdout.write(sys.stdin.read())' 2>/dev/null)"
+# The stand-in mach's "python" just execs bash, so this is bash, not Python.
+check "stdin reaches a command through tool" hello "$(echo hello | "$one" tool -- ./mach python -c 'cat' 2>/dev/null)"
 check "stdin reaches a command through model" hello "$(echo hello | "$one" model -- cat 2>/dev/null)"
 
 # --- scripts/model_place.py, under plain python3 (no marionette import) ---
-out=$(SKINK_MODEL_PLACE=/already/held python3 -c "
+out=$(SKINK_MODEL_PLACE=/already/held python3 -B -c "
 import sys; sys.path.insert(0, '$PWD/scripts')
 import model_place
 h = model_place.take('x')
@@ -279,7 +330,7 @@ print('ok')
 " 2>&1) || true
 check "model_place.take no-ops when SKINK_MODEL_PLACE is already set" ok "$out"
 
-out=$(python3 -c "
+out=$(python3 -B -c "
 import sys; sys.path.insert(0, '$PWD/scripts')
 import model_place
 model_place.MAC = False
@@ -289,7 +340,7 @@ print('ok')
 " 2>&1) || true
 check "model_place.take no-ops off macOS" ok "$out"
 
-out=$(python3 -c "
+out=$(python3 -B -c "
 import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
 import model_place
 model_place.LOCKF = pathlib.Path('/nonexistent/lockf')
@@ -304,7 +355,7 @@ cat > "$tmp/fake_slot.sh" <<'FAKE'
 exit 1
 FAKE
 chmod +x "$tmp/fake_slot.sh"
-out=$(python3 -c "
+out=$(python3 -B -c "
 import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
 import model_place
 model_place.SLOT_SH = pathlib.Path('$tmp/fake_slot.sh')
@@ -316,7 +367,35 @@ except RuntimeError:
 " 2>&1) || true
 check "model_place.take raises if slot.sh never prints ready" raised "$out"
 
-out=$(SKINK_SLOT_ROOT="$tmp/slots" python3 -c "
+# An exception while waiting for "ready" (KeyboardInterrupt here) must not
+# leak the subprocess it already started: take() only returns a handle
+# once it actually holds a place, so the cleanup has to happen on the way
+# out, not rely on a caller who never got one.
+cat > "$tmp/fake_blocking_slot.sh" <<'FAKE'
+#!/usr/bin/env bash
+sleep 30
+FAKE
+chmod +x "$tmp/fake_blocking_slot.sh"
+cat > "$tmp/interrupt_test.py" <<PYEOF
+import sys, pathlib
+sys.path.insert(0, "$PWD/scripts")
+import model_place
+model_place.SLOT_SH = pathlib.Path("$tmp/fake_blocking_slot.sh")
+model_place.take("interrupted")
+print("no-exception")
+PYEOF
+python3 -u -B "$tmp/interrupt_test.py" >"$tmp/interrupt.out" 2>"$tmp/interrupt.err" &
+ipid=$!
+wait_for 10 pgrep -f "$tmp/fake_blocking_slot.sh" >/dev/null || true
+sleep 0.2 # give take()'s readline() a moment to actually start blocking
+kill -INT "$ipid" 2>/dev/null || true
+rc=0; wait "$ipid" 2>/dev/null || rc=$?
+check "an interrupted wait for a place exits instead of continuing" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+check "an interrupted wait doesn't leak the subprocess it started" 0 "$(pgrep -f "$tmp/fake_blocking_slot.sh" | wc -l | tr -d ' ')"
+
+# take() logs how long it waited to stderr by default; that line is
+# expected (and timing-dependent), so only stdout is checked here.
+out=$(SKINK_SLOT_ROOT="$tmp/slots" python3 -B -c "
 import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
 import model_place
 model_place.SLOT_SH = pathlib.Path('$one')
@@ -325,7 +404,23 @@ print('ready')
 h.release()
 h.release()
 print('ok')
-" 2>&1) || true
+" 2>/dev/null) || true
 check "model_place.take/release work end to end with the real slot.sh" "$(printf 'ready\nok')" "$out"
+
+# An edit in the shared tools tree stops the next tool instead of being
+# used. This, and the patch sabotage below, each break "tool" (or "run")
+# for the rest of the script on purpose, so both run last.
+tree=$("$one" tool -- pwd 2>/dev/null)
+echo edited >> "$tree/taskcluster/config.yml"
+rc=0; "$one" tool -- true 2>/dev/null || rc=$?
+check "an edited tools tree is refused" 1 "$rc"
+
+# A patch that no longer applies stops the job; it never runs without it.
+sed 's/^ sign: firefox/ sign: moved/' "$tmp/one/patches/sign-agent.patch" > "$tmp/patch"
+cp "$tmp/patch" "$tmp/one/patches/sign-agent.patch"
+for kind in run tool; do
+  rc=0; out=$("$one" "$kind" -- echo ran 2>/dev/null) || rc=$?
+  check "$kind stops when a patch doesn't apply" "failed " "$([ "$rc" -ne 0 ] && echo failed) $out"
+done
 
 exit "$failed"

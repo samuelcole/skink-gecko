@@ -78,6 +78,8 @@ from pathlib import Path
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import model_place
+
 MAC = sys.platform == "darwin"
 APP_NAME = "Skink Gecko.app" if MAC else "skink"
 
@@ -295,6 +297,9 @@ class UINext(unittest.TestCase):
         if model:
             if not self.model:
                 raise AssertionError("run_app(model=True) needs --model PATH")
+            # Registered before launch()'s own cleanups, so it releases
+            # after the app has stopped (addCleanup runs in reverse order).
+            self.addCleanup(model_place.take(self._testMethodName).release)
             # Symlinked into this check's own temp data root, never copied
             # or modified, so the real ~5 GB file is read once wherever it
             # lives on disk.

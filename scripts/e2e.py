@@ -25,6 +25,8 @@ from marionette_driver.errors import NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import model_place
+
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
 
@@ -436,6 +438,10 @@ class Skink(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}"
+        self._model_place = None
+        # Registered before stop_agent, so it releases after stop_agent and
+        # the app have both stopped (addCleanup runs in reverse order).
+        self.addCleanup(lambda: self._model_place and self._model_place.release())
         self.addCleanup(self.stop_agent)
         self.launch()
         self.wait(self.window, "Skink window")
@@ -539,6 +545,8 @@ class Skink(unittest.TestCase):
             "test_first_run", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
+            if Path(args.gguf).is_file():
+                self.model_place()
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )
@@ -653,6 +661,14 @@ class Skink(unittest.TestCase):
         (args.output / f"{self._testMethodName}.png").write_bytes(
             self.m.screenshot(format="binary", full=False)
         )
+
+    def model_place(self):
+        """Takes at most one model-queue place per test (see
+        scripts/model_place.py); released in setUp's cleanup, after the
+        app and the agent have both stopped."""
+        if self._model_place is None:
+            self._model_place = model_place.take(self._testMethodName)
+        return self._model_place
 
     def stop_agent(self):
         data = self.root / "goose"
