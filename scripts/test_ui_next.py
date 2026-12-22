@@ -231,6 +231,7 @@ def task(**t):
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
 items = []
+item_seq = 0
 said = {}
 pages = {}
 def use(name, args):
@@ -278,7 +279,8 @@ while True:
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
-            found = [{"identifier": f"i{len(items) + 1}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
@@ -333,6 +335,7 @@ def update(sid, u):
     out(method="session/update", params={"sessionId": sid, "update": u})
 print("skink-agent 0.2.0", flush=True)
 items = []
+item_seq = 0
 sessions = 0
 model = {"state": "loading"}
 def watch_model():
@@ -367,7 +370,8 @@ while True:
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
-            found = [{"identifier": f"i{len(items) + 1}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
         elif p.get("action") == "remove":
             items.remove(found[0])
@@ -1276,7 +1280,10 @@ class UINext(unittest.TestCase):
         focused = "return document.activeElement?.dataset.testid"
         self.wait(lambda: m.execute_script(focused) == "composer-input", "the box to have focus on open")
         self.assertEqual(self.rows(m), [], "no text may claim the list is empty, so this only checks there are no rows")
-        self.screenshot(m, f"{self._testMethodName}-first-frame")
+        # Not the actual first frame (wait_agent_ready, above, already let
+        # the agent connect) — that's test_the_composer_works_before_the_agent_connects,
+        # below. This only shows the list empty with nothing yet to read.
+        self.screenshot(m, f"{self._testMethodName}-list-empty")
 
         self.run_item(m, "say The answer.")
         self.wait(
@@ -1323,11 +1330,18 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
         self.wait(lambda: len(self.rows(m)) == 2, "removing a waiting item, leaving the first and the stopped one")
 
+        # A fourth item, queued behind the first while both still wait for
+        # the model: proves the agent sees them in the order they were
+        # asked for, not just that each one, in isolation, eventually runs.
+        self.add_item(m, "say second.")
+        self.assertEqual(self.rows(m)[2]["status"], "Starts when the model has loaded.", "queued behind the first, still waiting")
+
         (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
         self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when the model has loaded."),
                   "the first waiting run to start by itself once the model is ready")
         self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "it finishes")
         self.assertIn(self.rows(m)[1]["status"], (None, ""), "the stopped item is never restarted by itself")
+        self.wait(lambda: self.rows(m)[2]["status"] == "Ready", "the one queued behind it runs next, and finishes too")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "The answer.",
@@ -1335,8 +1349,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-ready")
         self.assertEqual(
             (self.data_root / "prompts.log").read_text().splitlines(),
-            ["say The answer."],
-            "the stopped item, and the edited-then-removed one, must never have reached the agent at all",
+            ["say The answer.", "say second."],
+            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order",
         )
 
     def test_a_missing_model_still_lets_the_list_work(self):
