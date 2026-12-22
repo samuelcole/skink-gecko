@@ -154,14 +154,13 @@ class NativeProgressDecision(unittest.TestCase):
                                            base_timeout=5, stall_timeout=5, ceiling=10, poll=lambda: True)
 
     def test_replays_the_real_skk396_evidence_log(self):
-        # Verbatim progress numbers from the archived SKK-396 evidence (no prompt
-        # or answer text -- see
+        # Verbatim progress numbers from an archived SKK-396 run that passed (no
+        # prompt or answer text -- see
         # ~/.skink-dev/evidence/SKK-396/merge-f48523c/screens/test_native_recall.log):
-        # a real run where the native model was correctly, slowly processing a
-        # valid prompt under genuine contention. check_recalled_answer's old flat
-        # 60s wait would have failed here, since the log shows the turn still
-        # short of done a minute in; wait_for_slow_native_turn, reading the same
-        # log, should ride it out instead.
+        # a real native-model turn, correctly, slowly processing a valid prompt
+        # under genuine contention, finishing with margin to spare under the old
+        # flat 60s wait. wait_for_slow_native_turn should ride the same log out
+        # too, with no behavior change in this case.
         path = self.log(
             "0.06.193.183 I slot launch_slot_: id  0 | task 7 | processing task, is_child = 0",
             "0.43.730.902 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second",
@@ -171,7 +170,35 @@ class NativeProgressDecision(unittest.TestCase):
         # The archive ends mid-turn. Extrapolating its own ~56 tokens/second rate,
         # the remaining 3% of the prompt (then a short reply) lands around t=62s.
         completes_at = 62.0
-        self.assertGreater(completes_at, 60, "the whole point: past the old flat deadline")
+        self.assertGreater(completes_at, 60, "past the flat deadline, though this run still passed")
+        clock = FakeClock()
+
+        def check():
+            return clock.t >= completes_at
+
+        e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=clock.sleep)
+        self.assertGreaterEqual(clock.t, completes_at)
+
+    def test_replays_the_real_skk396_failure_log(self):
+        # Verbatim progress numbers from SKK-396's own captured failure (no
+        # prompt or answer text -- see
+        # ~/.skink-dev/evidence/SKK-396/merge-f48523c/rerun/screens/test_memory_install.log
+        # and .../rerun/native.log for the resulting
+        # "AssertionError: Timed out waiting for saved answer"): the old flat 60s
+        # wait genuinely failed this real, valid, still-correctly-working turn.
+        # These two lines are 19.22s apart -- the tightest real gap found in the
+        # archived evidence, and the basis for this module's stall_timeout
+        # default -- so this also guards against shrinking that margin back down.
+        path = self.log(
+            "1.04.019.565 I slot launch_slot_: id  0 | task 48 | processing task, is_child = 0",
+            "1.38.717.052 I slot print_timing: id  0 | task 48 | prompt processing, n_tokens =   2048, progress = 0.61, t =  34.70 s / 59.02 tokens per second",
+            "1.57.941.131 I slot print_timing: id  0 | task 48 | prompt processing, n_tokens =   2861, progress = 0.85, t =  53.92 s / 53.06 tokens per second",
+        )
+        # The real run never got to log a third line before the old wait gave up
+        # at 60s; extrapolating the ~53 tokens/second rate to the end of this
+        # prompt alone lands past t=60, before any reply has even started.
+        completes_at = 75.0
+        self.assertGreater(completes_at, 60, "this is exactly what the old flat wait failed on")
         clock = FakeClock()
 
         def check():

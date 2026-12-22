@@ -64,11 +64,16 @@ def latest_native_progress(log_path):
     return {"tokens": int(tokens), "progress": float(progress), "elapsed": float(elapsed), "rate": float(rate)}
 
 
-def wait_for_slow_native_turn(check, label, log_path, *, base_timeout=60, stall_timeout=20,
+def wait_for_slow_native_turn(check, label, log_path, *, base_timeout=60, stall_timeout=30,
                                ceiling=240, poll=None, sleep=time.sleep, now=time.monotonic):
     """Like Skink.wait, but tolerant of a genuinely slow (not stalled) native-model
     turn: a busy machine can make real, correct progress take far longer than any
     flat deadline, and SKK-396 found a flat deadline calling that a regression.
+    The native log's own progress lines aren't on a fixed clock -- they print per
+    batch, not per second -- and SKK-396's own captured failure
+    (~/.skink-dev/evidence/SKK-396/merge-f48523c/rerun/screens/test_memory_install.log)
+    shows consecutive lines up to 19.22s apart on a contended machine, so
+    stall_timeout leaves real headroom above that rather than cutting it close.
 
     Within `base_timeout` seconds this behaves exactly like `wait`: poll `check()`
     until it's true. Past that, keep waiting only while `log_path` (the test's own
@@ -585,7 +590,7 @@ class Skink(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
 
-    def wait_slow(self, condition, label, base_timeout=60, stall_timeout=20, ceiling=240):
+    def wait_slow(self, condition, label, base_timeout=60, stall_timeout=30, ceiling=240):
         # Past base_timeout, tolerate a genuinely slow (not stalled) native-model
         # turn: keep waiting while this test's own captured native log shows
         # forward progress. See wait_for_slow_native_turn for the bounded rules.
