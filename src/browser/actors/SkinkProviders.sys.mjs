@@ -1,0 +1,216 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Online providers: the saved sign-ins, the questions Skink asks before
+// anything goes to one, and the grant that starting one requires. Both UIs
+// use this module. The questions are Gecko's own prompts, over the window:
+// a page or the model can't draw or answer them.
+
+function check(ok) {
+  if (!ok) throw new Error("Invalid Skink request");
+}
+
+export const OTARI_PREF = "skink.otari.providers";
+const GATEWAY_PREF = "skink.agent.gateway";
+
+// Read the encrypted records owned by the Otari sign-in service.
+export function savedGateways() {
+  try {
+    const records = new Map(JSON.parse(Services.prefs.getStringPref(OTARI_PREF, "[]")));
+    const endpoint = /^(https:\/\/[a-zA-Z0-9.-]+|https?:\/\/(127\.0\.0\.1|localhost|\[::1\]))(:[0-9]{1,5})?\/(api\/)?v1$/;
+    return new Map([...records].filter(([api, record]) =>
+      typeof api === "string" && api.length <= 512 && endpoint.test(api) &&
+      URL.canParse(api) && new URL(api).href === api && record?.secret));
+  } catch {
+    return new Map();
+  }
+}
+
+// A replacement sign-in at the same URL needs its own sharing decision.
+export function gatewayIdentity(api) {
+  const secret = savedGateways().get(api)?.secret;
+  check(secret);
+  const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
+  hash.init(hash.SHA256);
+  const bytes = new TextEncoder().encode(secret);
+  hash.update(bytes, bytes.length);
+  return hash.finish(true);
+}
+
+export function gatewayCredentials(api) {
+  const secret = savedGateways().get(api)?.secret;
+  check(secret);
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  const saved = JSON.parse(cipher.decryptString(secret));
+  check(saved.api === api && typeof saved.key === "string" && /^[!-~]+$/.test(saved.key));
+  return { secret, key: saved.key };
+}
+
+export async function chooseGateway(win) {
+  const apis = [...savedGateways().keys()];
+  check(apis.length);
+  const index = { value: 0 };
+  if (apis.length > 1 && !Services.prompt.select(win, "Choose Otari server",
+    "Which server should handle your chats?", apis, index)) return null;
+  const api = apis[index.value];
+  if (!Services.prompt.confirm(win, "Use Otari?",
+    "Skink will send messages, tool definitions and page content the agent reads to " +
+    api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
+  const models = await gatewayModels(win, api);
+  const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
+  return { api, model: model.id };
+}
+
+export async function gatewayModels(win, api) {
+  const { secret, key } = gatewayCredentials(api);
+  const controller = new win.AbortController();
+  const timer = win.setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(api + "/models", {
+      headers: { Authorization: "Bearer " + key }, credentials: "omit",
+      redirect: "error", signal: controller.signal,
+    });
+    check(response.ok);
+    const { data } = await response.json();
+    const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
+      (m.type == null || m.type === "chat") &&
+      (m.supported_parameters == null || m.supported_parameters.includes("tools")));
+    check(models.length && savedGateways().get(api)?.secret === secret);
+    return models;
+  } finally {
+    win.clearTimeout(timer);
+  }
+}
+
+export function savedGateway() {
+  return JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
+}
+
+export function saveGateway({ api, model }) {
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model }));
+}
+
+export function confirmChatGPT(win) {
+  return Services.prompt.confirm(win, "Use ChatGPT?",
+    "Skink will use your ChatGPT plan and send messages, tool definitions and page content the agent reads to OpenAI. " +
+    "This choice is saved until you change providers.");
+}
+
+export function confirmShare(win, { name, destination }) {
+  return Services.prompt.confirm(win, "Share this conversation?",
+    "Switch this chat to " + name + " at " + destination + "? " +
+    "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
+    "including any page content or tool results in them. The new provider also receives tool definitions " +
+    "and any page content it reads. Other chats, saved memories and credentials stay private.");
+}
+
+// Proof of a yes. Only this module can make one, so startAgent can refuse an
+// online start that nobody agreed to.
+const grants = new WeakSet();
+
+function grantFor({ provider, destination, account }) {
+  check(provider && account);
+  const grant = Object.freeze({ provider, destination, account });
+  grants.add(grant);
+  return grant;
+}
+
+export function checkGrant(grant) {
+  check(grants.has(grant));
+  if (grant.provider === "Otari") check(gatewayIdentity(grant.destination) === grant.account);
+}
+
+// For the old UI only. It saves a choice of provider only after a yes, so
+// there the choice its document was opened with is the yes. It isn't one for
+// the new UI, which asks for itself.
+export function grantSavedChoice(target) {
+  return grantFor(target);
+}
+
+// The new UI's questions. A yes given in the old UI doesn't count here: that
+// UI keeps no record of one that says so, and these keep their own.
+//
+// A route is {provider, destination, account, model, name}, as in the old UI.
+const YES_PREF = "skink.next.onlineYes";
+const CHAT_ROUTE_PREF = "skink.chatRoute.";
+
+export const LOCAL_ROUTE = Object.freeze({ provider: "Local", model: "local", name: "Local model",
+  destination: Services.appinfo.OS === "Darwin" ? "This Mac" : "This device" });
+
+export function sameAccount(a, b) {
+  // ChatGPT's destination is a label, and changes when a second account with
+  // the same address is added. Its account ID is the account.
+  return !!a && !!b && a.provider === b.provider && a.account === b.account &&
+    (a.provider !== "Otari" || a.destination === b.destination);
+}
+
+// Fills in who `provider` is signed in as now. Throws when nobody is.
+export async function onlineRoute({ provider, destination, model }) {
+  check(model === undefined ? provider === "ChatGPT" : typeof model === "string" && /^[!-~]{1,256}$/.test(model));
+  if (provider === "Otari") {
+    return { provider, destination, account: gatewayIdentity(destination), model, name: model };
+  }
+  check(provider === "ChatGPT");
+  const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+  const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
+  check(account);
+  return { provider, destination: "OpenAI · " + account.label, account: account.id, model, name: model };
+}
+
+function stillSignedIn(route) {
+  if (route.provider === "Otari") check(gatewayIdentity(route.destination) === route.account);
+}
+
+// Asks once for each provider and account. Only the latest yes is kept, so a
+// change of provider, server or sign-in asks again. Returns the grant that
+// startAgent needs, or null after a no.
+export function agreeToUse(win, route) {
+  let yes = null;
+  try {
+    yes = JSON.parse(Services.prefs.getStringPref(YES_PREF, "null"));
+  } catch {
+    // Unreadable is not a yes.
+  }
+  if (!sameAccount(yes, route)) {
+    const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
+    if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
+      "When you run a to-do item or send a message, Skink will send it to " + route.destination + using +
+      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
+      "Items you don’t run aren’t sent. " +
+      "Skink asks again if you change the provider, server or account.")) return null;
+    // The sign-in can be replaced while the question is open.
+    stillSignedIn(route);
+    const { provider, destination, account } = route;
+    Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
+  }
+  return grantFor(route);
+}
+
+// The model this conversation was switched to, or null if it never was. Both
+// UIs keep it in the same record, so a chat switched to the local model in
+// one never goes online in the other. `agreed` is the new UI's own yes; the
+// old UI writes the record without it.
+export function chatRoute(session) {
+  check(typeof session === "string" && session && session.length <= 256);
+  const saved = Services.prefs.getStringPref(CHAT_ROUTE_PREF + session, "");
+  if (!saved) return null;
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  const record = JSON.parse(cipher.decryptString(saved));
+  check(record.session === session && record.route?.provider);
+  return { route: record.route, agreed: record.agreed === true };
+}
+
+export function saveChatRoute(session, route) {
+  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+  Services.prefs.setStringPref(CHAT_ROUTE_PREF + session,
+    cipher.encryptString(JSON.stringify({ session, route, agreed: true })));
+}
+
+// Asks before this conversation's earlier messages go to `route`.
+export function agreeToShare(win, session, route) {
+  if (!confirmShare(win, route)) return false;
+  stillSignedIn(route);
+  saveChatRoute(session, route);
+  return true;
+}
