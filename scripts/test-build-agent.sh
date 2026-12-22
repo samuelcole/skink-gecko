@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/gecko/scripts" "$tmp/agent"
 cp scripts/build-agent.sh "$tmp/gecko/scripts/"
 export SKINK_AGENT_SOURCE="$tmp/agent"
+export SKINK_SLOT_ROOT="$tmp/builds" # its own shared agents
 cd "$tmp/agent"
 git init -q
 cat > CMakeLists.txt <<'CMAKE'
@@ -49,6 +50,17 @@ sed 's/first-/second-/' main.cpp > next.cpp
 mv next.cpp main.cpp
 pin
 build second-2b
+
+# With SKINK_SHARED_AGENT, another worktree takes the finished agent, and only
+# one built with the same flags.
+if [ "$(uname)" = Darwin ]; then
+  rm -rf ../gecko/.agent-build
+  SKINK_SHARED_AGENT=1 build second-2b
+  test ! -e ../gecko/.agent-build
+  CXXFLAGS=-DSETTING=3 SKINK_SHARED_AGENT=1 build second-3b
+  test -e ../gecko/.agent-build
+  SKINK_SHARED_AGENT=1 build second-2b
+fi
 
 # A failed readiness check must leave the previous executable intact.
 echo 'int main() { std::cout << "skink-agent 0.2.0"; return 1; }' > bad.cpp
