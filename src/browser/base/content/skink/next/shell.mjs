@@ -128,7 +128,6 @@ function show(browser) {
     browser.focus();
   }
   render();
-  browser?.skinkChat?.offerPermissions();
 }
 
 const host = {
