@@ -268,8 +268,16 @@ class Native(e2e.Skink):
             if (panel.state !== "open" || !prompt) return false;
         """
 
-        def ask():
+        def asked():
+            # A click is lost if the pane hasn't painted yet.
             self.click()
+            time.sleep(0.5)
+            return self.js("""
+                return !!window.PopupNotifications.getNotification("skink-agent", window.skinkPaneHost.selected());
+            """)
+
+        def ask():
+            self.wait(asked, "page's request")
             self.wait_js("permission prompt", prompt + """
                 const description = prompt.querySelector(".popup-notification-description");
                 const text = description.textContent;
