@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Git's bash on Windows has sha256sum but not shasum.
+command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 source goose.txt
@@ -8,7 +10,8 @@ ff=${SKINK_FIREFOX_DIR:-$PWD/firefox}
 out="$ff/browser/base/content/skink/ui"
 next_out="$ff/browser/base/content/skink/next"
 cd goose
-source bin/activate-hermit >/dev/null
+# Hermit doesn't run on Windows; there, node and pnpm at goose's versions come from PATH.
+case "$(uname)" in MINGW*|MSYS*) ;; *) source bin/activate-hermit >/dev/null ;; esac
 node ../scripts/voice/compile.mjs "$ff/browser/base/content/skink/directCommand.mjs"
 cd ui
 pnpm install --frozen-lockfile

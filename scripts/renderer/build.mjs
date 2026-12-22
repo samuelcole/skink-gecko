@@ -28,6 +28,8 @@ function relFromDir(baseDir, absPath) {
   const rel = relative(baseDir, absPath);
   return rel.startsWith("..") ? null : rel;
 }
+// Vite names modules with forward slashes on every system; a Windows path must match them.
+const slashes = p => p.replaceAll("\\", "/");
 function isFile(p) {
   try { return statSync(p).isFile(); } catch { return false; }
 }
@@ -43,7 +45,7 @@ for (const [, name] of readFileSync(patch, "utf8").matchAll(/^--- a\/(src\/.*)$/
   const target = join(stage, name);
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
-  overrides.set(resolve(source), target);
+  overrides.set(slashes(resolve(source)), target);
 }
 execFileSync("git", ["apply", patch], { cwd: stage });
 
@@ -81,14 +83,14 @@ await build({
       // ui/src/wire/client.ts: the one typed implementation of the
       // SkinkRequest/SkinkResponse wire, which bridge.js (loaded as the
       // "\0skink" virtual module below) is a thin layer over.
-      if (source === "skink-wire") return resolve("../../../ui/src/wire/client.ts");
+      if (source === "skink-wire") return slashes(resolve("../../../ui/src/wire/client.ts"));
       const redirectIfOverlaid = (resolved) => {
         if (!resolved) return resolved;
         const [path, query = ""] = resolved.id.split("?");
         const rel = relFromDir(gooseSrc, path);
         if (rel === null) return resolved;
         const overlay = join(repoUiSrc, rel);
-        return isFile(overlay) ? { ...resolved, id: overlay + (query ? "?" + query : "") } : resolved;
+        return isFile(overlay) ? { ...resolved, id: slashes(overlay) + (query ? "?" + query : "") } : resolved;
       };
       const importerAbs = importer ? resolve(importer) : null;
       const importerRel = importerAbs ? relFromDir(repoUiSrc, importerAbs) : null;

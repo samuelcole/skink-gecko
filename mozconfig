@@ -11,8 +11,10 @@ mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-skink
 ac_add_options --enable-bootstrap
 # CI passes an installed Xcode's SDK; locally, bootstrap downloads one.
 if [ -n "$SKINK_MACOS_SDK" ]; then ac_add_options --with-macos-sdk="$SKINK_MACOS_SDK"; fi
-# Skink ships no crash reporter, so symbols are unused; linking libxul with them outgrows a hosted Linux runner.
-if [ "$(uname)" = Linux ]; then ac_add_options --disable-debug-symbols; fi
+# Skink ships no crash reporter, so symbols are unused; linking libxul with them outgrows a hosted runner.
+case "$(uname)" in Linux|MINGW*|MSYS*) ac_add_options --disable-debug-symbols ;; esac
+# On Windows, Firefox's installer would schedule a task that reports the default browser to Mozilla.
+case "$(uname)" in MINGW*|MSYS*) ac_add_options --disable-default-browser-agent ;; esac
 # On Linux, Firefox makes a folder in $HOME named exactly this, then keeps profiles in its dotted, lowercase form;
 # a dotted, lowercase name makes both one hidden folder.
 if [ "$(uname)" = Linux ]; then export SKINK_APP_PROFILE=".skink-gecko"; else export SKINK_APP_PROFILE="Skink Gecko"; fi

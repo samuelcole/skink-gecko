@@ -45,11 +45,13 @@ function check(ok) {
 }
 
 const MAC = Services.appinfo.OS === "Darwin";
+const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
 const LOCAL = MAC ? "This Mac" : "This device";
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
+  if (WINDOWS) return PathUtils.join(Services.dirsvc.get("LocalAppData", Ci.nsIFile).path, "Skink");
   const data = Services.env.get("XDG_DATA_HOME");
   return PathUtils.join(data && PathUtils.isAbsolute(data) ? data : PathUtils.join(home, ".local", "share"), "skink");
 }
@@ -210,13 +212,25 @@ export function memoryRefusal(reply) {
   return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
 }
 
+// Subprocess passes exactly these and nothing of the app's own environment.
+function agentEnvironment(testRoot, home) {
+  if (!WINDOWS) return { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  // Windows can't open a socket without SystemRoot, and finds the home folder by USERPROFILE, not HOME.
+  const SystemRoot = Services.env.get("SystemRoot");
+  return { SystemRoot, USERPROFILE: testRoot || Services.env.get("USERPROFILE") || home,
+    PATH: PathUtils.join(SystemRoot, "System32") };
+}
+
+// The memory runtime's folder. Windows limits a whole path to 260 characters, and the runtime's are long.
+const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
+
 export async function startAgent(model, gateway, options = {}) {
   const { browserApprovals = true, memory = true, onSpawn } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
-  const environment = { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
+  const environment = agentEnvironment(testRoot, home);
   if (testRoot) {
     for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS"]) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
@@ -227,11 +241,11 @@ export async function startAgent(model, gateway, options = {}) {
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
       if (/^[a-f0-9]{64}$/.test(sha256))
-        environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", sha256, "runtime");
+        environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", runtimeFolder(sha256), "runtime");
     }
   }
   const proc = await Subprocess.call({
-    command: PathUtils.join(bin, "skink-agent"),
+    command: PathUtils.join(bin, WINDOWS ? "skink-agent.exe" : "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: { ...environment, ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}) },
   });
@@ -592,6 +606,17 @@ class ChatPages {
     this.permissions = null;
   }
 
+  // Only the page on show gets an answer, so a page that loads out of sight
+  // isn't told it can ask until its host shows it.
+  offerPermissions() {
+    const browser = this.browser;
+    const global = browser?.browsingContext?.currentWindowGlobal;
+    if (!this.documentId || this.permissionsOffered === this.documentId ||
+        String(global?.innerWindowId) !== this.documentId || this.host.selected() !== browser) return;
+    this.permissionsOffered = this.documentId;
+    global.getActor("SkinkPage").sendAsyncMessage("Skink:InstallPermissions");
+  }
+
   stop() {
     this.revokePermissions();
     this.cancelActions();
@@ -684,7 +709,7 @@ class ChatPages {
       this.closeRelay();
       this.revokePermissions();
       this.documentId = documentId;
-      global.getActor("SkinkPage").sendAsyncMessage("Skink:InstallPermissions");
+      this.offerPermissions();
       global.getActor("SkinkPage").observe().catch(() => {});
 
       if (this.paneTools) this.publishTools();
@@ -1531,7 +1556,7 @@ export class SkinkUIParent extends JSWindowActorParent {
       const { memoryServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
       if (!this.proc && this.starting) await this.starting;
       check(this.proc && this.localMemory);
-      this.memory ??= memoryServices(this, paths().dir).catch(error => {
+      this.memory ??= memoryServices(this, paths().dir, agentEnvironment(paths().dir), runtimeFolder).catch(error => {
         this.memory = null;
         throw error;
       });

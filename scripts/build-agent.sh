@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Git's bash on Windows has sha256sum but not shasum.
+command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 source_dir=${SKINK_AGENT_SOURCE:-../skink-agent}
 revision=$(cat agent.txt)
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
@@ -12,7 +14,8 @@ key=$({
   printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
-    "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}"
+    "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \
+    "${VCToolsVersion-}" "${WindowsSDKVersion-}"
   if [[ -n ${CMAKE_TOOLCHAIN_FILE-} ]]; then
     shasum -a 256 "$CMAKE_TOOLCHAIN_FILE"
   fi
@@ -54,7 +57,12 @@ trap 'rm -rf "$tmp"; rmdir "$cache/lock"' EXIT
 # Restore the exact archive without touching unchanged source timestamps.
 mkdir "$tmp/src"
 git -C "$source_dir" archive "$revision" | tar -xf - -C "$tmp/src"
-rsync -rc --delete "$tmp/src/" "$cache/src/"
+if command -v rsync >/dev/null; then
+  rsync -rc --delete "$tmp/src/" "$cache/src/"
+else
+  rm -rf "$cache/src"
+  cp -a "$tmp/src" "$cache/src"
+fi
 # The archived dependencies must not inherit the enclosing Gecko revision.
 export GIT_CEILING_DIRECTORIES="$cache"
 cmake -S "$cache/src" -B "$cache/build" "${options[@]}"
@@ -70,4 +78,12 @@ if [[ $(uname) == Darwin ]]; then
   mv -f "$agents/.new-$$" "$shared"
   ls -t "$agents" | tail -n +7 | while read -r old; do rm -f "$agents/$old"; done
 fi
-mv -f "$agent" "$1/skink-agent"
+if [[ -f "$agent.exe" ]]; then
+  # The agent's install step leaves out anything the build machine has in System32,
+  # which includes Visual C++'s runtime. A clean Windows doesn't have that.
+  redist=$(cygpath -u "${VCToolsRedistDir:?}")
+  cp "$redist"/x64/Microsoft.VC*.CRT/*.dll "$redist"/x64/Microsoft.VC*.OpenMP/*.dll "$tmp/stage/bin/"
+  mv -f "$tmp"/stage/bin/* "$1/"
+else
+  mv -f "$agent" "$1/skink-agent"
+fi

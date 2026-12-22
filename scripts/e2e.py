@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import subprocess
@@ -20,10 +21,12 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from marionette_driver.errors import NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
 
 
 class ChatReloading(Exception):
@@ -143,7 +146,16 @@ def resources(app):
 
 
 def executable(app):
-    return app / "Contents/MacOS/skink" if MAC else app / "skink"
+    return app / "Contents/MacOS/skink" if MAC else app / ("skink.exe" if WINDOWS else "skink")
+
+
+def copy_app(source, target):
+    if WINDOWS:
+        shutil.copytree(source, target)
+    else:
+        subprocess.run(["ditto", source, target] if MAC else ["cp", "-a", source, target], check=True)
+
+
 
 # A linked site's MCP App (Native.test_gateway_site_app): plain postMessage JSON-RPC,
 # so the check depends on no app SDK. It shows the shelf from its tool
@@ -412,7 +424,8 @@ class Site(SimpleHTTPRequestHandler):
 
 class Skink(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # Windows can hold a stopped program's files open for a moment.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=WINDOWS))).resolve()
         self.pages = self.root / "pages"
         self.pages.mkdir()
         self.downloads = self.root / "downloads"
@@ -455,7 +468,7 @@ class Skink(unittest.TestCase):
         data.mkdir(exist_ok=True)
         app = self.root / APP
         if not app.exists():
-            subprocess.run(["ditto", args.app.resolve(), app] if MAC else ["cp", "-a", args.app.resolve(), app], check=True)
+            copy_app(args.app.resolve(), app)
         if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, resources(app) / 'bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
@@ -525,7 +538,7 @@ class Skink(unittest.TestCase):
             "test_external_links", "test_page_apis", "test_installed_model",
             "test_first_run", "test_download", "test_bad_cache",
         ):
-            prefs["skink.agent.model"] = args.gguf
+            prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )
@@ -540,9 +553,16 @@ class Skink(unittest.TestCase):
             "MOZ_HEADLESS": "1",
             **getattr(self, "extra_env", {}),
         }
+        if WINDOWS:
+            system = os.environ["SystemRoot"]
+            env.update({"SystemRoot": system, "PATH": system + r"\System32", "USERPROFILE": str(self.root),
+                        "TEMP": str(self.root), "TMP": str(self.root)})
         log = self.enterContext((args.output / f"{self._testMethodName}.log").open("a"))
         # Each copy owns its process group, including the bundled agent.
         command = [executable(app), "--marionette", "--profile", profile, "--no-remote"]
+        if WINDOWS:
+            # The program started first is only a launcher; keep it alive to stop everything under it.
+            command.append("--wait-for-browser")
         if self._testMethodName in ("test_external_links", "test_external_ready"):
             for name in ("cold", "warm", "browser"):
                 (self.pages / f"{name}.html").write_text(f"<title>{name}</title><h1>{name}</h1>")
@@ -566,6 +586,10 @@ class Skink(unittest.TestCase):
     def stop(self, app):
         if app.poll() is not None:
             return
+        if WINDOWS:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], capture_output=True)
+            app.wait(timeout=8)
+            return
         try:
             os.killpg(app.pid, signal.SIGTERM)
             app.wait(timeout=8)
@@ -577,9 +601,12 @@ class Skink(unittest.TestCase):
 
     def window(self):
         for handle in self.m.chrome_window_handles:
-            self.m.switch_to_window(handle)
-            if self.js("return document.documentElement.getAttribute('windowtype')") == "skink:app":
-                return True
+            try:
+                self.m.switch_to_window(handle)
+                if self.js("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                    return True
+            except NoSuchWindowException:
+                pass  # It closed since it was listed, as some do at startup.
 
     def js(self, code, *values):
         return self.m.execute_script(code, script_args=list(values))
@@ -595,6 +622,10 @@ class Skink(unittest.TestCase):
                     return
             except ChatReloading:
                 pass
+            except PermissionError:
+                if not WINDOWS:
+                    raise
+                # Windows refuses to open a file while the agent is replacing it.
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
 
