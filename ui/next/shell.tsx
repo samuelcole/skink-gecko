@@ -11,8 +11,9 @@
 // thin: components that render the list and one item's TaskView
 // (ui/src/agent/task.ts) as they come.
 
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -81,7 +82,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // A question waits only so long, so show it unless the person is
         // in the middle of something else.
         const state = list?.getSnapshot();
-        if (state?.running && state.open === null) void list!.show(state.running);
+        const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+        const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
+        if (state?.running && state.open === null && !typing) void list!.show(state.running);
       },
       onIncomingLink(url) {
         setLink(url);
@@ -162,6 +165,23 @@ interface PermissionToolCall {
   _meta?: { skink?: { page?: { site: string; tool: string } | null } };
 }
 
+/** How long Allow takes to work, like Firefox's own permission dialogs: the
+ * question can appear under a click that was already on its way. */
+const ALLOW_DELAY_MS = 1000;
+
+function AllowButton({ onAllow }: { onAllow: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), ALLOW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <button type="button" data-testid="permission-allow" disabled={!armed} onClick={onAllow}>
+      Allow once
+    </button>
+  );
+}
+
 function PermissionPrompt({
   view,
   request,
@@ -201,9 +221,7 @@ function PermissionPrompt({
         {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
       </div>
       <div className="skink-permission-actions">
-        <button type="button" data-testid="permission-allow" onClick={() => answer(true)}>
-          Allow once
-        </button>
+        <AllowButton key={waiting.requestId} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" onClick={() => answer(false)}>
           Deny
         </button>
@@ -217,16 +235,19 @@ function Composer({
   action,
   disabled,
   busy = false,
+  draft,
+  setDraft,
   onSend,
 }: {
   label: string;
   action: string;
   disabled: boolean;
   busy?: boolean;
+  draft: string;
+  setDraft: Dispatch<SetStateAction<string>>;
   /** False keeps the text, for another try. */
   onSend: (text: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -312,17 +333,19 @@ function itemName(item: Item): string {
 
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const id = item.identifier;
+  const name = itemName(item);
   if (state.running === id || state.queued.includes(id)) {
     return (
-      <button type="button" data-testid="item-stop" onClick={() => list.stop(id)}>
+      <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
         Stop
       </button>
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  const label = item.sessionId ? "Try again" : "Ask Skink";
   return (
-    <button type="button" data-testid="item-run" onClick={() => void list.run(id)}>
-      {item.sessionId ? "Try again" : "Ask Skink"}
+    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
+      {label}
     </button>
   );
 }
@@ -333,6 +356,8 @@ function Row({ item, state, list, disabled }: { item: Item; state: ListState; li
   const done = item.state === "done";
   const status = rowStatus(item, state);
   const [draft, setDraft] = useState<string | null>(null);
+  const nameRef = useRef<HTMLButtonElement | null>(null);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     if (!done || disabled) return;
@@ -340,10 +365,27 @@ function Row({ item, state, list, disabled }: { item: Item; state: ListState; li
     return () => clearTimeout(timer);
   }, [done, disabled, id, list]);
 
-  function save() {
-    if (draft === null) return;
-    void list.edit(id, draft);
-    setDraft(null);
+  async function remove() {
+    if (!(await list.remove(id))) return;
+    // The button is gone; don't leave the keyboard nowhere.
+    if (document.activeElement === document.body || !document.activeElement) {
+      document.getElementById("skink-composer-input")?.focus();
+    }
+  }
+
+  // Closing the field from the keyboard leaves focus on the item's name.
+  function close(refocus: boolean) {
+    if (refocus) flushSync(() => setDraft(null));
+    else setDraft(null);
+    if (refocus) nameRef.current?.focus();
+  }
+
+  async function save(refocus: boolean) {
+    if (draft === null || savingRef.current) return;
+    savingRef.current = true;
+    const saved = await list.edit(id, draft);
+    savingRef.current = false;
+    if (saved) close(refocus); // otherwise what they typed stays, to fix
   }
 
   return (
@@ -359,45 +401,47 @@ function Row({ item, state, list, disabled }: { item: Item; state: ListState; li
         />
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
             <input
               data-testid="item-edit-input"
-              aria-label="Edit item"
+              aria-label={`Edit: ${name}`}
               className="skink-item-edit"
               autoFocus
               value={draft}
               onChange={event => setDraft(event.target.value)}
-              onBlur={save}
+              onBlur={() => void save(false)}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter") save();
-                if (event.key === "Escape") setDraft(null);
+                if (event.key === "Enter") void save(true);
+                if (event.key === "Escape") close(true);
               }}
             />
           )}
-          {status ? (
-            <p data-testid="item-status" className="skink-item-note">
-              {status}
-            </p>
-          ) : (
-            item.result && (
-              <p data-testid="item-result" className="skink-item-note">
-                {item.result}
+          <div aria-live="polite">
+            {status ? (
+              <p data-testid="item-status" className="skink-item-note">
+                {status}
               </p>
-            )
-          )}
+            ) : (
+              item.result && (
+                <p data-testid="item-result" className="skink-item-note">
+                  {item.result}
+                </p>
+              )
+            )}
+          </div>
         </div>
         <div className="skink-item-actions">
           <RunButton item={item} state={state} list={list} />
           {!done && (
-            <button type="button" data-testid="item-edit" onClick={() => setDraft(item.text ?? "")}>
+            <button type="button" data-testid="item-edit" aria-label={`Edit: ${name}`} onClick={() => setDraft(item.text ?? "")}>
               Edit
             </button>
           )}
-          <button type="button" data-testid="item-remove" onClick={() => void list.remove(id)}>
+          <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => void remove()}>
             Remove
           </button>
         </div>
@@ -424,6 +468,7 @@ function Conversation({
   const { client, list } = agent;
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
+  const [draft, setDraft] = useState("");
   const busy = state.running === id || state.queued.includes(id);
 
   useEffect(() => {
@@ -447,7 +492,15 @@ function Conversation({
       </p>
       {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
       {item.sessionId && (
-        <Composer label="Reply" action="Send" disabled={disabled} busy={busy} onSend={text => list.run(id, text)} />
+        <Composer
+          label="Reply"
+          action="Send"
+          disabled={disabled}
+          busy={busy}
+          draft={draft}
+          setDraft={setDraft}
+          onSend={text => list.run(id, text)}
+        />
       )}
     </main>
   );
@@ -467,6 +520,8 @@ function ListScreen({
   const { list } = agent;
   const state = useSyncExternalStore(list.subscribe, list.getSnapshot);
   const open = state.items?.find(item => item.identifier === state.open);
+  // Kept here, so opening an item doesn't lose what was being typed.
+  const [draft, setDraft] = useState("");
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
   return (
@@ -476,11 +531,13 @@ function ListScreen({
           {state.error}
         </p>
       )}
-      {open && asking && !disabled && (
-        <button type="button" data-testid="asking" className="skink-asking" onClick={() => void list.show(asking.identifier)}>
-          Needs your answer: {itemName(asking)}
-        </button>
-      )}
+      <div role="alert" className="skink-asking-area">
+        {asking && !disabled && (
+          <button type="button" data-testid="asking" className="skink-asking" onClick={() => void list.show(asking.identifier)}>
+            Needs your answer: {itemName(asking)}
+          </button>
+        )}
+      </div>
       {open ? (
         <Conversation
           key={open.identifier}
@@ -498,6 +555,8 @@ function ListScreen({
             label="What’s next?"
             action="Add"
             disabled={disabled || state.items === null}
+            draft={draft}
+            setDraft={setDraft}
             onSend={text => list.add(text)}
           />
           <ul data-testid="list">

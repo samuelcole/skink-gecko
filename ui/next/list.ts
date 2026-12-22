@@ -46,6 +46,9 @@ export class TaskList {
   // The agent runs one turn at a time and refuses to load or delete a chat
   // meanwhile, so everything that touches a chat goes through here in order.
   #chain: Promise<unknown> = Promise.resolve();
+  // One per waiting request, so stopping it can't be undone by a later one
+  // for the same item.
+  #tickets = new Map<string, symbol>();
   #refreshes = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
@@ -121,7 +124,7 @@ export class TaskList {
       const open = items.some(item => item.identifier === this.#state.open) ? this.#state.open : null;
       this.#set({ items, open });
     } catch (error) {
-      if (turn === this.#refreshes) this.#set({ error: readable(error) });
+      if (turn === this.#refreshes) this.#set({ error: this.#state.error ?? readable(error) });
     }
   }
 
@@ -166,6 +169,7 @@ export class TaskList {
 
   /** Takes a ticked-off item off the list, unless it was unticked since. */
   async archive(id: string): Promise<void> {
+    if (this.#state.running === id || this.#tickets.has(id)) return;
     if (this.#item(id)?.state === "done") await this.#try(() => this.#update(id, { state: "archived" }));
   }
 
@@ -187,7 +191,7 @@ export class TaskList {
 
   /** Stops an item that's running, or takes it out of the queue. */
   stop(id: string): void {
-    if (this.#state.queued.includes(id)) this.#set({ queued: this.#state.queued.filter(other => other !== id) });
+    if (this.#tickets.delete(id)) this.#set({ queued: this.#state.queued.filter(other => other !== id) });
     const session = this.#item(id)?.sessionId;
     if (this.#state.running !== id) return;
     this.#stopped = true;
@@ -195,18 +199,23 @@ export class TaskList {
   }
 
   /** Has Skink work on an item: with its own text, or with a follow-up in
-   * its conversation. One that's running or waiting already is left alone. */
+   * its conversation. A ticked-off item goes back to open, since it isn't
+   * done after all. One that's running or waiting already is left alone. */
   run(id: string, followUp?: string): Promise<boolean> {
     if (this.#state.running === id || this.#state.queued.includes(id)) return Promise.resolve(false);
+    const ticket = Symbol(id);
+    this.#tickets.set(id, ticket);
     this.#set({ queued: [...this.#state.queued, id] });
     return this.#inTurn(async () => {
-      if (!this.#state.queued.includes(id)) return false; // stopped while waiting
+      if (this.#tickets.get(id) !== ticket) return false; // stopped while waiting
+      this.#tickets.delete(id);
       this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id });
       this.#stopped = false;
       const ran = await this.#try(async () => {
         const item = this.#item(id);
         const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
         if (!item || !text) return;
+        if (item.state !== "open") await this.#update(id, { state: "open" });
         const sessionId = item.sessionId ?? (await this.#newSession(id));
         if (this.#bound !== sessionId) await this.#load(sessionId);
         if (this.#stopped) return;
@@ -231,7 +240,14 @@ export class TaskList {
     let store = this.#stores.get(sessionId);
     if (!store) this.#stores.set(sessionId, (store = createTaskStore(sessionId, this.#client)));
     this.#bound = null;
-    await store.load({ cwd: this.#cwd, mcpServers: [] });
+    try {
+      await store.load({ cwd: this.#cwd, mcpServers: [] });
+    } catch (error) {
+      // Forget it, so reopening the item tries again.
+      store.dispose();
+      this.#stores.delete(sessionId);
+      throw error;
+    }
     this.#bound = sessionId;
   }
 

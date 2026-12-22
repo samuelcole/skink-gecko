@@ -22,7 +22,7 @@ function fakeAgent(seed: Partial<Item>[] = []) {
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
-  let failure: object | null = null;
+  let failures: object[] = [];
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
   const task = (sessionId: string, status: string) =>
     out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
@@ -82,10 +82,8 @@ function fakeAgent(seed: Partial<Item>[] = []) {
       const message = JSON.parse(line) as Message;
       sent.push(message);
       queueMicrotask(() => {
-        if (failure) {
-          const error = failure;
-          failure = null;
-          out({ id: message.id, error });
+        if (failures.length) {
+          out({ id: message.id, error: failures.shift() });
           return;
         }
         const result = answer(message);
@@ -102,8 +100,8 @@ function fakeAgent(seed: Partial<Item>[] = []) {
   const list = new TaskList(new AcpClient(transport), "/work");
   return {
     list, items, sent, finish,
-    failNext(error: object) {
-      failure = error;
+    failNext(...errors: object[]) {
+      failures = errors;
     },
     methods: () => sent.filter(m => m.method !== "skink/items").map(m => m.method),
     prompts: () => sent.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text),
@@ -240,6 +238,55 @@ test("an item stopped before its chat exists is never sent", async () => {
   await ran;
   assert.deepEqual(prompts(), []);
   assert.equal(list.getSnapshot().running, null);
+});
+
+test("a follow-up stopped while waiting stays stopped when another is queued after it", async () => {
+  const { list, finish, prompts } = fakeAgent([{ text: "long" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  const stopped = list.run("i2", "stopped");
+  list.stop("i2");
+  const wanted = list.run("i2", "wanted");
+  finish("ok");
+  await settle();
+  finish("ok");
+  assert.deepEqual([await stopped, await wanted], [false, true]);
+  assert.deepEqual(prompts(), ["long", "wanted"]);
+});
+
+test("working on a ticked-off item puts it back, so it can't leave the list mid-run", async () => {
+  const { list, items, finish } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  await list.tick("i1", true);
+  void list.run("i1");
+  await list.archive("i1");
+  await settle();
+  await list.archive("i1");
+  assert.deepEqual([items[0]!.state, list.getSnapshot().running], ["open", "i1"]);
+  finish("ok");
+  await settle();
+  assert.equal(list.getSnapshot().items![0]!.state, "open");
+});
+
+test("a conversation that failed to load is tried again when it's reopened", async () => {
+  const { list, failNext } = fakeAgent([{ text: "old", sessionId: "s9" }]);
+  await list.start();
+  failNext({ code: -32602, message: "unreadable" });
+  await list.show("i1");
+  assert.equal(list.getSnapshot().error, "unreadable");
+  assert.equal(list.conversation("i1"), null);
+  await list.show(null);
+  await list.show("i1");
+  assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
+});
+
+test("a change's own error isn't replaced by the reread after it failing too", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "the change" }, { code: -32603, message: "the reread" });
+  assert.equal(await list.edit("i1", "b"), false);
+  assert.equal(list.getSnapshot().error, "the change");
 });
 
 test("removing an item waits for another one's run instead of failing", async () => {

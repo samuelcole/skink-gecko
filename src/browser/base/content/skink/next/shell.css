@@ -223,7 +223,7 @@
 }
 
 [data-testid="composer-send"]:hover:not(:disabled),
-[data-testid="permission-allow"]:hover {
+[data-testid="permission-allow"]:hover:not(:disabled) {
   background-color: var(--button-background-color-hover, color-mix(in srgb, currentColor 17%, transparent));
 }
 
@@ -235,7 +235,8 @@
 /* Firefox's own buttons mark "disabled" with opacity alone, not a
    different color pairing — matching that here keeps this button
    legible as a button, in both themes, the same way. */
-[data-testid="composer-send"]:disabled {
+[data-testid="composer-send"]:disabled,
+[data-testid="permission-allow"]:disabled {
   opacity: var(--button-opacity-disabled, 0.5);
 }
 
@@ -377,6 +378,13 @@
   overflow: hidden;
 }
 
+/* The model's words, which can quote a page, never pass for Skink's own
+   status. */
+[data-testid="item-result"]::before {
+  content: "Answer: ";
+  font-weight: var(--font-weight-semibold, 600);
+}
+
 .skink-item-actions {
   flex: none;
   display: flex;
@@ -426,7 +434,12 @@
   font-size: 1.25rem;
 }
 
+.skink-asking-area {
+  flex: none;
+}
+
 .skink-asking {
+  width: 100%;
   padding: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
   background-color: var(--background-color-box, Canvas);
 }

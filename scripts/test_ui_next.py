@@ -27,6 +27,8 @@ The to-do list, with a scripted agent, needs no model either:
   box focused; a chore is added, edited, ticked off, fades and leaves.
 - test_list_runs_an_item: an item Skink works on shows its progress and
   result on its row, and opens to its conversation.
+- test_a_question_does_not_interrupt_typing: a permission request leaves a
+  half-typed item alone, and a refused edit keeps its text.
 
 Three more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -874,6 +876,37 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: len(self.rows(m)) == 2, "the list again, with no new item")
 
+    def test_a_question_does_not_interrupt_typing(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "ask me")
+        # Typing first, so the question always arrives in the middle of it.
+        self.real_type(m, "[data-testid=composer-input]", "half a thou")
+        m.execute_script("document.querySelector('[data-testid=item-run]').click()")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=asking]')"), "the notice")
+        box = "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"
+        self.assertEqual(m.execute_script(box), ["half a thou", True])
+        self.screenshot(m, f"{self._testMethodName}-notice")
+        self.real_click(m, "[data-testid=asking]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
+                  "the question")
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
+                        "Allow must not work the moment it appears")
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: m.execute_script(box)[0] == "half a thou", "the draft, still there")
+        # An edit the agent refuses keeps what was typed.
+        self.real_click(m, "[data-testid=item-edit]")
+        m.execute_script("""
+            const field = document.querySelector('[data-testid=item-edit-input]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "x".repeat(5000));
+            field.dispatchEvent(new Event("input", {bubbles: true}));
+        """)
+        self.real_type(m, "[data-testid=item-edit-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "the error")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=item-edit-input]')?.value.length"), 5000)
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)
@@ -1090,6 +1123,8 @@ class UINext(unittest.TestCase):
         prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
         self.assertIn(f"lookup on 127.0.0.1:{server.server_port}", prompt, "the prompt must name the real page")
         self.screenshot(m, f"{self._testMethodName}-prompt")
+        allow = "return document.querySelector('[data-testid=permission-allow]').disabled"
+        self.wait(lambda: not m.execute_script(allow), "Allow to start working")
         self.real_click(m, "[data-testid=permission-allow]")
 
         self.wait(
