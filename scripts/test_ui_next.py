@@ -2468,7 +2468,7 @@ class UINext(unittest.TestCase):
         self.assertIn("result", self.say(m, session, "My code word is marigold")())
         there = {"provider": "ChatGPT", "model": "second"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer(m, False, "Share this conversation?", "ChatGPT", "OpenAI")
+        self.answer(m, False, "Share this conversation?", "OpenAI", "earlier messages")
         self.assertEqual(moved(), {"value": None})
         self.assertIn("result", self.say(m, session, "Still here")())
         self.assertNotIn("marigold", sent())
