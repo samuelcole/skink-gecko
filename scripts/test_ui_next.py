@@ -1146,10 +1146,19 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-own-page")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
                          "a prompt must not take the keyboard from the box")
+        # The agent opened this page. Prompts must not offer it Skink's own agent.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.assertEqual(self.ui_in_pane(m, tab, "return typeof window.wrappedJSObject.agent"), "undefined")
         back()
         self.wait(lambda: self.prompt(m) is None, "the prompt to leave with its page")
         go(1, "eager.html")
         self.wait(lambda: self.prompt(m), "the unanswered prompt to come back")
+
+        # Moving within the page keeps its question.
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '?moved')")
+        self.wait(lambda: shown().endswith("?moved"), "the page to change its address")
+        time.sleep(1)
+        self.assertIsNotNone(self.prompt(m), "the page is still there, and still asking")
 
         # The page goes somewhere else: its question goes too.
         m.execute_script("""
@@ -1159,12 +1168,27 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (shown() or "").endswith("quiet.html"), "the next page")
         self.wait(lambda: self.prompt(m) is None and self.pending(m) == 0, "the old site's prompt to be withdrawn")
 
-        # Closing the page while it asks leaves nothing behind.
+        # A crash takes the question with it; the reloaded page asks for itself.
         back()
         self.run_item(m, f"open http://localhost:{port}/eager.html")
         self.wait(lambda: self.prompt(m), "another prompt")
-        m.execute_script("window.skinkPaneHost.close(window.skinkPaneHost.selected().browserId)")
-        self.wait(lambda: self.prompt(m) is None and self.pending(m) == 0, "the closed page's prompt to go")
+        left = lambda: m.execute_script("return window.PopupNotifications.getNotificationsForBrowser(window.gone).length")
+        m.execute_script("""
+            window.gone = window.skinkPaneHost.selected();
+            Cc["@mozilla.org/processtools-service;1"].getService(Ci.nsIProcessToolsService)
+              .kill(window.gone.browsingContext.currentWindowGlobal.osPid);
+        """)
+        self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
+        self.assertEqual(left(), 0, "a crashed page's request must be withdrawn")
+        self.wait(lambda: self.pending(m) == 1 and self.prompt(m), "the reloaded page's own prompt")
+
+        # So does closing the page.
+        m.execute_script("""
+            window.gone = window.skinkPaneHost.selected();
+            window.skinkPaneHost.close(window.gone.browserId);
+        """)
+        self.assertEqual(left(), 0, "a closed page's request must be withdrawn")
+        self.wait(lambda: self.prompt(m) is None, "the closed page's prompt to go")
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
