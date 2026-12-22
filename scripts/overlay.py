@@ -45,19 +45,19 @@ PLACES = {
     "browser/actors/": "actors/",
     SKINK: "chrome/browser/content/browser/skink/",
 }
-# Folders packaged whole, whatever is in them (the ** lines in jar.mn).
+# Folders packaged whole, whatever is in them, but for any file in PREPROCESSED.
 WHOLE = (SKINK + "ui/", SKINK + "next/")
 # Written by scripts/build-renderer.sh, not in src/.
 GENERATED = ("browser/actors/SkinkServices.sys.mjs", "browser/actors/SkinkObserve.sys.mjs", SKINK + "directCommand.mjs")
 # Changed by Firefox's build on the way in (the * lines in jar.mn).
-PREPROCESSED = (SKINK + "skink.xhtml",)
+PREPROCESSED = (SKINK + "skink.xhtml", SKINK + "next/shell.xhtml")
 
 
 def source_files():
     """src/'s files that Firefox's build names one by one."""
     src = REPO / "src"
     names = sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file() and p.name != ".DS_Store")
-    return [n for n in names if not n.endswith(".md") and not n.startswith(WHOLE)]
+    return [n for n in names if not n.endswith(".md") and (n in PREPROCESSED or not n.startswith(WHOLE))]
 
 
 def packaged_name(name):
@@ -97,10 +97,12 @@ def skink_entries(tree):
         if not found:
             sys.exit(f"overlay.py: nothing in {tree / folder}")
         names += found
-    return {packaged_name(n): (tree / n).read_bytes() for n in names}
+    return {packaged_name(n): (tree / n).read_bytes() for n in names if packaged_name(n)}
 
 
 def whole(entry):
+    if entry in [PLACES[SKINK] + n.removeprefix(SKINK) for n in PREPROCESSED]:
+        return False
     return entry.startswith(tuple(packaged_name(folder) for folder in WHOLE))
 
 
@@ -128,6 +130,11 @@ def save(wanted, app, tree):
     if wanted != key():
         sys.exit("overlay.py: the worktree changed during the build, so the app isn't kept as a base")
     wrong = differences(app, skink_entries(tree))
+    # These two can't be compared with their source, but a failed build can leave one cut off.
+    with zipfile.ZipFile(app / OMNI) as omni:
+        for name in (PLACES[SKINK] + n.removeprefix(SKINK) for n in PREPROCESSED):
+            if name not in omni.namelist() or not omni.read(name).rstrip().endswith(b"</window>"):
+                wrong.append(f"cut off: {name}")
     if wrong:
         sys.exit("overlay.py: the app doesn't match its source, so it isn't kept as a base:\n  " + "\n  ".join(wrong[:20]))
     BASES.mkdir(parents=True, exist_ok=True)

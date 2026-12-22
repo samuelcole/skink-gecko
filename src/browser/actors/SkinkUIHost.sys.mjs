@@ -8,8 +8,10 @@
 // connect() checks that, so content and other documents can't.
 //
 // "config" reuses SkinkUIParent's computeSkinkConfig(), reporting no local
-// memory (the shell has no memory service yet). Everything else is a much
-// smaller agent link of its own: "open"/"send"/"close" start skink-agent
+// memory (the shell has no memory service yet). "permissions.load"/"save"
+// reach the agent's grants through SkinkUIParent's permissionRequest(), a
+// separate settings process, so neither the model nor a page can save one.
+// The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS or memory, so the agent itself asks before every
 // site-tool call. Only initialize, session/new, session/load,
@@ -29,7 +31,7 @@
 // agent's.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths, permissionRequest } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -178,6 +180,9 @@ export function connect(window) {
   let channel = null;
   let attempt = null;
   let stopping = Promise.resolve();
+  // The agent refuses a save that doesn't name the policy's current revision.
+  let permissionRevision = null;
+  let permissionWrites = Promise.resolve();
   // Ids of requests skink-agent itself sent (session/request_permission and
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once.
@@ -824,6 +829,29 @@ export function connect(window) {
         links.ready = deliverLink;
         deliverLink();
         return;
+      }
+
+      if (action === "permissions.load") {
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          permissionRevision = policy.revision;
+          return policy;
+        });
+        permissionWrites = load.catch(() => {});
+        return load;
+      }
+
+      if (action === "permissions.save") {
+        const [key, value] = args;
+        check(["access", "acting", "tools"].includes(key));
+        const write = permissionWrites.then(async () => {
+          check(permissionRevision !== null);
+          const result = await permissionRequest({ revision: permissionRevision, [key]: value });
+          permissionRevision = result.revision;
+        });
+        permissionWrites = write.catch(() => { permissionRevision = null; });
+        return write;
       }
 
       throw new Error(`"${action}" is not available in the new UI yet`);

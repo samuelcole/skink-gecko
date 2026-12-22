@@ -272,7 +272,7 @@ export async function startAgent(model, gateway, options = {}) {
 
 // The agent owns the durable policy. Settings use a model-free ACP process
 // so the same store works before chat connects and after it disconnects.
-async function permissionRequest(params) {
+export async function permissionRequest(params) {
   const proc = await startAgent("--setup");
   try {
     await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skink/permissions", params }) + "\n");
@@ -1614,9 +1614,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
     switch (action) {
       case "permissions.load": {
-        const policy = await permissionRequest({});
-        this.permissionRevision = policy.revision;
-        return policy;
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = this.permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          this.permissionRevision = policy.revision;
+          return policy;
+        });
+        this.permissionWrites = load.catch(() => {});
+        return load;
       }
       case "permissions.save": {
         check(["access", "acting", "tools"].includes(key));

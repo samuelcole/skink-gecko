@@ -60,8 +60,18 @@ carries() { if [ -n "$windows" ]; then grep -aqF "$profile" "$exe"; else strings
 if carries; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
 skink_xhtml=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null)
-links=$(echo "$skink_xhtml" | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
-[ -n "$links" ] || { echo "FAIL found no localization links in skink.xhtml"; fail=1; }
+shell_xhtml=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/next/shell.xhtml 2>/dev/null)
+links=
+for page in "$skink_xhtml" "$shell_xhtml"; do
+  found=$(echo "$page" | sed -n 's/.*rel="localization" href="\([^"]*\)".*/\1/p')
+  [ -n "$found" ] || { echo "FAIL found no localization links in skink.xhtml or next/shell.xhtml"; fail=1; }
+  links=$(printf '%s\n%s\n' "$links" "$found" | sort -u)
+  # A failed preprocessor run can leave a cut-off file that later builds reuse.
+  case "$page" in
+    *"</window>"*) ;;
+    *) echo "FAIL skink.xhtml or next/shell.xhtml is cut off"; fail=1 ;;
+  esac
+done
 # Mac audio needs a macOS-only helper (scripts/build-voice.sh); off macOS the
 # meeting panel must not offer it at all, and the caption must not mention it.
 meeting_options=$(echo "$skink_xhtml" | sed -n '/id="meetingSource"/,/<\/html:select>/p' | grep -c '<html:option')
@@ -84,7 +94,7 @@ for f in $links; do
   if has "$res/browser/omni.ja" "localization/en-US/$f" || has "$res/omni.ja" "localization/en-US/$f"; then
     echo "ok   packaged $f"
   else
-    echo "FAIL skink.xhtml links $f, which isn't packaged"; fail=1
+    echo "FAIL a window links $f, which isn't packaged"; fail=1
   fi
 done
 # Skink's agent ships in the app; nothing outside it is needed.
@@ -120,7 +130,7 @@ done
 # its module, and that the module list it ships (scripts/build-renderer.sh
 # writes it from ui/vite.config.ts's own plugin) names no module from goose.
 nextDir="chrome/browser/content/browser/skink/next"
-for f in shell.xhtml bundle/shell.js; do
+for f in shell.xhtml shell.mjs shell.css update.mjs bundle/shell.js; do
   if has "$res/browser/omni.ja" "$nextDir/$f"; then
     echo "ok   packaged $nextDir/$f"
   else
@@ -143,6 +153,9 @@ print(f"ok   bundle/modules.json lists {len(modules)} module(s), none from goose
 '; then
   fail=1
 fi
+# The new UI's source (ui/next and the modules it imports) uses no web storage:
+# it holds no state, the agent owns it. Reads the source, not the app, so it runs without $app.
+if ! python3 "$(dirname "${BASH_SOURCE[0]}")/check-ui-next-storage.py"; then fail=1; fi
 if [ "$signed" = "--signed" ]; then
   if ! python3 - "$res/skink-memory.json" "$(dirname "$app")/Skink-Memory.zip" <<'PY'
 import hashlib, json, sys
