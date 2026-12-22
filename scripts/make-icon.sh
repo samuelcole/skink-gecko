@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds Skink Gecko's icons from branding/icon.svg, the same skink icon the
-# goose fork uses (ui/desktop/src/images/icon.svg). Run it after changing the
+# Builds Skink Gecko's icons from branding/icon.svg, the same skink mark Skink's
+# site uses (public/mark.svg in samuelcole/skink-web). Run it after changing the
 # SVG, and commit what it writes (actool stamps Assets.car, so it differs byte
 # for byte on each run even when the icon doesn't):
 #   branding/Assets.car      the app icon (Info.plist names AppIcon, which macOS
-#                            reads before branding/firefox.icns, the goose fork's
-#                            icon.icns)
+#                            reads before firefox.icns)
+#   branding/firefox.icns    the app icon wherever Assets.car isn't read
 #   branding/document.icns   files and links that open in Skink Gecko: a page
 #                            with the skink on it
 #   branding/default*.png    window icons; Linux packages default128.png
@@ -20,12 +20,12 @@ trap 'rm -rf "$work"' EXIT
 
 # An Icon Composer icon: the Skink green as the fill and the skink as one
 # layer, so macOS draws it in its own icon shape. The layer is the SVG without
-# its rounded green background.
+# its rounded green background, whose <rect> must stay on a line of its own.
 mkdir -p "$work/AppIcon.icon/Assets"
 sed '/<rect /d' branding/icon.svg > "$work/AppIcon.icon/Assets/skink.svg"
 cat > "$work/AppIcon.icon/icon.json" <<'EOF'
 {
-  "fill" : { "solid" : "srgb:0.18039,0.49020,0.35686,1.00000" },
+  "fill" : { "solid" : "srgb:0.07059,0.32941,0.26275,1.00000" },
   "groups" : [
     {
       "layers" : [ { "image-name" : "skink.svg", "name" : "skink", "glass" : false } ],
@@ -98,12 +98,15 @@ mkdir -p branding/content
 for name in about-logo about-logo-private; do
   args+=("192:branding/content/$name.png" "384:branding/content/$name@2x.png")
 done
-# The document icon, at every size an icns holds.
-mkdir "$work/document.iconset"
+# The app and document icons, at every size an icns holds.
+mkdir "$work/firefox.iconset" "$work/document.iconset"
 for entry in 16x16:16 16x16@2x:32 32x32:32 32x32@2x:64 128x128:128 128x128@2x:256 \
   256x256:256 256x256@2x:512 512x512:512 512x512@2x:1024; do
+  args+=("${entry#*:}:$work/firefox.iconset/icon_${entry%%:*}.png")
   args+=("${entry#*:}:$work/document.iconset/icon_${entry%%:*}.png:page")
 done
 swift "$work/render.swift" branding/icon.svg "${args[@]}"
 cp branding/icon.svg branding/content/about-logo.svg
-iconutil -c icns -o branding/document.icns "$work/document.iconset"
+for name in firefox document; do
+  iconutil -c icns -o "branding/$name.icns" "$work/$name.iconset"
+done
