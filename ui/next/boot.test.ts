@@ -4,7 +4,7 @@
 
 // boot()'s own tests, over a fake InProcessHost exactly like
 // ui/src/wire/inProcessTransport.test.ts's — the real SkinkWireClient and
-// AcpClient, run against a fake that models SkinkUIHost's eventual "open"/
+// AcpClient, run against a fake that models SkinkUIHost's "open"/
 // "send"/"close"/"nextLink" actions and its channel/link pushes, with
 // nothing DOM- or chrome-dependent on either side.
 

@@ -55,8 +55,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [message, setMessage] = useState<string | undefined>(undefined);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [link, setLink] = useState<string | null>(null);
-  // The live session/request_permission carries the tool's input, which a
-  // reconnect's own replay can't always rebuild from TaskView alone.
+  // Carries the tool's input and page, which TaskView leaves out.
   const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
   const clientRef = useRef<AcpClient | null>(null);
   const storeRef = useRef<BootSession["store"] | null>(null);
@@ -145,8 +144,10 @@ function Transcript({ view }: { view: TaskView }) {
   );
 }
 
-function isRecordWithRawInput(value: unknown): value is { rawInput?: unknown } {
-  return typeof value === "object" && value !== null && "rawInput" in value;
+interface PermissionToolCall {
+  rawInput?: unknown;
+  // Added by the host: which page the tool belongs to.
+  _meta?: { skink?: { page?: { site: string; tool: string } | null } };
 }
 
 function PermissionPrompt({
@@ -160,8 +161,10 @@ function PermissionPrompt({
 }) {
   const waiting = view.waiting;
   if (!waiting) return null;
-  const input = request?.requestId === waiting.requestId ? request.toolCall : undefined;
-  const rawInput = isRecordWithRawInput(input) ? input.rawInput : undefined;
+  // Don't offer an answer before the request itself says what it is for.
+  if (request?.requestId !== waiting.requestId) return null;
+  const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
+  const page = _meta?.skink?.page;
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -170,10 +173,18 @@ function PermissionPrompt({
   }
 
   return (
-    <div data-testid="permission-prompt" role="group" aria-label={`Allow ${waiting.title}?`} className="skink-permission">
+    <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
       <div className="skink-permission-scroll">
         <p role="alert">
-          The agent wants to run <strong>{waiting.title}</strong>.
+          {page ? (
+            <>
+              The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
+            </>
+          ) : (
+            <>
+              The agent wants to run <strong>{waiting.title}</strong>.
+            </>
+          )}
         </p>
         {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
       </div>
@@ -191,9 +202,11 @@ function PermissionPrompt({
 
 function Composer({
   disabled,
+  busy,
   onSend,
 }: {
   disabled: boolean;
+  busy: boolean;
   onSend: (text: string) => Promise<{ ok: boolean; message?: string }>;
 }) {
   const [draft, setDraft] = useState("");
@@ -203,7 +216,7 @@ function Composer({
 
   async function submit() {
     const text = draft.trim();
-    if (!text || disabled || sending) return;
+    if (!text || disabled || busy || sending) return;
     setSending(true);
     setError(null);
     setDraft("");
@@ -223,7 +236,6 @@ function Composer({
     void submit();
   }
 
-  const busy = disabled || sending;
   return (
     <form
       data-testid="composer"
@@ -257,7 +269,7 @@ function Composer({
           {error}
         </p>
       )}
-      <button type="submit" data-testid="composer-send" disabled={busy || draft.trim() === ""}>
+      <button type="submit" data-testid="composer-send" disabled={disabled || busy || sending || draft.trim() === ""}>
         Send
       </button>
     </form>
@@ -279,7 +291,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   return (
     <div id="skink-next-shell" data-goose-version={version}>
       <p className="skink-visually-hidden">Skink {version}</p>
-      <p data-testid="agent-status" data-state={phase} className="skink-status">
+      <p data-testid="agent-status" role="status" data-state={phase} className="skink-status">
         {phaseMessage(phase, message)}
       </p>
       {link && (
@@ -295,7 +307,8 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         <PermissionPrompt view={view} request={permissionRequest} client={clientRef.current} />
       )}
       <Composer
-        disabled={!ready || busyTurn || !clientRef.current || !sessionId}
+        disabled={!ready || !clientRef.current || !sessionId}
+        busy={busyTurn}
         onSend={async text => {
           const client = clientRef.current;
           if (!client || !sessionId) return { ok: false, message: "The agent isn't connected." };

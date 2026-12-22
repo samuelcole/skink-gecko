@@ -211,7 +211,7 @@ export function memoryRefusal(reply) {
 }
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true } = options;
+  const { browserApprovals = true, memory = true, onSpawn } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
@@ -235,6 +235,7 @@ export async function startAgent(model, gateway, options = {}) {
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: { ...environment, ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}) },
   });
+  onSpawn?.(proc);
   try {
     if (gateway) await proc.stdin.write(JSON.stringify(gateway) + "\n");
     const ready = "skink-agent 0.2.0\n";

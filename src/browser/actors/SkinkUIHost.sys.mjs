@@ -75,7 +75,8 @@ function parseWebUrl(href) {
 // Closing stdin asks the agent to finish and exit, so it can complete its log.
 // One that doesn't is terminated, then killed.
 async function stopAgent(proc) {
-  await proc.stdin.close().catch(() => {});
+  // Not awaited: it waits for pending writes, which a stuck agent never reads.
+  proc.stdin.close().catch(() => {});
   let timer;
   const late = new Promise(resolve => { timer = setTimeout(() => resolve(true), KILL_GRACE_MS); });
   const stuck = await Promise.race([proc.wait().then(() => false, () => false), late]);
@@ -141,6 +142,10 @@ export function connect(window) {
   let registry = null; // the pages registry bound to the live session, once known
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
   let selectionObserver = null;
+  // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
+  // so a permission request also carries the page's real address. If another
+  // page has taken the name since, callPageTool() refuses the call.
+  const pageTools = new Map();
 
   function revokeRegistryRecord(record) {
     if (record) SkinkPagesServer.revoke(record.token);
@@ -181,6 +186,7 @@ export function connect(window) {
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
         binding: { kind: "page", documentId, rawName: tool.name, revision: record.revision },
       });
+      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name });
     }
     return tools;
   }
@@ -191,15 +197,23 @@ export function connect(window) {
   // and `.stop()` on close. Reused as the one pane this window owns, kept
   // open across an agent disconnect or a later session: only the registry
   // is session-scoped.
+  let paneBrowser = null;
   const pane = {
-    browser: null,
+    // shell.mjs replaces the browser after a crash, so watch whichever is current.
+    get browser() {
+      return paneBrowser;
+    },
+    set browser(browser) {
+      paneBrowser = browser;
+      selectionObserver?.disconnect();
+      selectionObserver = null;
+      if (browser) watchSelection(browser);
+    },
     report() {
       (registry ?? pendingRegistry)?.update(computeTools());
     },
     event(type) {
       if (type === "closed") {
-        selectionObserver?.disconnect();
-        selectionObserver = null;
         this.browser = null;
         (registry ?? pendingRegistry)?.update(baseTools());
       }
@@ -217,7 +231,6 @@ export function connect(window) {
   // changes, so watch the one DOM signal shell.mjs's render() itself
   // flips (the browser's own visibility) and republish on every change.
   function watchSelection(browser) {
-    selectionObserver?.disconnect();
     selectionObserver = new window.MutationObserver(() => pane.report());
     selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
   }
@@ -225,9 +238,7 @@ export function connect(window) {
   function ensureBrowser() {
     const host = window.skinkPaneHost;
     check(host);
-    const fresh = !pane.browser;
     pane.browser ??= host.createPane(pane);
-    if (fresh) watchSelection(pane.browser);
     return pane.browser;
   }
 
@@ -305,10 +316,12 @@ export function connect(window) {
         !global || global.documentPrincipal?.originNoSuffix !== finalUri.prePath) {
       return { text: "The page did not load.", isError: true };
     }
+    // A redirect can add credentials to the address; the agent doesn't get them.
+    const finalUrl = Services.io.createExposableURI(finalUri).spec;
     if (typeof status === "number" && status >= 400) {
-      return { text: JSON.stringify({ url: finalUri.spec, title: browser.contentTitle || "", status }), isError: true };
+      return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status }), isError: true };
     }
-    return { text: JSON.stringify({ url: finalUri.spec, title: browser.contentTitle || "" }) };
+    return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
   }
 
   async function callPageTool(binding, args, signal) {
@@ -417,7 +430,7 @@ export function connect(window) {
     }
     // The pane itself is left open: only the registry is this session's.
     // Chained, so a later open also waits for a process an earlier one stopped.
-    if (pending) stopping = Promise.all([stopping, pending.then(stopAgent, () => {})]);
+    if (pending) stopping = Promise.all([stopping, pending.then(liveProc => liveProc && stopAgent(liveProc))]);
   }
 
   function makeForward(id, procRef) {
@@ -445,6 +458,11 @@ export function connect(window) {
               revokeRegistryRecord(pendingRegistry);
             }
             pendingRegistry = null;
+          }
+          const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
+          if (toolCall) {
+            toolCall._meta = { skink: { page: pageTools.get(toolCall.title) ?? null } };
+            text = JSON.stringify(parsed);
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
           if (refusal) {
@@ -551,14 +569,16 @@ export function connect(window) {
         if (!exists) {
           attempt = null;
           channel = null;
-          throw new Error("Set skink.agent.model to the agent's model file before opening a chat.");
+          throw new Error("No local model is set up.");
         }
-        const pending = startAgent(model, undefined, { browserApprovals: false, memory: false });
-        starting = pending;
+        // Resolves as soon as there is a process to stop, before it says it is ready.
+        const { promise: spawned, resolve: onSpawn } = Promise.withResolvers();
+        starting = spawned;
         let liveProc;
         try {
-          liveProc = await pending;
+          liveProc = await startAgent(model, undefined, { browserApprovals: false, memory: false, onSpawn });
         } catch (error) {
+          onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
           attempt = null;
           starting = null;

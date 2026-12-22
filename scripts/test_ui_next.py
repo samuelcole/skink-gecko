@@ -55,6 +55,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 MAC = sys.platform == "darwin"
@@ -164,12 +165,49 @@ MODEL_BYTES = 5_060_482_240
 MODEL_STEP = 120
 
 
+# Asks for permission on every prompt, records the answer, and dies on request.
+SCRIPTED_AGENT = """#!PYTHON -u
+import json, os, select, sys
+data = "DATA"
+def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def update(u): out(method="session/update", params={"sessionId": "s", "update": u})
+def task(**t): out(method="_skink/task", params={"sessionId": "s", "task": {"identifier": "t", **t}})
+print("skink-agent 0.2.0", flush=True)
+turn = None
+n = 0
+while True:
+    if os.path.exists(data + "/die"): os._exit(1)
+    if not select.select([sys.stdin], [], [], 0.1)[0]: continue
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new": out(id=m["id"], result={"sessionId": "s"})
+    elif method == "session/prompt":
+        turn = m["id"]; n += 1; call = f"tool-{n}"; ask = f"approval-{n}"; title = "pages__a_b_page__search"
+        update({"sessionUpdate": "user_message_chunk", "content": m["params"]["prompt"][0]})
+        task(status="running")
+        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
+        task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
+        out(id=ask, method="session/request_permission", params={"sessionId": "s", "options": [
+            {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
+            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
+    elif method is None:
+        open(data + "/reply", "w").write(line)
+        task(status="running")
+        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "denied"}}})
+        task(status="idle", stopReason="end_turn")
+        out(id=turn, result={"stopReason": "end_turn"})
+"""
+
+
 class UINext(unittest.TestCase):
     app_src: Path
     output: Path
     model: "Path | None" = None
 
-    def run_app(self, ui_next: bool, model: bool = False, url: str = None) -> Marionette:
+    def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None) -> Marionette:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         app = root / APP_NAME
         subprocess.run(
@@ -191,6 +229,13 @@ class UINext(unittest.TestCase):
             link = data / "model.gguf"
             link.symlink_to(self.model)
             model_path = str(link)
+        if agent:
+            binary = next(app.rglob("bin/skink-agent"))
+            binary.unlink()  # never write through to the original
+            binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
+            binary.chmod(0o755)
+            model_path = str(data / "model.gguf")
+            Path(model_path).write_bytes(b"not a model")
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -687,6 +732,71 @@ class UINext(unittest.TestCase):
         # Clean up the second popup directly (not re-testing A1 a second time).
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[popup2_tab])
 
+    def test_an_agent_that_never_answers_is_still_stopped(self):
+        """Closing the channel must end the agent's process even when it
+        ignores stdin and SIGTERM, whether it got stuck before or after
+        saying it was ready, and must not block the next open."""
+        m = self.run_app(ui_next=True)
+        agent = next(Path(m.execute_script(
+            'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
+        self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
+        pids = self.data_root / "pids"
+        model = self.data_root / "model.gguf"
+        model.write_bytes(b"not a model")
+        for greeting in ("", "printf 'skink-agent 0.2.0\\n'"):
+            with self.subTest(greeting=greeting):
+                pids.unlink(missing_ok=True)
+                agent.unlink()
+                agent.write_text(
+                    f"#!/bin/sh\ntrap '' TERM\necho $$ >> '{pids}'\n{greeting}\nwhile :; do sleep 1; done\n")
+                agent.chmod(0o755)
+                m.execute_script("""
+                    Services.prefs.setStringPref("skink.agent.model", arguments[0]);
+                    const {connect} = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+                    window.stuckHost = connect(window);
+                    window.stuckHost.request("open", [1]).catch(() => {});
+                """, script_args=[str(model)])
+                started = lambda: [int(p) for p in pids.read_text().split()] if pids.exists() else []
+                self.wait(lambda: len(started()) == 1, "the first agent to start")
+                # Reopening must stop the first one before starting another.
+                m.execute_script('window.stuckHost.request("open", [2]).catch(() => {});')
+                self.wait(lambda: len(started()) == 2, "a second agent once the first is stopped")
+                self.assertFalse(alive(started()[0]), "the first agent outlived the reopen")
+                m.execute_script('window.stuckHost.request("close", [2]);')
+                self.wait(lambda: not alive(started()[1]), "the second agent to be stopped")
+
+    def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
+        """A scripted agent asks for permission. Enter sends the message, Deny
+        answers "deny", and an agent that dies while asking takes its prompt
+        with it."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+
+        self.real_type(m, "[data-testid=composer-input]", "first" + Keys.ENTER)
+        self.wait(shown, "the permission prompt")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "sending must not drop keyboard focus")
+        prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+        self.assertIn("pages__a_b_page__search", prompt)
+        self.assertIn('"q": "x"', prompt)
+        self.screenshot(m, f"{self._testMethodName}-prompt")
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
+                  "the tool row to say denied")
+        self.wait(lambda: not shown(), "the prompt to go away")
+        reply = json.loads((self.data_root / "reply").read_text())
+        self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "deny"})
+
+        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
+        self.wait(shown, "the second permission prompt")
+        (self.data_root / "die").touch()
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed",
+            "the shell to say the agent closed")
+        self.assertFalse(shown(), "a prompt no one can answer must not stay")
+
     def test_intent_end_to_end(self):
         """An explicit prompt drives a real local agent to open a page and
         call that page's own WebMCP tool. The built-in pages__webpane_open
@@ -769,6 +879,9 @@ class UINext(unittest.TestCase):
             "lookup must not run before the agent is granted permission",
         )
 
+        prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+        self.assertIn(f"lookup on 127.0.0.1:{server.server_port}", prompt, "the prompt must name the real page")
+        self.screenshot(m, f"{self._testMethodName}-prompt")
         self.real_click(m, "[data-testid=permission-allow]")
 
         self.wait(
@@ -836,6 +949,8 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, model=True, url=url)
         self.addCleanup(self.screenshot, m, self._testMethodName)
 
+        # Links wait until the agent has started or failed to.
+        self.wait_agent_ready(m)
         self.wait(
             lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
             "the pane to show the incoming link's own URL",
@@ -868,6 +983,14 @@ class UINext(unittest.TestCase):
             ) or ""),
             "incoming-link to name the URL opened from the command line",
         )
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
 
 
 def take_option(argv, name):

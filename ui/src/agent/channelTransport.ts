@@ -83,7 +83,11 @@ export function createChannelTransport(channel: AgentChannel): ChannelTransport 
     opened,
     send(line) {
       if (closed) return;
-      channel.send(line).catch(() => notifyClose());
+      channel.send(line).catch(() => {
+        // The agent may still be running; don't leave it with no one listening.
+        channel.close().catch(() => {});
+        notifyClose();
+      });
     },
     onLine(handler) {
       lineHandlers.add(handler);

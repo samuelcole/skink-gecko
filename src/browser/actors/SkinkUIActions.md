@@ -77,13 +77,14 @@ period) and never leave a process that finishes starting after it's no
 longer wanted, tracked by a token of its own rather than by channel id
 (which a later `open` can reuse); they revoke the pages registry but leave
 the pane open, so a later session adopts whatever page is already showing.
-`send` and `nextLink` are the only actions that don't restart or stop the
-agent.
+Only `open` and `close` start or stop the agent. A
+`session/request_permission` for a page tool gains
+`toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
+agent's own name for the tool can't tell `a-b.com` from `a.b.com`.
 
 `nextLink` opens the next queued open-with link into this window's one
 pane as soon as the load starts, then pushes `incomingLink` as below,
-whether or not an agent is running; it's attached to the current session if
-there is one. One link is delivered per call; a link still queued from
+whether or not an agent is running. One link is delivered per call; a link still queued from
 launch isn't lost before the first call.
 
 `relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`

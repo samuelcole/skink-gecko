@@ -243,6 +243,7 @@ test("a rejected send counts as the connection closing", async () => {
   transport.send("one");
   await tick();
   assert.equal(closes, 1);
+  assert.equal(fake.calls.at(-1), "close", "an agent no one listens to is stopped");
 
   fake.push("close");
   await tick();
