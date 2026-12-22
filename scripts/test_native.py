@@ -4185,7 +4185,12 @@ sys.stdin.read()
         self.restart()
         self.open_history(1)
         self.wait(lambda: "Write a detailed 1000 word story about a lighthouse." in self.text(), "the cancelled question", 20)
-        self.wait(lambda: "[Cancelled before finishing.]" in self.text(), "the cancelled note after a restart", 20)
+        # The note is its own paragraph, below the partial answer.
+        self.wait(lambda: self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble p")]
+              .some(p => p.innerText.trim() === "[Cancelled before finishing.]" &&
+                p.previousElementSibling?.innerText.trim());
+        """), "the cancelled note after a restart", 20)
 
     def test_allow(self):
         self.site_action(True)
