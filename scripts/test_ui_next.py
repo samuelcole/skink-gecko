@@ -2510,6 +2510,31 @@ class UINext(unittest.TestCase):
         self.assertEqual(json.loads(sent())[-1]["model"], "second")
         self.assertEqual(len(server.requests), before)
 
+        # Signing in to another account asks again, and so does going back.
+        # The first account's service is still there to be used again.
+        def use_account(client, label):
+            self.assertEqual(m.execute_async_script(fixture + """
+                const [client, label, done] = arguments;
+                fixture.client = client;
+                const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+                (async () => {
+                  const known = (await ChatGPT.accounts()).find(a => a.label === label);
+                  await ChatGPT.connect(known?.id ?? null, new AbortController().signal);
+                  return (await ChatGPT.accounts()).find(a => a.active).label;
+                })().then(done, error => done(String(error)));
+            """, script_args=[client, label]), label)
+        for client, label in (("oaiapp_second", "second@example.org"), ("oaiapp_fixture", "test@example.org")):
+            use_account(client, label)
+            before = sent()
+            reply = self.say(m, session, "Hello, " + label)
+            self.answer_question(m, False, "Share this conversation?", label)
+            self.assertIn("chose not to share", reply()["error"]["message"])
+            self.assertEqual(sent(), before)
+            reply = self.say(m, session, "Hello, " + label)
+            self.answer_question(m, True, "Share this conversation?", label)
+            self.assertIn("result", reply(), label)
+            self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
+
 
 def alive(pid):
     try:

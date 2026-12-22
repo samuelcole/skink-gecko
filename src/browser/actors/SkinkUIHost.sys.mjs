@@ -202,7 +202,9 @@ export function connect(window) {
   // and only once.
   const pendingAgentRequests = new Set();
   let defaultRoute = null; // the provider the live agent was started with
-  let chatGPT = null; // the live agent's own ChatGPT adapter, once one is needed
+  // The live agent's ChatGPT adapters, by account. Each keeps its account's
+  // port until the agent stops, so going back to an account uses it again.
+  let chatGPT = new Map();
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled}
   let localVerified = false;
   // Every pages-registry token ever minted this window, so a stale one is
@@ -616,7 +618,7 @@ export function connect(window) {
     channel = null;
     pendingAgentRequests.clear();
     defaultRoute = null;
-    chatGPT = null;
+    chatGPT = new Map();
     turn = null;
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
@@ -797,14 +799,15 @@ export function connect(window) {
           const { destination: api, model } = route;
           params.route = { api, model, key: gatewayCredentials(api).key };
         } else {
-          if (chatGPT?.account !== route.account) {
+          if (!chatGPT.has(route.account)) {
             const service = await startChatGPT();
             closeWith(service, liveProc);
             current();
-            chatGPT = service;
+            chatGPT.set(service.account, service);
           }
-          check(chatGPT.account === route.account);
-          params.route = chatGPT.gateway;
+          const service = chatGPT.get(route.account);
+          check(service);
+          params.route = service.gateway;
         }
       }
       current();
@@ -978,7 +981,7 @@ export function connect(window) {
         attempt = null;
         const liveProc = proc = started.proc;
         defaultRoute = started.route;
-        chatGPT = started.service ?? null;
+        if (started.service) chatGPT.set(started.service.account, started.service);
         watchSignIns.observe(); // it may have changed while the agent was starting
         if (proc !== liveProc) return;
         emit({ channel: id, type: "open" });
