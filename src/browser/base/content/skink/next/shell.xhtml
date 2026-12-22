@@ -21,7 +21,7 @@
     /* position:relative: shell.mjs's tooltip demo anchors a marker
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
-    #root { flex: 1; min-width: 0; position: relative; }
+    #root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
     /* The chat (#root) fills the window until a page opens; then it
        keeps a fixed width and the pages take the rest, same idea as
        skink.xhtml's :root[pages] #chat. */
@@ -34,6 +34,7 @@
        dialog, which only means to show the dialog's own box stacking over
        the pane there. Transparent here keeps the demo to that one point. */
     #shell-overlay-dialog::backdrop { background: transparent; }
+    #skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
   </html:style>
   <hbox id="shell-body" flex="1">
     <html:div id="root"/>
@@ -49,4 +50,5 @@
        overlay demo), independent of the bundle. -->
   <html:script type="module" src="chrome://browser/content/skink/next/bundle/shell.js"/>
   <html:script type="module" src="chrome://browser/content/skink/next/shell.mjs"/>
+  <html:script type="module" src="chrome://browser/content/skink/next/update.mjs"/>
 </window>
