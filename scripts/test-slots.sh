@@ -146,4 +146,186 @@ for kind in run tool; do
   rc=0; out=$("$one" "$kind" -- echo ran 2>/dev/null) || rc=$?
   check "$kind stops when a patch doesn't apply" "failed " "$([ "$rc" -ne 0 ] && echo failed) $out"
 done
+
+# --- The model queue: a bare semaphore (no Firefox tree), independent of
+# build slots and tools. Each --hold client here reads its stdin from a
+# FIFO we already hold open for read+write (fd N<>fifo never blocks, and
+# keeps a writer on it so the client can't see EOF until we close fd N):
+# opening the client's end only afterward would otherwise race a client
+# that exits immediately (as every one here does before slot.sh has a
+# `model` command), and sometimes never see a reader again.
+# Every poll and teardown below is guarded (|| true): set -e must not turn a
+# genuine, expected red result into a silent early exit.
+no_model_waiters() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" = 0 ]; }
+model_has_waiter() { [ "$("$one" status 2>/dev/null | grep -c 'waiting for a model slot')" -ge 1 ]; }
+
+# 1. With one place, a second --hold client becomes ready only once the
+# first closes stdin, and its waiting message names the first's worktree
+# and label.
+mkfifo "$tmp/pipe.a" "$tmp/pipe.b"
+exec 3<>"$tmp/pipe.a" 4<>"$tmp/pipe.b"
+SKINK_MODEL_LABEL=alpha "$one" model --hold <"$tmp/pipe.a" >"$tmp/model.a.out" 2>"$tmp/model.a.err" &
+wait_for 10 grep -q ready "$tmp/model.a.out" || true
+check "first --hold client becomes ready" ready "$(cat "$tmp/model.a.out" 2>/dev/null)"
+
+SKINK_MODEL_LABEL=beta "$two" model --hold <"$tmp/pipe.b" >"$tmp/model.b.out" 2>"$tmp/model.b.err" &
+wait_for 10 test -s "$tmp/model.b.err" || true
+check "second --hold client isn't ready while the first holds" "" "$(cat "$tmp/model.b.out" 2>/dev/null)"
+check "its waiting message names the holder's worktree" 1 "$(grep -c "$(cd "$tmp/one" && pwd -P)" "$tmp/model.b.err" 2>/dev/null)"
+check "...and its label" 1 "$(grep -c alpha "$tmp/model.b.err" 2>/dev/null)"
+
+exec 3>&- # release alpha (keep fd3's read side closed too by not reopening it)
+wait_for 10 grep -q ready "$tmp/model.b.out" || true
+check "second --hold client becomes ready once the first releases" ready "$(cat "$tmp/model.b.out" 2>/dev/null)"
+exec 4>&-
+wait
+
+# 2. FIFO across three waiters: served in the order they asked, not the
+# order a place happens to free.
+mkfifo "$tmp/pipe.h" "$tmp/pipe.w1" "$tmp/pipe.w2" "$tmp/pipe.w3"
+exec 5<>"$tmp/pipe.h" 6<>"$tmp/pipe.w1" 7<>"$tmp/pipe.w2" 8<>"$tmp/pipe.w3"
+SKINK_MODEL_LABEL=holder "$one" model --hold <"$tmp/pipe.h" >"$tmp/model.h.out" 2>/dev/null &
+wait_for 10 grep -q ready "$tmp/model.h.out" || true
+
+SKINK_MODEL_LABEL=w1 "$two" model --hold <"$tmp/pipe.w1" >"$tmp/model.w1.out" 2>"$tmp/model.w1.err" &
+wait_for 10 test -s "$tmp/model.w1.err" || true
+SKINK_MODEL_LABEL=w2 "$two" model --hold <"$tmp/pipe.w2" >"$tmp/model.w2.out" 2>"$tmp/model.w2.err" &
+wait_for 10 test -s "$tmp/model.w2.err" || true
+SKINK_MODEL_LABEL=w3 "$two" model --hold <"$tmp/pipe.w3" >"$tmp/model.w3.out" 2>"$tmp/model.w3.err" &
+wait_for 10 test -s "$tmp/model.w3.err" || true
+
+exec 5>&- # release the holder
+wait_for 10 grep -q ready "$tmp/model.w1.out" || true
+check "model places go to the first waiter first" ready "$(cat "$tmp/model.w1.out" 2>/dev/null)"
+check "the second waiter isn't ready yet" "" "$(cat "$tmp/model.w2.out" 2>/dev/null)"
+exec 6>&-
+wait_for 10 grep -q ready "$tmp/model.w2.out" || true
+check "...then the second" ready "$(cat "$tmp/model.w2.out" 2>/dev/null)"
+exec 7>&-
+wait_for 10 grep -q ready "$tmp/model.w3.out" || true
+check "...then the third" ready "$(cat "$tmp/model.w3.out" 2>/dev/null)"
+exec 8>&-
+wait
+
+# 3. status shows a holder and the waiters, and a killed waiter leaves the
+# line and status.
+mkfifo "$tmp/pipe.s.h" "$tmp/pipe.s.w"
+exec 5<>"$tmp/pipe.s.h" 6<>"$tmp/pipe.s.w"
+SKINK_MODEL_LABEL=stat "$one" model --hold <"$tmp/pipe.s.h" >"$tmp/model.sh.out" 2>/dev/null &
+wait_for 10 grep -q ready "$tmp/model.sh.out" || true
+"$two" model --hold <"$tmp/pipe.s.w" >/dev/null 2>/dev/null &
+waiter=$!
+wait_for 10 model_has_waiter || true
+check "status names the held model place" 1 "$("$one" status 2>/dev/null | grep -c "model-1: held by.*stat.*PID")"
+check "status names the waiting model client" 1 "$("$one" status 2>/dev/null | grep -c "waiting for a model slot.*$(cd "$tmp/two" && pwd -P)")"
+kill -9 "$waiter" 2>/dev/null || true
+wait "$waiter" 2>/dev/null || true
+wait_for 10 no_model_waiters || true
+check "a killed waiting client leaves the line and status" yes "$(no_model_waiters && echo yes)"
+exec 5>&- 6>&-
+wait
+
+# 4. kill -9 of a client while it holds a place frees it promptly, even
+# though it never closed stdin.
+mkfifo "$tmp/pipe.k"
+exec 5<>"$tmp/pipe.k"
+"$one" model --hold <"$tmp/pipe.k" >"$tmp/model.k.out" 2>/dev/null &
+wait_for 10 grep -q ready "$tmp/model.k.out" || true
+holder_pid=$(sed -n 3p "$tmp/slots/models/1/owner" 2>/dev/null) || true
+[ -n "$holder_pid" ] && kill -9 "$holder_pid" 2>/dev/null
+rc=0
+"$two" model -- bash -c 'echo got > "$1"' _ "$tmp/model.after.out" 2>/dev/null || rc=$?
+check "kill -9 of a holder frees its place" "0 yes" "$rc $([ -f "$tmp/model.after.out" ] && echo yes)"
+exec 5>&-
+wait
+
+# 5. A tool runs while the model place is held: separate queues.
+mkfifo "$tmp/pipe.t"
+exec 5<>"$tmp/pipe.t"
+"$one" model --hold <"$tmp/pipe.t" >"$tmp/model.th.out" 2>/dev/null &
+wait_for 10 grep -q ready "$tmp/model.th.out" || true
+"$one" tool -- ./mach python -c 'echo ran > "$0"' "$tmp/model-tool-ran" 2>/dev/null || true
+check "a tool runs while the model place is held" yes "$([ -f "$tmp/model-tool-ran" ] && echo yes)"
+exec 5>&-
+wait
+
+# 6. A nested `slot.sh model -- slot.sh tool -- ...` whose command itself
+# calls model_place.take() returns at once: the place is already held
+# (SKINK_MODEL_PLACE), so the nested take is a no-op, not a second wait.
+out=$("$one" model -- "$one" tool -- python3 -c "
+import sys
+sys.path.insert(0, '$PWD/scripts')
+import model_place
+h = model_place.take('nested')
+print('nested-ok')
+h.release()
+" 2>/dev/null) || true
+check "a nested model place inside model -> tool no-ops without deadlock" nested-ok "$out"
+
+# 7. A command's stdin reaches it through run, tool and model (the bug
+# where lockf's command inherited the slot list as its stdin).
+check "stdin reaches a command through run" hello "$(echo hello | "$one" run -- cat 2>/dev/null)"
+check "stdin reaches a command through tool" hello "$(echo hello | "$one" tool -- ./mach python -c 'import sys; sys.stdout.write(sys.stdin.read())' 2>/dev/null)"
+check "stdin reaches a command through model" hello "$(echo hello | "$one" model -- cat 2>/dev/null)"
+
+# --- scripts/model_place.py, under plain python3 (no marionette import) ---
+out=$(SKINK_MODEL_PLACE=/already/held python3 -c "
+import sys; sys.path.insert(0, '$PWD/scripts')
+import model_place
+h = model_place.take('x')
+h.release()
+h.release()
+print('ok')
+" 2>&1) || true
+check "model_place.take no-ops when SKINK_MODEL_PLACE is already set" ok "$out"
+
+out=$(python3 -c "
+import sys; sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.MAC = False
+h = model_place.take('x')
+h.release()
+print('ok')
+" 2>&1) || true
+check "model_place.take no-ops off macOS" ok "$out"
+
+out=$(python3 -c "
+import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.LOCKF = pathlib.Path('/nonexistent/lockf')
+h = model_place.take('x')
+h.release()
+print('ok')
+" 2>&1) || true
+check "model_place.take no-ops when lockf is missing" ok "$out"
+
+cat > "$tmp/fake_slot.sh" <<'FAKE'
+#!/usr/bin/env bash
+exit 1
+FAKE
+chmod +x "$tmp/fake_slot.sh"
+out=$(python3 -c "
+import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.SLOT_SH = pathlib.Path('$tmp/fake_slot.sh')
+try:
+    model_place.take('x')
+    print('no-exception')
+except RuntimeError:
+    print('raised')
+" 2>&1) || true
+check "model_place.take raises if slot.sh never prints ready" raised "$out"
+
+out=$(SKINK_SLOT_ROOT="$tmp/slots" python3 -c "
+import sys, pathlib; sys.path.insert(0, '$PWD/scripts')
+import model_place
+model_place.SLOT_SH = pathlib.Path('$one')
+h = model_place.take('py')
+print('ready')
+h.release()
+h.release()
+print('ok')
+" 2>&1) || true
+check "model_place.take/release work end to end with the real slot.sh" "$(printf 'ready\nok')" "$out"
+
 exit "$failed"
