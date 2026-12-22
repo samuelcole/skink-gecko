@@ -5,6 +5,9 @@
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
+import { LOCAL_ROUTE, OTARI_PREF, checkGrant, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
+  gatewayIdentity, gatewayModels, grantSavedChoice, saveGateway, savedGateway, savedGateways,
+} from "resource:///actors/SkinkProviders.sys.mjs";
 
 const DOCUMENT = "resource://skink-ui/index.html";
 const SETTINGS = {
@@ -47,7 +50,7 @@ function check(ok) {
 const MAC = Services.appinfo.OS === "Darwin";
 const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
-const LOCAL = MAC ? "This Mac" : "This device";
+const LOCAL = LOCAL_ROUTE.destination;
 
 function serviceDir(home) {
   if (MAC) return PathUtils.join(home, "Library", "Application Support", "Skink");
@@ -76,6 +79,11 @@ export function modelPath() {
 async function cachedModel() {
   const path = modelPath();
   return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === BYTES;
+}
+
+// Throws unless the installed model is there and is the one Skink ships for.
+export async function verifyLocalModel() {
+  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
 }
 
 async function installModel(job, replace) {
@@ -124,78 +132,6 @@ async function installModel(job, replace) {
   }
 }
 
-const OTARI_PREF = "skink.otari.providers";
-const GATEWAY_PREF = "skink.agent.gateway";
-
-// Read the encrypted records owned by the Otari sign-in service.
-function savedGateways() {
-  try {
-    const records = new Map(JSON.parse(Services.prefs.getStringPref(OTARI_PREF, "[]")));
-    const endpoint = /^(https:\/\/[a-zA-Z0-9.-]+|https?:\/\/(127\.0\.0\.1|localhost|\[::1\]))(:[0-9]{1,5})?\/(api\/)?v1$/;
-    return new Map([...records].filter(([api, record]) =>
-      typeof api === "string" && api.length <= 512 && endpoint.test(api) &&
-      URL.canParse(api) && new URL(api).href === api && record?.secret));
-  } catch {
-    return new Map();
-  }
-}
-
-// A replacement sign-in at the same URL needs its own sharing decision.
-function gatewayIdentity(api) {
-  const secret = savedGateways().get(api)?.secret;
-  check(secret);
-  const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
-  hash.init(hash.SHA256);
-  const bytes = new TextEncoder().encode(secret);
-  hash.update(bytes, bytes.length);
-  return hash.finish(true);
-}
-
-function gatewayCredentials(api) {
-  const secret = savedGateways().get(api)?.secret;
-  check(secret);
-  const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
-  const saved = JSON.parse(cipher.decryptString(secret));
-  check(saved.api === api && typeof saved.key === "string" && /^[!-~]+$/.test(saved.key));
-  return { secret, key: saved.key };
-}
-
-async function chooseGateway(win) {
-  const apis = [...savedGateways().keys()];
-  check(apis.length);
-  const index = { value: 0 };
-  if (apis.length > 1 && !Services.prompt.select(win, "Choose Otari server",
-    "Which server should handle your chats?", apis, index)) return null;
-  const api = apis[index.value];
-  if (!Services.prompt.confirm(win, "Use Otari?",
-    "Skink will send messages, tool definitions and page content the agent reads to " +
-    api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
-  const models = await gatewayModels(win, api);
-  const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
-  return { api, model: model.id };
-}
-
-async function gatewayModels(win, api) {
-  const { secret, key } = gatewayCredentials(api);
-  const controller = new win.AbortController();
-  const timer = win.setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(api + "/models", {
-      headers: { Authorization: "Bearer " + key }, credentials: "omit",
-      redirect: "error", signal: controller.signal,
-    });
-    check(response.ok);
-    const { data } = await response.json();
-    const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
-      (m.type == null || m.type === "chat") &&
-      (m.supported_parameters == null || m.supported_parameters.includes("tools")));
-    check(models.length && savedGateways().get(api)?.secret === secret);
-    return models;
-  } finally {
-    win.clearTimeout(timer);
-  }
-}
-
 // The agent refuses when free memory is below its estimate, and reports both.
 export function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
   const gb = bytes => (bytes / 2 ** 30).toFixed(1);
@@ -231,9 +167,11 @@ function agentEnvironment(testRoot, home) {
 const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn } = options;
+  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
+  // An online model starts only with the person's yes, whoever calls this.
+  if (model === "--gateway") checkGrant(grant);
   await IOUtils.makeDirectory(cwd, { permissions: 0o700 });
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const environment = agentEnvironment(testRoot, home);
@@ -286,7 +224,7 @@ export async function startAgent(model, gateway, options = {}) {
 
 // The agent owns the durable policy. Settings use a model-free ACP process
 // so the same store works before chat connects and after it disconnects.
-async function permissionRequest(params) {
+export async function permissionRequest(params) {
   const proc = await startAgent("--setup");
   try {
     await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skink/permissions", params }) + "\n");
@@ -1177,7 +1115,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     msg.method = "_skink/prompt";
     if (route.provider === "Local") {
       if (!this.localVerified) {
-        check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
+        await verifyLocalModel();
         this.localVerified = true;
       }
       msg.params.route = "local";
@@ -1207,11 +1145,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     check(target?.model && !this.prompt && !this.reloading && this.pages.has(session));
     this.modelMenus.delete(session);
     if (target.provider !== "Local" && !this.sameDestination(current, target) &&
-        !Services.prompt.confirm(win, "Share this conversation?",
-          "Switch this chat to " + target.name + " at " + target.destination + "? " +
-          "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
-          "including any page content or tool results in them. The new provider also receives tool definitions " +
-          "and any page content it reads. Other chats, saved memories and credentials stay private."))
+        !confirmShare(win, target))
       return null;
     this.window();
     check(!this.prompt && !this.reloading && this.pages.has(session));
@@ -1223,7 +1157,8 @@ export class SkinkUIParent extends JSWindowActorParent {
     const service = await ChatGPT.start(() => this.prompt?.route);
     try {
       win.document.getElementById("model-file").textContent = "Default · ChatGPT · " + service.label + " · Manage providers…";
-      const proc = await startAgent("--gateway", service.gateway);
+      const proc = await startAgent("--gateway", service.gateway, {
+        grant: grantSavedChoice({ provider: "ChatGPT", account: service.account }) });
       this.chatGPT = service;
       proc.wait().finally(() => service.close()).catch(() => {});
       return proc;
@@ -1234,12 +1169,13 @@ export class SkinkUIParent extends JSWindowActorParent {
   }
 
   async startGateway(win) {
-    const { api, model } = JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
+    const { api, model } = savedGateway();
     this.gateway = {api, model, account:gatewayIdentity(api)};
     const { secret, key } = gatewayCredentials(api);
     this.watchGateways(win, api, secret);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
-    return startAgent("--gateway", { api, model, key });
+    return startAgent("--gateway", { api, model, key }, {
+      grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
   }
   historyLoads = new Map();
   meetingIds = new Set();
@@ -1628,9 +1564,14 @@ export class SkinkUIParent extends JSWindowActorParent {
     }
     switch (action) {
       case "permissions.load": {
-        const policy = await permissionRequest({});
-        this.permissionRevision = policy.revision;
-        return policy;
+        // In the same queue as the saves, or an older read could answer after a save and put its revision back.
+        const load = this.permissionWrites.then(async () => {
+          const policy = await permissionRequest({});
+          this.permissionRevision = policy.revision;
+          return policy;
+        });
+        this.permissionWrites = load.catch(() => {});
+        return load;
       }
       case "permissions.save": {
         check(["access", "acting", "tools"].includes(key));
@@ -1749,8 +1690,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         this.choosing = true;
         try {
           if (key === "chatgpt") {
-            if (!Services.prompt.confirm(win, "Use ChatGPT?",
-              "Skink will use your ChatGPT plan and send messages, tool definitions and page content the agent reads to OpenAI. This choice is saved until you change providers.")) return false;
+            if (!confirmChatGPT(win)) return false;
             const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
             const login = this.login = new AbortController();
             try {
@@ -1773,7 +1713,7 @@ export class SkinkUIParent extends JSWindowActorParent {
               if (!selection) return false;
               this.window();
               check(this.setup && !this.reloading);
-              Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify(selection));
+              saveGateway(selection);
               return await win.skinkChooseProvider("--gateway");
             } catch {
               return { error: "Could not connect to Otari. Check your sign-in and connection, then try again." };
