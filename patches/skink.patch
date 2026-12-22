@@ -41,10 +41,32 @@ index 769a943bea..b04b5979b8 100644
          content/browser/browser-a11yUtils.js          (content/browser-a11yUtils.js)
          content/browser/browser-addons.js             (content/browser-addons.js)
          content/browser/browser-captivePortal.js      (content/browser-captivePortal.js)
+diff --git a/browser/base/content/browser-menubar.js b/browser/base/content/browser-menubar.js
+--- a/browser/base/content/browser-menubar.js
++++ b/browser/base/content/browser-menubar.js
+@@ -12,6 +12,18 @@
+         // == edit-menu ==
+         case "menu_preferences":
+         case "menu_settings":
++          // Skink's window has no menu bar, so macOS shows the hidden window's.
++          if (
++            Services.prefs.getBoolPref("skink.app.enabled", false) &&
++            !Services.prefs.getBoolPref("skink.ui.next", false) &&
++            document.documentElement.getAttribute("windowtype") !=
++              "navigator:browser"
++          ) {
++            ChromeUtils.importESModule(
++              "moz-src:///browser/components/BrowserContentHandler.sys.mjs"
++            ).openSkinkSettings();
++            break;
++          }
+           openPreferences(undefined);
+           break;
+ 
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
-@@ -409,6 +409,40 @@
+@@ -409,6 +409,47 @@
    });
  }
 
@@ -82,10 +104,17 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  );
 +}
 +
++// The menu bar's Settings: Skink's own page, in a new window if none is open.
++export function openSkinkSettings() {
++  const links = skinkLinks(openSkinkWindow());
++  links.settings = true;
++  links.ready?.();
++}
++
  function openPreferences(cmdLine) {
    openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:preferences");
  }
-@@ -580,6 +614,21 @@
+@@ -580,6 +621,21 @@
        }
      } catch (e) {
        console.error(e);
@@ -107,7 +136,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1852,21 @@
+@@ -1803,6 +1859,21 @@
        }
      }
 
