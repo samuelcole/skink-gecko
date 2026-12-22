@@ -1055,16 +1055,18 @@
    const current = load();
 --- a/src/acp/chatSessionStore.ts
 +++ b/src/acp/chatSessionStore.ts
-@@ -454,6 +454,16 @@
+@@ -454,6 +454,18 @@
      notification
    ) => {
      const entry = getOrCreateEntry(notification.sessionId);
 +    // The agent sends each question back, for windows that didn't ask it. This
-+    // one drew it on submit, so adding the echo would show it twice.
++    // one drew it on submit, so adding the echo would show it twice. (/clear
++    // is sent without being drawn, so its echo stays.)
 +    if (
 +      notification.update.sessionUpdate === 'user_message_chunk' &&
 +      !notification.update.messageId &&
 +      (entry.activePromptAttemptId || entry.pendingCancelPromptAttemptId) &&
++      entry.messages.at(-1)?.role === 'user' &&
 +      entry.chatState !== ChatState.LoadingConversation
 +    ) {
 +      return snapshotFromEntry(entry);

@@ -3284,6 +3284,17 @@ class Native(e2e.Skink):
         self.wait(lambda: self.text().count("An orchid.") == 2, "the replies after a reload", 20)
         self.assertEqual(once(), [1, 1])
 
+    def test_chatgpt_clear(self):
+        # Sent without being drawn, so the agent's copy is the one to show.
+        self.connect_chatgpt()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "An orchid." in self.text(), "reply", 20)
+        self.send_question("/clear")
+        self.wait(lambda: self.fixture("return fixture.requests.length") == 2, "the second request", 20)
+        self.wait(lambda: "An orchid." in self.text(), "reply after clearing", 20)
+        self.assertNotIn("Name a flower.", self.text())
+        self.assertEqual(self.text().count("/clear"), 1)
+
     def test_recovery(self):
         self.welcome()
         (self.root / "missing.gguf").symlink_to(e2e.args.gguf)
@@ -3999,6 +4010,8 @@ if __name__ == "__main__":
                     "Native.test_memory_restart",
                     "Native.test_memory_refusal",
                     "Native.test_chatgpt_failed_turn",
+                    "Native.test_chatgpt_question_once",
+                    "Native.test_chatgpt_clear",
                     "Native.test_memory_reload_refusal",
                     "Native.test_memory_meeting_refusal",
                     "Native.test_memory_retain_waits",
