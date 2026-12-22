@@ -209,6 +209,8 @@ def open_page(url):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
         urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
 sid = held = None
+# Unbuffered: select() can't see a second message that a buffer already took.
+stdin = open(0, "rb", 0)
 n = sessions = 0
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
@@ -216,8 +218,8 @@ while True:
     resumed = held is not None and os.path.exists(data + "/go")
     if resumed: line, held = held, None
     else:
-        if not select.select([sys.stdin], [], [], 0.1)[0]: continue
-        line = sys.stdin.readline()
+        if not select.select([stdin], [], [], 0.1)[0]: continue
+        line = stdin.readline().decode()
     if not line: break
     m = json.loads(line)
     method = m.get("method")
@@ -930,7 +932,8 @@ class UINext(unittest.TestCase):
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/a.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        closed = False
+        self.addCleanup(lambda: closed or self.screenshot(m, self._testMethodName))
         self.wait_agent_ready(m)
         done = "[data-testid=composer-done]"
         box = "[data-testid=composer-input]"
@@ -996,6 +999,7 @@ class UINext(unittest.TestCase):
         windows = len(m.chrome_window_handles)
         self.close_key(m)
         self.wait(lambda: self.proc.poll() is not None or len(m.chrome_window_handles) < windows, "Cmd-W to close the window")
+        closed = True
 
     def test_done_stops_the_work_first(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
