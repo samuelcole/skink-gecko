@@ -1053,3 +1053,22 @@
 +
  export function revokeSiteTools(origin: string): void {
    const current = load();
+--- a/src/acp/chatSessionStore.ts
++++ b/src/acp/chatSessionStore.ts
+@@ -454,6 +454,16 @@
+     notification
+   ) => {
+     const entry = getOrCreateEntry(notification.sessionId);
++    // The agent sends each question back, for windows that didn't ask it. This
++    // one drew it on submit, so adding the echo would show it twice.
++    if (
++      notification.update.sessionUpdate === 'user_message_chunk' &&
++      !notification.update.messageId &&
++      (entry.activePromptAttemptId || entry.pendingCancelPromptAttemptId) &&
++      entry.chatState !== ChatState.LoadingConversation
++    ) {
++      return snapshotFromEntry(entry);
++    }
+     if (shouldClearProgressMessage(notification)) {
+       entry.progressMessage = undefined;
+     }

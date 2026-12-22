@@ -3250,7 +3250,7 @@ class Native(e2e.Skink):
         try:
             with self.subTest("live"):
                 self.wait(lambda: note in self.text(), "a visible failure", 30)
-                self.assertIn("Name a flower.", self.text())
+                self.assertEqual(self.text().count("Name a flower."), 1)
         finally:
             shot("failed.png")
         with self.subTest("saved"):
@@ -3267,6 +3267,22 @@ class Native(e2e.Skink):
                 self.wait(lambda: "Name a flower." in self.text(), "the question after a reload", 20)
             finally:
                 shot("reloaded.png")
+
+    def test_chatgpt_question_once(self):
+        # The agent sends each question back; the chat has already drawn it.
+        self.connect_chatgpt()
+        questions = ["Name a flower.", "Name one more."]
+        once = lambda: [self.text().count(question) for question in questions]
+        for i, question in enumerate(questions):
+            self.send_question(question)
+            self.wait(lambda: self.text().count("An orchid.") == i + 1, f"reply {i + 1}", 20)
+        self.assertEqual(once(), [1, 1])
+        self.js("document.getElementById('chat').reload()")
+        self.wait_for_chat_document("ChatGPT")
+        self.wait_for_chat()
+        self.open_history(1)
+        self.wait(lambda: self.text().count("An orchid.") == 2, "the replies after a reload", 20)
+        self.assertEqual(once(), [1, 1])
 
     def test_recovery(self):
         self.welcome()
