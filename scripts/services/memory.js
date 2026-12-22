@@ -20,17 +20,21 @@ export function disclosureRefusal(session, args, paneTool) {
 const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 const join = (...args) => PathUtils.join(...args);
+const PLATFORM = {
+  Darwin: {asset:"Skink-Memory.zip", python:["bin", "python3.12"]},
+  Linux: {asset:"Skink-Memory-linux-x86_64.tar.gz", python:["bin", "python3.12"]},
+  WINNT: {asset:"Skink-Memory-windows-x86_64.tar.gz", python:["python.exe"]},
+}[Services.appinfo.OS];
 class Runtime {
   state = {state: "not-installed"};
   status = () => this.state;
   onStatus = fn => { this.notify = fn; };
-  serverBinary = () => join(this.root, "runtime", "python", "bin", "python3.12");
+  serverBinary = () => join(this.root, "runtime", "python", ...PLATFORM.python);
 
-  isMac = Services.appinfo.OS === "Darwin";
-
-  constructor(storageDir, env) {
+  constructor(storageDir, env, runtimeFolder) {
     this.env = env;
     this.storageDir = storageDir;
+    this.runtimeFolder = runtimeFolder;
   }
 
   async initialize() {
@@ -39,9 +43,8 @@ class Runtime {
     const {build, sha256} = await IOUtils.readJSON(resource);
     if (!/^[0-9]+$/.test(build) || !/^[0-9a-f]{64}$/.test(sha256)) return;
     this.digest = sha256;
-    const asset = this.isMac ? "Skink-Memory.zip" : "Skink-Memory-linux-x86_64.tar.gz";
-    this.url = "https://github.com/samuelcole/skink-gecko/releases/download/build-" + build + "/" + asset;
-    this.root = join(this.storageDir, "runtimes", sha256);
+    this.url = "https://github.com/samuelcole/skink-gecko/releases/download/build-" + build + "/" + PLATFORM.asset;
+    this.root = join(this.storageDir, "runtimes", this.runtimeFolder(sha256));
     if (await IOUtils.exists(this.serverBinary()) && await IOUtils.exists(join(this.root, "installed")))
       this.state = {state: "installed"};
   }
@@ -51,8 +54,9 @@ class Runtime {
     if (!this.digest) throw new Error("This build has no published memory runtime");
     const parent = PathUtils.parent(this.root);
     await IOUtils.makeDirectory(parent, {permissions: 0o700});
-    const stage = join(parent, crypto.randomUUID());
-    const archive = stage + (this.isMac ? ".zip" : ".tar.gz");
+    // Short, because Windows limits a whole path to 259 characters.
+    const stage = join(parent, crypto.randomUUID().slice(0, 8));
+    const archive = stage + PLATFORM.asset.slice(PLATFORM.asset.indexOf("."));
     await IOUtils.makeDirectory(stage, {permissions: 0o700});
     try {
       this.download = await Downloads.createDownload({
@@ -64,13 +68,17 @@ class Runtime {
       if (await IOUtils.computeHexDigest(archive, "sha256") !== this.digest)
         throw new Error("Memory archive does not match this app");
       if (this.cancelled) return;
-      this.proc = await Subprocess.call(this.isMac
-        ? {command:"/usr/bin/ditto", arguments:["-x", "-k", archive, stage], environment:this.env}
-        : {command:"/usr/bin/tar", arguments:["-xzf", archive, "-C", stage], environment:this.env});
+      this.proc = await Subprocess.call({environment:this.env, ...{
+        Darwin: () => ({command:"/usr/bin/ditto", arguments:["-x", "-k", archive, stage]}),
+        Linux: () => ({command:"/usr/bin/tar", arguments:["-xzf", archive, "-C", stage]}),
+        // Windows' tar can misread a path that isn't ASCII, such as one with the user's name, so it gets none.
+        WINNT: () => ({command:join(this.env.PATH, "tar.exe"),
+          arguments:["-xzf", "../" + PathUtils.filename(archive)], workdir:stage}),
+      }[Services.appinfo.OS]()});
       if (this.cancelled) await this.proc.kill();
       const {exitCode} = await this.proc.wait();
       if (this.cancelled) return;
-      if (exitCode || !await IOUtils.exists(join(stage, "runtime", "python", "bin", "python3.12")))
+      if (exitCode || !await IOUtils.exists(join(stage, "runtime", "python", ...PLATFORM.python)))
         throw new Error("Invalid memory archive");
       await IOUtils.writeUTF8(join(stage, "installed"), this.digest);
       if (this.cancelled) return;
@@ -159,13 +167,12 @@ async function adoptLegacy(source, target) {
   }
 }
 
-export async function memoryServices(owner, dir) {
+export async function memoryServices(owner, dir, env, runtimeFolder) {
   const agent = params => owner.memoryRequest(params);
   const storageDir = join(dir, "native", "memory");
   const legacy = join(PathUtils.profileDir, "skink-memory");
   let changing = false;
-  const env = {HOME: dir, PATH: "/usr/bin:/bin"};
-  const runtime = new Runtime(dir, env);
+  const runtime = new Runtime(dir, env, runtimeFolder);
   await runtime.initialize();
   let {enabled} = await agent({action:"status"});
   const host = createMemoryHost({

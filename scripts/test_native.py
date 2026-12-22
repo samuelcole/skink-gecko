@@ -496,8 +496,16 @@ class Native(e2e.Skink):
             if (panel.state !== "open" || !prompt) return false;
         """
 
-        def ask():
+        def asked():
+            # A click is lost if the pane hasn't painted yet.
             self.click()
+            time.sleep(0.5)
+            return self.js("""
+                return !!window.PopupNotifications.getNotification("skink-agent", window.skinkPaneHost.selected());
+            """)
+
+        def ask():
+            self.wait(asked, "page's request")
             self.wait_js("permission prompt", prompt + """
                 const description = prompt.querySelector(".popup-notification-description");
                 const text = description.textContent;
@@ -527,6 +535,80 @@ class Native(e2e.Skink):
         self.js("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
         self.wait_js("withdraw on close", 'return document.getElementById("notification-popup").state === "closed"')
         self.assertFalse(self.server.received_post)
+
+    def test_gateway_page_permissions_early(self):
+        # The page loads before the chat's layout says where its pane goes.
+        self.choose_gateway()
+        (self.pages / "early.html").write_text("""<!doctype html><script>
+            const list = () => agent.permissions.list().then(
+              result => document.title = result.scopes["model:prompt"], error => document.title = error.name);
+            if (window.agent) list();
+            else addEventListener("skink-permissions-ready", list, {once:true});
+            </script>""")
+        self.js("""
+            const host = window.skinkPaneHost;
+            window.place = host.place;
+            host.place = browser => { window.held = browser; };
+        """)
+        self.incoming("-url", self.url + "/early.html")
+        self.wait_js("page loaded unseen", "return window.held?.skinkChat?.documentId && !window.held.webProgress.isLoadingDocument")
+        time.sleep(0.5)
+        self.js("""
+            const chat = window.held.skinkChat;
+            window.skinkPaneHost.place = window.place;
+            chat.request("pane.place", chat.placement ?? {left:420, top:40, width:600, height:600});
+        """)
+        self.title("not-granted")
+
+    def test_gateway_page_permissions_covered(self):
+        # A sign-in popup covers the chat's page, sends it somewhere new and closes.
+        self.choose_gateway()
+        script = """<!doctype html><script>
+            const list = () => agent.permissions.list().then(
+              result => document.title = NAME + result.scopes["model:prompt"],
+              error => document.title = NAME + error.name);
+            if (window.agent) list();
+            else addEventListener("skink-permissions-ready", list, {once:true});
+            </script>"""
+        (self.pages / "before.html").write_text(script.replace("NAME", '"before "') + """
+            <button style="width:200px;height:60px">Sign in</button><script>
+            document.querySelector("button").onclick = () => {
+              window.open("popup.html");
+              location = "after.html";
+            };
+            </script>""")
+        (self.pages / "popup.html").write_text("<!doctype html><title>popup</title>")
+        (self.pages / "after.html").write_text(script.replace("NAME", '"after "'))
+        self.incoming("-url", self.url + "/before.html")
+        self.title("before not-granted")
+        self.js("window.covered = window.skinkPaneHost.selected()")
+        # Showing the page has to be enough, without the chat placing it again.
+        self.js("""
+            const chat = window.covered.skinkChat, request = chat.request;
+            chat.request = function(method, ...rest) {
+              return method === "pane.place" ? undefined : request.call(this, method, ...rest);
+            };
+        """)
+
+        def opened():
+            # A click is lost if the pane hasn't painted yet.
+            if self.js("return window.skinkPaneHost.selected() === window.covered"):
+                self.click()
+                time.sleep(0.5)
+            return self.js("return window.skinkPaneHost.selected() !== window.covered")
+
+        self.wait(opened, "popup")
+        self.wait_js("covered page moved on", """
+            const pane = window.covered;
+            return pane.currentURI.spec === arguments[0] && !pane.webProgress.isLoadingDocument &&
+                pane.skinkChat.documentId === String(pane.browsingContext.currentWindowGlobal.innerWindowId);
+        """, self.url + "/after.html")
+        self.title("popup")
+        time.sleep(1)
+        self.assertEqual(self.js("return window.covered.contentTitle"), "", "a covered page must not be told it can ask")
+        self.js("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
+        self.assertTrue(self.js("return window.skinkPaneHost.selected() === window.covered"))
+        self.title("after not-granted")
 
     def test_page_apis(self):
         self.choose_gateway()
@@ -1486,6 +1568,19 @@ class Native(e2e.Skink):
     def test_gateway(self):
         self.gateway(False)
 
+    def test_gateway_environment(self):
+        import psutil
+
+        self.choose_gateway()
+        agents = [p for p in psutil.Process(self.app.pid).children(recursive=True)
+                  if p.name() in ("skink-agent", "skink-agent.exe")]
+        self.assertTrue(agents, "the agent runs under the app")
+        home, system = ("USERPROFILE", {"SYSTEMROOT"}) if e2e.WINDOWS else ("HOME", set())
+        for agent in agents:
+            env = {name.upper(): value for name, value in agent.environ().items()}
+            self.assertEqual(set(env), {home, "PATH", "SKINK_BROWSER_APPROVALS"} | system)
+            self.assertEqual(Path(env[home]).resolve(), (self.root / "goose").resolve())
+
     def test_gateway_restore(self):
         self.choose_gateway()
         self.server.granted = threading.Event()
@@ -2412,7 +2507,7 @@ class Native(e2e.Skink):
 
     def test_provider_switch(self):
         self.connect_search()
-        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), e2e.args.gguf)
+        self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), str(Path(e2e.args.gguf)))
         self.assertFalse(self.js('return Services.prefs.prefHasUserValue("skink.agent.gateway")'))
         self.js('document.getElementById("model-file").click()')
         self.wait(lambda: self.js("""
@@ -3945,7 +4040,7 @@ class Native(e2e.Skink):
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             manifest = e2e.resources(app) / "skink-memory.json"
             if manifest.exists():
                 self.assertEqual(json.loads(manifest.read_text())["sha256"], digest.hexdigest())
@@ -3962,7 +4057,7 @@ class Native(e2e.Skink):
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             helper = e2e.resources(app) / "bin/parakeet/meeting-audio"
             helper.unlink(missing_ok=True)
             for name, words in [("meeting", "We agreed to launch on Tuesday. The launch date is Tuesday."),
@@ -3988,7 +4083,7 @@ sys.stdin.read()
             helper.chmod(0o700)
         if self._testMethodName == "test_missing":
             app = self.root / e2e.APP
-            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            e2e.copy_app(e2e.args.app.resolve(), app)
             (e2e.resources(app) / "bin/skink-agent").unlink()
         if self._testMethodName in ("test_chatgpt_switch_local", "test_memory_switch_refusal", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()
