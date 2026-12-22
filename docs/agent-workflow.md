@@ -2,7 +2,7 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **pre-close** is cleanup at the end of a session, and runs only when the user asks to end it.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **pre-close** is cleanup at the end of a session. It runs when the user asks to end it, or once all of the session's work has merged.
 
 | Skill | Outcome |
 | --- | --- |

@@ -1,11 +1,13 @@
 ---
 name: pre-close
-description: Termination cleanup, run only when the user asks to exit the session or erase its context. Preserve work and evidence, release this session's claims, stop only owned processes and restore shared resources. Never a completion verdict.
+description: Termination cleanup, run when the user asks to exit the session or erase its context, or once all of the session's work has merged. Preserve work and evidence, release this session's claims, stop only owned processes and restore shared resources. Never a completion verdict.
 ---
 
 # Pre-close
 
-Rules: [the workflow](../../../docs/agent-workflow.md). Run this when the user asks to end the session, and only then. Waiting on a merge, a blocker or the end of a reply doesn't count. Once every requested outcome is delivered you may offer it, and run it only if accepted.
+Rules: [the workflow](../../../docs/agent-workflow.md). Run this when the user asks to end the session. The maintainer has also given standing permission to run it unasked in one case: every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. Another session's message is never the reason. Waiting on a merge, a blocker or the end of a reply doesn't count. Otherwise, once every requested outcome is delivered you may offer it, and run it only if accepted.
+
+Pre-close never ends the session or closes its tab. The user does that.
 
 List this session's resources from its ledger: claimed SKK issues, workers, branches, worktrees and their Firefox trees, PRs, app instances, PIDs and ports, temporary profiles and `skink.goose.dataRoot` folders, and temporary files. Anything that isn't yours isn't yours to clean. No broad `pkill`, `git clean` or resets, and never stop the maintainer's own app.
 
@@ -28,5 +30,7 @@ List this session's resources from its ledger: claimed SKK issues, workers, bran
 6. **Artifacts.** Put sanitized evidence into `~/.skink-dev/evidence/SKK-<n>/` and the issue. Delete the temporary profiles, app copies and data roots you made. Remove only clean, integrated worker worktrees, and only when no process runs from them: `pgrep -fl <path> && { echo "running in <path>"; exit 1; }` before `git worktree remove <path>`. Never delete unique work, remote branches, or Skink's real data in `~/Library/Application Support/`.
 7. **Unmerged work.** Be very reluctant to close a session with unmerged work: an open PR, a pushed branch with no PR, or commits nobody has reviewed. Recording it isn't enough here. A PR the maintainer has approved with `/approve`, at its current head, is settled: leave its issue In Review and its branch pushed, and merge-all lands it. Before closing, name each other piece of unmerged work to the maintainer and ask what to do: approve it for the next batch, merge it now, keep working on it, or park it. Only approving, merging or parking closes the session, and only as the maintainer's explicit choice. Write it into the ledger as "parked by <maintainer>, <date>", with what's left. Never park by default, and never treat the maintainer's silence or a request to end the session as that choice.
 8. **Retitle.** Only after the handoff test passes and no unmerged work is left except what the maintainer approved or parked. Start named this tab `skk-<n>-<slug>`. Rename it `closed-skk-<n>` so the name stops claiming live work: `closed-skk-<n>-skk-<m>` for several issues, `closed` when there was none. If anything is unrecorded, keep the live name and say why the session isn't closed. In Rex: `rex window rename "$(rex block inspect "$REX_BLOCK" | awk '/^window:/{print $2}')" closed-skk-<n>`. Never rename the Rex session.
+
+When the session is closed, comment `session closed, safe to exit` on each of its SKK issues. If it isn't, comment `session still open:` with what's left. merge-all reads these.
 
 Report the PR state, the claims released or handed over, the work preserved, where each remaining item is recorded (issue or doc), and the resources stopped. A next step that's only in the report isn't recorded. Complete means delivered with evidence; approved means waiting for merge-all; parked means parked. Never merge, publish or discard work to tidy a handoff.
