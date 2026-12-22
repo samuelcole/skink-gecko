@@ -77,3 +77,17 @@ index 7a39e2f..6ee88bc 100755
  
    ; Load version info for uninstall ping (sent after uninstall is complete)
    ReadINIStr $InstalledVersion "$INSTDIR\application.ini" "App" "Version"
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+index b3ceb31..264e404 100644
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -4681,7 +4681,8 @@ with only_when(target_is_windows):
+ 
+     @depends(target.abi)
+     def desktop_launcher_enabled(abi):
+-        return abi == "msvc"
++        # Firefox's launcher downloads Firefox when the app is missing.
++        return False
+ 
+     set_config("DESKTOP_LAUNCHER_ENABLED", True, when=desktop_launcher_enabled)
+     set_define("DESKTOP_LAUNCHER_ENABLED", True, when=desktop_launcher_enabled)

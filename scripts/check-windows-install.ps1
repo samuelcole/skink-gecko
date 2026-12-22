@@ -36,7 +36,11 @@ function Install {
   $files = Get-ItemProperty "$($browsers[0])\FileAssociations"
   Check 'it opens http, https and .html' ($urls.http -and $urls.https -and $files.'.html')
   Check 'the Start menu has it' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Skink Gecko.lnk")
-  Check 'no scheduled task' (-not (Get-ScheduledTask | Where-Object { $_.TaskName -match 'Firefox|Skink' }))
+  # A PC with Mozilla's Firefox has its tasks too, so look for ones that name or run this one.
+  $tasks = @(Get-ScheduledTask | Where-Object {
+    $_.TaskName -like '*Skink*' -or ($_.Actions.Execute -join ' ') -like '*Skink Gecko*' })
+  Check "no scheduled task $($tasks.TaskName)" ($tasks.Count -eq 0)
+  Check 'no Firefox launcher' (-not (Test-Path "$app\desktop-launcher"))
 }
 
 if ($Step -eq 'install') { Install; exit }
