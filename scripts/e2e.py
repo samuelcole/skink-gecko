@@ -1541,6 +1541,7 @@ class Skink(unittest.TestCase):
             return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
                 !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");
         """, self.url))
+        self.wait(lambda: self.ui("return !!window.wrappedJSObject.electron"), "the chat page's API")
         self.ui("""
             const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
             window.wrappedJSObject.electron.search.web(request).then(result => {
