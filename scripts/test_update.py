@@ -7,7 +7,7 @@ Gatekeeper's answer are real; nothing is signed and no installed app is
 touched. Relaunching is checked with a stand-in for /usr/bin/open, because
 the real one would start a published build on the user's own profile.
 
-  scripts/slot.sh run -- ./mach python "$PWD/scripts/test_update.py" \\
+  scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" \\
       "<path>/Skink Gecko.app" "<older build>/Skink Gecko.app" \\
       "<newer build>/Skink Gecko.app" [--output DIR] [unittest args...]
 """

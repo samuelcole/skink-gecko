@@ -20,10 +20,10 @@ app or profile; see AGENTS.md's "Rendered checks" section). Three checks:
   panes in this window rather than a new Firefox window, and a popup pane
   closes via window.close().
 
-Run with the Firefox checkout's ./mach python, from a build slot, with
+Run with the Firefox checkout's ./mach python, in the shared tools tree, with
 absolute paths:
 
-  scripts/slot.sh run -- ./mach python "$PWD/scripts/test_ui_next.py" \\
+  scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_ui_next.py" \\
       "<path>/Skink Gecko.app" [--output DIR] [unittest args...]
 """
 
