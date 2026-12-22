@@ -102,8 +102,9 @@ export function installMeeting(win) {
     try {
       notes.textContent = await summarize(win, transcript.textContent);
       status.textContent = "Meeting summary";
-    } catch {
-      status.textContent = "Summary unavailable. Try again when the local model is idle.";
+    } catch (error) {
+      status.textContent = error.name === "SkinkNotEnoughMemory" ? error.message
+        : "Summary unavailable. Try again when the local model is idle.";
       retry.hidden = false;
     } finally {
       reset();
