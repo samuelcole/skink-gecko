@@ -34,6 +34,10 @@ The to-do list, with a scripted agent, needs no model either:
   on show, not to another that starts first.
 - test_an_opening_page_does_not_interrupt_typing: a page the agent opens
   leaves the keyboard in the reply box.
+- test_page_permission_prompts: a page's request for the location,
+  notifications, camera or microphone asks first and gets the answer given.
+- test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
+  show waits for it, names its own site, and goes when the page does.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
@@ -274,7 +278,7 @@ class UINext(unittest.TestCase):
     model: "Path | None" = None
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False) -> Marionette:
+                again: bool = False, extra_prefs: dict = {}) -> Marionette:
         """again: start the copy this test already ran, with the same profile
         and data, after quit_app()."""
         if again:
@@ -324,6 +328,7 @@ class UINext(unittest.TestCase):
             # AGENTS.md pitfall: Firefox blocks window.open while a page is
             # still loading. Harmless for the other checks in this file.
             "dom.disable_open_during_load": False,
+            **extra_prefs,
         }
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -1011,6 +1016,151 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, "the agent's page")
         self.assertEqual(m.execute_script("return [document.activeElement?.dataset.testid, document.activeElement?.value]"),
                          ["composer-input", "half a thought"])
+
+    def serve_permission_pages(self) -> int:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "geo").write_text('{"location": {"lat": 40, "lng": -73}, "accuracy": 10}')
+        # Each click asks for the next thing, and the title says what came back.
+        (folder / "ask.html").write_text("""<!doctype html><title>ready</title>
+            <button style="position:absolute;left:0;top:0;width:180px;height:48px">Ask</button><script>
+            const media = want => navigator.mediaDevices.getUserMedia(want).then(s => {
+              const state = s.getTracks()[0].readyState; s.getTracks().forEach(t => t.stop()); return state; });
+            const asks = [
+              ["location", () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(p => ok(p.coords.latitude), no))],
+              ["notifications", () => Notification.requestPermission()],
+              ["camera", () => media({video: true})],
+              ["microphone", () => media({audio: true})]];
+            document.querySelector("button").onclick = async () => {
+              const [name, ask] = asks.shift();
+              document.title = name + " " + await ask().catch(e => e.name ?? "error " + e.code);
+            }</script>""")
+        # Asks as it loads, as a store or a map does.
+        (folder / "eager.html").write_text("""<!doctype html><title>eager</title><h1>Eager page</h1><script>
+            navigator.geolocation.getCurrentPosition(() => document.title = "allowed", () => document.title = "refused")
+            </script>""")
+        (folder / "quiet.html").write_text("<!doctype html><title>quiet</title><h1>Quiet page</h1>")
+
+        class Handler(SimpleHTTPRequestHandler):
+            def do_POST(self):  # Firefox posts to its location service.
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.do_GET()
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.permission_prefs = {
+            "media.navigator.streams.fake": True,
+            "geo.provider.use_corelocation": False,
+            "geo.provider.network.url": f"http://127.0.0.1:{server.server_port}/geo",
+        }
+        return server.server_port
+
+    def prompt(self, m: Marionette):
+        """What the open page prompt says, or None."""
+        return m.execute_script("""
+            const panel = document.getElementById("notification-popup");
+            const prompt = panel?.querySelector("popupnotification:not([hidden])");
+            return panel?.state === "open" && prompt
+              ? ["label", "name", "endlabel"].map(a => prompt.getAttribute(a) ?? "").join("") : null;
+        """)
+
+    def pending(self, m: Marionette) -> int:
+        """Requests held for any page, shown or not."""
+        return m.execute_script("""
+            return [...document.getElementById("panes").children]
+              .reduce((n, b) => n + (window.PopupNotifications?.getNotificationsForBrowser(b).length ?? 0), 0);
+        """)
+
+    def answer(self, m: Marionette, allow: bool) -> None:
+        time.sleep(1)  # Firefox ignores a click in a prompt's first half second.
+        m.execute_script("""
+            const prompt = document.querySelector("#notification-popup popupnotification:not([hidden])");
+            (arguments[0] ? prompt.button : prompt.secondaryButton).click();
+        """, script_args=[allow])
+
+    def test_page_permission_prompts(self):
+        port = self.serve_permission_pages()
+        url = f"http://127.0.0.1:{port}/ask.html"
+        m = self.run_app(ui_next=True, url=url, extra_prefs=self.permission_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        title = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle")
+        self.wait(lambda: title() == "ready", "the page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        for name, allow, expected in (("location", True, "40"), ("notifications", False, "denied"),
+                                      ("camera", True, "live"), ("microphone", False, "NotAllowedError")):
+            with self.subTest(name):
+                m.execute_script("""
+                    const {x, y} = window.skinkPaneHost.selected().getBoundingClientRect();
+                    for (const type of ["mousedown", "mouseup"])
+                      window.synthesizeMouseEvent(type, x + 25, y + 16, {button: 0, clickCount: 1}, {});
+                """)
+                self.wait(lambda: self.prompt(m), f"a {name} prompt")
+                self.assertIn("127.0.0.1", self.prompt(m))
+                self.screenshot(m, f"{self._testMethodName}-{name}")
+                # Over the page's own top edge: not over the chat, and not off the window.
+                box = m.execute_script("""
+                    const r = document.getElementById("notification-popup").getBoundingClientRect();
+                    const page = window.skinkPaneHost.selected().getBoundingClientRect();
+                    return {left: r.left - page.left, top: r.top - page.top, right: page.right - r.right, width: r.width};
+                """)
+                self.assertGreater(box["width"], 100, box)
+                self.assertTrue(-24 <= box["left"] and -24 <= box["top"] <= 60 and box["right"] >= 0, box)
+                self.answer(m, allow)
+                self.wait(lambda: title() == f"{name} {expected}", f"the page to get its {name} answer")
+                self.assertIsNone(self.prompt(m))
+        # Showing prompts must not open Skink's own agent to pages.
+        self.assertEqual(self.ui_in_pane(m, tab, "return typeof window.wrappedJSObject.agent"), "undefined")
+
+    def test_a_prompt_stays_with_its_own_page(self):
+        port = self.serve_permission_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.permission_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
+        def go(n, path):
+            self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+            self.wait(lambda: (shown() or "").endswith(path), f"item {n}'s page")
+        def never_prompts(where):
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                self.assertIsNone(self.prompt(m), where)
+                time.sleep(0.1)
+
+        # Two names for this server, so each page is its own site.
+        self.add_item(m, f"open http://localhost:{port}/eager.html")
+        self.wait(lambda: self.pending(m) == 1, "the background page's request to be held")
+        never_prompts("over the list, for a page that isn't on show")
+        self.run_item(m, f"open http://127.0.0.1:{port}/quiet.html")
+        self.wait(lambda: (shown() or "").endswith("quiet.html"), "the second item's page")
+        never_prompts("over another site's page")
+
+        back()
+        go(1, "eager.html")
+        self.wait(lambda: self.prompt(m), "the held prompt, on its own page")
+        self.assertIn("localhost", self.prompt(m))
+        self.screenshot(m, f"{self._testMethodName}-own-page")
+        back()
+        self.wait(lambda: self.prompt(m) is None, "the prompt to leave with its page")
+        go(1, "eager.html")
+        self.wait(lambda: self.prompt(m), "the unanswered prompt to come back")
+
+        # The page goes somewhere else: its question goes too.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+              {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
+        """, script_args=[f"http://127.0.0.1:{port}/quiet.html"])
+        self.wait(lambda: (shown() or "").endswith("quiet.html"), "the next page")
+        self.wait(lambda: self.prompt(m) is None and self.pending(m) == 0, "the old site's prompt to be withdrawn")
+
+        # Closing the page while it asks leaves nothing behind.
+        back()
+        self.run_item(m, f"open http://localhost:{port}/eager.html")
+        self.wait(lambda: self.prompt(m), "another prompt")
+        m.execute_script("window.skinkPaneHost.close(window.skinkPaneHost.selected().browserId)")
+        self.wait(lambda: self.prompt(m) is None and self.pending(m) == 0, "the closed page's prompt to go")
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
