@@ -21,6 +21,8 @@ export interface ToolCallView {
   kind: string;
   status: string;
   permission?: PermissionOutcome;
+  /** What the call does, in the agent's words. Absent for a tool it has none for. */
+  step?: string;
 }
 
 export interface TurnView {
@@ -96,7 +98,7 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
     case "agent_message_chunk":
       return applyChunk(view, update.content, appendAgentChunk);
     case "tool_call":
-      return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status) };
+      return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
       if (!findToolCall(view.turns, update.toolCallId)) {
         // The agent always opens a tool call (tool_call) before it ever
@@ -109,7 +111,7 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
       }
       return {
         ...view,
-        turns: applyToolCallUpdate(view.turns, update.toolCallId, update.status, update._meta?.skink?.permission),
+        turns: applyToolCallUpdate(view.turns, update.toolCallId, update.status, update._meta?.skink),
       };
     }
     default:
@@ -174,7 +176,7 @@ function updateToolCallFields(turns: TurnView[], id: string, updater: (current: 
   return turns;
 }
 
-function appendToolCall(turns: TurnView[], id: string, title: string, kind: string, status: string): TurnView[] {
+function appendToolCall(turns: TurnView[], id: string, title: string, kind: string, status: string, step?: string): TurnView[] {
   const base = turns.length === 0 ? [emptyTurn()] : turns;
   // A duplicate `tool_call` open for an id already recorded — a replay
   // burst re-sending the same push — only ever needs title/kind applied:
@@ -184,7 +186,7 @@ function appendToolCall(turns: TurnView[], id: string, title: string, kind: stri
   if (findToolCall(base, id)) return updateToolCallFields(base, id, current => ({ ...current, title, kind }));
   const last = base[base.length - 1]!;
   const copy = base.slice();
-  copy[copy.length - 1] = { ...last, toolCalls: [...last.toolCalls, { id, title, kind, status }] };
+  copy[copy.length - 1] = { ...last, toolCalls: [...last.toolCalls, { id, title, kind, status, ...(step !== undefined ? { step } : {}) }] };
   return copy;
 }
 
@@ -205,11 +207,12 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  permission?: PermissionOutcome,
+  { permission, step }: { permission?: PermissionOutcome; step?: string } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
     ...(status !== undefined ? { status } : {}),
     ...(permission !== undefined ? { permission } : {}),
+    ...(step !== undefined ? { step } : {}),
   }));
 }
