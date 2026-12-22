@@ -69,7 +69,7 @@ foreach ($folder in $data) {
 }
 # Stand in for an older version that had a file this one doesn't.
 Set-Content "$app\bin\old.dll" 'old'
-Add-Content -NoNewline "$app\precomplete" "remove `"bin/old.dll`"`n"
+Add-Content -Path "$app\precomplete" -NoNewline -Value "remove `"bin/old.dll`"`n"
 Install
 Check "the update removes the old version's file" (-not (Test-Path "$app\bin\old.dll"))
 Check "the update replaces the old version's list" (-not (Select-String -Quiet 'old.dll' "$app\precomplete"))
