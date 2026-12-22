@@ -183,6 +183,11 @@ export class TaskList {
     return this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
   }
 
+  /** Ticks off an item from its conversation, and goes back to the list. */
+  async finish(id: string): Promise<void> {
+    if ((await this.tick(id, true)) && this.#state.open === id) await this.show(null);
+  }
+
   /** Takes a ticked-off item off the list, unless it was unticked since. */
   async archive(id: string): Promise<void> {
     if (this.#state.running === id || this.#tickets.has(id)) return;
