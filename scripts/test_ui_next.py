@@ -398,13 +398,21 @@ class UINext(unittest.TestCase):
         field.send_keys(text)
 
     def real_click(self, m: Marionette, selector: str) -> None:
-        """Click `selector` as a real WebElement, the same genuine click
-        Marionette sends to find_element() results, not button.click()
-        from script."""
-        button = m.execute_script("return document.querySelector(arguments[0])", script_args=[selector])
-        if button is None:
-            self.fail(f"no element for {selector!r} to click")
-        button.click()
+        """Click where `selector` is drawn, through the window's own input
+        handling, so a covered or clipped button fails. (WebElement.click()
+        needs a prompt listener that a windowless session doesn't have.)"""
+        hit = m.execute_script("""
+            const button = document.querySelector(arguments[0]);
+            if (!button) return "missing";
+            const {left, top, width, height} = button.getBoundingClientRect();
+            const [x, y] = [left + width / 2, top + height / 2];
+            if (!button.contains(document.elementFromPoint(x, y))) return "covered";
+            for (const type of ["mousemove", "mousedown", "mouseup"]) {
+              window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});
+            }
+            return "clicked";
+        """, script_args=[selector])
+        self.assertEqual(hit, "clicked", f"{selector} can't be clicked")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
         """The tool-call row (test-id contract) whose own text names a
@@ -894,7 +902,7 @@ class UINext(unittest.TestCase):
             timeout=MODEL_STEP,
         )
         self.assertEqual(
-            self.ui_in_pane(m, pane_tab, "return window.__lookupCalls;"), 0,
+            self.ui_in_pane(m, pane_tab, "return window.wrappedJSObject.__lookupCalls;"), 0,
             "lookup must not run before the agent is granted permission",
         )
 
@@ -914,7 +922,7 @@ class UINext(unittest.TestCase):
             f"the completed lookup row must record data-permission=allowed: {row}",
         )
         self.assertEqual(
-            self.ui_in_pane(m, pane_tab, "return window.__lookupCalls;"), 1,
+            self.ui_in_pane(m, pane_tab, "return window.wrappedJSObject.__lookupCalls;"), 1,
             "the page must have recorded exactly one call to lookup",
         )
 
