@@ -49,7 +49,7 @@ Every brief carries:
 - stop conditions;
 - the expected report: SHA, dirty state, receipts, limits.
 
-Workers are leaves: no fan-out, product decisions, PRs, merges or tracker edits. Each writer gets its own initialized worktree off the feature branch. Builds run in the two shared build slots (`scripts/build.sh`, `scripts/slot.sh`), which take turns on their own. Take turns with shared files, trees and ports. Stop an in-flight worker only on the maintainer's decision or an accepted checkpoint, not on a hunch.
+Workers are leaves: no fan-out, product decisions, PRs, merges or tracker edits. Each writer gets its own initialized worktree off the feature branch. Builds run in the two shared build slots (`scripts/build.sh`, `scripts/slot.sh run`) and tests on a packaged app in the shared tools tree (`scripts/slot.sh tool`); both take turns on their own. Take turns with shared files, trees and ports. Stop an in-flight worker only on the maintainer's decision or an accepted checkpoint, not on a hunch.
 
 ## Build
 
