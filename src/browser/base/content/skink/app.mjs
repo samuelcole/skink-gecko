@@ -366,8 +366,9 @@ window.PopupNotifications = new PopupNotifications(
   document.getElementById("notification-popup-box"),
   { getVisibleAnchorElement: () => strip }
 );
-// Firefox's "Password saved" hint, which this window doesn't have. Firefox
-// shows it before it saves, so without this Save closes and saves nothing.
+// Firefox's small hints ("Password saved" and the like), which this window
+// doesn't show. Save and Update show theirs before they save, so without this
+// the prompt closed and nothing was saved.
 window.ConfirmationHint = { show() {} };
 installFullScreen(window, { tabs: skinkTabs });
 
