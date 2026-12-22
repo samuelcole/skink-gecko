@@ -25,7 +25,7 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 ## What you need to run it
 
 - A Mac with Apple silicon;
-- an x86-64 PC running Windows 11. Run `skink-gecko-<version>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
+- an x86-64 PC running Windows 11. Run `skink-gecko-<version>+<N>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink Gecko** to the applications menu and `skink-gecko` to the path.
 
 To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink Gecko** to Applications. It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. After that it [updates itself](#updates).

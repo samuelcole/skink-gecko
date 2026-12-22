@@ -22,6 +22,17 @@ function Browsers {
     ForEach-Object { "HKLM:\$($_.Value)" } |
     Where-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).ApplicationName -eq 'Skink Gecko' })
 }
+# Every other program's entries, such as Mozilla Firefox's, which shares some registry folders with this one.
+function Others {
+  $registered = Get-ItemProperty 'HKLM:\SOFTWARE\RegisteredApplications'
+  $mine = @(Browsers | ForEach-Object { $_ -replace '^HKLM:\\', '' })
+  $apps = $registered.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Value -notin $mine } |
+    ForEach-Object { "$($_.Name)=$($_.Value)" }
+  $installed = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like '*Firefox*' } |
+    ForEach-Object { "$($_.DisplayName) $(Test-Path $_.DisplayIcon.Split(',')[0])" }
+  (@($apps) + @($installed) | Sort-Object) -join "`n"
+}
 function Install {
   $p = Start-Process $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
   Check 'the installer succeeds' ($p.ExitCode -eq 0)
@@ -43,15 +54,25 @@ function Install {
   Check 'no Firefox launcher' (-not (Test-Path "$app\desktop-launcher"))
 }
 
-if ($Step -eq 'install') { Install; exit }
+$others = Others
+if ($Step -eq 'install') {
+  Install
+  Check 'other programs are untouched' ((Others) -eq $others)
+  exit
+}
 
 # Data the app keeps must survive an update and a removal.
-$data = "$env:LOCALAPPDATA\Skink\native", "$env:APPDATA\Skink Gecko"
+$data = "$env:LOCALAPPDATA\Skink\native", "$env:LOCALAPPDATA\Skink\models", "$env:APPDATA\Skink Gecko"
 foreach ($folder in $data) {
   New-Item -ItemType Directory -Force $folder | Out-Null
   Set-Content "$folder\keep.txt" 'keep'
 }
+# Stand in for an older version that had a file this one doesn't.
+Set-Content "$app\bin\old.dll" 'old'
+Add-Content -NoNewline "$app\precomplete" "remove `"bin/old.dll`"`n"
 Install
+Check "the update removes the old version's file" (-not (Test-Path "$app\bin\old.dll"))
+Check "the update replaces the old version's list" (-not (Select-String -Quiet 'old.dll' "$app\precomplete"))
 # The uninstaller copies itself elsewhere and returns at once unless told where it runs from.
 $p = Start-Process "$app\uninstall\helper.exe" -ArgumentList '/S', "_?=$app\uninstall" -Wait -PassThru
 Check 'the uninstaller succeeds' ($p.ExitCode -eq 0)
@@ -62,3 +83,4 @@ Check "no files are left $($left.FullName)" ($left.Count -eq 0)
 Check 'Installed apps no longer lists it' (@(Uninstallers).Count -eq 0)
 Check 'Default apps no longer lists it' (@(Browsers).Count -eq 0)
 foreach ($folder in $data) { Check "kept $folder" (Test-Path "$folder\keep.txt") }
+Check 'other programs are untouched' ((Others) -eq $others)

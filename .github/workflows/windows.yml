@@ -204,6 +204,16 @@ jobs:
       - name: Check the app
         run: scripts/check.sh dist/skink
 
+      - name: Check that the app names this memory download
+        run: |
+          python - <<'EOF'
+          import hashlib, json, os
+          manifest = json.load(open("dist/skink/skink-memory.json"))
+          with open("dist/Skink-Memory-windows-x86_64.tar.gz", "rb") as archive:
+              digest = hashlib.file_digest(archive, "sha256").hexdigest()
+          assert manifest == {"build": os.environ["SKINK_BUILD_NUMBER"], "sha256": digest}, manifest
+          EOF
+
       - name: Make the installer
         run: scripts/package-windows.sh
 
