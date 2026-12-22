@@ -469,7 +469,7 @@
 }
 
 .skink-suggestion fieldset {
-  padding-inline-start: calc(var(--space-medium, 0.75rem) + 1.7em + 2 * var(--space-small, 0.5rem));
+  padding-inline-start: calc(var(--space-medium, 0.75rem) + 1.7em + 2 * var(--space-small, 0.5rem) - 1px);
 }
 
 .skink-suggestion p {
