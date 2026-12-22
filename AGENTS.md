@@ -55,6 +55,8 @@ Record each command's own exit code, never through a pipe.
 - Run every test and app launch headless. Use `./mach mochitest --headless`, and `--headless` or `MOZ_HEADLESS=1` when you start the app. Screens are often locked and several workers run at once, so a visible window steals focus. A locked screen also hangs the browser-chrome runner, which waits for its window to take focus. Don't count a visible window as proof that anyone saw it.
 - Browser-chrome tests need `--setpref skink.app.enabled=false`. Skink's branding opens its own `skink:app` window at startup, and the test runner waits for a `navigator:browser` window that never comes.
 - The shipping mozconfig has `--disable-tests`, so tests need their own objdir. Copy the mozconfig without that flag and set `MOZ_OBJDIR=@TOPSRCDIR@/obj-skink-tests`, then build and test in a slot: `scripts/slot.sh run -- env MOZCONFIG=<that file> ./mach build -j6`. The first one in each slot is a full build; after that it's shared by every worktree.
+- `AbortSignal.timeout()` throws "Could not find window" in a system module (`.sys.mjs`). Use an `AbortController` with `setTimeout` from `Timer.sys.mjs`.
+- A process a test started still answers `kill -0` after it exits, until the test collects it (`os.waitpid`). A helper that waits for the app to quit then waits for its full timeout.
 - `fetch()` drops the `Origin` header in chrome tests. To test an Origin check, build the request on an `nsIHttpChannel`.
 - `SpecialPowers.pushPrefEnv` reverted a pref only after the next `add_task` had started. A task that depends on a pref sets it itself.
 - Debug output from `console.createInstance()` doesn't reach `console-api-log-event` observers. Listen with `nsIConsoleAPIStorage.addLogEventListener`.
