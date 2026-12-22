@@ -63,6 +63,10 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
         window.PopupNotifications.locationChange(b);
       }
+      // A page that failed to load isn't one to come back to.
+      if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
+        if (!b.skinkHeld) landed(b, uri);
+      }
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
@@ -183,10 +187,24 @@ function render() {
   }
 }
 
+// Tells SkinkUIHost which page a task is on, so it can be brought back after a
+// restart: its address, or null when the one before has closed and nothing
+// that has loaded took its place.
+function frontChanged(task, closed = false) {
+  const address = front.get(task)?.skinkAddress ?? null;
+  if (task !== null && (address || closed)) host.onFront?.(task, address);
+}
+
+function landed(b, uri) {
+  b.skinkAddress = uri;
+  if (front.get(b.skinkTask) === b) frontChanged(b.skinkTask);
+}
+
 // Brings a page to the front of its own task's pages. Another task's page
 // waits there until that task is viewed.
 function show(browser) {
   front.set(browser.skinkTask, browser);
+  frontChanged(browser.skinkTask);
   if (browser.skinkTask === viewing) {
     shown = browser;
     browser.focus();
@@ -247,7 +265,10 @@ const host = {
     for (const b of panes.children) {
       if (b.skinkTask === null) b.skinkTask = task;
     }
-    if (front.has(null)) front.set(task, front.get(null));
+    if (front.has(null)) {
+      front.set(task, front.get(null));
+      frontChanged(task);
+    }
     front.delete(null);
   },
   closeTask(task) {
@@ -272,6 +293,18 @@ const host = {
     window.focus();
     return b;
   },
+  // Keeps where a page goes to itself, while it isn't known whether there is
+  // anything there. The function it returns ends that: with true the page on
+  // show there counts as its task's, otherwise the one before still does. A
+  // later hold on the same page takes over from this one.
+  hold(b) {
+    const held = (b.skinkHeld = {});
+    return good => {
+      if (b.skinkHeld !== held) return;
+      b.skinkHeld = null;
+      if (good) landed(b, b.currentURI);
+    };
+  },
   // The agent's page comes to the front of the panes, without raising the window.
   reveal(b) {
     if (b?.isConnected && shown !== b) {
@@ -287,11 +320,14 @@ const host = {
       b.skinkChat = null;
     }
     discard(b);
-    if (front.get(b.skinkTask) === b) {
+    const wasFront = front.get(b.skinkTask) === b;
+    if (wasFront) {
       const next = lastOf(b.skinkTask);
       if (next) front.set(b.skinkTask, next);
       else front.delete(b.skinkTask);
     }
+    // One behind a page that hasn't loaded yet is still the one last reported.
+    if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
     if (shown === b) {
       shown = front.get(viewing) ?? null;
       shown?.focus();

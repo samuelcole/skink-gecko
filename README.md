@@ -413,6 +413,7 @@ The default asks for approval of the whole batch. Guide mode blocks actions. If 
   - `task.ts` is a pure reducer from the agent's updates (live, or replayed by `session/load`) and its `_skink/task` status to a `TaskView`: turns, tool calls with their permission outcome, and whether it's waiting.
   - `store.ts` gives React a snapshot of one session. It attaches as soon as it's created, so a replay that lands before React subscribes isn't lost.
   - Preferences are read and replaced through `skink/preferences`, by revision. Nothing goes to web storage.
+  - The page an item is on is saved with the item, through `skink/items`, by `SkinkUIHost.sys.mjs` itself. After a restart or a crash the page loads again when you open the item, and not before. A page you closed stays closed. A page Skink tried that isn't there never replaces the one before. The address is kept whole, query included, except for a user name or password.
   - Site permissions are read and saved through `skink/permissions`, also by revision, in a separate settings process, so neither the model nor a page can save one. Both UIs share them. Nothing in the new UI sets them yet.
   - `npm test` in `ui/` checks the reducer against recorded agent transcripts (`ui/src/agent/fixtures/`), and `npm run test:live` (with `SKINK_AGENT` and `SKINK_TEST_MODEL`) checks a live turn and its replay against a real agent.
   - The old UI doesn't use this layer yet; it still talks to the agent through goose's own session code.
