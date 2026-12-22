@@ -45,17 +45,70 @@ principal. That keeps out other documents and the shell loaded in a frame.
 It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
-It serves only `config`, computed by `computeSkinkConfig()`, the function
+It serves `config`, `open`, `send`, `close` and `nextLink`; every other
+action still rejects with `"<action>" is not available in the new UI yet`.
+`scripts/check-ui-actions.mjs` checks that each action the host serves (by
+an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
+handles.
+
+`config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
-service, so it reports `localMemory: false`. Every other action rejects with
-`"<action>" is not available in the new UI yet`. `scripts/check-ui-actions.mjs`
-checks that each action the host serves (by an `action === "x"` literal, the
-only form it allows) is one `SkinkUIParent` handles.
+service, so it reports `localMemory: false`.
+
+`open`/`send`/`close` run the host's own, much smaller agent socket: one
+skink-agent process per shell window, started (and read) with
+`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
+`memory` both off, so the agent itself asks before every site-tool call and
+never touches local memory. `skink.agent.model` must already name an
+absolute path to an existing file; there is no setup, ChatGPT or Otari path
+here. From the bundle, only `initialize`, `session/new`, `session/load`,
+`session/prompt` and `session/cancel` reach the agent, each rebuilt from only
+the fields that method needs rather than whatever else the bundle sent;
+`session/new`'s and `session/load`'s `cwd` must be the configured working directory. Any other
+method is refused with a `-32601` JSON-RPC error on the `message` channel,
+never forwarded. A reply the bundle sends back is forwarded only if its `id`
+matches a request skink-agent itself sent and that is still open, and only
+once. `mcpServers` is always the host's own one-entry array, pointing at
+this window's pages registry (below); the bearer token in it is scrubbed
+from everything the host forwards back, by its exact value and by the shape
+the agent is known to echo it in. `open` and `close`, and the window's own
+`unload`, stop skink-agent (stdin closed, then killed after a short grace
+period) and never leave a process that finishes starting after it's no
+longer wanted, tracked by a token of its own rather than by channel id
+(which a later `open` can reuse); they revoke the pages registry but leave
+the pane open, so a later session adopts whatever page is already showing.
+Only `open`, `close` and `unload` start or stop the agent. A
+`session/request_permission` for a page tool gains
+`toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
+agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
+answer counts only for that document.
+
+`nextLink` opens the next queued open-with link into this window's one
+pane as soon as the load starts, then pushes `incomingLink` as below,
+whether or not an agent is running. One link is delivered per call; a link still queued from
+launch isn't lost before the first call.
 
 `relay.gate` and `relay.withdraw` are pushed from `scripts/services/relay.js`
 (built into `SkinkServices.sys.mjs`, which `SkinkUIParent` loads), through
 the same `owner.sendAsyncMessage("Event", …)` call every other pushed event
 uses. The drift check reads that file too.
+
+### The new UI's pages registry (in-process, per window)
+
+Behind the same agent socket, `SkinkUIHost` binds one `SkinkPagesServer`
+registry per session (`session/new`/`session/load` above), offering only
+`webpane_open` (http(s), no credentials, a null triggering principal, into
+this window's one pane via `skinkPaneHost.createPane`; a net error or an
+HTTP 4xx/5xx response is an error, not a success) and the visible pane's own
+WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
+skink-agent's `siteTool()` regex finds them and asks before every call.
+Tools are offered only while the pane is the shown one, and republished
+whenever it reports, navigates, or is shown or hidden. Every dispatch
+re-checks, immediately before running it, that the pane is connected and
+shown, that the document is the one the tool was listed from, and that the
+tool is still offered, so a navigation or a tool change while a permission
+prompt is open can't reach the page. No other page tool exists here: no
+reads, no snapshots, no clicks, no linked sites.
 
 ## Actions
 
