@@ -1354,11 +1354,9 @@ class UINext(unittest.TestCase):
         )
 
     def test_a_missing_model_still_lets_the_list_work(self):
-        """When the model can't load (a missing file; "too little
-        memory" is the same code path with a different reason, covered at
-        the unit level in ui/next/list.test.ts and
-        ui/src/agent/connection.test.ts, not repeated here against a real
-        window), the list still works, and the plain-language message this
+        """When the model can't load (a missing file here; too little
+        memory is the same code path with a different reason, covered
+        below), the list still works, and the plain-language message this
         host rewrote onto the in-band failure (SkinkUIHost.sys.mjs) appears
         only once something is actually run — on that item, its row and
         its conversation, not as an upfront banner, and not the shared
@@ -1398,6 +1396,53 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking off still works after the failure")
         self.real_click(m, "[data-testid=item-remove]")
         self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
+
+    def test_too_little_memory_still_lets_the_list_work(self):
+        """The other reason a load can fail — too little free memory,
+        with its own required/available byte counts — gets the same
+        plain-language treatment: on the item, row and conversation, no
+        banner, no raw reason or number of bytes. The byte counts here are
+        realistic (not round, short numbers), so the row's text is as long
+        as a real refusal's, and must fit the box that clips it, not just
+        be present in innerText (which reads past any clipping)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "model-state").write_text(json.dumps(
+            {"state": "failed", "reason": "memory", "required": 6_871_947_674, "available": 1_073_741_824}))
+        self.wait_agent_ready(m)
+        self.run_item(m, "say This never runs either.")
+        self.wait(
+            lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
+            not in ("", "Working…"),
+            "the message to appear once something was actually asked for",
+        )
+        message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
+        self.assertIn("isn’t enough free memory", message, f"got: {message!r}")
+        self.assertIn("6.4 GB", message, f"got: {message!r}")
+        self.assertIn("1.0 GB", message, f"got: {message!r}")
+        self.assertNotIn("6871947674", message, "a raw byte count must never reach the window")
+        self.assertNotIn("1073741824", message, "a raw byte count must never reach the window")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
+                          "a run's own failure is never the shared, list-wide banner")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: self.rows(m) != [], "the list keeps working after the failure too")
+        self.assertEqual(self.rows(m)[0]["status"], message, "the same message on the row")
+        # innerText reads the whole string regardless of clipping, so
+        # measure what's actually visible: the status text's own laid-out
+        # range against the element's box, the same way as other clipped
+        # labels elsewhere in this app (see AGENTS.md's "Rendered checks").
+        fit = m.execute_script("""
+            const el = document.querySelector('[data-testid=item-status]');
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            return {fits: text.bottom <= box.bottom + 1, textBottom: text.bottom, boxBottom: box.bottom};
+        """)
+        self.assertTrue(fit["fits"], f"the row cuts the message off: {fit}")
+        self.screenshot(m, f"{self._testMethodName}-row")
 
     def test_the_agent_failing_to_start_says_what_to_do(self):
         """"Connecting to the agent…" is gone, and if the agent can't

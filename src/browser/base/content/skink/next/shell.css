@@ -450,6 +450,15 @@
   overflow: hidden;
 }
 
+/* A run's own failure (ui/next/shell.tsx's fullStatus) says more than two
+   lines can hold — the advice after "There isn't enough free memory…"
+   must stay on screen. */
+.skink-item-note.skink-item-note-full {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
 .skink-item-actions {
   flex: none;
   display: flex;

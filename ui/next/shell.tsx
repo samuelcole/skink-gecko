@@ -421,6 +421,9 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state);
+  // A run's own failure says more than fits in the usual two lines —
+  // the only status here that can.
+  const fullStatus = !!state.runErrors[id];
   const marked = needsYou(item, state);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
@@ -496,7 +499,7 @@ function Row({
           )}
           <div aria-live="polite">
             {status && (
-              <p data-testid="item-status" className="skink-item-note">
+              <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                 {status}
               </p>
             )}
