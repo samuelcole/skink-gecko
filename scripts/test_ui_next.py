@@ -1144,6 +1144,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.prompt(m), "the held prompt, on its own page")
         self.assertIn("localhost", self.prompt(m))
         self.screenshot(m, f"{self._testMethodName}-own-page")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "a prompt must not take the keyboard from the box")
         back()
         self.wait(lambda: self.prompt(m) is None, "the prompt to leave with its page")
         go(1, "eager.html")
