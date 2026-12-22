@@ -99,13 +99,14 @@ export type SessionUpdate =
       kind: string;
       status: string;
       rawInput?: unknown;
+      _meta?: { skink?: { step?: string } };
     }
   | {
       sessionUpdate: "tool_call_update";
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -246,16 +247,19 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
   return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
 }
 
-/** A `tool_call_update`'s own `_meta.skink.permission`, if present, must be
- * one of the outcomes the wire defines — absent is fine, since most
- * updates carry no permission at all. */
-function hasValidPermissionMeta(meta: unknown): boolean {
+/** A tool call's own `_meta.skink`: `permission`, if present, must be one of
+ * the outcomes the wire defines, and `step` (what the call does, in plain
+ * words) must be text. Either may be absent. */
+function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
   const skink = meta.skink;
   if (skink === undefined) return true;
   if (!isRecord(skink)) return false;
-  return skink.permission === undefined || isPermissionOutcome(skink.permission);
+  return (
+    (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
+    (skink.step === undefined || typeof skink.step === "string")
+  );
 }
 
 /** The shape check a `session/update` push's own `update` field must pass
@@ -275,13 +279,14 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
         typeof value.toolCallId === "string" &&
         typeof value.title === "string" &&
         typeof value.kind === "string" &&
-        typeof value.status === "string"
+        typeof value.status === "string" &&
+        hasValidSkinkMeta(value._meta)
       );
     case "tool_call_update":
       return (
         typeof value.toolCallId === "string" &&
         (value.status === undefined || typeof value.status === "string") &&
-        hasValidPermissionMeta(value._meta)
+        hasValidSkinkMeta(value._meta)
       );
     default:
       return false;

@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { TaskList, type ListState } from "./list.ts";
+import { needsYou, TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
 import type { TaskStore } from "../src/agent/store.ts";
@@ -141,8 +141,8 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
       {turn.toolCalls.length > 0 && (
         <ul className="skink-tool-calls">
           {turn.toolCalls.map(call => (
-            <li key={call.id} data-testid="tool-call" data-status={call.status} data-permission={call.permission ?? ""}>
-              {call.title}
+            <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-permission={call.permission ?? ""}>
+              {call.step || call.title}
             </li>
           ))}
         </ul>
@@ -421,6 +421,7 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state);
+  const marked = needsYou(item, state);
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
@@ -471,9 +472,10 @@ function Row({
           checked={done}
           onChange={event => void list.tick(id, event.target.checked)}
         />
+        <span className="skink-item-mark">{marked && <span id={`needs-you-${id}`} role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (

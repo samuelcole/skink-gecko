@@ -42,6 +42,14 @@ interface ModelWaitingEntry {
   resolve(ran: boolean): void;
 }
 
+/** Whether an item waits for the person: it's open, and Skink isn't on it or
+ * about to be. That includes one Skink stopped on to ask something. */
+export function needsYou(item: Item, state: ListState): boolean {
+  const id = item.identifier;
+  if (item.state !== "open" || state.removing.includes(id) || state.queued.includes(id)) return false;
+  return item.status === "waiting" || state.running !== id;
+}
+
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
 function readable(error: unknown): string {
