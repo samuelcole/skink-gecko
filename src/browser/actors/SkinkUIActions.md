@@ -77,10 +77,11 @@ period) and never leave a process that finishes starting after it's no
 longer wanted, tracked by a token of its own rather than by channel id
 (which a later `open` can reuse); they revoke the pages registry but leave
 the pane open, so a later session adopts whatever page is already showing.
-Only `open` and `close` start or stop the agent. A
+Only `open`, `close` and `unload` start or stop the agent. A
 `session/request_permission` for a page tool gains
 `toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
-agent's own name for the tool can't tell `a-b.com` from `a.b.com`.
+agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
+answer counts only for that document.
 
 `nextLink` opens the next queued open-with link into this window's one
 pane as soon as the load starts, then pushes `incomingLink` as below,

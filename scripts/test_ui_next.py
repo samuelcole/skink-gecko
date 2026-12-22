@@ -185,7 +185,7 @@ while True:
     if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new": out(id=m["id"], result={"sessionId": "s"})
     elif method == "session/prompt":
-        turn = m["id"]; n += 1; call = f"tool-{n}"; ask = f"approval-{n}"; title = "pages__a_b_page__search"
+        turn = m["id"]; n += 1; call = f"tool-{n}"; ask = f"approval-{n}"; text = m["params"]["prompt"][0]["text"]; title = text if text.startswith("pages__") else "pages__a_b_page__search"
         update({"sessionUpdate": "user_message_chunk", "content": m["params"]["prompt"][0]})
         task(status="running")
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
@@ -790,6 +790,11 @@ class UINext(unittest.TestCase):
         self.assertIn("pages__a_b_page__search", prompt)
         self.assertIn('"q": "x"', prompt)
         self.screenshot(m, f"{self._testMethodName}-prompt")
+        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
+        self.assertEqual(m.execute_script(
+            "return [document.querySelectorAll('[data-testid=turn]').length,"
+            " document.querySelector('[data-testid=composer-input]').value]"), [1, "second"],
+            "Enter must not send while a task runs, and must keep the draft")
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
@@ -797,13 +802,38 @@ class UINext(unittest.TestCase):
         reply = json.loads((self.data_root / "reply").read_text())
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "deny"})
 
-        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.wait(shown, "the second permission prompt")
         (self.data_root / "die").touch()
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed",
             "the shell to say the agent closed")
         self.assertFalse(shown(), "a prompt no one can answer must not stay")
+
+    def test_permission_prompt_names_the_page(self):
+        """The prompt shows the tool and the page's real address, not the
+        agent's name for them."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "tool.html").write_text(
+            "<!doctype html><title>tool</title><script>document.modelContext.registerTool({name: 'lookup',"
+            "description: 'Look up', inputSchema: {type: 'object', properties: {}}, execute() {}})</script>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/tool.html", agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            const pane = window.skinkPaneHost?.selected();
+            return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "lookup");
+        """), "the page to offer its tool")
+        self.real_type(m, "[data-testid=composer-input]", f"pages__127_0_0_1_{port}_page__lookup" + Keys.ENTER)
+        self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
+            "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
+            "the prompt to name the page")
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes

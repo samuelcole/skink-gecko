@@ -143,9 +143,11 @@ export function connect(window) {
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
   let selectionObserver = null;
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
-  // so a permission request also carries the page's real address. If another
-  // page has taken the name since, callPageTool() refuses the call.
+  // so a permission request also carries the page's real address. An answer
+  // counts only for the document the request named: callPageTool() refuses
+  // any other that shares the name.
   const pageTools = new Map();
+  const askedFor = new Map(); // tool name -> document its last request named
 
   function revokeRegistryRecord(record) {
     if (record) SkinkPagesServer.revoke(record.token);
@@ -186,7 +188,7 @@ export function connect(window) {
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
         binding: { kind: "page", documentId, rawName: tool.name, revision: record.revision },
       });
-      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name });
+      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId });
     }
     return tools;
   }
@@ -324,7 +326,7 @@ export function connect(window) {
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }) };
   }
 
-  async function callPageTool(binding, args, signal) {
+  async function callPageTool(name, binding, args, signal) {
     const { documentId, rawName, revision } = binding;
     const browser = pane.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
@@ -333,6 +335,10 @@ export function connect(window) {
     const global = browser.browsingContext?.currentWindowGlobal;
     if (!global || String(global.innerWindowId) !== documentId) {
       return { text: "The page changed before this tool ran.", isError: true };
+    }
+    const asked = "pages__" + name;
+    if (askedFor.has(asked) && askedFor.get(asked) !== documentId) {
+      return { text: "The permission was for a different page.", isError: true };
     }
     const record = SkinkAgent.page(browser);
     if (!record || record.actor.manager !== global || !record.tools.some(t => t.name === rawName)) {
@@ -364,7 +370,7 @@ export function connect(window) {
 
   async function dispatchTool(name, args, binding, signal) {
     if (binding?.kind === "open") return openPane(asObject(args), signal);
-    if (binding?.kind === "page") return callPageTool(binding, asObject(args), signal);
+    if (binding?.kind === "page") return callPageTool(name, binding, asObject(args), signal);
     return { text: "The page tool is no longer available.", isError: true };
   }
 
@@ -461,7 +467,9 @@ export function connect(window) {
           }
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
           if (toolCall) {
-            toolCall._meta = { skink: { page: pageTools.get(toolCall.title) ?? null } };
+            const page = pageTools.get(toolCall.title);
+            askedFor.set(toolCall.title, page?.documentId);
+            toolCall._meta = { skink: { page: page ? { site: page.site, tool: page.tool } : null } };
             text = JSON.stringify(parsed);
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
