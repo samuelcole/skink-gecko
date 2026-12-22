@@ -1,0 +1,252 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* The new UI's own styling (behind skink.ui.next), built only from
+   Firefox's own design-system tokens, loaded by shell.xhtml's own
+   global.css link. #root's own sizing is shell.xhtml's; this file only
+   fills the box #root already is. */
+
+#skink-next-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  font: message-box;
+  font-size: var(--font-size-large, 1.1rem);
+  color: var(--text-color, CanvasText);
+  background-color: var(--background-color-canvas, Canvas);
+}
+
+#skink-next-shell * {
+  box-sizing: border-box;
+}
+
+.skink-status {
+  flex: none;
+  margin: 0;
+  padding: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
+  border-block-end: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+.skink-status[data-state="unavailable"] {
+  color: var(--text-color-error, firebrick);
+}
+
+.skink-incoming-link {
+  flex: none;
+  margin: 0;
+  padding: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
+  background-color: var(--background-color-information, var(--background-color-box));
+  word-break: break-all;
+}
+
+.skink-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-medium, 0.75rem);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-large, 1rem);
+}
+
+.skink-transcript li[data-testid="turn"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xsmall, 0.25rem);
+}
+
+.skink-transcript p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-testid="turn-question"] {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.skink-tool-calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxsmall, 0.125rem);
+}
+
+[data-testid="tool-call"] {
+  padding: var(--space-xxsmall, 0.125rem) var(--space-small, 0.5rem);
+  border: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: var(--border-radius-small, 4px);
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+[data-testid="tool-call"]::before {
+  content: attr(data-status) " · ";
+}
+
+[data-testid="tool-call"][data-permission]:not([data-permission=""])::after {
+  content: " (" attr(data-permission) ")";
+}
+
+.skink-task-status {
+  flex: none;
+  margin: 0;
+  padding: 0 var(--space-medium, 0.75rem);
+  min-height: 1.2em;
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+.skink-permission {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: min(320px, 45vh);
+  margin: var(--space-small, 0.5rem) var(--space-medium, 0.75rem);
+  padding: var(--space-medium, 0.75rem);
+  border: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: var(--border-radius-medium, 8px);
+  background-color: var(--background-color-box, Canvas);
+}
+
+.skink-permission-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.skink-permission p {
+  margin: 0 0 var(--space-small, 0.5rem) 0;
+  overflow-wrap: anywhere;
+}
+
+.skink-permission-input {
+  margin: 0;
+  padding: var(--space-xsmall, 0.25rem) var(--space-small, 0.5rem);
+  background-color: var(--background-color-canvas, Canvas);
+  border: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: var(--border-radius-small, 4px);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: menu;
+}
+
+.skink-permission-actions {
+  flex: none;
+  display: flex;
+  gap: var(--space-small, 0.5rem);
+}
+
+.skink-composer {
+  flex: none;
+  display: flex;
+  gap: var(--space-small, 0.5rem);
+  align-items: flex-end;
+  padding: var(--space-medium, 0.75rem);
+  border-block-start: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+}
+
+.skink-composer-error {
+  flex-basis: 100%;
+  order: 1;
+  margin: 0;
+  color: var(--text-color-error, firebrick);
+}
+
+.skink-composer-input {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
+  color: var(--text-color, CanvasText);
+  background-color: var(--input-background-color, Field);
+  border: var(--input-border, var(--border-width, 1px) solid ButtonText);
+  border-radius: var(--input-border-radius, var(--border-radius-medium, 8px));
+  padding: var(--space-xsmall, 0.25rem) var(--space-small, 0.5rem);
+}
+
+.skink-composer-input:disabled {
+  color: var(--input-text-color-disabled, GrayText);
+  background-color: var(--input-background-color-disabled, var(--input-background-color, Field));
+  border-color: var(--input-border-color-disabled, var(--border-color-deemphasized, ThreeDShadow));
+  opacity: 0.7;
+}
+
+.skink-composer-input:focus-visible,
+[data-testid="permission-allow"]:focus-visible,
+[data-testid="permission-deny"]:focus-visible,
+[data-testid="composer-send"]:focus-visible {
+  outline: var(--focus-outline, 2px solid Highlight);
+  outline-offset: var(--focus-outline-offset, 2px);
+}
+
+/* The OS's own accent color (AccentColor/AccentColorText, behind the
+   design system's "primary" button tokens) isn't guaranteed to meet text
+   contrast — it's user-chosen. The neutral button tokens keep the label
+   in currentColor, so it reads at whatever contrast the rest of this
+   page's own text already does; an accent-colored border still marks
+   Send and Allow as the primary action. */
+[data-testid="composer-send"],
+[data-testid="permission-allow"],
+[data-testid="permission-deny"] {
+  font: inherit;
+  font-weight: var(--button-font-weight, var(--font-weight-semibold, 600));
+  padding: var(--button-padding-block, 0.25rem) var(--button-padding-inline, 1rem);
+  border: var(--border-width, 1px) solid transparent;
+  border-radius: var(--button-border-radius, var(--border-radius-medium, 8px));
+  background-color: var(--button-background-color, color-mix(in srgb, currentColor 13%, transparent));
+  color: var(--button-text-color, currentColor);
+}
+
+[data-testid="composer-send"],
+[data-testid="permission-allow"] {
+  border-color: var(--color-accent-primary, AccentColor);
+}
+
+[data-testid="composer-send"]:hover:not(:disabled),
+[data-testid="permission-allow"]:hover {
+  background-color: var(--button-background-color-hover, color-mix(in srgb, currentColor 17%, transparent));
+}
+
+[data-testid="composer-send"]:active:not(:disabled),
+[data-testid="permission-allow"]:active {
+  background-color: var(--button-background-color-active, color-mix(in srgb, currentColor 30%, transparent));
+}
+
+/* Firefox's own buttons mark "disabled" with opacity alone, not a
+   different color pairing — matching that here keeps this button
+   legible as a button, in both themes, the same way. */
+[data-testid="composer-send"]:disabled {
+  opacity: var(--button-opacity-disabled, 0.5);
+}
+
+[data-testid="permission-deny"] {
+  background-color: var(--button-background-color-ghost, transparent);
+  color: var(--button-text-color-ghost, currentColor);
+  border-color: var(--button-border-color, var(--border-color-deemphasized, ThreeDShadow));
+}
+
+[data-testid="permission-deny"]:hover {
+  background-color: var(--button-background-color-ghost-hover, var(--button-background-color-ghost));
+}
+
+.skink-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -16,6 +16,11 @@
         xmlns:html="http://www.w3.org/1999/xhtml"
         windowtype="skink:app" title="Skink" width="1280" height="820"
         persist="screenX screenY width height sizemode">
+  <!-- Design tokens, dark mode and moz-* component styles, as skink.xhtml
+       loads them; shell.css (this directory) is the new shell's own
+       layout and look, built only from those tokens. -->
+  <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
+  <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:style>
     #shell-body { flex: 1; min-height: 0; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
