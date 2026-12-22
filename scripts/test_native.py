@@ -7,6 +7,7 @@ import socket
 import time
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -3238,6 +3239,69 @@ class Native(e2e.Skink):
         """))
         self.wait(lambda: "orchid" in self.text(), "answer after opening a page", 20)
 
+    def test_chatgpt_failed_turn(self):
+        self.connect_chatgpt()
+        self.fixture("fixture.mode = 'drop'")
+        self.send_question("Name a flower.")
+        note = "Something went wrong, so this turn didn't finish."
+        shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
+        # Each hosted account has its own store.
+        stores = lambda: list((self.root / "goose").rglob("chats.json"))
+        try:
+            with self.subTest("live"):
+                self.wait(lambda: note in self.text(), "a visible failure", 30)
+                self.assertEqual(self.text().count("Name a flower."), 1)
+        finally:
+            shot("failed.png")
+        with self.subTest("saved"):
+            self.wait(stores, "the failed turn is saved", 10)
+            [store] = stores()
+            turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
+            self.assertEqual([(t["user"], t["assistant"]) for t in turns], [("Name a flower.", note)])
+        with self.subTest("reloaded"):
+            self.js("document.getElementById('chat').reload()")
+            self.wait_for_chat_document("ChatGPT")
+            self.wait_for_chat()
+            self.open_history(1)
+            try:
+                self.wait(lambda: "Name a flower." in self.text(), "the question after a reload", 20)
+            finally:
+                shot("reloaded.png")
+
+    def test_chatgpt_question_once(self):
+        # The agent sends each question back; the chat has already drawn it.
+        self.connect_chatgpt()
+        questions = ["Name a flower.", "Name one more."]
+        once = lambda: [self.text().count(question) for question in questions]
+        for i, question in enumerate(questions):
+            self.send_question(question)
+            self.wait(lambda: self.text().count("An orchid.") == i + 1, f"reply {i + 1}", 20)
+        self.assertEqual(once(), [1, 1])
+        self.js("document.getElementById('chat').reload()")
+        self.wait_for_chat_document("ChatGPT")
+        self.wait_for_chat()
+        self.open_history(1)
+        self.wait(lambda: self.text().count("An orchid.") == 2, "the replies after a reload", 20)
+        self.assertEqual(once(), [1, 1])
+
+    def test_chatgpt_clear(self):
+        # Sent without being drawn, so the agent's copy is the one to show.
+        self.connect_chatgpt()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "An orchid." in self.text(), "reply", 20)
+        # Enter belongs to the command menu, which has no match for it.
+        self.type_question("/clear")
+        self.wait(lambda: self.ui("""
+            const send = [...document.querySelectorAll('button[aria-label="Send"]')]
+              .find(el => el.getClientRects().length && !el.disabled);
+            send?.click();
+            return !!send;
+        """), "the Send button")
+        self.wait(lambda: self.fixture("return fixture.requests.length") == 2, "the second request", 20)
+        self.wait(lambda: "An orchid." in self.text(), "reply after clearing", 20)
+        self.assertNotIn("Name a flower.", self.text())
+        self.assertEqual(self.text().count("/clear"), 1)
+
     def test_recovery(self):
         self.welcome()
         (self.root / "missing.gguf").symlink_to(e2e.args.gguf)
@@ -3261,15 +3325,181 @@ class Native(e2e.Skink):
         self.wait(lambda: "enough free memory" in self.text(), "memory refusal", 60)
         self.assertIn("1.0 GB is free. Close some apps and try again, or use Otari.", self.text())
         self.assertNotIn("Could not open the saved model", self.text())
+        # The agent refuses below its own estimate, so that's the number to show.
+        agent = next(e2e.resources(e2e.args.app.resolve()).glob("**/bin/skink-agent"))
+        with tempfile.TemporaryDirectory() as store:
+            run = subprocess.run([agent, "gecko", e2e.args.gguf, Path(store) / "store"],
+                                 input=b"", capture_output=True, timeout=30,
+                                 env=dict(os.environ, SKINK_TEST_MEMORY_STATE=str(self.root / "memory-state")))
+        required = int(run.stdout.split()[2])
+        self.assertIn(f"It needs about {required / 2 ** 30:.1f} GB and 1.0 GB is free", self.text())
 
-    def test_memory_reload_refusal(self):
+    def unload_model(self):
         self.wait_for_chat()
         time.sleep(6)
         (self.root / "memory-state").write_text(f"{1 << 30} 0")
+
+    def test_memory_reload_refusal(self):
+        self.unload_model()
         self.send_question()
         self.wait(lambda: "enough free memory" in self.text(), "reload refusal", 60)
         time.sleep(3)
         self.assertIn("1.0 GB is free", self.text())
+        # On top at its own middle, not only in the document: a toast can cover it.
+        shown = lambda: self.ui("""
+            return [...document.querySelectorAll('[data-testid="message-container"].user')].some(message => {
+              const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+              while (walker.nextNode()) {
+                if (!walker.currentNode.data.includes(arguments[0])) continue;
+                const range = document.createRange();
+                range.selectNodeContents(walker.currentNode);
+                const box = range.getBoundingClientRect();
+                return message.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+              }
+              return false;
+            });
+        """, e2e.QUESTION)
+        shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
+        shot("reload-refusal.png")
+        with self.subTest("beside the error"):
+            self.assertTrue(shown(), "the refused question is visible beside the error")
+        store = self.root / "goose/service/native/chats.json"
+        with self.subTest("saved"):
+            self.assertTrue(store.exists(), "the refused question is saved")
+            turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
+            self.assertEqual([t["user"] for t in turns], [e2e.QUESTION])
+        with self.subTest("restarted"):
+            self.restart()
+            self.open_history(1)
+            try:
+                self.wait(shown, "the refused question after a restart", 20)
+            finally:
+                shot("restarted.png")
+
+    def test_memory_meeting_refusal(self):
+        self.unload_model()
+        self.js("""
+            document.getElementById("meeting").click();
+            document.getElementById("meetingTranscript").textContent = "We agreed to launch on Tuesday.";
+            document.getElementById("meetingRetry").click();
+        """)
+        self.assertTrue(self.js("return document.getElementById('meetingPanel').checkVisibility()"))
+        status = lambda: self.js("return document.getElementById('meetingStatus').textContent")
+        self.wait(lambda: "Summarizing" not in status(), "summary refused", 60)
+        (e2e.args.output / "meeting-refusal.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.assertIn("enough free memory", status())
+        self.assertNotIn("idle", status())
+        self.assertNotIn("Otari", status())
+        self.assertFalse(self.js("return document.getElementById('meetingRetry').hidden"))
+
+    def test_memory_retain_retries(self):
+        self.wait_for_chat()
+        self.js("""
+            Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 0);
+            Services.prefs.setIntPref("skink.memory.retrySeconds", 1);
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            window.sent = [];
+            window.fits = false;
+            actor.sendMemory = params => {
+              window.sent.push(params.name + ":" + (params.arguments.content ?? params.arguments.query));
+              return window.fits ? Promise.resolve({}) : Promise.reject(
+                Object.assign(new Error("Memory unavailable"), {name:"SkinkNotEnoughMemory", required:2, available:1}));
+            };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"tea"}})
+              .then(() => window.saved = true, () => window.dropped = true);
+        """)
+        self.wait_js("first attempt", "return window.sent.length >= 1")
+        time.sleep(3)
+        self.assertFalse(self.js("return !!(window.saved || window.dropped)"), "a refused save is kept")
+        self.js("window.fits = true")
+        self.wait_js("saved once memory allows", "return window.saved")
+        self.assertEqual(self.js("return new Set(window.sent).size"), 1)
+        # A forget must never be followed by an older save that brings the fact back.
+        self.js("""
+            window.fits = false;
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"coffee"}}).catch(() => {});
+        """)
+        self.wait_js("refused again", "return window.sent.length >= 1")
+        self.js("""
+            window.fits = true;
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"coffee"}})
+              .then(() => window.forgotten = true);
+        """)
+        self.wait_js("forgotten", "return window.forgotten")
+        time.sleep(5)
+        self.assertEqual(self.js("return window.sent.at(-1)"), "delete:coffee")
+        # Also when the save is refused, then queued behind a forget that takes a while.
+        self.js("""
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = async params => {
+              window.sent.push(params.name);
+              if (params.name === "retain")
+                throw Object.assign(new Error("Memory unavailable"), {name:"SkinkNotEnoughMemory", required:2, available:1});
+              await new Promise(resolve => window.setTimeout(resolve, 4000));
+              window.forgottenAt = window.sent.length;
+              return {};
+            };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"milk"}}).catch(() => window.milkDropped = true);
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"milk"}});
+        """)
+        self.wait_js("slow forget", "return window.forgottenAt && window.milkDropped")
+        time.sleep(3)
+        self.assertEqual(self.js("return window.sent.length"), self.js("return window.forgottenAt"))
+        # A save waiting for the chat turn to finish isn't sent after a forget either.
+        self.js("""
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = async params => { window.sent.push(params.name ?? params.action); return {}; };
+            window.realPrompt = actor.prompt;
+            actor.prompt = {finished: new Promise(resolve => window.endTurn = resolve)};
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"cocoa"}})
+              .catch(() => window.cocoaDropped = true);
+            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"cocoa"}})
+              .then(() => { actor.prompt = window.realPrompt; window.endTurn(); });
+        """)
+        self.wait_js("save dropped after the turn", "return window.cocoaDropped")
+        self.assertEqual(self.js("return window.sent.join()"), "delete")
+        # Turning memory off drops a refused save.
+        self.js("""
+            window.sent = [];
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.sendMemory = async params => {
+              window.sent.push(params.name ?? params.action);
+              if (params.name === "retain")
+                throw Object.assign(new Error("Memory unavailable"), {name:"SkinkNotEnoughMemory", required:2, available:1});
+              return {};
+            };
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"soup"}})
+              .catch(() => window.soupDropped = true);
+        """)
+        self.wait_js("refused before memory is off", "return window.sent.length >= 1")
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.memoryRequest({action:"disable"});
+        """)
+        self.wait_js("save dropped with memory off", "return window.soupDropped")
+        time.sleep(3)
+        self.assertEqual(self.js("return window.sent.at(-1)"), "disable")
+
+    def test_memory_switch_refusal(self):
+        self.connect_chatgpt()
+        self.send_question("Name a flower.")
+        self.wait(lambda: "An orchid." in self.text(), "ChatGPT reply", 20)
+        self.open_picker("ChatGPT · GPT Test")
+        self.click_ui("Local · This Mac" if e2e.MAC else "Local · This device")
+        self.click_ui("Nemotron 3.5")
+        self.wait(lambda: "Local · Nemotron 3.5" in self.text(), "local selection")
+        self.send_question("Reply with only the name of that flower.")
+        self.wait(lambda: "enough free memory" in self.text(), "switch refusal", 60)
+        self.wait(lambda: self.ui("""
+            return document.querySelector('button[aria-label="Current model, ChatGPT · GPT Test"]')?.disabled === false;
+        """), "the picker goes back to the model that works", 20)
+        (e2e.args.output / "switch-refusal.png").write_bytes(self.m.screenshot(format="binary", full=False))
+        self.assertIn("Reply with only the name of that flower.", self.text())
 
     def test_memory_retain_waits(self):
         self.wait_for_chat()
@@ -3450,10 +3680,11 @@ class Native(e2e.Skink):
         )
 
     def launch(self):
-        if self._testMethodName in ("test_memory_refusal", "test_memory_reload_refusal"):
+        if self._testMethodName in ("test_memory_refusal", "test_memory_reload_refusal",
+                                    "test_memory_meeting_refusal", "test_memory_switch_refusal"):
             state = self.root / "memory-state"
             self.extra_env = {"SKINK_TEST_MEMORY_STATE": str(state)}
-            if self._testMethodName == "test_memory_refusal":
+            if self._testMethodName in ("test_memory_refusal", "test_memory_switch_refusal"):
                 state.write_text(f"{1 << 30} 0")
             else:
                 state.write_text(f"{1 << 40} 0")
@@ -3487,6 +3718,13 @@ class Native(e2e.Skink):
             else:
                 # Local development packages have no release manifest.
                 manifest.write_text(json.dumps({"build": "1", "sha256": digest.hexdigest()}))
+        if self._testMethodName == "test_memory_meeting_refusal":
+            # The meeting panel is only installed beside the voice files. Nothing here runs them.
+            app = self.root / e2e.APP
+            subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
+            voice = e2e.resources(app) / "bin/parakeet"
+            voice.mkdir(parents=True, exist_ok=True)
+            (voice / "recognize").touch()
         if self._testMethodName == "test_meeting":
             # Replace the Mac audio binary before launch. No hardware or live call.
             app = self.root / e2e.APP
@@ -3518,7 +3756,7 @@ sys.stdin.read()
             app = self.root / e2e.APP
             subprocess.run(["ditto", e2e.args.app.resolve(), app] if e2e.MAC else ["cp", "-a", e2e.args.app.resolve(), app], check=True)
             (e2e.resources(app) / "bin/skink-agent").unlink()
-        if self._testMethodName in ("test_chatgpt_switch_local", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
+        if self._testMethodName in ("test_chatgpt_switch_local", "test_memory_switch_refusal", "test_installed_model", "test_choose_local", "test_external_links", "test_provider_switch"):
             source = Path(e2e.args.gguf).expanduser().resolve()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
             size = source.stat().st_size
@@ -3598,12 +3836,26 @@ sys.stdin.read()
             ),
             "cancelled",
         )
+        # The chat ignores Enter until it has finished stopping.
+        self.wait(lambda: self.ui("""
+            return ![...document.querySelectorAll("button")]
+              .some(b => b.innerText.trim() === "Stop" || b.ariaLabel === "Stop");
+        """), "stopped", 15)
         e2e.QUESTION = "Repeat just the word marigold."
         self.send_question()
-        self.wait(lambda: self.text().lower().count("marigold") >= 2, "follow-up", 25)
+        self.wait(lambda: self.ui("""
+            return [...document.querySelectorAll(".assistant .agent-message-bubble")]
+              .some(message => message.innerText.toLowerCase().includes("marigold"));
+        """), "follow-up", 25)
         store = self.root / "goose/service/native/chats.json"
         self.wait(store.exists, "stored")
-        self.assertNotIn("lighthouse", store.read_text())
+        turns = [t for c in json.loads(store.read_text()).values() for t in c["turns"]]
+        self.assertIn("lighthouse", turns[0]["user"])
+        self.assertEqual(turns[0]["assistant"], "[Cancelled before finishing.]")
+        self.assertNotIn("[Cancelled before finishing.]", self.text())
+        self.restart()
+        self.open_history(1)
+        self.wait(lambda: "Write a detailed 1000 word story about a lighthouse." in self.text(), "the cancelled question", 20)
 
     def test_allow(self):
         self.site_action(True)
@@ -3763,6 +4015,15 @@ if __name__ == "__main__":
                     "Native.test_dialogs",
                     "Native.test_native_recall",
                     "Native.test_memory_restart",
+                    "Native.test_memory_refusal",
+                    "Native.test_chatgpt_failed_turn",
+                    "Native.test_chatgpt_question_once",
+                    "Native.test_chatgpt_clear",
+                    "Native.test_memory_reload_refusal",
+                    "Native.test_memory_meeting_refusal",
+                    "Native.test_memory_retain_waits",
+                    "Native.test_memory_retain_retries",
+                    "Native.test_memory_switch_refusal",
                     "Native.test_memory_adoption",
                     "Native.test_chatgpt",
                     "Native.test_chatgpt_refusal",
