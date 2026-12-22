@@ -16,11 +16,8 @@ export interface ListState {
   running: string | null;
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
-  /** Items `run()` was asked to start while the model was still loading, in
-   * order: held here, before the chain above, so `show`/`edit`/`tick`/
-   * `remove` on any item (this one included) keep working. Moved into
-   * `queued` the moment the model is ready or has failed — a failed load
-   * still reaches the agent, whose own retry gives the real answer. */
+  /** Items `run()` was asked to start while the model was loading, in
+   * order; moved into `queued` once it's ready or has given up. */
   modelWaiting: string[];
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
@@ -28,11 +25,8 @@ export interface ListState {
   /** The item whose conversation is showing, if any. */
   open: string | null;
   error: string | null;
-  /** A run's own failure, by item id: shown on that item (its row and its
-   * conversation), not the shared banner above — "the message appears
-   * where you asked for something". Cleared by that item's next run, or by
-   * Stop. `error` above stays the shared banner for add, edit, tick and
-   * remove, which aren't any one item's own run. */
+  /** A run's own failure, by item id, shown on that item, not the shared
+   * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
 }
 
@@ -42,10 +36,8 @@ interface ModelWaitingEntry {
   resolve(ran: boolean): void;
 }
 
-/** Whether an item waits for the person: it's open, and Skink isn't on it or
- * about to be. That includes one Skink stopped on to ask something, or
- * whose run just failed. An item still waiting for the model to load is
- * Skink's own to do, not marked, the same as a queued one. */
+/** Whether an item waits for the person: it's open, and Skink isn't on it,
+ * about to be, or still waiting for the model (Skink's own to do). */
 export function needsYou(item: Item, state: ListState): boolean {
   const id = item.identifier;
   if (item.state !== "open" || state.removing.includes(id) ||
@@ -75,10 +67,8 @@ export class TaskList {
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
-  // Whether `run()` can proceed straight to the chain below: true once the
-  // agent has said the model is ready, or has given up on it — only
-  // "loading" blocks. Starts true unless told otherwise, matching the wire
-  // brief's own default ("an agent that sends neither is treated as ready").
+  // Whether `run()` can proceed straight to the chain below; only
+  // "loading" blocks, not a failed load.
   #modelReady: boolean;
   #modelWaitingEntries: ModelWaitingEntry[] = [];
   // The session the browser's page tools are bound to: the last one created
@@ -126,13 +116,8 @@ export class TaskList {
     for (const entry of waiting) entry.resolve(false);
   }
 
-  /** Called with every model state this window learns of: the one
-   * `initialize` itself carried (passed to the constructor) doesn't come
-   * through here, only a later `_skink/model` push does. Only the
-   * loading/not-loading distinction matters to this class; "ready" and
-   * "failed" are otherwise treated alike, so a failed load still reaches
-   * the agent through the ordinary chain below, whose own retry gives the
-   * real answer. */
+  /** A later `_skink/model` push. "Ready" and "failed" are treated alike;
+   * a failed load reaches the agent through the chain below instead. */
   setModelState(state: ModelState["state"]): void {
     const ready = state !== "loading";
     if (ready === this.#modelReady) return;
@@ -177,9 +162,7 @@ export class TaskList {
     return error === null;
   }
 
-  /** A run's own change (the actual prompt, and whatever session/new or
-   * session/load it needed first): its failure shows on that item, not the
-   * shared banner. */
+  /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
     let error: string | null = null;
     try {

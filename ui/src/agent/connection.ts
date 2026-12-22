@@ -130,7 +130,7 @@ export interface PermissionOption {
   [key: string]: unknown;
 }
 
-/** Why the local model failed to load, exactly as the agent brief fixes it. */
+/** Why the local model failed to load. */
 export type ModelFailureReason = "memory" | "model_missing" | "load_failed";
 
 /** The agent's own background-load state, read once from `initialize`'s

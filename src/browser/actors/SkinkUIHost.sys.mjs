@@ -756,12 +756,7 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
-          // The shell always shows its own can't-start wording for
-          // "unavailable" (ui/next/shell.tsx's CANT_START is the one place
-          // that text lives), except for a memory refusal, which keeps its
-          // own specific reason.
-          throw new Error(error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
-            : "could not start skink-agent");
+          throw new Error("could not start skink-agent");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;

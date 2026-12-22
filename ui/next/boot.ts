@@ -90,14 +90,8 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   stopPermission = client.onPermissionRequest(request => {
     if (!disposed) callbacks.onPermissionRequest(request);
   });
-  // Subscribed before `initialize` is even sent: a model load that fails
-  // fast (a missing file) can have the agent answer `initialize` and send
-  // `_skink/model` in the same synchronous read, so a push can be fully
-  // dispatched before the `await` on `initialize()` below ever resumes. A
-  // handler registered only after that await would simply never see it.
-  // `latestModel` remembers whichever state arrived first, push or not, so
-  // `onReady` always carries the latest one, and a push already folded into
-  // it is never replayed through `onModelState` too.
+  // Subscribed before `initialize`, so a fast-failing load can't be missed;
+  // `latestModel` keeps it from also replaying through `onModelState`.
   let latestModel: ModelState | null = null;
   let readyModelCaptured = false;
   stopModel = client.onModelState(state => {

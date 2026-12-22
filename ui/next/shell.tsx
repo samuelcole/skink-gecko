@@ -26,10 +26,8 @@ import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
 
-// Plain, short, for someone who isn't a developer, and never "agent". The
-// one place either sentence lives: "unavailable" always shows CANT_START,
-// whatever boot.ts's own message says (a live agent's own initialize
-// failure, or anything else behind the scenes, is never shown verbatim).
+// Plain, short, for someone who isn't a developer, and never "agent".
+// "unavailable" always shows CANT_START, whatever boot.ts's own message says.
 const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 
@@ -599,15 +597,8 @@ function useListState(list: TaskList | null): ListState {
   );
 }
 
-/**
- * The to-do list screen: on screen from the very first frame, before the
- * agent exists (`agent` is `null` while connecting) — not a separate
- * "connecting" screen swapped out once it's ready, so nothing about this
- * screen's own layout ever has to jump into existence. Everything that
- * needs the agent (`wire`, `list`) is simply absent, and its own
- * sub-effects and controls are guarded instead of being skipped by a
- * higher conditional, so no hook here runs conditionally.
- */
+/** On screen from the first frame, before `agent` exists: guarded inside,
+ * not skipped by a conditional mount, so no hook here runs conditionally. */
 function ListScreen({
   agent,
   disabled,
