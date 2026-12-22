@@ -13,12 +13,13 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState } from "./list.ts";
+import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
@@ -53,6 +54,7 @@ function taskStatusMessage(status: TaskView["status"]): string {
 }
 
 interface Agent {
+  wire: SkinkWireClient;
   client: AcpClient;
   list: TaskList;
 }
@@ -74,7 +76,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
       onReady(client) {
         list = new TaskList(client, cwd);
-        setAgent({ client, list });
+        setAgent({ wire, client, list });
         void list.start();
       },
       onPermissionRequest(request) {
@@ -88,6 +90,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
       onIncomingLink(url) {
         setLink(url);
+        void list?.show(null); // the link's page shows beside the list
       },
     });
     const dispose = () => {
@@ -116,11 +119,15 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn }: { turn: TurnView }) {
+function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
   return (
     <li data-testid="turn">
       {turn.question && <p data-testid="turn-question">{turn.question}</p>}
-      {turn.text && <p data-testid="turn-text">{turn.text}</p>}
+      {turn.text && (
+        <div data-testid="turn-text" className="skink-answer">
+          <Markdown text={turn.text} onLink={onLink} />
+        </div>
+      )}
       {turn.toolCalls.length > 0 && (
         <ul className="skink-tool-calls">
           {turn.toolCalls.map(call => (
@@ -134,7 +141,7 @@ function Turn({ turn }: { turn: TurnView }) {
   );
 }
 
-function Transcript({ view }: { view: TaskView }) {
+function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
   const ref = useRef<HTMLOListElement | null>(null);
   const atBottomRef = useRef(true);
 
@@ -153,7 +160,7 @@ function Transcript({ view }: { view: TaskView }) {
       {view.turns.map((turn, index) => (
         // Turns have no id of their own on the wire; position is stable
         // for a view that only ever appends or edits its own last turn.
-        <Turn key={index} turn={turn} />
+        <Turn key={index} turn={turn} onLink={onLink} />
       ))}
     </ol>
   );
@@ -490,7 +497,8 @@ function Conversation({
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
 }) {
-  const { client, list } = agent;
+  const { wire, client, list } = agent;
+  const openLink = useCallback((url: string) => void wire.links.open(url).catch(() => {}), [wire]);
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
   const busy = state.running === id || state.queued.includes(id);
@@ -510,7 +518,7 @@ function Conversation({
         <h1>{itemName(item)}</h1>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
-      <Transcript view={view} />
+      <Transcript view={view} onLink={openLink} />
       <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
         {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
       </p>
@@ -530,6 +538,9 @@ function Conversation({
   );
 }
 
+/** The shell lays pages out itself; the wire only needs a place to be given. */
+const HERE = { left: 0, top: 0, width: 0, height: 0 };
+
 function ListScreen({
   agent,
   disabled,
@@ -541,9 +552,25 @@ function ListScreen({
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
 }) {
-  const { list } = agent;
+  const { wire, list } = agent;
   const state = useSyncExternalStore(list.subscribe, list.getSnapshot);
   const open = state.items?.find(item => item.identifier === state.open);
+  // An item's pages show with it, and close when it leaves the list.
+  const viewed = open ? (open.sessionId ?? "") : null;
+  useEffect(() => {
+    if (viewed === null) return;
+    void wire.panes.place(viewed, HERE).catch(() => {});
+    return () => void wire.panes.place(viewed, null).catch(() => {});
+  }, [wire, viewed]);
+  const sessionsRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (!state.items) return;
+    const sessions = state.items.flatMap(item => item.sessionId ?? []);
+    for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
+      void wire.panes.close(gone).catch(() => {});
+    }
+    sessionsRef.current = sessions;
+  }, [wire, state.items]);
   // What's being typed, kept here so moving between the list and an item
   // loses none of it. Replies and edits are by item.
   const [draft, setDraft] = useState("");

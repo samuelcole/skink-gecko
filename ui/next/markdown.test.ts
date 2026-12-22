@@ -1,0 +1,38 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Markdown } from "./markdown.ts";
+
+const html = (text: string) => renderToStaticMarkup(createElement(Markdown, { text, onLink() {} }));
+
+test("lists, bold and italics are formatted", () => {
+  assert.equal(html("Look for:\n\n1.  **A game:** like *Mario Kart*.\n2.  A gift card."),
+    "<p>Look for:</p><ol start=\"1\"><li><strong>A game:</strong> like <em>Mario Kart</em>.</li><li>A gift card.</li></ol>");
+  assert.equal(html("plain words"), "<p>plain words</p>");
+  assert.equal(html("`a < b`"), "<p><code>a &lt; b</code></p>");
+});
+
+test("HTML from the model or a page is shown as text, never as elements", () => {
+  for (const text of ["<img src=x onerror=alert(1)>", "hi <script>alert(1)</script> there", "<b>bold</b>",
+    "<div>\n\n**x**\n\n</div>"]) {
+    assert.doesNotMatch(html(text), /<(img|script|b|div)\b/, text);
+  }
+});
+
+test("images load nothing", () => {
+  assert.equal(html("![a cat](https://example.com/cat.png)"), "<p>a cat</p>");
+});
+
+test("a link says where it goes, and only web addresses are links", () => {
+  assert.match(html("[your bank](https://evil.example/x)"), /<button[^>]*title="https:\/\/evil\.example\/x"[^>]*>your bank<\/button> \(evil\.example\)/);
+  assert.match(html("https://example.com/a"), /<button[^>]*>https:\/\/example\.com\/a<\/button><\/p>/);
+  for (const href of ["javascript:alert(1)", "chrome://browser/content/", "file:///etc/passwd", "data:text/html,x",
+    "https://user:pass@example.com/", "/relative"]) {
+    assert.equal(html(`[words](${href})`), "<p>words</p>", href);
+  }
+});

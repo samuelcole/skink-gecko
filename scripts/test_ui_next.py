@@ -27,6 +27,9 @@ The to-do list, with a scripted agent, needs no model either:
   box focused; a chore is added, edited, ticked off, fades and leaves.
 - test_list_runs_an_item: an item Skink works on shows its progress and
   readiness on its row, and opens to its conversation.
+- test_each_item_keeps_its_own_page: pages belong to the item that opened
+  them, close with it, and never show over the list or another item. Also
+  checks that answers are formatted and their links open in the item's page.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
@@ -181,7 +184,7 @@ MODEL_STEP = 120
 # Keeps a list in memory. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys
+import json, os, select, sys, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -194,6 +197,13 @@ def task(**t):
 print("skink-agent 0.2.0", flush=True)
 items = []
 said = {}
+pages = {}
+def open_page(url):
+    server = pages[sid]
+    headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
+    for method, params in (("tools/list", {}), ("tools/call", {"name": "webpane_open", "arguments": {"url": url}})):
+        call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
+        urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
 sid = held = None
 n = sessions = 0
 while True:
@@ -210,8 +220,9 @@ while True:
     p = m.get("params") or {}
     if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new":
-        sessions += 1; out(id=m["id"], result={"sessionId": f"s{sessions}"})
+        sessions += 1; pages[f"s{sessions}"] = p["mcpServers"][0]; out(id=m["id"], result={"sessionId": f"s{sessions}"})
     elif method == "session/load":
+        pages[p["sessionId"]] = p["mcpServers"][0]
         for u in said.get(p["sessionId"], []): out(method="session/update", params={"sessionId": p["sessionId"], "update": u})
         out(id=m["id"], result={})
     elif method == "skink/items":
@@ -230,7 +241,8 @@ while True:
         if text.startswith(("say ", "ask ")) and not os.path.exists(data + "/go"):
             held = line
             continue
-        if text.startswith(("say ", "fold ", "water ")):
+        if text.startswith("open "): open_page(text[5:])
+        if text.startswith(("say ", "fold ", "water ", "open ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -890,6 +902,59 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=back]")
         self.wait(lambda: [r["status"] for r in self.rows(m)] == [None, "Ready", None],
                   "the list again: read items say nothing, and a follow-up adds no row")
+
+    def test_each_item_keeps_its_own_page(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("a", "b", "c"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>Page {name}</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = lambda name: f"http://127.0.0.1:{server.server_port}/{name}.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        # The page on show, as drawn: null when the task or list has the window to itself.
+        showing = lambda: m.execute_script("""
+            const area = document.getElementById("panes");
+            const seen = [...area.children].filter(b => b.getBoundingClientRect().width && b.style.visibility === "visible");
+            return seen.length ? seen.map(b => b.currentURI.spec).join(" ") : null;
+        """)
+        back = lambda: (self.real_click(m, "[data-testid=back]"),
+                        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list"))
+        go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+
+        self.run_item(m, "open " + url("a"))
+        self.wait(lambda: showing() == url("a"), "the first item's page")
+        back()
+        self.wait(lambda: showing() is None, "the list to have the window to itself")
+        # The bug this check is for: a new item opened on the last one's page.
+        self.run_item(m, f"say **Bold** words and [a link]({url('c')}).")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text] strong')?.innerText") == "Bold",
+                  "formatted text")
+        self.assertIsNone(showing(), "a new item must not start on another item's page")
+        self.assertNotIn("**", m.execute_script("return document.querySelector('[data-testid=turn-text]').innerText"))
+        self.screenshot(m, f"{self._testMethodName}-markdown")
+        self.real_click(m, "[data-testid=turn-text] .skink-link")
+        self.wait(lambda: showing() == url("c"), "the link, in its own item's page")
+        back()
+        # A page opened in the background stays there.
+        self.add_item(m, "open " + url("b"))
+        self.wait(lambda: self.rows(m)[2]["status"] == "Ready", "the third item to finish")
+        self.assertIsNone(showing(), "a background item must not take over the window")
+        for n, name in ((1, "a"), (3, "b"), (2, "c")):
+            go(n)
+            self.wait(lambda: showing() == url(name), f"item {n}'s own page")
+            self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                             "showing a page must not take the keyboard from the box")
+            back()
+            self.wait(lambda: showing() is None, "the list alone again")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
+        self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
+                  "its page to close with it")
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)

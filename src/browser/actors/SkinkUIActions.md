@@ -45,8 +45,8 @@ principal. That keeps out other documents and the shell loaded in a frame.
 It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
-It serves `config`, `open`, `send`, `close` and `nextLink`; every other
-action still rejects with `"<action>" is not available in the new UI yet`.
+It serves `config`, `open`, `send`, `close`, `nextLink`, `link`, `pane.place`
+and `pane.close`; every other action still rejects with `"<action>" is not available in the new UI yet`.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
 handles.
