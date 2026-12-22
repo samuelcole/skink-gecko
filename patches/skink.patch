@@ -23,7 +23,7 @@ diff --git a/browser/base/jar.mn b/browser/base/jar.mn
 index 769a943bea..b04b5979b8 100644
 --- a/browser/base/jar.mn
 +++ b/browser/base/jar.mn
-@@ -36,6 +36,17 @@ browser.jar:
+@@ -36,6 +36,20 @@ browser.jar:
          content/browser/blanktab.html                 (content/blanktab.html)
          content/browser/browser.js                    (content/browser.js)
  *       content/browser/browser.xhtml                 (content/browser.xhtml)
@@ -37,7 +37,10 @@ index 769a943bea..b04b5979b8 100644
 +        content/browser/skink/dictation.mjs (content/skink/dictation.mjs)
 +        content/browser/skink/directCommand.mjs (content/skink/directCommand.mjs)
 +        content/browser/skink/app.mjs                           (content/skink/app.mjs)
-+        content/browser/skink/next/                             (content/skink/next/**)
++*       content/browser/skink/next/shell.xhtml                  (content/skink/next/shell.xhtml)
++        content/browser/skink/next/                             (content/skink/next/*.css)
++        content/browser/skink/next/                             (content/skink/next/*.mjs)
++        content/browser/skink/next/bundle/                      (content/skink/next/bundle/**)
          content/browser/browser-a11yUtils.js          (content/browser-a11yUtils.js)
          content/browser/browser-addons.js             (content/browser-addons.js)
          content/browser/browser-captivePortal.js      (content/browser-captivePortal.js)
