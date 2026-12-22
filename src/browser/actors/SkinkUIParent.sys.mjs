@@ -1204,9 +1204,14 @@ export class SkinkUIParent extends JSWindowActorParent {
   meetingIds = new Set();
 
   deliverLink = () => {
-    if (!this.proc || this.setup || this.reloading || !this.links?.pending.length ||
-        this.links.ready !== this.deliverLink) return;
+    if (!this.proc || this.reloading || this.links?.ready !== this.deliverLink) return;
     this.window();
+    if (this.links.settings) {
+      // Setup has no Settings page. Drop the request rather than act on it later.
+      this.links.settings = false;
+      if (!this.setup) this.sendAsyncMessage("Event", {pane: "set-view", args: ["settings"]});
+    }
+    if (this.setup || !this.links.pending.length) return;
     this.links.ready = null;
     this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
   };
@@ -1689,6 +1694,9 @@ export class SkinkUIParent extends JSWindowActorParent {
         try { return await ChatGPT.signOut(key); }
         finally { this.choosing = false; }
       }
+      case "resetProvider":
+        check(!this.setup && !this.choosing);
+        return win.skinkChooseProvider("");
       case "hasOtari":
         return this.setup && savedGateways().size > 0;
       case "chooseProvider": {

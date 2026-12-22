@@ -1074,3 +1074,26 @@
      if (shouldClearProgressMessage(notification)) {
        entry.progressMessage = undefined;
      }
+--- a/src/components/settings/reset_provider/ResetProviderSection.tsx
++++ b/src/components/settings/reset_provider/ResetProviderSection.tsx
+@@ -1,6 +1,5 @@
+ import { Button } from '../../ui/button';
+ import { RefreshCw } from 'lucide-react';
+-import { acpClearDefaults } from '../../../acp/providers';
+ import { View, ViewOptions } from '../../../utils/navigationUtils';
+ import { defineMessages, useIntl } from '../../../i18n';
+ 
+@@ -24,11 +23,10 @@
+ 
+   const handleResetProvider = async () => {
+     try {
+-      await acpClearDefaults();
+-
+-      window.location.reload();
++      await window.electron.resetProvider();
+     } catch (error) {
+       console.error('Failed to reset provider and model:', error);
++      window.electron.showNotification('Could not reset the provider. Please try again.');
+     }
+   };
+ 
