@@ -21,6 +21,129 @@ import e2e
 MODEL_BYTES = 5_060_482_240
 
 
+class SlowNativeTurn(unittest.TestCase):
+    """e2e.wait_for_slow_native_turn on a fake clock, with status lines copied from real runs.
+    Needs no app or model."""
+
+    LAUNCH = "0.11.667.322 I slot launch_slot_: id  0 | task 7 | processing task, is_child = 0"
+    RELEASE = "1.18.338.099 I slot      release: id  0 | task 7 | stop processing: n_tokens = 2190, truncated = 0"
+    # A loaded CPU run whose answer came after the old fixed 60 seconds.
+    SLOW = [
+        (0, LAUNCH),
+        (49.38, "1.01.048.986 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   1671, progress = 0.76, t =  49.38 s / 33.84 tokens per second"),
+        (61.77, "1.13.433.966 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2088, progress = 0.95, t =  61.77 s / 33.80 tokens per second"),
+        (65.75, "1.17.420.996 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2183, progress = 1.00, t =  65.75 s / 33.20 tokens per second"),
+        (66.67, "1.18.337.287 I slot print_timing: id  0 | task 7 | prompt eval time =   66196.65 ms /  2187 tokens (   30.27 ms per token,    33.04 tokens per second)"),
+        (66.67, RELEASE),
+    ]
+
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "native.log"
+        self.path.touch()
+        self.clock = 0.0
+
+    def append(self, text):
+        with self.path.open("a") as log:
+            log.write(text)
+
+    def run_turn(self, lines, answer_at=float("inf"), offset=0, exit_at=float("inf")):
+        """Log each (seconds, line) on time; return when the wait passed, or its error."""
+        pending = list(lines)
+
+        def sleep(seconds):
+            self.clock += seconds
+            self.assertLess(self.clock, 1000, "the wait never ended")
+            while pending and pending[0][0] <= self.clock:
+                self.append(pending.pop(0)[1] + "\n")
+
+        sleep(0)
+        try:
+            self.status = e2e.wait_for_slow_native_turn(
+                lambda: self.clock >= answer_at, "saved answer", self.path, offset,
+                exited=lambda: 0 if self.clock >= exit_at else None, sleep=sleep, now=lambda: self.clock)
+        except e2e.StalledProgress as error:
+            return str(error)
+        return None
+
+    def assert_fails(self, error, reason, at):
+        self.assertIn(reason, error or "passed")
+        self.assertAlmostEqual(self.clock, at, delta=0.5)
+
+    def test_reads_padded_numbers(self):
+        self.append("".join(line + "\n" for _, line in self.SLOW))
+        events = e2e.NativeLog(self.path).new_events()
+        self.assertEqual([kind for kind, _ in events],
+                         ["launched", *["reading the prompt"] * 3, "prompt read", "finished"])
+        self.assertEqual(events[1][1], {"task": "7", "tokens": "1671", "progress": "0.76", "rate": "33.84"})
+
+    def test_reads_a_line_written_in_two_parts(self):
+        log = e2e.NativeLog(self.path)
+        line = self.SLOW[1][1]
+        self.append(line[:95])
+        self.assertEqual(log.new_events(), [])
+        self.append(line[95:] + "\n")
+        self.assertEqual([kind for kind, _ in log.new_events()], ["reading the prompt"])
+        self.assertEqual(log.new_events(), [])
+
+    def test_slow_answer_passes(self):
+        self.assertIsNone(self.run_turn(self.SLOW, answer_at=66.7))
+
+    def test_a_saved_failure_keeps_the_model_status(self):
+        # The agent saves a failure note when it ends a slow request at 120 seconds.
+        self.assertIsNone(self.run_turn(self.SLOW[:2], answer_at=120))
+        self.assertEqual(self.status, "reading the prompt, task 7, tokens 1671, progress 0.76, rate 33.84")
+
+    def test_slow_first_batch_passes(self):
+        # Nothing is logged between the launch and the first batch.
+        self.assertIsNone(self.run_turn([(0, self.LAUNCH)], answer_at=119))
+
+    def test_second_task_in_a_turn_passes(self):
+        second = [(seconds + 67, line.replace("task 7", "task 9")) for seconds, line in self.SLOW]
+        self.assertIsNone(self.run_turn(self.SLOW + second, answer_at=133.8))
+
+    def test_progress_extends_the_wait(self):
+        lines = [(0, self.LAUNCH), (100, self.SLOW[1][1])]
+        self.assertIsNone(self.run_turn(lines, answer_at=200))
+
+    def test_no_answer_fails(self):
+        self.assert_fails(self.run_turn(self.SLOW), "finished 15s ago without it", at=81.7)
+
+    def test_second_task_without_an_answer_fails(self):
+        second = [(seconds + 67, line.replace("task 7", "task 9")) for seconds, line in self.SLOW]
+        self.assert_fails(self.run_turn(self.SLOW + second), "finished 15s ago without it", at=148.7)
+
+    def test_early_finish_without_an_answer_fails(self):
+        self.assert_fails(self.run_turn([(0, self.LAUNCH), (5, self.RELEASE)]), "finished 55s ago without it", at=60)
+
+    def test_stall_fails(self):
+        error = self.run_turn(self.SLOW[:2])
+        self.assert_fails(error, "logged nothing for 130s", at=179.4)
+        self.assertIn("tokens 1671, progress 0.76, rate 33.84", error)
+
+    def test_never_started_fails(self):
+        # An earlier turn in the same log doesn't count.
+        self.append(self.LAUNCH + "\n")
+        offset = self.path.stat().st_size
+        self.assert_fails(self.run_turn([], offset=offset), "never started", at=60)
+
+    def test_endless_progress_fails(self):
+        lines = [(seconds, self.SLOW[1][1]) for seconds in range(0, 900, 20)]
+        self.assert_fails(self.run_turn(lines), "still running at the limit", at=240)
+
+    def test_app_exit_fails(self):
+        self.assert_fails(self.run_turn([(0, self.LAUNCH)], exit_at=3), "app exited with 0", at=3)
+
+    def test_errors_omit_other_log_text(self):
+        private = "user: private question | assistant: private answer"
+        turns = ([], [(0, self.LAUNCH)], self.SLOW, [(s, self.SLOW[1][1]) for s in range(0, 900, 20)])
+        for number, lines in enumerate(turns):
+            with self.subTest(number):
+                self.clock = 0.0
+                offset = self.path.stat().st_size
+                noisy = [(seconds, f"{private}\n{line} {private}\n{private}") for seconds, line in lines]
+                self.assertNotIn("private", self.run_turn(noisy, offset=offset).replace(str(self.path), ""))
+
+
 class Native(e2e.Skink):
     def test_voice_preview(self):
         self.wait_for_chat()
@@ -622,13 +745,14 @@ class Native(e2e.Skink):
         self.check_recalled_answer()
 
     def check_recalled_answer(self):
+        offset = self.native_log_offset()
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
         store = self.root / "goose/service/native/chats.json"
-        self.wait(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
-                  "saved answer", 60)
+        status = self.wait_slow(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
+                                "saved answer", offset)
         turn = json.loads(store.read_text())["native-1"]["turns"][0]
         self.assertNotIn("cedar", turn["user"].lower())
-        self.assertIn("cedar", turn["assistant"].lower())
+        self.assertIn("cedar", turn["assistant"].lower(), f"Last model status: {status}")
         self.wait(lambda: "cedar" in self.text().lower(), "rendered recalled answer")
 
     def say(self, words):
@@ -4055,6 +4179,7 @@ if __name__ == "__main__":
             *(
                 sys.argv[4:]
                 or [
+                    "SlowNativeTurn",
                     *(["Native.test_meeting", "Native.test_voice_preview", "Native.test_named_engine", "Native.test_browser_approvals", "Native.test_voice_click_approval", "Native.test_voice_controls", "Native.test_zoom_after_empty_pane"] if (e2e.resources(e2e.args.app) / "bin/parakeet/recognize").exists() else []),
                     *(["Native.test_overlap", "Native.test_stop_queue", "Native.test_quiet_start"] if os.environ.get("SKINK_VOICE_WAV") else []),
                     "Native.test_named_after_writing",
