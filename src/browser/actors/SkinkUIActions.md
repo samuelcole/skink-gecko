@@ -45,8 +45,14 @@ principal. That keeps out other documents and the shell loaded in a frame.
 It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
-It serves `config`, `open`, `send`, `close`, `nextLink`, `link`, `pane.place`
-and `pane.close`; every other action still rejects with `"<action>" is not available in the new UI yet`.
+It serves `config`, `open`, `send`, `close`, `nextLink`, `link`, `pane.place`,
+`pane.close`, `permissions.load` and `permissions.save`; every other action
+still rejects with `"<action>" is not available in the new UI yet`.
+`permissions.load`/`permissions.save` reach the same agent-side policy store
+as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
+short-lived `--setup` process — never through this host's own, much smaller
+agent socket (`open`/`send`/`close`), which only ever talks to the live chat
+agent.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
 handles.
@@ -163,7 +169,7 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `permissions.load` | — | `{revision, access, acting, tools, …} \| null` | |
-| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Serialized: a save started before an earlier one finishes waits for it. |
+| `permissions.save` | `field` (`"access"\|"acting"\|"tools"`), `value` | — | Loads and saves run one at a time, in the order they were asked for. A save needs an earlier load; after a failed save, load again first. |
 
 ### Panes (the visible webpane a chat is linked to)
 
