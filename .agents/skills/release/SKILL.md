@@ -10,7 +10,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). The README's [Make a rel
 You write the release notes. Don't wait to be asked, and don't publish the one-line note that `release.sh --publish` writes.
 
 1. **Fix the scope.** Fetch, then find the last published build (`git ls-remote --tags origin 'refs/tags/build-*'`) and list what's new: `git log build-<last>..origin/main`. Name what's in, what's still waiting to merge, and any known bug that should hold the release. Each PR still needs its own approval through **merge**. Other sessions may be building or running local models: tell them what you need and when they can carry on.
-2. **Draft the notes** while the builds run, as [below](#release-notes), in `~/.skink-dev/evidence/release-<N>/notes.md`. Show the maintainer the draft before asking to publish.
+2. **Draft the notes** while the builds run, as [below](#release-notes), in `~/.skink-dev/evidence/release-<N>/notes.md`. Draft a short team announcement beside it (`slack.md`) for the maintainer to post: the link, anything from **Before you update**, how to get the build, and the few changes people will notice most. Show the maintainer both before asking to publish.
 3. **Sign without publishing.** From a clean worktree at the release commit on `origin/main`, with goose fetched, the maintainer runs this in a terminal with Full Disk Access, since it needs their 1Password:
 
    ```sh
@@ -34,7 +34,7 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
    ```
 
 7. **Check what people get.** Download both zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` with `Skink-Memory.zip` beside the app. Confirm that the tag names the release commit, and read the notes on the release page.
-8. **Tell whoever is waiting.** Give the maintainer the link. Send the final notes to the session that updates the website, and tell sessions you asked to hold that they can go on. Comment on the SKK issues whose outcome needed a published build. A Linux package is a separate step: see the README.
+8. **Tell whoever is waiting.** Give the maintainer the link and the final team announcement. Send the final notes to the session that updates the website, but leave **Before you update** warnings off the website: they belong in the release notes and the team announcement. Tell sessions you asked to hold that they can go on. Comment on the SKK issues whose outcome needed a published build. A Linux package is a separate step: see the README.
 
 If a published build turns out to be bad, tell the maintainer at once. Deleting a release or publishing a replacement is their decision.
 
