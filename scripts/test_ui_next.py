@@ -2056,25 +2056,35 @@ class UINext(unittest.TestCase):
         under skink.goose.dataRoot). Needs --model; skips without it like
         every other real-agent check here (require_model).
 
+        Seeded with add_item (Shift-Enter): it stays on the list, where
+        "Ready" actually shows — run_item opens the conversation instead,
+        and an open item never says "Ready" on a row that isn't there.
+
         Timed from the shell document's own clock (performance.now()), not
         Python's wall clock across the whole app launch: a loaded Mac makes
-        that span flaky for reasons that have nothing to do with this.
-        Process launch time is still reported, just not asserted. This must
-        fail against an app where "ready" itself (and so the list) waits
-        for the full model load.
+        that span flaky for reasons that have nothing to do with this. The
+        poll itself runs well past the forced delay, so a slow app still
+        gets a measured time to fail on, rather than "never became usable".
+        Process launch time is printed, not asserted. This must fail
+        against an app where "ready" itself (and so the list) waits for
+        the full model load.
 
         Also checks, during the delay: an existing conversation (seeded at
         ordinary speed first, then reopened on a slow relaunch) opens with
-        no run needed, and edit, tick and remove all still work."""
+        no run needed; edit, tick, undo and remove (a second seeded item,
+        so the first stays around for the edit/tick steps) all still
+        work; and a run started during all of that still says it's
+        waiting once that's done, proving the model genuinely hadn't
+        loaded yet."""
         self.require_model()
-        load_seconds = 6
+        load_seconds = 20
 
         m = self.run_app(ui_next=True, model=True)
         self.wait_agent_ready(m)
-        self.run_item(m, "Reply with only the word heron.")
-        self.wait(lambda: self.rows(m) and self.rows(m)[0]["status"] == "Ready", "the seed item to finish",
-                  timeout=MODEL_STEP)
-        self.real_click(m, "[data-testid=back]")
+        self.add_item(m, "Reply with only the word heron.")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "the seed item to finish", timeout=MODEL_STEP)
+        self.add_item(m, "Reply with only the word pelican.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the second seed item to finish", timeout=MODEL_STEP)
         seeded = self.rows(m)[0]["name"]
         self.quit_app(m)
 
@@ -2090,7 +2100,9 @@ class UINext(unittest.TestCase):
                 const loaded = document.querySelector('[data-testid=item]') !== null;
                 return ready && loaded ? performance.now() : null;
             """)
-        deadline = time.monotonic() + load_seconds - 1
+        # Past the whole forced delay: a slow app still gets measured here,
+        # rather than this loop giving up and reporting "never usable".
+        deadline = time.monotonic() + load_seconds + 10
         elapsed_ms = None
         while time.monotonic() < deadline:
             elapsed_ms = usable()
@@ -2099,15 +2111,17 @@ class UINext(unittest.TestCase):
             time.sleep(0.1)
         if elapsed_ms is None:
             self.fail("the list and box never became usable")
+        print(f"[{self._testMethodName}] usable in {elapsed_ms / 1000:.1f}s, by the shell document's own clock")
         self.screenshot(m, f"{self._testMethodName}-usable")
         self.assertLess(
-            elapsed_ms / 1000, load_seconds / 2,
+            elapsed_ms / 1000, 2,
             f"the list took {elapsed_ms / 1000:.1f}s, by the shell document's own clock, to become usable "
             f"against a {load_seconds}s model load; it must not wait for the model at all",
         )
 
         # During the delay: the existing conversation opens with no run
-        # needed, and edit, tick and remove all still work.
+        # needed, edit, tick and undo all still work on the first seeded
+        # item, and removing works too, on the second.
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: bool(m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText")),
@@ -2120,10 +2134,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking during the delay")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "and undo")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 1, "removing a second seeded item during the delay too")
 
         self.add_item(m, "Reply with only the word heron.")
         self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
-                         "the run must wait for the model rather than fail or hang")
+                         "still waiting for the model after everything above, not coincidentally already loaded")
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
