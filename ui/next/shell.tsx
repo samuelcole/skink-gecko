@@ -248,6 +248,7 @@ function Composer({
   onSend,
   onStay,
   onDone,
+  doneDisabled = false,
 }: {
   label: string;
   action: string;
@@ -262,6 +263,7 @@ function Composer({
   /** Adds a button that finishes the task, or empties the box if there's
    * anything in it. */
   onDone?: () => void;
+  doneDisabled?: boolean;
 }) {
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
@@ -327,7 +329,7 @@ function Composer({
         <button
           type="button"
           data-testid="composer-done"
-          disabled={disabled}
+          disabled={doneDisabled}
           onClick={event => {
             if (draft !== "") {
               setDraft("");
@@ -551,12 +553,14 @@ function Conversation({
       <Composer
         label="Reply"
         action="Send"
-        disabled={disabled}
-        busy={busy || !item.sessionId}
+        // Stopped before it started: there's no conversation to reply to.
+        disabled={disabled || (!busy && !item.sessionId)}
+        busy={busy}
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
         onDone={() => void list.finish(id)}
+        doneDisabled={disabled}
       />
     </main>
   );

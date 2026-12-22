@@ -8,7 +8,7 @@ export function onCloseKey(close: () => void): () => void {
   const mac = navigator.platform.startsWith("Mac");
   function onKeyDown(event: KeyboardEvent) {
     const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-    if (!accel || event.shiftKey || event.altKey || event.key.toLowerCase() !== "w") return;
+    if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "w") return;
     event.preventDefault();
     event.stopPropagation();
     // Held down, it would finish the task and then close the window too.

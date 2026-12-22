@@ -1016,6 +1016,24 @@ class UINext(unittest.TestCase):
         (self.data_root / "go").touch()
         self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
 
+    def test_done_finishes_a_task_that_never_started(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "say first")
+        self.run_item(m, "say second")
+        self.real_click(m, "[data-testid=item-stop]")
+        disabled = lambda: m.execute_script("""
+            return ["composer-input", "composer-send", "composer-done"].map(id =>
+              document.querySelector(`[data-testid=${id}]`).disabled);
+        """)
+        self.wait(lambda: disabled() == [True, True, False], "no box to type a reply nobody can get, but still Done")
+        self.screenshot(m, f"{self._testMethodName}-stopped")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: [r["state"] for r in self.rows(m)] == ["open", "done"], "the task, ticked, on the list")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "the keyboard goes to the list's box")
+
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("a", "b", "c"):
