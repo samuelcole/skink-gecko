@@ -1097,14 +1097,16 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: self.prompt(m), f"a {name} prompt")
                 self.assertIn("127.0.0.1", self.prompt(m))
                 self.screenshot(m, f"{self._testMethodName}-{name}")
-                # Over the page's own top edge: not over the chat, and not off the window.
-                box = m.execute_script("""
-                    const r = document.getElementById("notification-popup").getBoundingClientRect();
+                # At the page's own top corner, never over the chat beside it.
+                # The prompt is a window of its own, so compare screen positions.
+                left, top, width = m.execute_script("""
+                    const prompt = document.getElementById("notification-popup").getOuterScreenRect();
                     const page = window.skinkPaneHost.selected().getBoundingClientRect();
-                    return {left: r.left - page.left, top: r.top - page.top, right: page.right - r.right, width: r.width};
+                    return [prompt.left - window.mozInnerScreenX - page.left,
+                            prompt.top - window.mozInnerScreenY - page.top, prompt.width];
                 """)
-                self.assertGreater(box["width"], 100, box)
-                self.assertTrue(-24 <= box["left"] and -24 <= box["top"] <= 60 and box["right"] >= 0, box)
+                self.assertGreater(width, 100)
+                self.assertTrue(-24 <= left <= 24 and -24 <= top <= 24, (left, top))
                 self.answer(m, allow)
                 self.wait(lambda: title() == f"{name} {expected}", f"the page to get its {name} answer")
                 self.assertIsNone(self.prompt(m))

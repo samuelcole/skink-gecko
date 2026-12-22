@@ -6,14 +6,15 @@
      system-principal chrome document, like ../skink.xhtml: SkinkUIHost
      (src/browser/actors/SkinkUIHost.sys.mjs) checks this exact documentURI
      and refuses other documents. #root is the React mount; #panes hosts
-     web pages as remote <browser>s beside it, as skink.xhtml's own
-     #panes does for the old UI, but in a layout with no tab strip (that
-     host's own logic is shell.mjs, a smaller, independent adaptation of
-     ../app.mjs's — see its own top comment). This file is NOT
-     preprocessed (no "*" marker in the content/skink/next/** jar.mn
-     glob), unlike skink.xhtml: a line here may start with "#". -->
+     web pages as remote <browser>s beside it, as the #panes in skink.xhtml
+     does for the old UI, but in a layout with no tab strip (that host's
+     own logic is shell.mjs, a smaller, independent adaptation of
+     ../app.mjs's — see its own top comment). This file is preprocessed
+     ("*" in jar.mn), like skink.xhtml: no line may start with "#", even
+     indented, except an include. -->
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
+        xmlns:xul="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         windowtype="skink:app" title="Skink" width="1280" height="820"
         persist="screenX screenY width height sizemode">
   <!-- Design tokens, dark mode and moz-* component styles, as skink.xhtml
@@ -22,31 +23,44 @@
   <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:style>
-    #shell-body { flex: 1; min-height: 0; }
+    hbox#shell-body { flex: 1; min-height: 0; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
-    #root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
+    div#root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
     /* The chat (#root) fills the window until a page opens; then it
        keeps a fixed width and the pages take the rest, same idea as
        skink.xhtml's :root[pages] #chat. */
     :root[pages] #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
-    #panes { flex: 1; min-width: 0; background: Canvas; }
+    stack#panes { flex: 1; min-width: 0; background: Canvas; }
+    /* Page prompts hang from here: the page's own top corner. */
+    box#page-corner { width: 1px; height: 1px; margin-inline-end: -1px; align-self: flex-start; }
     /* The UA default ::backdrop for a modal dialog element dims the whole
        viewport, not just the box the dialog itself sits in. That's real,
        expected top-layer behavior, not something to hide — but it would
        otherwise also dim the page outside the overlay-stacking demo's own
        dialog, which only means to show the dialog's own box stacking over
        the pane there. Transparent here keeps the demo to that one point. */
-    #shell-overlay-dialog::backdrop { background: transparent; }
-    #skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
+    dialog#shell-overlay-dialog::backdrop { background: transparent; }
+    div#skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
   </html:style>
   <hbox id="shell-body" flex="1">
     <html:div id="root"/>
+    <box id="page-corner"/>
     <stack id="panes" flex="1" hidden="true"/>
   </hbox>
+  <!-- The words in Firefox's own prompts, as skink.xhtml loads them. -->
+  <linkset>
+    <html:link rel="localization" href="branding/brand.ftl"/>
+    <html:link rel="localization" href="browser/browser.ftl"/>
+    <html:link rel="localization" href="browser/permissions.ftl"/>
+    <html:link rel="localization" href="browser/webrtcIndicator.ftl"/>
+    <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
+    <html:link rel="localization" href="browser/firefoxRelay.ftl"/>
+  </linkset>
   <popupset id="mainPopupSet">
     <tooltip id="aHTMLTooltip" page="true"/>
+#include ../../popup-notifications.inc.xhtml
   </popupset>
   <!-- External module scripts: browser.xhtml's chrome CSP blocks both an
        inline <script> and window.eval, so the bundle (ui/vite.config.ts)
