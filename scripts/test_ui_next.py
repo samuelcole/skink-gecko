@@ -286,10 +286,8 @@ class UINext(unittest.TestCase):
         and data, after quit_app().
 
         data_root: a fresh app copy and a fresh profile, but pointed at an
-        already-written skink.goose.dataRoot instead of a new one -- for
-        SKK-449's "grants survive a fresh UI profile pointed at the same
-        agent data". The caller still owns and cleans up that directory
-        (typically a prior run_app()'s own self.data_root)."""
+        already-written skink.goose.dataRoot (an earlier run_app()'s
+        self.data_root) instead of a new one."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -649,79 +647,33 @@ class UINext(unittest.TestCase):
         """)
 
     def test_permissions_load_and_save_round_trip_through_the_agent_store(self):
-        """permissions.load/save on SkinkUIHost must reach the same
-        agent-side permission-policy store (src/storage/permissions.* in
-        skink-agent) that SkinkUIParent's own "permissions.load"/
-        "permissions.save" cases already use -- through permissionRequest's
-        short-lived --setup process, never through this host's own agent
-        socket (open/send/close), which only ever talks to the live chat
-        agent. A trivial, reversible change (adding then removing one test
-        origin from "access", never touching "acting" or "tools") proves
-        the save really persists past this host's own call and this
-        process, and a second, fresh app copy and profile pointed at the
-        same skink.goose.dataRoot (SKK-449's "grants survive a fresh UI
-        profile pointed at the same agent data") proves it's the agent's
-        own data that persisted, not anything kept by this UI profile."""
-        test_origin = "https://skk449-permissions-host-test.invalid"
+        """A grant saved through the new UI's host is kept by the agent: a
+        fresh app copy and profile on the same skink.goose.dataRoot sees it,
+        and can take it away."""
+        origin = "https://permissions-test.invalid"
+
+        def ready(m):
+            self.wait(
+                lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
+                "the shell's in-process config round trip (data-ready)",
+            )
 
         m = self.run_app(ui_next=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(
-            lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
-            "the shell's in-process config round trip (data-ready)",
-        )
-
+        ready(m)
         before = self.load_permissions(m)
-        self.assertIsInstance(before.get("revision"), int,
-                               f"permissions.load must return a numeric revision: {before}")
-        access = before.get("access") or []
-        self.assertNotIn(test_origin, access,
-                          "a previous run left its test origin behind; the real store may be polluted")
+        self.assertEqual(before["access"], [], "a new data root starts with no grants")
+        self.save_access(m, [origin])
+        saved = self.load_permissions(m)
+        self.assertEqual(saved["access"], [origin])
+        self.assertGreater(saved["revision"], before["revision"])
+        self.quit_app(m)
 
-        try:
-            self.save_access(m, access + [test_origin])
-            after_add = self.load_permissions(m)
-            self.assertIn(test_origin, after_add.get("access") or [],
-                           "permissions.save did not persist the added origin")
-            self.assertGreater(after_add["revision"], before["revision"],
-                                "a save must advance the policy's revision")
-
-            # A quit, so the first app's own supervisor fully releases this
-            # data root before a second, independent app copy opens it.
-            self.quit_app(m)
-            data_root = self.data_root
-            m2 = self.run_app(ui_next=True, data_root=data_root)
-            self.addCleanup(self.screenshot, m2, f"{self._testMethodName}-second-profile")
-            self.wait(
-                lambda: m2.execute_script("return document.documentElement.dataset.ready") == "true",
-                "the second profile's shell to reach data-ready",
-            )
-            seen = self.load_permissions(m2)
-            self.assertIn(test_origin, seen.get("access") or [],
-                           "a fresh UI profile on the same agent data did not see the saved grant")
-            self.assertEqual(seen.get("revision"), after_add.get("revision"),
-                              "a fresh profile's own permissions.load must read the same saved revision")
-
-            self.save_access(m2, [origin for origin in seen.get("access") or [] if origin != test_origin])
-            cleaned = self.load_permissions(m2)
-            self.assertNotIn(test_origin, cleaned.get("access") or [],
-                              "cleanup failed to remove the test origin from the shared store")
-        except Exception:
-            # Best-effort cleanup even if an assertion above already failed,
-            # so a failing run doesn't leave the test origin behind for the
-            # next one (checked by the assertNotIn at the top of this test).
-            for window in (m, locals().get("m2")):
-                if window is None:
-                    continue
-                try:
-                    current = self.load_permissions(window)
-                    remaining = [o for o in (current.get("access") or []) if o != test_origin]
-                    if len(remaining) != len(current.get("access") or []):
-                        self.save_access(window, remaining)
-                    break
-                except Exception:
-                    continue
-            raise
+        m = self.run_app(ui_next=True, data_root=self.data_root)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        ready(m)
+        self.assertEqual(self.load_permissions(m), saved, "a fresh profile must read the same policy")
+        self.save_access(m, [])
+        self.assertEqual(self.load_permissions(m)["access"], [])
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
