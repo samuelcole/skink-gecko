@@ -2,7 +2,7 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **pre-close** is cleanup at the end of a session, and runs only when the user asks to end it.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session, and runs only when the user asks to end it.
 
 | Skill | Outcome |
 | --- | --- |
@@ -10,6 +10,7 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | [orchestrate](../.agents/skills/orchestrate/SKILL.md) | Thin units built red then green, and integrated on the feature branch |
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
 | [merge](../.agents/skills/merge/SKILL.md) | The approved PR landed on `main`, reconciled, and the root checkout brought up to date |
+| [release](../.agents/skills/release/SKILL.md) | A signed, tested build published with release notes, once the maintainer says so |
 | [pre-close](../.agents/skills/pre-close/SKILL.md) | Work preserved, everything left recorded where `/start` finds it, unmerged work merged or explicitly parked by the maintainer, claims released, owned resources stopped |
 
 The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md).
