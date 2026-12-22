@@ -41,7 +41,9 @@ with zipfile.ZipFile(browser / "omni.ja", "w") as omni:
         omni.write(f, "actors/" + f.name)
     skink = tree / "browser/base/content/skink"
     for f in sorted(p for p in skink.rglob("*") if p.is_file()):
-        omni.write(f, "chrome/browser/content/browser/skink/" + f.relative_to(skink).as_posix())
+        # Firefox's build changes these two on the way in.
+        made = b"built from " if f.name in ("skink.xhtml", "shell.xhtml") else b""
+        omni.writestr("chrome/browser/content/browser/skink/" + f.relative_to(skink).as_posix(), made + f.read_bytes())
 PY
 }
 contents() { python3 -c 'import sys, zipfile, hashlib
@@ -76,6 +78,7 @@ changed "a new Firefox release" "firefox.txt" "# x"
 changed "a build setting" "mozconfig" "# x"
 changed "branding" "branding/pref/firefox-branding.js" "// x"
 changed "skink.xhtml" "src/browser/base/content/skink/skink.xhtml" "x"
+changed "the new UI's shell.xhtml" "src/browser/base/content/skink/next/shell.xhtml" "x"
 changed "a file packaged elsewhere" "src/browser/components/aiwindow/models/PageActions.sys.mjs" "// x"
 echo x >"$wt/src/browser/actors/New.sys.mjs"; needs_build "a new file"; rm "$wt/src/browser/actors/New.sys.mjs"
 check "with all of them undone, the base is back" "$base" "$(overlay find)"
