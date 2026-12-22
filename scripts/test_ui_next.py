@@ -38,6 +38,7 @@ The to-do list, with a scripted agent, needs no model either:
   notifications, camera or microphone asks first and gets the answer given.
 - test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
   show waits for it, names its own site, and goes when the page does.
+- test_saving_a_password: signing in offers to save the password.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
@@ -1038,6 +1039,9 @@ class UINext(unittest.TestCase):
         (folder / "eager.html").write_text("""<!doctype html><title>eager</title><h1>Eager page</h1><script>
             navigator.geolocation.getCurrentPosition(() => document.title = "allowed", () => document.title = "refused")
             </script>""")
+        (folder / "login.html").write_text("""<!doctype html><title>login</title><form action="quiet.html">
+            <input name="user" autocomplete="username" value="ada">
+            <input name="pass" type="password" value="fixture"><button>Sign in</button></form>""")
         (folder / "quiet.html").write_text("<!doctype html><title>quiet</title><h1>Quiet page</h1>")
 
         class Handler(SimpleHTTPRequestHandler):
@@ -1189,6 +1193,26 @@ class UINext(unittest.TestCase):
         """)
         self.assertEqual(left(), 0, "a closed page's request must be withdrawn")
         self.wait(lambda: self.prompt(m) is None, "the closed page's prompt to go")
+
+    def test_saving_a_password(self):
+        port = self.serve_permission_pages()
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/login.html", extra_prefs={
+            "signon.rememberSignons": True, "signon.userInputRequiredToCapture.enabled": False})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        title = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle")
+        self.wait(lambda: title() == "login", "the sign-in page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('button').click()")
+        # The offer outlives the sign-in page, which has gone by the time it's read.
+        self.wait(lambda: title() == "quiet" and self.prompt(m), "the offer to save the password")
+        self.assertIn(f"127.0.0.1:{port}", self.prompt(m))
+        self.answer(m, True)
+        saved = lambda: m.execute_async_script("""
+            const done = arguments[0];
+            Services.logins.getAllLogins().then(all => done(all.map(l => [l.origin, l.username])), e => done(String(e)));
+        """)
+        self.wait(lambda: saved() == [[f"http://127.0.0.1:{port}", "ada"]], "the password to be saved")
+        self.assertIsNone(self.prompt(m))
 
     def test_a_question_does_not_interrupt_typing(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)

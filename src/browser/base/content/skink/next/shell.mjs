@@ -73,12 +73,15 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
 // are Firefox's own PopupNotifications, as in app.mjs. They follow a tab
 // browser; this is the part of one they use, with the page on show as the
 // selected tab. A page that isn't on show has its prompts held until it is.
-const pageCorner = document.getElementById("page-corner");
+const pageCorner = document.getElementById("identity-icon-box");
 // Stands for "no page": PopupNotifications reads the selected browser's
 // frameLoader, and this one matches no page's.
 const noPage = document.createXULElement("box");
 noPage.frameLoader = noPage;
 const tabContainer = new EventTarget();
+// Firefox's "Password saved" hint, which this window doesn't have. Firefox
+// shows it before it saves, so without this Save closes and saves nothing.
+window.ConfirmationHint = { show() {} };
 const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
 window.PopupNotifications = new PopupNotifications(
   {

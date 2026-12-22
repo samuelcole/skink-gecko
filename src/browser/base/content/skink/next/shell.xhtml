@@ -33,8 +33,9 @@
        skink.xhtml's :root[pages] #chat. */
     :root[pages] #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
     stack#panes { flex: 1; min-width: 0; background: Canvas; }
-    /* Page prompts hang from here: the page's own top corner. */
-    box#page-corner { width: 1px; height: 1px; margin-inline-end: -1px; align-self: flex-start; }
+    /* Page prompts hang from here: the page's own top corner. It has the id
+       of Firefox's address bar icon, which saving a password looks up. */
+    box#identity-icon-box { width: 1px; height: 1px; margin-inline-end: -1px; align-self: flex-start; }
     /* The UA default ::backdrop for a modal dialog element dims the whole
        viewport, not just the box the dialog itself sits in. That's real,
        expected top-layer behavior, not something to hide — but it would
@@ -46,7 +47,7 @@
   </html:style>
   <hbox id="shell-body" flex="1">
     <html:div id="root"/>
-    <box id="page-corner"/>
+    <box id="identity-icon-box"/>
     <stack id="panes" flex="1" hidden="true"/>
   </hbox>
   <!-- The words in Firefox's own prompts, as skink.xhtml loads them. -->
