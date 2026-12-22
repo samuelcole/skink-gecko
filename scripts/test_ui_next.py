@@ -37,6 +37,9 @@ The to-do list, with a scripted agent, needs no model either:
   on show, not to another that starts first.
 - test_an_opening_page_does_not_interrupt_typing: a page the agent opens
   leaves the keyboard in the reply box.
+- test_an_items_page_comes_back: after a quit and after a crash, an item opens
+  on the page it was last on. Only the opened item's page loads, a closed one
+  stays closed, and one that can't load leaves the conversation usable.
 - test_page_permission_prompts: a page's request for the location,
   notifications, camera or microphone asks first and gets the answer given.
 - test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
@@ -199,7 +202,7 @@ MODEL_BYTES = 5_060_482_240
 MODEL_STEP = 120
 
 
-# Keeps a list in memory. Asks for permission on every prompt except one that
+# Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
 import json, os, select, sys, urllib.request
@@ -213,7 +216,7 @@ def task(**t):
         if i.get("sessionId") == sid: i["status"] = t["status"]
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
-items = []
+items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
 said = {}
 pages = {}
 def use(name, args):
@@ -238,7 +241,7 @@ def use_tools(calls):
 sid = held = None
 # Unbuffered: select() can't see a second message that a buffer already took.
 stdin = open(0, "rb", 0)
-n = sessions = 0
+n = 0; sessions = sum("sessionId" in i for i in items)
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
     # A held turn goes on once "go" exists; the list still answers meanwhile.
@@ -265,6 +268,9 @@ while True:
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        if "action" in p:
+            with open(data + "/items.new", "w") as f: json.dump(items, f)
+            os.replace(data + "/items.new", data + "/items.json")
         out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
     elif method == "session/prompt":
         sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
@@ -415,6 +421,12 @@ class UINext(unittest.TestCase):
         """Quit as a person would, and wait until it's gone."""
         m.execute_script("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit))")
         self.proc.wait(timeout=30)
+        (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
+
+    def crash_app(self) -> None:
+        """Kill the app and its agent at once, as a crash or a power cut would."""
+        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
         (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
 
     def stop(self, proc: subprocess.Popen) -> None:
@@ -1157,6 +1169,118 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
+
+    def test_an_items_page_comes_back(self):
+        asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        site = f"http://127.0.0.1:{server.server_port}"
+        loads = lambda: [path for path in asked if path != "/favicon.ico"]
+        file = lambda: json.loads((self.data_root / "items.json").read_text())
+        saved = lambda: [item.get("page", "never") for item in file()]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+
+        def restarted():
+            asked.clear()
+            m = self.run_app(ui_next=True, again=True)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 4, "the list")
+            return m
+
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation], [data-testid=back]')")
+
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: showing() is None, "the list alone")
+
+        self.wait_agent_ready(m)
+        for name in ("one", "two", "three"):
+            self.add_item(m, f"open {site}/{name}")
+        self.add_item(m, "say nothing to see")
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready"] * 4, "every item to finish")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/one", "the first item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('a').click()")
+        self.wait(lambda: showing() == f"{site}/next", "the link clicked in it")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: saved() == [f"{site}/next", f"{site}/two", None, "never"], f"each page to be saved, not {saved()}")
+        self.quit_app(m)
+        self.assertEqual(saved(), [f"{site}/next", f"{site}/two", None, "never"], "quitting must not count as closing")
+
+        m = restarted()
+        self.assertEqual((loads(), m.execute_script("return window.skinkPaneHost.list().length")), ([], 0),
+                         "the list must not load any page")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the page the first item was last on")
+        self.wait(lambda: loads() == ["/next"], f"only that page to load, not {loads()}")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "a page coming back must not take the keyboard from the box")
+        self.screenshot(m, f"{self._testMethodName}-quit")
+        back()
+        for n in (3, 4):
+            go(n)
+            self.wait(opened, f"item {n}'s conversation")
+            time.sleep(0.5)
+            self.assertIsNone(showing(), f"item {n} has no page to bring back")
+            self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the same page")
+        self.assertEqual(loads(), ["/next"], "coming back to an item must not load its page again")
+        # A move within the page, as many sites make, then a crash.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '/within#part')")
+        self.wait(lambda: saved()[0] == f"{site}/within#part", "the new address to be saved", timeout=3)
+        self.crash_app()
+
+        m = restarted()
+        go(1)
+        self.wait(lambda: showing() == f"{site}/within#part", "the last page from before the crash")
+        self.screenshot(m, f"{self._testMethodName}-crash")
+        back()
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's own page")
+        self.assertEqual(loads(), ["/within", "/two"])
+        self.quit_app(m)
+
+        # The site is gone, and the file holds an address no page may have.
+        server.shutdown()
+        server.server_close()
+        items = file()
+        items[1]["page"] = "file:///etc/hosts"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        go(2)
+        self.wait(opened, "the second item's conversation")
+        time.sleep(0.5)
+        self.assertIsNone(showing(), "only a web page may come back")
+        self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(opened, "the first item's conversation")
+        self.real_type(m, "[data-testid=composer-input]", "say still here" + Keys.ENTER)
+        self.wait(lambda: "still here" in (m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or ""), "an answer beside it")
+        self.assertEqual(saved()[0], f"{site}/within#part", "a page that didn't load is tried again next time")
 
     def pages_server(self, folder: Path) -> str:
         """Serves `folder`, with a check-you're-human page at /check."""
