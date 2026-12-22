@@ -318,7 +318,8 @@ class Site(SimpleHTTPRequestHandler):
 
 class Skink(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # Windows can hold a stopped program's files open for a moment.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=WINDOWS))).resolve()
         self.pages = self.root / "pages"
         self.pages.mkdir()
         self.downloads = self.root / "downloads"
