@@ -197,8 +197,12 @@ class Native(e2e.Skink):
         self.welcome()
 
         self.choose_gateway()
-        # A request made during setup doesn't surprise the user afterwards.
         self.assertFalse(self.settings_shown())
+        # The page needs no agent, so it opens even after the agent has died.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.disconnectAgent();
+        """)
         self.menu_settings()
         self.wait(self.settings_shown, "Skink's settings", 15)
         self.no_firefox_window()
@@ -226,6 +230,16 @@ class Native(e2e.Skink):
         self.click_ui("Settings")
         self.wait(self.settings_shown, "settings", 15)
         self.assertEqual(self.js('return Services.prefs.getStringPref("skink.agent.model")'), "--gateway")
+        self.js("""
+            window.realChooseProvider = window.skinkChooseProvider;
+            window.skinkChooseProvider = () => { throw new Error("test failure"); };
+        """)
+        self.click_ui("Reset Provider and Model")
+        self.wait_js("reset failure notice", """
+            const notice = document.getElementById("notice");
+            return !notice.hidden && notice.textContent.includes("Could not reset the provider");
+        """)
+        self.js("window.skinkChooseProvider = window.realChooseProvider")
         self.click_ui("Reset Provider and Model")
         self.wait(lambda: self.js('return Services.prefs.getStringPref("skink.agent.model", "") === ""'),
                   "cleared provider", 20)
@@ -234,6 +248,17 @@ class Native(e2e.Skink):
         # Resetting the choice keeps the saved sign-in.
         self.wait(lambda: "Use saved Otari" in self.text(), "saved sign-in")
         (e2e.args.output / "reset-provider.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+        # Settings chosen from the menu bar during setup doesn't open afterwards.
+        if e2e.MAC:
+            self.menu_settings()
+            time.sleep(1)
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        time.sleep(2)
+        self.assertFalse(self.settings_shown())
 
     def test_external_links(self):
         def panes():

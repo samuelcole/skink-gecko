@@ -1204,16 +1204,19 @@ export class SkinkUIParent extends JSWindowActorParent {
   meetingIds = new Set();
 
   deliverLink = () => {
-    if (!this.proc || this.reloading || this.links?.ready !== this.deliverLink) return;
+    if (this.reloading || this.links?.ready !== this.deliverLink) return;
     this.window();
-    if (this.links.settings) {
-      // Setup has no Settings page. Drop the request rather than act on it later.
-      this.links.settings = false;
-      if (!this.setup) this.sendAsyncMessage("Event", {pane: "set-view", args: ["settings"]});
+    if (this.proc && !this.setup && this.links.pending.length) {
+      this.links.ready = null;
+      this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
+      return;
     }
-    if (this.setup || !this.links.pending.length) return;
-    this.links.ready = null;
-    this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
+    // Settings comes after any links, which navigate too. It needs no agent, but
+    // while one starts, wait to learn whether this is setup.
+    if (!this.links.settings || this.setup === undefined || (!this.setup && this.starting && !this.proc)) return;
+    // Setup has no Settings page: drop the request rather than act on it later.
+    this.links.settings = false;
+    if (!this.setup) this.sendAsyncMessage("Event", {pane: "set-view", args: ["settings"]});
   };
 
   disconnect() {
