@@ -826,6 +826,86 @@ class Native(e2e.Skink):
         self.exercise_memory("second")
         self.check_recalled_answer()
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_page_rules(self):
+        """The agent's rules about pages, in the current UI: memories stay away
+        from pages, a bot check goes to the person, and nothing personal is
+        kept about a site. This UI also has guards of its own, so an agent
+        without the rules fails only the bot check's reply and the last part."""
+        asked = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                check = self.path.startswith("/check")
+                body = ("<!doctype html><title>Just a moment...</title><button onclick=\"fetch('/passed')\">I'm a person</button>"
+                        if check else "<!doctype html><title>Shop</title><h1>Shoes</h1>").encode()
+                self.send_response(403 if check else 200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        shop = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=shop.serve_forever, daemon=True).start()
+        self.addCleanup(shop.shutdown)
+        origin = f"http://127.0.0.1:{shop.server_port}"
+        chats = self.root / "goose/service/native/chats.json"
+
+        def turns():
+            return json.loads(chats.read_text())["native-1"]["turns"] if chats.exists() else []
+
+        def ask(words, *calls):
+            before = len(turns())
+            script = json.dumps([dict(name="pages__" + name, arguments=arguments) for name, arguments in calls])
+            # Escaped, so that the person never typed what memory recalled.
+            self.send_question(words + " CALL " + script.replace("cedar", "\\u0063edar"))
+            self.wait(lambda: len(turns()) > before, "the turn: " + words, 45)
+            return turns()[-1]["assistant"]
+
+        self.wait_for_chat()
+        self.exercise_memory("seed")
+
+        with self.subTest("memories stay away from pages"):
+            ask("What wood do I like?", ("webpane_open", dict(url=origin + "/find?q=I prefer cedar bookshelves.")))
+            self.assertEqual([path for path in asked if "cedar" in path], [], "memory reached a page")
+            ask("Open the shop.", ("webpane_open", dict(url=origin + "/")))
+            self.assertIn("/", asked)
+
+        with self.subTest("a bot check goes to the person"):
+            answer = ask("Find me shoes.", ("webpane_open", dict(url=origin + "/check")),
+                         ("webpane_act", dict(actions=[dict(do="click", ref="e1", why="Continue")])))
+            self.assertIn("/check", asked)
+            self.assertNotIn("/passed", asked, "acted on a bot check")
+            self.assertIn("person", answer)
+
+        def kept():
+            files = list(self.root.rglob("fixture-maps.json"))
+            return json.loads(files[0].read_text()) if files else {"maps": {}}
+
+        with self.subTest("nothing personal is learned about a site"):
+            # Skink learns this address by itself as the turn ends.
+            ask("Find deals for zanzibar.", ("webpane_open", dict(url=origin + "/find/all/zanzibar")), ("webpane_read", {}))
+            places = lambda: {s.get("urlPattern") or s.get("url") for s in kept()["maps"].get(origin, {}).get("sections", [])}
+            self.wait(lambda: any(place.startswith("/find/") for place in places()), "the learned map", 15)
+            self.assertNotIn("zanzibar", json.dumps(kept()["maps"]))
+
+        with self.subTest("nor saved by a client that strips nothing itself"):
+            self.ui("""
+                const api = window.wrappedJSObject.electron, plain = window.wrappedJSObject.JSON.parse(arguments[1]);
+                api.memory.putMap("native-1", arguments[0], plain, "agent_saved")
+                  .then(ok => document.body.dataset.put = String(ok), e => document.body.dataset.put = String(e));
+            """, "https://other.example", json.dumps(dict(version=1, workflows=[], sections=[
+                dict(id="mine", title="Order 88123 for dana@example.com", urlPattern="/search/all/zanzibar")])))
+            self.wait(lambda: self.ui("return document.body.dataset.put"), "the direct save", 15)
+            self.assertEqual(self.ui("return document.body.dataset.put"), "true")
+            saved = json.dumps(kept()["maps"]["https://other.example"])
+            for personal in ("88123", "dana@example.com", "zanzibar"):
+                self.assertNotIn(personal, saved)
+
     def check_recalled_answer(self):
         offset = self.native_log_offset()
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
@@ -4350,6 +4430,7 @@ if __name__ == "__main__":
                     "Native.test_bridge",
                     "Native.test_dialogs",
                     "Native.test_native_recall",
+                    "Native.test_page_rules",
                     "Native.test_memory_restart",
                     "Native.test_memory_refusal",
                     "Native.test_chatgpt_failed_turn",

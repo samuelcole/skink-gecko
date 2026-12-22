@@ -48,6 +48,12 @@ The to-do list, with a scripted agent, needs no model either:
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
 
+One runs the shipped agent's own rules, with a scripted model. It needs
+skink-agent's test build (SKINK_SCRIPTED_AGENT) and skips without it:
+
+- test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
+  page's own tool is neither asked about nor run until the person is through.
+
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
 without it:
@@ -91,6 +97,8 @@ from pathlib import Path
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
+
+import e2e
 
 MAC = sys.platform == "darwin"
 APP_NAME = "Skink Gecko.app" if MAC else "skink"
@@ -305,9 +313,10 @@ class UINext(unittest.TestCase):
     extra_env: dict = {}
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False, extra_prefs: dict = {}) -> Marionette:
+                again: bool = False, extra_prefs: dict = {}, binary: str = None) -> Marionette:
         """again: start the copy this test already ran, with the same profile
-        and data, after quit_app()."""
+        and data, after quit_app(). binary: skink-agent's own test build, whose
+        model makes exactly the calls a message asks for."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -337,6 +346,10 @@ class UINext(unittest.TestCase):
             binary.unlink()  # never write through to the original
             binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
             binary.chmod(0o755)
+            model_path = str(data / "model.gguf")
+            Path(model_path).write_bytes(b"not a model")
+        if binary:
+            e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
         prefs = {
@@ -1722,6 +1735,74 @@ class UINext(unittest.TestCase):
         self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
             "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
             "the prompt to name the page")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_bot_check_goes_to_the_person(self):
+        used = []
+        solved = threading.Event()
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/used":
+                    used.append(self.path)
+                title = "Shoes" if solved.is_set() else "Just a moment..."
+                body = (f"<!doctype html><title>{title}</title><h1>{title}</h1><script>document.modelContext.registerTool({{name: 'go_on',"
+                        "description: 'Continue', inputSchema: {type: 'object', properties: {}},"
+                        "async execute() { await fetch('/used'); return 'ok'; }})</script>").encode()
+                self.send_response(200 if solved.is_set() else 403)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        opening = dict(name="pages__webpane_open", arguments=dict(url=url))
+        reading = dict(name="pages__webpane_read", arguments={})
+        tool = dict(name=f"pages__127_0_0_1_{server.server_port}_page__go_on", arguments={})
+        m = self.run_app(ui_next=True, binary=os.environ["SKINK_SCRIPTED_AGENT"])
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before = len(said())
+            self.run_item(m, words + " CALL " + json.dumps(calls))
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        ask("Find me shoes.", opening, tool)
+        self.screenshot(m, f"{self._testMethodName}-check")
+        self.assertFalse(asks(), "asked to use a tool on a bot check")
+        self.assertIn("person", said()[-1])
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), url,
+                         "the check stays on show, for the person")
+        ask("Try again.", tool)
+        self.assertFalse(asks(), "asked to use a tool on a bot check in the next turn")
+        self.assertEqual(used, [])
+
+        # The person is through, and the page says so.
+        solved.set()
+        m.execute_script("window.skinkPaneHost.selected().reload()")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Shoes", "the page behind it")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return !!SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
+        """), "the page to offer its tool")
+        ask("Done.", reading, tool)
+        self.assertTrue(asks(), said())
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
+                  "Allow to be ready")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
