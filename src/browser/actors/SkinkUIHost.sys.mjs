@@ -59,6 +59,7 @@ async function askPage(global, message, data, signal) {
   const gaveUp = new Promise(resolve => {
     timer = setTimeout(() => resolve(null), PAGE_ANSWER_MS);
     onAbort = () => resolve(null);
+    if (signal.aborted) onAbort();
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
@@ -448,7 +449,7 @@ export function connect(window) {
     try {
       pane = ensurePane(session);
       before = pane.browser.browsingContext?.currentWindowGlobal;
-      within = url.hash && pane.browser.currentURI?.specIgnoringRef === url.href.split("#")[0];
+      within = url.hash && webDocument(pane.browser)?.uri.specIgnoringRef === url.href.split("#")[0];
       browser = await ensurePaneLoaded(pane, url.href, signal);
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
@@ -458,12 +459,11 @@ export function connect(window) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
     // The document from before is still there, even if under the new address: a
-    // page that hasn't answered yet, which may still come, or no page at all (a download).
-    // Only a move within the same page keeps its document.
+    // page that hasn't answered, or no page at all (a download). Only a move
+    // within the same page keeps its document. Stopped, so it can't turn up
+    // later in place of what the agent opens next.
     if (browser.browsingContext?.currentWindowGlobal === before && !within) {
-      if (browser.webProgress?.isLoadingDocument) {
-        return { text: "The page is taking too long to open.", isError: true };
-      }
+      browser.stop();
       if (webDocument(browser)) return { text: "The page did not open.", isError: true };
     }
     const loaded = webDocument(browser);

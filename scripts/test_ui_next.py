@@ -510,7 +510,6 @@ class UINext(unittest.TestCase):
         hit = m.execute_script("""
             const button = document.querySelector(arguments[0]);
             if (!button) return "missing";
-            button.scrollIntoView({block: "nearest"});
             const {left, top, width, height} = button.getBoundingClientRect();
             const [x, y] = [left + width / 2, top + height / 2];
             if (!button.contains(document.elementFromPoint(x, y))) return "covered";
@@ -1090,13 +1089,15 @@ class UINext(unittest.TestCase):
         self.assertEqual(showing(), base + "/check")
         listed()
 
-        # A slow page isn't taken for the one before it, or given up on: it can still come.
-        (folder / "slow.html").write_text("<!doctype html><title>Slow</title><h1>Here at last</h1>")
-        results = ask([["webpane_open", {"url": hours}], ["webpane_open", {"url": base + "/slow.html"}]])
-        self.assertEqual([r["failed"] for r in results], [False, True], results)
-        self.assertIn("too long", results[1]["text"])
+        # A slow page isn't taken for the one before it, and can't replace it later.
+        (folder / "slow.html").write_text("<!doctype html><title>Slow</title><h1>Too late</h1>")
+        results = ask([["webpane_open", {"url": hours}], ["webpane_open", {"url": base + "/slow.html"}], ["webpane_read", {}]])
+        self.assertEqual([r["failed"] for r in results], [False, True, False], results)
+        self.assertIn("URL: " + hours, results[2]["text"])
         self.slow.set()
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Slow", "the slow page, once it answers")
+        time.sleep(2)
+        self.assertEqual(showing(), hours, "a late page must not replace the one on show")
+        self.assertNotIn("Slow", m.execute_script("return window.skinkPaneHost.selected().contentTitle"))
         listed()
 
         # An address with nothing to show leaves the page before; a place in the same page opens.
@@ -1104,6 +1105,7 @@ class UINext(unittest.TestCase):
                        ["webpane_open", {"url": hours + "#tuesday"}]])
         self.assertEqual([r["failed"] for r in results], [False, True, False], results)
         self.assertIn("#tuesday", results[2]["text"])
+        self.assertEqual(showing(), hours + "#tuesday")
         listed()
 
         # Pointed at while the list was on show: in view once the item is.
@@ -1111,6 +1113,7 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
         self.assertIsNone(showing(), "a background item must not take over the window")
+        m.execute_script("document.querySelector('[data-testid=item]:last-child').scrollIntoView()")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, in view when shown")
