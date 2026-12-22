@@ -1204,11 +1204,19 @@ export class SkinkUIParent extends JSWindowActorParent {
   meetingIds = new Set();
 
   deliverLink = () => {
-    if (!this.proc || this.setup || this.reloading || !this.links?.pending.length ||
-        this.links.ready !== this.deliverLink) return;
+    if (this.reloading || this.links?.ready !== this.deliverLink) return;
     this.window();
-    this.links.ready = null;
-    this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
+    if (this.proc && !this.setup && this.links.pending.length) {
+      this.links.ready = null;
+      this.sendAsyncMessage("Event", {pane: "incomingLink", args: this.links.pending.shift()});
+      return;
+    }
+    // Settings comes after any links, which navigate too. It needs no agent, but
+    // while one starts, wait to learn whether this is setup.
+    if (!this.links.settings || this.setup === undefined || (!this.setup && this.starting && !this.proc)) return;
+    // Setup has no Settings page: drop the request rather than act on it later.
+    this.links.settings = false;
+    if (!this.setup) this.sendAsyncMessage("Event", {pane: "set-view", args: ["settings"]});
   };
 
   disconnect() {
@@ -1689,6 +1697,9 @@ export class SkinkUIParent extends JSWindowActorParent {
         try { return await ChatGPT.signOut(key); }
         finally { this.choosing = false; }
       }
+      case "resetProvider":
+        check(!this.setup && !this.choosing);
+        return win.skinkChooseProvider("");
       case "hasOtari":
         return this.setup && savedGateways().size > 0;
       case "chooseProvider": {

@@ -254,6 +254,15 @@ test("memory.onModelRequest is reached by both a push and a local emit, exactly 
   assert.deepEqual(calls, [{ prompt: "first" }, { prompt: "second" }]);
 });
 
+test("set-view reaches goose's handler as (event, view), the way Electron sends it", async () => {
+  const rig = await loadBridge();
+  const calls: unknown[][] = [];
+  rig.electron.on("set-view", (...args: unknown[]) => calls.push(args));
+  rig.push("set-view", ["settings"]);
+  await Promise.resolve();
+  assert.deepEqual(calls, [[null, "settings"]]);
+});
+
 test("onOpenWebLink is reached by both a push and a local emit, exactly once each", async () => {
   const rig = await loadBridge();
   const calls: string[] = [];

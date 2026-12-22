@@ -135,6 +135,15 @@ test("onAny delivers every pushed pane event regardless of name", () => {
   assert.equal(seen.length, 2, "unsubscribed wildcard handler must not be called again");
 });
 
+test("set-view delivers the view's name", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const seen: string[] = [];
+  client.app.onSetView(view => seen.push(view));
+  fake.respond({ pane: "set-view", args: ["settings"] });
+  assert.deepEqual(seen, ["settings"]);
+});
+
 test("incomingLink delivers its bare string argument", () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);
