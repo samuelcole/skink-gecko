@@ -128,6 +128,8 @@ scripts/release.sh            # build, sign, notarize and check; the signed zips
 scripts/release.sh --publish  # the same, then publish them as GitHub pre-release build-<N>; every installed Mac app updates to it
 ```
 
+`--publish` writes a one-line release note. The [release skill](.agents/skills/release/SKILL.md) has the steps for writing full notes and for testing the signed app before publishing it.
+
 It releases the commit that's checked out, which must be clean and already on `origin/main`. Before the build starts, it checks that it has what it needs:
 
 - an Apple silicon Mac (the memory runtime is arm64-only);
