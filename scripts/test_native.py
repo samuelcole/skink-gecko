@@ -39,7 +39,7 @@ class NativeProgressDecision(unittest.TestCase):
     """SKK-398: the bounded, progress-aware wait behind check_recalled_answer,
     exercised directly against a fabricated native-agent log -- no packaged app,
     no Marionette, no real model. This is a harness-level unit test of the
-    decision logic in e2e.wait_for_slow_native_turn / e2e.latest_native_progress,
+    decision logic in e2e.wait_for_slow_native_turn / e2e.native_turn_events,
     not an end-to-end run."""
 
     def log(self, *lines):
@@ -49,26 +49,71 @@ class NativeProgressDecision(unittest.TestCase):
         path.write_text("".join(line + "\n" for line in lines))
         return path
 
-    def progress_line(self, tokens, progress, elapsed=1.0, rate=1.0):
-        return (f"0.00.000.000 I slot print_timing: id  0 | task 1 | prompt processing, "
+    def launch_line(self, task):
+        return f"0.00.000.000 I slot launch_slot_: id  0 | task {task} | processing task, is_child = 0"
+
+    def progress_line(self, task, tokens, progress, elapsed=1.0, rate=1.0):
+        return (f"0.00.000.000 I slot print_timing: id  0 | task {task} | prompt processing, "
                 f"n_tokens = {tokens}, progress = {progress:.3f}, t = {elapsed:.2f} s / {rate:.2f} tokens per second")
 
-    def test_parses_only_the_latest_progress_line(self):
-        path = self.log(
-            "unrelated startup noise, no progress here",
-            self.progress_line(2048, 0.61, 37.54, 54.56),
-            self.progress_line(2859, 0.85, 50.94, 56.13),
-        )
-        self.assertEqual(e2e.latest_native_progress(path),
-                          {"tokens": 2859, "progress": 0.85, "elapsed": 50.94, "rate": 56.13})
+    def eval_done_line(self, task, tokens, ms=1000.0):
+        return (f"0.00.000.000 I slot print_timing: id  0 | task {task} | prompt eval time = "
+                f"{ms:.2f} ms / {tokens} tokens (1.00 ms per token, 1.00 tokens per second)")
 
-    def test_missing_log_has_no_progress(self):
+    def release_line(self, task, tokens):
+        return (f"0.00.000.000 I slot      release: id  0 | task {task} | stop processing: "
+                f"n_tokens = {tokens}, truncated = 0")
+
+    def old_flat_wait(self, check, clock, timeout=60):
+        """Mirrors the pre-SKK-398 e2e.Skink.wait exactly: a flat deadline with
+        no log awareness at all. Used only to show that a replay genuinely
+        failed under the old rule, on its own independent FakeClock."""
+        deadline = clock.t + timeout
+        while clock.t < deadline:
+            if check():
+                return True
+            clock.sleep(0.1)
+        return False
+
+    # ---- native_turn_events: the log parser, on its own ----
+
+    def test_native_turn_events_parses_launch_progress_eval_and_release(self):
+        path = self.log(
+            "unrelated startup noise, no event here",
+            self.launch_line(7),
+            self.progress_line(7, 2048, 0.61, 37.54, 54.56),
+            self.eval_done_line(7, 3375, ms=38020.59),
+            self.release_line(7, 3378),
+        )
+        events = e2e.native_turn_events(path)
+        self.assertEqual([event["kind"] for event in events], ["launch", "progress", "eval_done", "release"])
+        self.assertTrue(all(event["task"] == 7 for event in events))
+        self.assertEqual(events[1]["tokens"], 2048)
+        self.assertAlmostEqual(events[1]["progress"], 0.61)
+        self.assertAlmostEqual(events[1]["rate"], 54.56)
+        self.assertEqual(events[2]["tokens"], 3375)
+        self.assertEqual(events[3]["tokens"], 3378)
+
+    def test_native_turn_events_on_a_missing_log_is_empty(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.assertIsNone(e2e.latest_native_progress(Path(tmp.name) / "missing.log"))
+        self.assertEqual(e2e.native_turn_events(Path(tmp.name) / "missing.log"), [])
 
-    def test_empty_log_has_no_progress(self):
-        self.assertIsNone(e2e.latest_native_progress(self.log("unrelated startup noise")))
+    def test_native_turn_events_on_an_empty_log_is_empty(self):
+        self.assertEqual(e2e.native_turn_events(self.log("unrelated startup noise")), [])
+
+    def test_native_turn_events_excludes_content_before_the_offset(self):
+        # The log is append-mode and outlives a single turn; offset is this
+        # turn's own request's starting point, taken before send_question, so
+        # an earlier turn's task is never even read, not merely outranked.
+        path = self.log(self.launch_line(1), self.progress_line(1, 3276, 0.97, 50.0, 60.0))
+        offset = path.stat().st_size
+        with path.open("a") as handle:
+            handle.write(self.launch_line(2) + "\n")
+        events = e2e.native_turn_events(path, offset)
+        self.assertEqual([event["task"] for event in events], [2])
+
+    # ---- wait_for_slow_native_turn: the normal and SKK-396-slow cases ----
 
     def test_succeeds_fast_in_the_normal_case(self):
         # Within base_timeout, this is exactly e2e.Skink.wait: no log needed.
@@ -80,10 +125,11 @@ class NativeProgressDecision(unittest.TestCase):
 
     def test_keeps_waiting_past_base_timeout_while_progress_advances(self):
         # The SKK-396 case: a flat 60s deadline would fail this turn at t=60, even
-        # though the model is correctly, slowly working. Forward progress logged
-        # every two virtual seconds should carry the wait to the answer at t=90.
+        # though the model is correctly, slowly working. A launch, then forward
+        # progress logged every so often, should carry the wait to the answer at
+        # t=90.
         clock = FakeClock()
-        path = self.log()
+        path = self.log(self.launch_line(1))
         calls = [0]
 
         def check():
@@ -94,14 +140,105 @@ class NativeProgressDecision(unittest.TestCase):
             calls[0] += 1
             if calls[0] % 20 == 0:
                 with path.open("a") as handle:
-                    handle.write(self.progress_line(calls[0], min(clock.t / 90, 1.0), clock.t) + "\n")
+                    handle.write(self.progress_line(1, calls[0], min(clock.t / 90, 1.0), clock.t) + "\n")
 
         e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=sleep)
         self.assertGreaterEqual(clock.t, 90)
 
-    def test_fails_closed_when_no_answer_ever_arrives(self):
-        # The required negative case: a turn that never produces a single
-        # progress line (a stalled or failed start) must still fail in bounded
+    def test_slow_first_batch_before_any_progress_is_not_mistaken_for_a_stall(self):
+        # Below about 34 tokens/second, llama.cpp logs nothing until the first
+        # big batch finishes -- real SKK-396 evidence shows gaps up to 37.5s
+        # with no progress line at all yet. The launch line alone must count
+        # as activity, so this must not fail at base_timeout just because no
+        # progress line has appeared yet (that was the exact false failure
+        # SKK-398 is fixing).
+        clock = FakeClock()
+        path = self.log(self.launch_line(9))
+        wrote = [False]
+
+        def check():
+            return clock.t >= 75
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if clock.t >= 70 and not wrote[0]:
+                wrote[0] = True
+                with path.open("a") as handle:
+                    handle.write(self.progress_line(9, 2048, 0.61, 70.0, 29.3) + "\n")
+
+        e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=sleep)
+        self.assertGreaterEqual(clock.t, 75)
+
+    def test_ignores_stale_progress_from_an_earlier_turn_with_more_tokens(self):
+        # An earlier turn in the same append-only log reached far more tokens
+        # than this turn's own task ever will. Comparing raw token counts
+        # across tasks (instead of scoping to this turn's own task, found
+        # after the offset) would misread this new task's real-but-smaller
+        # progress as "no advance" -- SKK-398's logic gap #1.
+        clock = FakeClock()
+        path = self.log(
+            self.launch_line(1),
+            self.progress_line(1, 3276, 0.97, 50.0, 60.0),
+            self.eval_done_line(1, 3375),
+            self.release_line(1, 3378),
+        )
+        offset = path.stat().st_size
+        calls = [0]
+
+        def check():
+            return clock.t >= 2
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            calls[0] += 1
+            with path.open("a") as handle:
+                if calls[0] == 1:
+                    handle.write(self.launch_line(2) + "\n")
+                elif calls[0] == 2:
+                    handle.write(self.progress_line(2, 200, 0.1, 1.0, 50.0) + "\n")
+
+        # task 2's own 200 tokens, well below task 1's 3276, must still count
+        # as real forward progress and must not be read as a stall: this must
+        # succeed well inside stall_timeout, not just avoid an immediate
+        # false failure.
+        e2e.wait_for_slow_native_turn(check, "saved answer", path, offset,
+                                       base_timeout=1, stall_timeout=3, ceiling=20,
+                                       now=clock.now, sleep=sleep)
+        self.assertGreaterEqual(clock.t, 2)
+
+    def test_a_later_unrelated_task_does_not_mask_our_own_release(self):
+        # Other tasks can launch after this turn's own (a background or
+        # follow-up request); their activity must never be mistaken for this
+        # turn's own task still working, and must never mask that our own
+        # task already finished without a saved answer.
+        clock = FakeClock()
+        path = self.log(self.launch_line(5), self.progress_line(5, 1000, 0.5, 5.0, 100.0))
+        calls = [0]
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            calls[0] += 1
+            with path.open("a") as handle:
+                if calls[0] == 1:
+                    handle.write(self.eval_done_line(5, 2000) + "\n")
+                    handle.write(self.release_line(5, 2003) + "\n")
+                elif calls[0] == 3:
+                    handle.write(self.launch_line(6) + "\n")
+                    handle.write(self.progress_line(6, 500, 0.3, 1.0, 50.0) + "\n")
+
+        with self.assertRaises(e2e.StalledProgress) as caught:
+            e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path, 0,
+                                           base_timeout=1, stall_timeout=90, release_grace=0.3,
+                                           ceiling=20, now=clock.now, sleep=sleep)
+        message = str(caught.exception)
+        self.assertIn("no saved answer", message)
+        self.assertIn("task 5", message)
+
+    # ---- the five bounded failure kinds ----
+
+    def test_fails_closed_when_never_launched(self):
+        # The required negative case: a turn whose request never even reaches
+        # the native agent (no launch line at all) must still fail in bounded
         # real time, not hang, and must never false-pass.
         path = self.log()
         start = time.monotonic()
@@ -111,13 +248,13 @@ class NativeProgressDecision(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 5)
         message = str(caught.exception)
         self.assertIn("saved answer", message)
-        for secret in ("cedar", "bookshelves", "wood"):
-            self.assertNotIn(secret, message.lower())
+        self.assertIn("no native turn ever started", message)
 
-    def test_fails_closed_when_progress_stops_advancing(self):
-        # A stalled turn that logged one real progress line, then nothing more,
-        # must still fail within the stall window rather than hang forever.
-        path = self.log(self.progress_line(100, 0.10, 1.0, 10.0))
+    def test_fails_closed_when_launched_then_truly_silent(self):
+        # A turn that launched and logged one real progress line, then
+        # nothing more at all, must still fail within the stall window
+        # rather than hang forever.
+        path = self.log(self.launch_line(3), self.progress_line(3, 100, 0.10, 1.0, 10.0))
         start = time.monotonic()
         with self.assertRaises(e2e.StalledProgress) as caught:
             e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path,
@@ -127,18 +264,35 @@ class NativeProgressDecision(unittest.TestCase):
         self.assertIn("no forward progress", message)
         self.assertIn("tokens=100", message)
 
+    def test_fails_closed_when_finished_without_a_saved_answer(self):
+        # The native turn completed its own work (launch, progress, prompt
+        # finished, released) but the answer was never saved -- a different
+        # failure than a slow or stalled model, and distinct from the general
+        # stall window (which would otherwise take the full stall_timeout to
+        # notice, since release itself counts as activity).
+        path = self.log(
+            self.launch_line(5), self.progress_line(5, 1000, 0.5, 5.0, 100.0),
+            self.eval_done_line(5, 2000), self.release_line(5, 2003),
+        )
+        with self.assertRaises(e2e.StalledProgress) as caught:
+            e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path,
+                                           base_timeout=1, stall_timeout=90, release_grace=0.2, ceiling=20)
+        message = str(caught.exception)
+        self.assertIn("finished", message)
+        self.assertIn("no saved answer", message)
+
     def test_hits_the_hard_ceiling_even_with_endless_progress(self):
         # Progress that never stops advancing (and never answers) must still fail
         # at the hard ceiling, so a genuinely runaway turn is bounded too.
         clock = FakeClock()
-        path = self.log()
+        path = self.log(self.launch_line(1))
         calls = [0]
 
         def sleep(seconds):
             clock.sleep(seconds)
             calls[0] += 1
             with path.open("a") as handle:
-                handle.write(self.progress_line(calls[0], min(calls[0] / 10000, 0.999), clock.t) + "\n")
+                handle.write(self.progress_line(1, calls[0], min(calls[0] / 10000, 0.999), clock.t) + "\n")
 
         with self.assertRaises(e2e.StalledProgress) as caught:
             e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path,
@@ -153,59 +307,197 @@ class NativeProgressDecision(unittest.TestCase):
             e2e.wait_for_slow_native_turn(lambda: False, "saved answer", path,
                                            base_timeout=5, stall_timeout=5, ceiling=10, poll=lambda: True)
 
-    def test_replays_the_real_skk396_evidence_log(self):
-        # Verbatim progress numbers from an archived SKK-396 run that passed (no
-        # prompt or answer text -- see
-        # ~/.skink-dev/evidence/SKK-396/merge-f48523c/screens/test_native_recall.log):
-        # a real native-model turn, correctly, slowly processing a valid prompt
-        # under genuine contention, finishing with margin to spare under the old
-        # flat 60s wait. wait_for_slow_native_turn should ride the same log out
-        # too, with no behavior change in this case.
+    def test_no_failure_message_ever_contains_prompt_or_answer_text(self):
+        # Every one of the five bounded failure kinds, checked against the
+        # same secrets check_recalled_answer's own real question and answer
+        # would contain.
+        secrets = ("cedar", "bookshelves", "wood")
+
+        def assert_safe(exc):
+            message = str(exc).lower()
+            for secret in secrets:
+                self.assertNotIn(secret, message)
+
+        with self.assertRaises(e2e.StalledProgress) as caught:  # never started
+            e2e.wait_for_slow_native_turn(lambda: False, "saved answer", self.log(),
+                                           base_timeout=0.1, stall_timeout=0.2, ceiling=0.5)
+        assert_safe(caught.exception)
+
+        with self.assertRaises(e2e.StalledProgress) as caught:  # stalled
+            e2e.wait_for_slow_native_turn(
+                lambda: False, "saved answer",
+                self.log(self.launch_line(1), self.progress_line(1, 100, 0.1, 1.0, 10.0)),
+                base_timeout=0.05, stall_timeout=0.2, ceiling=5)
+        assert_safe(caught.exception)
+
+        with self.assertRaises(e2e.StalledProgress) as caught:  # finished without a saved answer
+            e2e.wait_for_slow_native_turn(
+                lambda: False, "saved answer",
+                self.log(self.launch_line(1), self.eval_done_line(1, 10), self.release_line(1, 12)),
+                base_timeout=0.05, stall_timeout=90, release_grace=0.1, ceiling=5)
+        assert_safe(caught.exception)
+
+        with self.assertRaises(e2e.StalledProgress) as caught:  # ceiling
+            e2e.wait_for_slow_native_turn(
+                lambda: False, "saved answer", self.log(self.launch_line(1)),
+                base_timeout=0.05, stall_timeout=90, ceiling=0.2)
+        assert_safe(caught.exception)
+
+        with self.assertRaises(e2e.StalledProgress) as caught:  # app exited
+            e2e.wait_for_slow_native_turn(lambda: False, "saved answer", self.log(),
+                                           base_timeout=5, stall_timeout=5, ceiling=10, poll=lambda: True)
+        assert_safe(caught.exception)
+
+    # ---- replays of real SKK-396 evidence, timed on the fake clock ----
+    #
+    # Each replay appends its archived lines to the log at the moment the
+    # fake clock reaches that line's own real elapsed time (relative to the
+    # moment this turn's own request was sent, t=0 here), rather than writing
+    # the whole log up front -- otherwise the wait never actually exercises
+    # its own timing, since every line would already be visible on the very
+    # first poll.
+
+    def scheduled_log(self, clock, path, schedule):
+        """Returns a sleep(seconds) that advances `clock` and appends each
+        (virtual_time, line) in `schedule` to `path` once the clock reaches or
+        passes virtual_time -- not before."""
+        pending = sorted(schedule, key=lambda item: item[0])
+
+        def sleep(seconds):
+            nonlocal pending
+            clock.sleep(seconds)
+            due = [item for item in pending if item[0] <= clock.t]
+            pending = [item for item in pending if item[0] > clock.t]
+            if due:
+                with path.open("a") as handle:
+                    for _, line in due:
+                        handle.write(line + "\n")
+
+        return sleep
+
+    def test_replays_the_real_skk396_passing_log(self):
+        # ~/.skink-dev/evidence/SKK-396/merge-f48523c/quiet/screens/test_native_recall.log
+        # (native.log: "test_native_recall ... ok"): the one archived run that
+        # genuinely passed. Its own small teach turn (task 1) is pre-existing,
+        # stale content, exactly as check_recalled_answer's own exercise_memory
+        # leaves behind in the same per-test log file; the offset is taken
+        # after it, as check_recalled_answer does before its own send_question,
+        # so only task 7 (this replay's own turn) is ever read.
         path = self.log(
-            "0.06.193.183 I slot launch_slot_: id  0 | task 7 | processing task, is_child = 0",
-            "0.43.730.902 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second",
-            "0.57.128.325 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   2859, progress = 0.85, t =  50.94 s / 56.13 tokens per second",
-            "1.05.048.895 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =   3276, progress = 0.97, t =  58.86 s / 55.66 tokens per second",
+            self.launch_line(1),
+            self.eval_done_line(1, 17, ms=244.41),
+            self.release_line(1, 19),
         )
-        # The archive ends mid-turn. Extrapolating its own ~56 tokens/second rate,
-        # the remaining 3% of the prompt (then a short reply) lands around t=62s.
-        completes_at = 62.0
-        self.assertGreater(completes_at, 60, "past the flat deadline, though this run still passed")
+        offset = path.stat().st_size
         clock = FakeClock()
+        # Real deltas from the archived log's own timestamps/fields:
+        #   launch(7) at 0.04.012.311, 0.1437s after release(1) at 0.03.868.596
+        #   progress lines use each line's own "t = ... s" (elapsed since launch(7))
+        #   eval_done/release(7) follow the last progress line within ~0.1s
+        schedule = [
+            (0.14, self.launch_line(7)),
+            (22.09, self.progress_line(7, 2048, 0.61, 22.09, 92.69)),
+            (31.61, self.progress_line(7, 2859, 0.85, 31.61, 90.45)),
+            (36.58, self.progress_line(7, 3276, 0.97, 36.58, 89.56)),
+            (37.94, self.progress_line(7, 3371, 1.00, 37.94, 88.85)),
+            (38.02, self.eval_done_line(7, 3375, ms=38020.59)),
+            (38.03, self.release_line(7, 3378)),
+        ]
+        # The archive doesn't log the instant chats.json is actually saved;
+        # this picks a moment shortly after the real release line, which is
+        # consistent with this test having passed well inside the original
+        # 60s wait (the archived run's total time, across all 3 tests, was
+        # 140.567s).
+        completes_at = 38.5
+        sleep = self.scheduled_log(clock, path, schedule)
 
         def check():
             return clock.t >= completes_at
 
-        e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=clock.sleep)
+        e2e.wait_for_slow_native_turn(check, "saved answer", path, offset, now=clock.now, sleep=sleep)
         self.assertGreaterEqual(clock.t, completes_at)
+        self.assertLess(completes_at, 60, "this run passed under the old flat wait too")
 
-    def test_replays_the_real_skk396_failure_log(self):
-        # Verbatim progress numbers from SKK-396's own captured failure (no
-        # prompt or answer text -- see
+    def test_replays_the_real_skk396_native_recall_failure(self):
+        # ~/.skink-dev/evidence/SKK-396/merge-f48523c/screens/test_native_recall.log
+        # (native.log lines 6-28: "test_native_recall ... FAIL",
+        # "AssertionError: Timed out waiting for saved answer"). Real progress
+        # existed the whole time (97% done, 55.66 tok/s) when the old flat 60s
+        # wait gave up -- exactly the SKK-396 false failure.
+        path = self.log(
+            self.launch_line(1), self.eval_done_line(1, 17, ms=991.33), self.release_line(1, 19),
+        )
+        offset = path.stat().st_size
+        schedule = [
+            (0.14, self.launch_line(7)),  # 0.1362s real gap, launch(7) after release(1)
+            (37.54, self.progress_line(7, 2048, 0.61, 37.54, 54.56)),
+            (50.94, self.progress_line(7, 2859, 0.85, 50.94, 56.13)),
+            (58.86, self.progress_line(7, 3276, 0.97, 58.86, 55.66)),
+            # The archive cuts off here, mid-turn, at the old wait's own 60s
+            # giving-up point. Everything below this line is extrapolated, not
+            # archived: at the same ~55.66 tok/s, the remaining ~101 tokens
+            # (3276 is 97% of a ~3377-token prompt, matching similar real
+            # turns' totals) finish around t=60.7; eval/release follow within
+            # about 0.1-0.2s, as they do in every other archived turn.
+            (60.8, self.eval_done_line(7, 3375, ms=60800.0)),
+            (60.9, self.release_line(7, 3378)),
+        ]
+        completes_at = 61.3  # extrapolated: shortly after the extrapolated release
+
+        # Old rule: a flat 60s wait has no log awareness at all, so it never
+        # even looks at this turn's real progress; it just polls check() on
+        # its own independent clock until the deadline.
+        old_clock = FakeClock()
+        old_check = lambda: old_clock.t >= completes_at
+        self.assertFalse(self.old_flat_wait(old_check, old_clock, timeout=60),
+                          "the old flat wait should have failed exactly as the real run did")
+
+        # New rule: the same real/extrapolated timeline, on a fresh clock.
+        new_clock = FakeClock()
+        new_sleep = self.scheduled_log(new_clock, path, schedule)
+        new_check = lambda: new_clock.t >= completes_at
+        e2e.wait_for_slow_native_turn(new_check, "saved answer", path, offset,
+                                       now=new_clock.now, sleep=new_sleep)
+        self.assertGreaterEqual(new_clock.t, completes_at)
+
+    def test_replays_the_real_skk396_memory_install_failure(self):
         # ~/.skink-dev/evidence/SKK-396/merge-f48523c/rerun/screens/test_memory_install.log
-        # and .../rerun/native.log for the resulting
-        # "AssertionError: Timed out waiting for saved answer"): the old flat 60s
-        # wait genuinely failed this real, valid, still-correctly-working turn.
-        # These two lines are 19.22s apart -- the tightest real gap found in the
-        # archived evidence, and the basis for this module's stall_timeout
-        # default -- so this also guards against shrinking that margin back down.
+        # and .../rerun/native.log ("test_memory_install ... FAIL",
+        # "AssertionError: Timed out waiting for saved answer"): a second,
+        # independent archived failure of the old flat wait, on a slower
+        # (~53 tok/s) real turn.
         path = self.log(
-            "1.04.019.565 I slot launch_slot_: id  0 | task 48 | processing task, is_child = 0",
-            "1.38.717.052 I slot print_timing: id  0 | task 48 | prompt processing, n_tokens =   2048, progress = 0.61, t =  34.70 s / 59.02 tokens per second",
-            "1.57.941.131 I slot print_timing: id  0 | task 48 | prompt processing, n_tokens =   2861, progress = 0.85, t =  53.92 s / 53.06 tokens per second",
+            self.launch_line(1),
+            self.progress_line(1, 263, 0.94, 5.25, 50.06),
+            self.progress_line(1, 275, 0.99, 5.58, 49.31),
+            self.eval_done_line(1, 279, ms=5772.38),
+            self.release_line(1, 322),
         )
-        # The real run never got to log a third line before the old wait gave up
-        # at 60s; extrapolating the ~53 tokens/second rate to the end of this
-        # prompt alone lands past t=60, before any reply has even started.
-        completes_at = 75.0
-        self.assertGreater(completes_at, 60, "this is exactly what the old flat wait failed on")
-        clock = FakeClock()
+        offset = path.stat().st_size
+        schedule = [
+            (0.47, self.launch_line(48)),  # 0.4666s real gap, launch(48) after release(1)
+            (34.70, self.progress_line(48, 2048, 0.61, 34.70, 59.02)),
+            (53.92, self.progress_line(48, 2861, 0.85, 53.92, 53.06)),
+            # The archive cuts off here. Extrapolated below: at ~53.06 tok/s,
+            # the remaining ~505 tokens (2861 is 85% of a ~3366-token prompt)
+            # finish around t=63.4; eval/release follow within about 0.1-0.2s.
+            (63.6, self.eval_done_line(48, 3365, ms=63600.0)),
+            (63.7, self.release_line(48, 3368)),
+        ]
+        completes_at = 64.0  # extrapolated: shortly after the extrapolated release
 
-        def check():
-            return clock.t >= completes_at
+        # Old rule: same reasoning as above -- no log awareness at all.
+        old_clock = FakeClock()
+        old_check = lambda: old_clock.t >= completes_at
+        self.assertFalse(self.old_flat_wait(old_check, old_clock, timeout=60),
+                          "the old flat wait should have failed exactly as the real run did")
 
-        e2e.wait_for_slow_native_turn(check, "saved answer", path, now=clock.now, sleep=clock.sleep)
-        self.assertGreaterEqual(clock.t, completes_at)
+        new_clock = FakeClock()
+        new_sleep = self.scheduled_log(new_clock, path, schedule)
+        new_check = lambda: new_clock.t >= completes_at
+        e2e.wait_for_slow_native_turn(new_check, "saved answer", path, offset,
+                                       now=new_clock.now, sleep=new_sleep)
+        self.assertGreaterEqual(new_clock.t, completes_at)
 
 
 class Native(e2e.Skink):
@@ -705,13 +997,17 @@ class Native(e2e.Skink):
         self.check_recalled_answer()
 
     def check_recalled_answer(self):
+        # Captured before send_question, so wait_slow only ever reads this
+        # turn's own native-agent log lines -- never exercise_memory's earlier
+        # teach turn, already in the same per-test log file.
+        offset = self.native_log_offset()
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
         store = self.root / "goose/service/native/chats.json"
         # A busy machine can make a correct, slow turn take well past the normal
         # deadline (SKK-396); wait_slow tells that apart from a stalled one by the
         # native model's own progress, bounded so a real stall still fails closed.
         self.wait_slow(lambda: store.exists() and json.loads(store.read_text())["native-1"]["turns"],
-                        "saved answer")
+                        "saved answer", offset=offset)
         turn = json.loads(store.read_text())["native-1"]["turns"][0]
         self.assertNotIn("cedar", turn["user"].lower())
         self.assertIn("cedar", turn["assistant"].lower())

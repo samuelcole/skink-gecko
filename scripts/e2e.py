@@ -31,67 +31,141 @@ class ChatReloading(Exception):
 
 
 class StalledProgress(AssertionError):
-    """wait_for_slow_native_turn gave up: the native log stopped advancing, or never
-    started, within its bounded ceiling."""
+    """wait_for_slow_native_turn gave up: the native turn never started, stalled,
+    finished without ever saving an answer, or hit the hard ceiling."""
 
 
-# The native llama.cpp server's own progress line, e.g.:
+# The native llama.cpp server's own status lines, e.g.:
+#   0.06.193.183 I slot launch_slot_: id  0 | task 7 | processing task, is_child = 0
 #   0.43.730.902 I slot print_timing: id  0 | task 7 | prompt processing, n_tokens =
-#   2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second
-# Captured verbatim in each test's own stdout/stderr log (Skink.launch). Carries only
-# token counts, a 0-1 progress fraction, elapsed seconds and a rate -- never prompt or
-# answer text -- so it's safe to read and to quote in a failure message.
-NATIVE_PROGRESS_RE = re.compile(
-    r"n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second"
+#     2048, progress = 0.61, t =  37.54 s / 54.56 tokens per second
+#   0.42.105.733 I slot print_timing: id  0 | task 7 | prompt eval time =   38020.59 ms
+#     /  3375 tokens (...)
+#   0.42.105.891 I slot      release: id  0 | task 7 | stop processing: n_tokens = 3378,
+#     truncated = 0
+# Captured verbatim in each test's own stdout/stderr log (Skink.launch). These carry
+# only a task id, token counts, a 0-1 progress fraction, elapsed seconds and a rate --
+# never prompt or answer text -- so they're safe to read and to quote in a message.
+_NATIVE_LAUNCH_RE = re.compile(r"slot launch_slot_: id\s+\d+ \| task (\d+) \| processing task")
+_NATIVE_PROGRESS_RE = re.compile(
+    r"task (\d+) \| prompt processing, n_tokens\s*=\s*(\d+), progress = ([\d.]+), "
+    r"t = ([\d.]+) s / ([\d.]+) tokens per second"
 )
+_NATIVE_EVAL_DONE_RE = re.compile(r"task (\d+) \| prompt eval time =\s*[\d.]+ ms /\s*(\d+) tokens")
+_NATIVE_RELEASE_RE = re.compile(r"slot\s+release: id\s+\d+ \| task (\d+) \| stop processing: n_tokens = (\d+)")
 
 
-def latest_native_progress(log_path):
-    """The last progress line in a test's own captured native-agent log, as
-    {"tokens", "progress", "elapsed", "rate"}, or None if the log has none yet
-    (missing file, model not yet in a long prompt-processing step, or a
-    stalled/failed turn that never logged one)."""
+def native_turn_events(log_path, offset=0):
+    """Every launch/progress/prompt-finished/release event for the native agent in
+    `log_path`, starting at byte `offset`, oldest first, as dicts with at least
+    "kind" and "task". `offset` should be the log's size just before the turn's
+    own request was sent, so an earlier turn's (or an earlier test's own) events
+    in the same append-only log are never read at all -- not merely outranked.
+    Never includes prompt or answer text: these patterns only match the native
+    server's own numeric status lines."""
     try:
-        text = Path(log_path).read_text(errors="replace")
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read().decode("utf-8", "replace")
     except FileNotFoundError:
-        return None
-    last = None
-    for last in NATIVE_PROGRESS_RE.finditer(text):
-        pass
-    if last is None:
-        return None
-    tokens, progress, elapsed, rate = last.groups()
-    return {"tokens": int(tokens), "progress": float(progress), "elapsed": float(elapsed), "rate": float(rate)}
+        return []
+    found = []
+    for regex, kind in ((_NATIVE_LAUNCH_RE, "launch"), (_NATIVE_PROGRESS_RE, "progress"),
+                        (_NATIVE_EVAL_DONE_RE, "eval_done"), (_NATIVE_RELEASE_RE, "release")):
+        for match in regex.finditer(text):
+            found.append((match.start(), kind, match.groups()))
+    found.sort(key=lambda item: item[0])
+    events = []
+    for _, kind, groups in found:
+        event = {"kind": kind, "task": int(groups[0])}
+        if kind == "progress":
+            event.update(tokens=int(groups[1]), progress=float(groups[2]),
+                          elapsed=float(groups[3]), rate=float(groups[4]))
+        elif kind in ("eval_done", "release"):
+            event.update(tokens=int(groups[1]))
+        events.append(event)
+    return events
 
 
-def wait_for_slow_native_turn(check, label, log_path, *, base_timeout=60, stall_timeout=30,
-                               ceiling=240, poll=None, sleep=time.sleep, now=time.monotonic):
+def _native_event_order(event):
+    # Not yet launched < launched < mid-prompt (further along for more tokens) <
+    # prompt processing finished < released. A tuple so later stages always
+    # compare greater than earlier ones, and more tokens within "progress"
+    # always compares greater than fewer, regardless of which task logged them
+    # (callers only ever compare events already filtered to one task).
+    kind = event["kind"]
+    if kind == "launch":
+        return (1,)
+    if kind == "progress":
+        return (2, event["tokens"])
+    if kind == "eval_done":
+        return (3,)
+    return (4,)  # release
+
+
+def _describe_native_event(task, event):
+    if event is None:
+        return "no native turn ever started"
+    kind = event["kind"]
+    if kind == "launch":
+        return f"task {task} launched, no progress logged yet"
+    if kind == "progress":
+        return (f"task {task}, tokens={event['tokens']}, progress={event['progress']:.2f}, "
+                f"rate={event['rate']:.1f} tok/s")
+    if kind == "eval_done":
+        return f"task {task}, prompt processing finished, tokens={event['tokens']}"
+    return f"task {task} released, tokens={event['tokens']}"
+
+
+def wait_for_slow_native_turn(check, label, log_path, offset=0, *, base_timeout=60,
+                               stall_timeout=90, release_grace=15, ceiling=240,
+                               poll=None, sleep=time.sleep, now=time.monotonic):
     """Like Skink.wait, but tolerant of a genuinely slow (not stalled) native-model
     turn: a busy machine can make real, correct progress take far longer than any
     flat deadline, and SKK-396 found a flat deadline calling that a regression.
-    The native log's own progress lines aren't on a fixed clock -- they print per
-    batch, not per second -- and SKK-396's own captured failure
-    (~/.skink-dev/evidence/SKK-396/merge-f48523c/rerun/screens/test_memory_install.log)
-    shows consecutive lines up to 19.22s apart on a contended machine, so
-    stall_timeout leaves real headroom above that rather than cutting it close.
 
     Within `base_timeout` seconds this behaves exactly like `wait`: poll `check()`
-    until it's true. Past that, keep waiting only while `log_path` (the test's own
-    captured native-agent log) shows forward progress -- never more than
-    `stall_timeout` seconds since the last advance -- and never past the hard
-    `ceiling` on total elapsed time, so a truly stalled or failed turn still fails
-    in bounded time instead of hanging or false-timing-out. `poll`, if given, is
-    called each iteration and treated as an immediate failure when truthy (the app
-    process exiting). Raises StalledProgress on failure; never returns a value.
+    until it's true, ignoring the log entirely. Past that:
 
-    The failure message may cite the log's own tokens/progress/rate numbers (safe:
-    no prompt or answer text), but nothing else from the log or from `check`.
+    - `log_path` (the test's own captured native-agent log, read only from byte
+      `offset` on, which should be its size just before this turn's own request
+      was sent) is read for this turn's own events (native_turn_events). The
+      turn's task id is whichever task is first seen launched there; only that
+      task's events count from then on, so an unrelated earlier or later task
+      can never read as this turn's progress (or as its absence).
+    - Fails if no turn had launched by `base_timeout`: the request never even
+      reached the native agent.
+    - Otherwise keeps waiting while that task's own furthest stage
+      (_native_event_order: launched < mid-prompt, by tokens < prompt processing
+      finished < released) keeps advancing, failing if it hasn't advanced in
+      `stall_timeout` seconds -- measured from the wall-clock time that stage was
+      first observed, not from `base_timeout` or from the log's own timestamps.
+    - Once released, the native agent's own work is done; fails if `check()`
+      still isn't true within `release_grace` seconds of that, since the turn
+      finished without ever saving an answer -- a different failure than a slow
+      or stalled model.
+    - Never waits past the hard `ceiling` on total elapsed time, so a truly
+      stalled or failed turn still fails in bounded time instead of hanging.
+      (The agent's own request deadline is well inside this: 120s per turn, in
+      src/providers/local/inference.cpp at the pinned skink-agent commit --
+      this harness never needs to wait that long for the agent to give up on
+      its own.)
+
+    `poll`, if given, is called each iteration and treated as an immediate
+    failure when truthy (the app process exiting). Raises StalledProgress on
+    failure; never returns a value.
+
+    A failure message may cite a task id and the log's own tokens/progress/rate
+    numbers (safe: no prompt or answer text), but nothing else from the log or
+    from `check`.
     """
     start = now()
     deadline = start + base_timeout
     ceiling_deadline = start + ceiling
-    seen = None  # last (tokens, progress) pair observed to advance
-    stall_deadline = None
+    our_task = None
+    best_event = None
+    activity_at = start
+    released_at = None
     while True:
         if poll is not None and poll():
             raise StalledProgress(f"the app process exited while waiting for {label}")
@@ -103,25 +177,42 @@ def wait_for_slow_native_turn(check, label, log_path, *, base_timeout=60, stall_
         current = now()
         if current >= ceiling_deadline:
             raise StalledProgress(
-                f"Timed out waiting for {label} after the {ceiling:.0f}s ceiling. "
-                f"Last native progress: {seen}. See {log_path}"
+                f"Timed out waiting for {label} after the {ceiling:.0f}s ceiling "
+                f"({_describe_native_event(our_task, best_event)}). See {log_path}"
             )
         if current >= deadline:
-            progress = latest_native_progress(log_path)
-            if progress is None:
-                raise StalledProgress(
-                    f"Timed out waiting for {label} after {base_timeout:.0f}s, and the "
-                    f"native log shows no progress yet. See {log_path}"
-                )
-            key = (progress["tokens"], progress["progress"])
-            if seen is None or key > seen:
-                seen = key
-                stall_deadline = current + stall_timeout
-            elif current >= stall_deadline:
+            events = native_turn_events(log_path, offset)
+            if our_task is None:
+                launches = [event["task"] for event in events if event["kind"] == "launch"]
+                if not launches:
+                    raise StalledProgress(
+                        f"Timed out waiting for {label} after {base_timeout:.0f}s: "
+                        f"no native turn ever started. See {log_path}"
+                    )
+                our_task = launches[0]
+            candidate = None
+            for event in events:
+                if event["task"] != our_task:
+                    continue
+                if candidate is None or _native_event_order(event) > _native_event_order(candidate):
+                    candidate = event
+            if candidate is not None and (best_event is None or
+                                           _native_event_order(candidate) > _native_event_order(best_event)):
+                best_event = candidate
+                activity_at = current
+                if candidate["kind"] == "release":
+                    released_at = current
+            if best_event is not None and best_event["kind"] == "release":
+                if current - released_at >= release_grace:
+                    raise StalledProgress(
+                        f"Timed out waiting for {label}: the native turn finished "
+                        f"{release_grace:.0f}s ago with no saved answer "
+                        f"({_describe_native_event(our_task, best_event)}). See {log_path}"
+                    )
+            elif current - activity_at >= stall_timeout:
                 raise StalledProgress(
                     f"Timed out waiting for {label}: no forward progress in the native "
-                    f"log for {stall_timeout:.0f}s (tokens={progress['tokens']}, "
-                    f"progress={progress['progress']:.2f}, rate={progress['rate']:.1f} tok/s). "
+                    f"log for {stall_timeout:.0f}s ({_describe_native_event(our_task, best_event)}). "
                     f"See {log_path}"
                 )
         sleep(0.1)
@@ -590,16 +681,32 @@ class Skink(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}. See {args.output / self._testMethodName}.*")
 
-    def wait_slow(self, condition, label, base_timeout=60, stall_timeout=30, ceiling=240):
+    def native_log_offset(self):
+        # Call this just before sending a turn, so wait_slow only ever reads
+        # this turn's own native-agent log lines -- never an earlier turn's
+        # (even one from the same test method, e.g. the teach turn before a
+        # recall turn), which would otherwise misread stale progress for this
+        # turn's.
+        log_path = args.output / f"{self._testMethodName}.log"
+        try:
+            return log_path.stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    def wait_slow(self, condition, label, offset=0, base_timeout=60, stall_timeout=90,
+                   release_grace=15, ceiling=240):
         # Past base_timeout, tolerate a genuinely slow (not stalled) native-model
-        # turn: keep waiting while this test's own captured native log shows
-        # forward progress. See wait_for_slow_native_turn for the bounded rules.
+        # turn: keep waiting while this test's own captured native log (read
+        # from `offset` on, see native_log_offset) shows forward progress on
+        # this turn's own task. See wait_for_slow_native_turn for the bounded
+        # rules, including the distinct "finished without a saved answer" case.
         scale = float(os.environ.get("SKINK_TEST_TIMEOUT_SCALE", "1"))
         try:
             wait_for_slow_native_turn(
-                condition, label, args.output / f"{self._testMethodName}.log",
+                condition, label, args.output / f"{self._testMethodName}.log", offset,
                 base_timeout=base_timeout * scale, stall_timeout=stall_timeout * scale,
-                ceiling=ceiling * scale, poll=lambda: self.app.poll() is not None,
+                release_grace=release_grace * scale, ceiling=ceiling * scale,
+                poll=lambda: self.app.poll() is not None,
             )
         except StalledProgress as error:
             self.fail(str(error))
