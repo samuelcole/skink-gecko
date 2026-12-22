@@ -27,7 +27,7 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 - A Mac with Apple silicon, or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink Gecko** to the applications menu and `skink-gecko` to the path.
 
-To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink Gecko** to Applications. It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. It doesn't update itself yet; install a newer pre-release the same way.
+To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink Gecko** to Applications. It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. After that it [updates itself](#updates).
 
 To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink Gecko under **System Settings → Desktop & Dock → Default web browser**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. Each link opens in its own chat.
 
@@ -66,7 +66,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `ui/` | Skink's own UI code. `ui/src/` holds Skink's files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout. `ui/next/` is the new UI, behind the `skink.ui.next` pref: its own Vite build (`ui/vite.config.ts`, with its own `package.json` and lockfile) that takes nothing from goose |
 | `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the same skink as Skink's site; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`, and `firefox.icns` where macOS doesn't read that), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page). The "Skink Gecko" wordmarks (`content/*-wordmark.svg`) and the About window's colors (`content/aboutDialog.css`) are edited by hand |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, and the data folder name |
-| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no updater, no crash reporter, and on Linux no debug symbols |
+| `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no Firefox updater (Skink has [its own](#updates)), no crash reporter, and on Linux no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
 | `scripts/` | Fetch, apply, build, sign and check |
 
@@ -121,7 +121,7 @@ A release is built, signed and notarized on a Mac, not in CI: GitHub's standard 
 
 ```sh
 scripts/release.sh            # build, sign, notarize and check; the signed zips are left in dist/
-scripts/release.sh --publish  # the same, then publish them as GitHub pre-release build-<N>
+scripts/release.sh --publish  # the same, then publish them as GitHub pre-release build-<N>; every installed Mac app updates to it
 ```
 
 It releases the commit that's checked out, which must be clean and already on `origin/main`. Before the build starts, it checks that it has what it needs:
@@ -132,7 +132,23 @@ It releases the commit that's checked out, which must be clean and already on `o
 - goose (`scripts/fetch-goose.sh`) and the skink-agent checkout above (`SKINK_AGENT_SOURCE`);
 - for `--publish`, `gh` signed in with permission to create releases on this repository.
 
-It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag.
+It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes the memory archive, signs, notarizes and staples the app, and runs `scripts/check.sh --signed` on a fresh extraction of `dist/Skink-Gecko.zip`. That last check includes Gatekeeper accepting the app as notarized. The release number is one more than the highest `build-<N>` tag. `scripts/release.sh --build <N>` picks a higher one and never publishes, for testing an update between two builds that aren't published. Each run empties `dist/`, so copy the first build's zips out before making the second. Use such a build only for testing: it can't download its memory archive, which isn't published, and a later release can get the same number.
+
+### Updates
+
+A signed Mac app asks GitHub once a day for this repository's releases and follows the newest `build-<N>`, pre-releases included. GitHub sees your IP address and the browser's user agent; Skink adds nothing else. The app downloads a newer build in the background and installs it after you quit. The new UI (`skink.ui.next`) also offers **Restart to update**. Chats, models, memory and the browser profile live outside the app, so an update doesn't touch them.
+
+The app installs a download only if its signature is intact and from the same Developer ID team as the running app, macOS accepts it as notarized, and the build number inside it is the one offered and higher than the running one. The new app replaces the old one in a single step, so a failed or interrupted install leaves the old app in place. (A power cut wasn't tested.) That step needs an APFS disk, the default on a Mac. An app that can't write to its own folder, such as one opened straight from Downloads, can't update; move it to Applications. Development builds aren't signed, so they never update.
+
+To turn updates off, quit the app and add `user_pref("skink.update.enabled", false);` to `user.js` in its profile folder, under `~/Library/Application Support/Skink Gecko/Profiles`. The installer's log is `skink-updates/install.log` in the matching folder under `~/Library/Caches/Skink Gecko/Profiles`.
+
+There's no way to pull back a published build: apps never go to a lower number, so fix a bad one by publishing a higher one.
+
+`scripts/test_update.py` checks all this against two published builds, unpacked from their `Skink-Gecko.zip`. It changes only temporary copies. To include the notarization check, set `SKINK_UNNOTARIZED_APP` (with `env`, after `--`) to a build signed by Skink but not notarized; without it that check is skipped:
+
+```sh
+scripts/slot.sh run -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
+```
 
 ### Update or roll back local memory
 
@@ -346,7 +362,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 - Memory starts off. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux, an unsigned Skink-Memory-linux-x86_64.tar.gz, whose digest comes from the equally unsigned package, so both are only as trustworthy as the release page they're downloaded from). Turning memory on downloads that release’s archive, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
 - Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control supports local dictation in opt-in builds. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
-- No updater. A new build is a new download.
+- The app updates itself on a Mac only. On Linux, a new build is a new `.deb`.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
 - Firefox's own menus can still open a normal Firefox window.

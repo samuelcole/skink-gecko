@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build, sign, notarize and check a Skink Gecko release on this Mac, from the
 # commit checked out here. With --publish, also publish it as a GitHub
-# pre-release; without it, stop with the signed zips in dist/.
+# pre-release; without it, stop with the signed zips in dist/. --build gives an
+# unpublished build a higher number, to test updating from one to the next.
 #
-#   scripts/release.sh [--publish]
+#   scripts/release.sh [--publish | --build <N>]
 #
 # Needs, on an Apple silicon Mac:
 #   - a "Developer ID Application" certificate for Skink's Apple team in the
@@ -18,11 +19,13 @@
 # first time on a slot, incremental after that.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-publish=
-case "${1:-}" in
-  "") ;;
-  --publish) publish=1 ;;
-  *) echo "usage: scripts/release.sh [--publish]" >&2; exit 2 ;;
+publish= build=
+usage() { echo "usage: scripts/release.sh [--publish | --build <N>]" >&2; exit 2; }
+case "$#:${1:-}" in
+  0:) ;;
+  1:--publish) publish=1 ;;
+  2:--build) build=$2; [[ $build =~ ^[1-9][0-9]{0,8}$ ]] || usage ;;
+  *) usage ;;
 esac
 repo=samuelcole/skink-gecko
 fail() { echo "release.sh: $*" >&2; exit 1; }
@@ -56,7 +59,9 @@ xcrun notarytool history --key "$SKINK_NOTARY_KEY" --key-id "$SKINK_NOTARY_KEY_I
 
 # Release numbers follow the published build-<N> tags.
 last=$(git ls-remote --tags origin 'refs/tags/build-*' | sed -n 's|.*refs/tags/build-\([0-9][0-9]*\)$|\1|p' | sort -n | tail -1)
-export SKINK_BUILD_NUMBER=$(( ${last:-0} + 1 ))
+next=$(( ${last:-0} + 1 ))
+[ -z "$build" ] || [ "$build" -ge "$next" ] || fail "build $build isn't newer than the last published build, ${last:-0}"
+export SKINK_BUILD_NUMBER=${build:-$next}
 # The physical path: /var is a link to /private/var, and memory-archive.sh
 # rejects runtime links that resolve outside the runtime's own path.
 SKINK_WORK_DIR=$(cd "$(mktemp -d)" && pwd -P)
