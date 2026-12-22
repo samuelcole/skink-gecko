@@ -609,6 +609,10 @@ export function connect(window) {
 
       if (action === "nextLink") {
         const { skinkLinks } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+        // The bundle can ask before shell.mjs has set up the pane host.
+        if (document.readyState !== "complete") {
+          await new Promise(resolve => window.addEventListener("load", resolve, { once: true }));
+        }
         links = skinkLinks(window);
         links.ready = deliverLink;
         deliverLink();

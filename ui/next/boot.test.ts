@@ -100,6 +100,25 @@ function findSent(fake: ReturnType<typeof createFakeHost>, method: string): { id
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+test("a link opens while the agent is still starting", async () => {
+  const fake = createFakeHost();
+  const links: string[] = [];
+  const phases: ConnectionPhase[] = [];
+  const handle = boot(new SkinkWireClient(createInProcessTransport(fake.host)), "/tmp/x", {
+    onPhase: phase => phases.push(phase),
+    onSession: () => {},
+    onPermissionRequest: () => {},
+    onIncomingLink: url => links.push(url),
+  });
+  await tick();
+  assert.equal(fake.nextLinkCount, 1, "links must not wait for the agent");
+  fake.pushIncomingLink("https://example.com/");
+  await tick();
+  assert.deepEqual(links, ["https://example.com/"]);
+  assert.deepEqual(phases, ["connecting"]);
+  handle.dispose();
+});
+
 test("success: connecting, then initialize/newSession over the channel, then ready with a session, and one initial link arm", async () => {
   const fake = createFakeHost();
   const wire = new SkinkWireClient(createInProcessTransport(fake.host));
@@ -138,7 +157,7 @@ test("success: connecting, then initialize/newSession over the channel, then rea
   ]);
   assert.equal(sessions.length, 1);
   assert.equal((sessions[0] as { sessionId: string }).sessionId, "sess-1");
-  assert.equal(fake.nextLinkCount, 1, "ready must arm the first link request exactly once");
+  assert.equal(fake.nextLinkCount, 1, "the first link is requested exactly once");
 });
 
 test("open refused: a readable message, phase settles on unavailable, and links still arm", async () => {

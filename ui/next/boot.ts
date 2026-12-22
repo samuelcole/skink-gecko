@@ -74,22 +74,15 @@ export function boot(wire: SkinkWireClient, cwd: string, callbacks: BootCallback
     return phase;
   }
 
-  // Links are independent of the agent channel: a link the user opened
-  // must still surface even while the agent is unavailable.
+  // Links don't wait for the agent: one opens at once, whether the agent is
+  // starting, stuck or unavailable.
   const stopIncoming = wire.links.onIncomingLink(url => {
     if (disposed) return;
     callbacks.onIncomingLink(url);
     wire.links.requestNext().catch(() => {});
   });
 
-  // Called exactly once, from the async sequence's own `finally` below:
-  // whichever of "ready" or "unavailable" it settles on, the first link
-  // request is armed right after, never before (so it can't race the
-  // channel's own setup) and never more than once.
-  function armLinks(): void {
-    if (disposed) return;
-    wire.links.requestNext().catch(() => {});
-  }
+  wire.links.requestNext().catch(() => {});
 
   callbacks.onPhase(phase);
 
@@ -127,8 +120,6 @@ export function boot(wire: SkinkWireClient, cwd: string, callbacks: BootCallback
         // agent process instead of leaving it running unobserved.
         transport?.close();
       }
-    } finally {
-      armLinks();
     }
   })();
 

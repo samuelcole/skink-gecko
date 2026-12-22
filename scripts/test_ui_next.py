@@ -797,6 +797,25 @@ class UINext(unittest.TestCase):
             "the shell to say the agent closed")
         self.assertFalse(shown(), "a prompt no one can answer must not stay")
 
+    def test_link_opens_while_the_agent_is_still_starting(self):
+        """A link must not wait for an agent, even one that never finishes
+        starting."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "link.html").write_text("<!doctype html><title>link</title><p>linked page")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/link.html"
+        m = self.run_app(ui_next=True, url=url, agent="#!/bin/sh\nexec sleep 600\n")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script(
+            "return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the link's page")
+        self.wait(lambda: url in (m.execute_script(
+            "return document.querySelector('[data-testid=incoming-link]')?.innerText") or ""), "the link's address")
+        self.assertEqual(m.execute_script(
+            "return document.querySelector('[data-testid=agent-status]').dataset.state"), "connecting")
+
     def test_intent_end_to_end(self):
         """An explicit prompt drives a real local agent to open a page and
         call that page's own WebMCP tool. The built-in pages__webpane_open
@@ -949,8 +968,6 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, model=True, url=url)
         self.addCleanup(self.screenshot, m, self._testMethodName)
 
-        # Links wait until the agent has started or failed to.
-        self.wait_agent_ready(m)
         self.wait(
             lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url,
             "the pane to show the incoming link's own URL",
