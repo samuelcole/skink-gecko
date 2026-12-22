@@ -1,0 +1,97 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Asking where Skink's AI should run, with no DOM dependency
+// (choice.test.ts). A download outlives the question, so this keeps its
+// state, not the component that shows it.
+
+import type { Unsubscribe } from "../src/agent/connection.ts";
+
+export type Place = "local" | "otari" | "chatgpt";
+
+export interface ChoiceHost {
+  /** Signs in or downloads, then switches the agent over. False if the
+   * person backed out of a question or sign-in the host showed. */
+  choose(place: Place, onProgress: (text: string) => void): Promise<boolean>;
+  cancel(place: Place): void;
+}
+
+export interface ChoiceState {
+  /** Whether the question is showing. */
+  asking: boolean;
+  working: Place | null;
+  progress: string | null;
+  error: string | null;
+}
+
+export class ModelChoice {
+  #host: ChoiceHost;
+  #state: ChoiceState = { asking: false, working: null, progress: null, error: null };
+  #listeners = new Set<() => void>();
+  // Everything started before there's a model waits for the same answer.
+  #answer: PromiseWithResolvers<boolean> | null = null;
+  // Changes with each attempt, so a cancelled one can't report back.
+  #attempt = 0;
+
+  constructor(host: ChoiceHost) {
+    this.#host = host;
+  }
+
+  subscribe = (listener: () => void): Unsubscribe => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): ChoiceState => this.#state;
+
+  #set(change: Partial<ChoiceState>): void {
+    this.#state = { ...this.#state, ...change };
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  #settle(ready: boolean): void {
+    const answer = this.#answer;
+    this.#answer = null;
+    answer?.resolve(ready);
+  }
+
+  /** True once there's a model to use, false if there won't be one yet. */
+  ask(): Promise<boolean> {
+    this.#answer ??= Promise.withResolvers<boolean>();
+    const { promise } = this.#answer;
+    if (!this.#state.working && !this.#state.asking) this.#set({ asking: true, error: null });
+    return promise;
+  }
+
+  async choose(place: Place): Promise<void> {
+    if (this.#state.working) return;
+    const attempt = ++this.#attempt;
+    // A download takes a while and shows in the list, so its question goes.
+    this.#set({ asking: place !== "local", working: place, progress: null, error: null });
+    let ready = false;
+    let error: string | null = null;
+    try {
+      ready = await this.#host.choose(place, progress => {
+        if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
+      });
+    } catch (caught) {
+      error = caught instanceof Error ? caught.message : String(caught);
+    }
+    if (attempt !== this.#attempt) return;
+    // Without an answer yet, a sign-in leaves the question up for another go.
+    this.#set({ asking: !ready && this.#state.asking, working: null, progress: null, error });
+    if (!this.#state.asking) this.#settle(ready);
+  }
+
+  /** Closes the question and stops whatever it started. */
+  cancel(): void {
+    const { working } = this.#state;
+    this.#attempt++;
+    this.#set({ asking: false, working: null, progress: null, error: null });
+    if (working) this.#host.cancel(working);
+    this.#settle(false);
+  }
+}
