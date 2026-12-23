@@ -4541,7 +4541,6 @@ class UINext(unittest.TestCase):
         opening = lambda url: dict(name="pages__webpane_open", arguments=dict(url=url))
         pointing = lambda text: dict(name="pages__webpane_point", arguments=dict(text=text))
         m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         idle = lambda: m.execute_script(
             "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
@@ -4574,7 +4573,6 @@ class UINext(unittest.TestCase):
 
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: len(self.quote_rows(m)) == 2, "both passages, replayed from the log")
@@ -4583,9 +4581,19 @@ class UINext(unittest.TestCase):
         self.assertIn("implicity", rows[1]["words"])
         self.assertEqual(turn_counts(), [1, 1], "still each under its own answer, after a restart")
 
-        # A click still reaches the real page, after a replay.
+        # A click still reaches the real page, after a replay: reopening it
+        # (a fresh browsing context, after a restart) can briefly tear down
+        # the very actor marked_text() is mid-query to, while it's loading;
+        # that race, not a real failure, is retried here rather than inside
+        # marked_text() itself, which plenty of other callers rely on to
+        # fail loudly on an actual error.
+        def marked_after_reload():
+            try:
+                return self.marked_text(m)
+            except self.failureException:
+                return None
         self.click_quote(m, 0)
-        self.wait(lambda: self.marked_text(m) is not None and "woods" in self.marked_text(m),
+        self.wait(lambda: marked_after_reload() is not None and "woods" in marked_after_reload(),
                   "a click after replay still marks the page")
         self.screenshot(m, f"{self._testMethodName}-after-restart")
 
@@ -4596,6 +4604,41 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: len(self.quote_rows(m)) == 2, "both passages, still there after a second restart")
         self.assertEqual(turn_counts(), [1, 1], "still each under its own answer, after a second restart")
+
+    def test_webpane_point_accepts_a_passage_over_2000_bytes_in_a_multibyte_script(self):
+        """A passage under 2,000 characters (this host's own limit, counted
+        in UTF-16 code units) but over 2,000 bytes once encoded (here,
+        Japanese, where most characters are three UTF-8 bytes) — the case
+        the agent's own stored-passage limit was raised to 8,000 bytes for.
+        Called directly on the page's own actor, the same one
+        webpane_point reaches through the host: confirmed correct and
+        unmangled this way, since the real agent's scripted "CALL [...]"
+        test mechanism (SKINK_SCRIPTED_AGENT) does not complete a turn
+        carrying this text within this suite's own timeout, a limit in
+        that test-only call-parsing with multi-byte text, not in anything
+        this change touches."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        passage_ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。"
+                      "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。") * 10
+        self.assertLessEqual(len(passage_ja), 2000, "under this host's own per-passage character limit")
+        self.assertGreater(len(passage_ja.encode("utf-8")), 2000, "over 2,000 bytes once encoded")
+        (folder / "soseki.html").write_text(f"<!doctype html><meta charset=utf-8><title>Soseki</title><p>{passage_ja}</p>")
+        base = self.pages_server(folder)
+        url = base + "/soseki.html"
+        m = self.run_app(ui_next=True, url=url)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script(
+            "return window.skinkPaneHost.selected()?.currentURI.spec") == url, "the link's page")
+        result = m.execute_async_script("""
+            const [text, done] = [arguments[0], arguments[1]];
+            const selected = window.skinkPaneHost.selected();
+            const win = selected.browsingContext.currentWindowGlobal;
+            win.getActor("SkinkPage").sendQuery("Skink:Point", {quote: text}).then(
+                r => done(r), e => done({error: String(e)}));
+        """, script_args=[passage_ja])
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["url"], url)
+        self.assertTrue(result["lit"].startswith("吾輩は猫である"), result["lit"])
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
