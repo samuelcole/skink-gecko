@@ -2759,6 +2759,63 @@ class UINext(unittest.TestCase):
                   "the conversation to reopen")
         self.assertTrue(at_bottom(), f"reopened, a long conversation must still show its bottom, not scrollTop={scroll_top()}")
 
+    def test_transcript_follow_logic(self):
+        """A3 of the review list. Two things the follow logic must get
+        right: a person who scrolls up a little while more text arrives
+        must stay there, not get snapped back down; and a transient height
+        change in the status line beside the transcript (it wraps onto an
+        extra line between turns) must not be read as "left the bottom",
+        so the next turn still scrolls to meet it."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say first")
+        for i in range(1, 12):
+            self.real_type(m, "[data-testid=composer-input]", f"say line {i}" + Keys.ENTER)
+            self.wait(lambda i=i: m.execute_script(
+                "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
+                f"turn {i}")
+        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
+        at_bottom = lambda: m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            return el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+        """)
+        self.wait(at_bottom, "freshly grown, to settle at the bottom")
+
+        # A transient height change in the status line, not a real scroll:
+        # forced by padding (about one line's own height, ~18-20px), not by
+        # its text, which a render could overwrite before layout settles.
+        before_wrap = m.execute_script("return document.querySelector('[data-testid=task-status]').clientHeight")
+        m.execute_script("""
+            const el = document.querySelector('[data-testid=task-status]');
+            el.style.setProperty('padding-bottom', '36px', 'important');
+            void el.offsetHeight;
+        """)
+        after_wrap = m.execute_script("return document.querySelector('[data-testid=task-status]').clientHeight")
+        self.assertGreater(after_wrap, before_wrap, "the forced wrap must actually grow the status line's own height")
+        self.real_type(m, "[data-testid=composer-input]", "say line 12" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "line 12", "turn 12")
+        self.assertTrue(at_bottom(), "a wrapping status line must not stop the transcript from following")
+        m.execute_script("""
+            const el = document.querySelector('[data-testid=task-status]');
+            el.style.removeProperty('padding-bottom');
+        """)
+
+        # A real scroll, part way up (within the 10-23px the review names):
+        # must not be reset to the bottom by the next turn arriving.
+        m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            el.scrollTop = el.scrollTop - 15;
+        """)
+        scrolled_to = scroll_top()
+        self.real_type(m, "[data-testid=composer-input]", "say line 13" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "line 13", "turn 13")
+        self.assertAlmostEqual(scroll_top(), scrolled_to, delta=1,
+                                msg="scrolling up 15px, then a new turn arriving, must not snap back to the bottom")
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)

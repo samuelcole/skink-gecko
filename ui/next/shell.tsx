@@ -144,13 +144,10 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
 
 function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
   const ref = useRef<HTMLOListElement | null>(null);
-  // Whether to keep following new turns as they arrive. A real scroll event
-  // can fire after this component's own programmatic scrollTop assignment,
-  // and by then a turn arriving in the meantime can have already grown
-  // scrollHeight again — so onScroll (below) only trusts an event that
-  // moved scrollTop somewhere other than where this ref last put it, not
-  // whatever scrollHeight happens to read at that later moment.
+  // Whether to keep following new turns as they arrive.
   const stickToBottomRef = useRef(true);
+  // Where this component itself last put scrollTop, so onScroll (below)
+  // can tell its own echo from a real scroll.
   const lastSetRef = useRef(0);
 
   useLayoutEffect(() => {
@@ -183,14 +180,12 @@ function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) =>
     const el = ref.current;
     if (!el) return;
     // An echo of this component's own last assignment, not something a
-    // person did — leave stickToBottomRef as it was.
+    // person did — leave stickToBottomRef as it was. Without this, a late
+    // 'scroll' event (fired after a newer turn has already grown
+    // scrollHeight again) reads as "far from the bottom" even though
+    // nobody left it, and the transcript stops following for good.
     if (Math.abs(el.scrollTop - lastSetRef.current) < 1) return;
-    // A real scroll, away from where this last put it. "Close enough to
-    // the bottom" uses a generous tolerance: the status line beside the
-    // transcript (task-status) can wrap onto an extra line for a moment
-    // between turns, nudging clientHeight by a few px with nobody
-    // scrolling anything, and that must not read as leaving the bottom.
-    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
   }
 
   return (
