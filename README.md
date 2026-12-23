@@ -210,8 +210,10 @@ To update, run the standalone tests and check the contract, licenses and compati
 ```sh
 scripts/check.sh "dist/Skink Gecko.app" --signed
 export SKINK_MEMORY_ARCHIVE="$PWD/dist/Skink-Memory.zip"
-scripts/slot.sh tool -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$(mktemp -d)" Native.test_memory_install Native.test_memory_bad_archive
+scripts/slot.sh tool -- env MOZ_HEADLESS=1 ./mach python "$PWD/scripts/test_native.py" "$PWD/dist/Skink Gecko.app" "$MODEL" "$(mktemp -d)" Native.test_memory_install
 ```
+
+Run `Native.test_memory_bad_archive` the same way, but on an unsigned app, such as the one `scripts/build.sh` leaves in `dist/`. It rewrites the memory digest inside the app, which breaks a signature, and macOS then won't open the app.
 
 The install test substitutes a local file for the download and checks it against the packaged digest. For development apps without a manifest, the test supplies a temporary digest, which cannot verify release integrity.
 
