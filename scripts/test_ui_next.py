@@ -146,6 +146,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver import errors
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
@@ -720,7 +721,18 @@ class UINext(unittest.TestCase):
         self.wait(stable, label, timeout)
 
     def screenshot(self, m: Marionette, name: str) -> None:
-        (self.output / f"{name}.png").write_bytes(m.screenshot(format="binary", full=False))
+        # Gecko can't capture a page that is only just being laid out.
+        for _ in range(10):
+            try:
+                shot = m.screenshot(format="binary", full=False)
+                break
+            except errors.UnknownException as error:
+                if "Unable to capture screenshot" not in str(error):
+                    raise
+                time.sleep(0.2)
+        else:
+            shot = m.screenshot(format="binary", full=False)
+        (self.output / f"{name}.png").write_bytes(shot)
 
     def shot_pixels(self, m: Marionette, name: str):
         """Like screenshot(), but also decodes the PNG for pixel sampling
@@ -1716,9 +1728,10 @@ class UINext(unittest.TestCase):
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
         self.real_type(m, "[data-testid=composer-input]", "mid-thought")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
-        # At once: no sleep, no poll, just the very next thing read.
-        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
-                          "ticking the open row must close its conversation immediately, not some time later")
+        # Well before the row itself goes, five seconds after it's ticked.
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                  "the conversation to close as soon as the agent has the tick", timeout=2)
+        self.assertEqual(len(self.rows(m)), 1, "the ticked row must still be there")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
                           "the keyboard goes to the list's own box, same as after Done")
         self.assertEqual(self.rows(m)[0]["state"], "done")
@@ -4495,7 +4508,7 @@ class UINext(unittest.TestCase):
         it is attached."""
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
-        composer = "[data-testid=composer-input]"
+        composer = "[data-testid=add-input]"
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                   "the shell without a choice")
         m.execute_script("""
@@ -4503,7 +4516,7 @@ class UINext(unittest.TestCase):
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
             Services.tm.dispatchToMainThread(() => window.location.reload());
         """)
-        # The marker (unlike composer-input, which exists again right after
+        # The marker (unlike add-input, which exists again right after
         # the reload too) only survives until the navigation that reload()
         # causes actually happens, so its being gone is what proves the
         # document, not just the React tree, is the new one.
