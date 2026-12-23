@@ -499,7 +499,13 @@ function Row({
           data-testid="item-check"
           aria-label={`Done: ${name}`}
           checked={done}
-          onChange={event => void list.tick(id, event.target.checked)}
+          // Ticking the open row does what its own Done button does:
+          // finish() closes the conversation at once if this is the one
+          // open, through the same list method, rather than leaving the
+          // reply box behind for some later pass (list.archive()) to pull
+          // out from under whoever's still typing. Unticking is still a
+          // plain tick(false): there's nothing open to close.
+          onChange={event => void (event.target.checked && open ? list.finish(id) : list.tick(id, event.target.checked))}
         />
         <span className="skink-item-mark">{marked && <span id={`needs-you-${id}`} role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">

@@ -1446,6 +1446,34 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
                          "the keyboard goes to the list's own box, not a conversation's")
 
+    def test_ticking_the_open_row_closes_at_once(self):
+        """A4 of the review list: ticking the open row's own checkbox must
+        do what its Done button does — close the conversation at once,
+        through the same list method (finish), not leave it open until
+        some later archive pass removes the item (which, with someone
+        mid-reply, would pull the reply box out from under them and move
+        the keyboard to the add box well after the fact). Unticking still
+        undoes it."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+        self.real_type(m, "[data-testid=composer-input]", "mid-thought")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        # At once: no sleep, no poll, just the very next thing read.
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                          "ticking the open row must close its conversation immediately, not some time later")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
+                          "the keyboard goes to the list's own box, same as after Done")
+        self.assertEqual(self.rows(m)[0]["state"], "done")
+
+        # Undo: unticking still works, the same as it always has.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "unticking undoes it")
+
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("a", "b", "c"):
