@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# $0 may be relative to the folder the cd above just left.
+self="$PWD/scripts/$(basename "$0")"
 # Git's bash on Windows has sha256sum but not shasum.
 command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 source_dir=${SKINK_AGENT_SOURCE:-../skink-agent}
@@ -44,6 +46,13 @@ if [[ -n ${SKINK_SHARED_AGENT:-} && $("$shared" --version 2>/dev/null) == "skink
     exit
   fi
   rm -f "$tmp"
+fi
+
+# Compiling takes a turn in slot.sh's agent queue. This reruns the whole script
+# once it holds a place (SKINK_AGENT_PLACE), so a --faster build that waited
+# takes an agent finished meanwhile. The environment is unchanged, and so is $key.
+if [[ $(uname) == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
+  exec scripts/slot.sh agent -- "$self" "$@"
 fi
 
 cache="$PWD/.agent-build/$revision/$key"
