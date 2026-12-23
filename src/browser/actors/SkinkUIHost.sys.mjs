@@ -98,6 +98,8 @@ function check(ok) {
 
 // An error whose message is written for the person to read.
 class Told extends Error {}
+// The agent itself wouldn't start, whichever model it was for.
+class NotStarted extends Error {}
 
 function sanitizeHostPort(hostPort) {
   const cleaned = String(hostPort).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -1003,7 +1005,10 @@ export function connect(window) {
   async function startOnline(route, token, onSpawn) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
-    const options = { browserApprovals: false, memory: false, onSpawn, grant };
+    const start = gateway =>
+      startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
+        throw error?.name === "SkinkNotEnoughMemory" ? error : new NotStarted();
+      });
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
@@ -1012,13 +1017,13 @@ export function connect(window) {
         throw error;
       });
       if (attempt !== token) return null;
-      return { route, proc: await startAgent("--gateway", { api, model, key }, options) };
+      return { route, proc: await start({ api, model, key }) };
     }
     const service = await startChatGPT();
     try {
       check(service.account === route.account);
       const { model } = service.gateway;
-      const liveProc = await startAgent("--gateway", service.gateway, options);
+      const liveProc = await start(service.gateway);
       closeWith(service, liveProc);
       return { route: { ...route, model, name: service.modelName || model }, proc: liveProc, service };
     } catch (error) {
@@ -1574,7 +1579,7 @@ export function connect(window) {
           throw new Error(error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
-            : online ? "Could not open " + provider + ". Check your sign-in."
+            : online && !(error instanceof NotStarted) ? "Could not open " + provider + ". Check your sign-in."
             : "");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it

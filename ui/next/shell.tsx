@@ -35,22 +35,24 @@ import { initialTaskView } from "../src/agent/task.ts";
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
 // own (a host-given refusal the person can act on, e.g. a sign-in problem);
 // boot.ts's own doc comment on onPhase says which is which.
-const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
+const CANT_START = "Skink’s AI couldn’t start, so your tasks can’t run yet.";
+const STILL_CANT = "Skink’s AI still can’t start. Download Skink again from meetskink.com.";
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 /** Either of those in the one short line a bar has. Opened, it says it in full. */
 const STOPPED = "Skink stopped. Reopen it.";
 
-function phaseMessage(phase: ConnectionPhase, message: string | undefined): string {
+function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries: number): string {
   switch (phase) {
     // Nothing in words: the list and the box are already on screen, and a
     // blank status line for the brief moment this takes would only flash.
     case "connecting":
+      return tries ? "Starting Skink’s AI…" : "";
     case "ready":
       return "";
     case "closed":
       return CLOSED;
     case "unavailable":
-      return message || CANT_START;
+      return message || (tries ? STILL_CANT : CANT_START);
   }
 }
 
@@ -121,6 +123,12 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
+  // How often the person has pressed Try again since it last started.
+  const [tries, setTries] = useState(0);
+  const tryAgain = () => {
+    setTries(count => count + 1);
+    setBoots(count => count + 1);
+  };
   const [model, setModel] = useState("");
   const [missing, setMissing] = useState(false);
   // An agent that started with an online model can't use memory, even after a
@@ -184,6 +192,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
+        if (nextPhase === "ready") setTries(0);
         if (nextPhase === "closed") {
           // What waits for the answer about a model can still get one, and
           // then runs on another agent. Nothing else will start now.
@@ -261,7 +270,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1331,8 +1340,19 @@ function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClie
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain } = useShell(wire, cwd);
   const ready = phase === "ready";
+  const trying = phase === "connecting" && tries > 0;
+  const said = phaseMessage(phase, phaseMessageText, tries);
+  // Try again goes once it has worked, and the keyboard with it.
+  const retryRef = useRef<HTMLButtonElement | null>(null);
+  const retried = useRef(false);
+  useLayoutEffect(() => {
+    if (ready && retried.current && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+    }
+    retried.current = document.activeElement !== null && document.activeElement === retryRef.current;
+  });
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
@@ -1356,9 +1376,20 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         data-testid="agent-status"
         role="status"
         data-state={phase}
+        data-trying={trying || undefined}
         className={ready ? "skink-visually-hidden" : "skink-status"}
       >
-        {phaseMessage(phase, phaseMessageText)}
+        {said}
+        {/* With words of the host's own, starting again isn't what helps. */}
+        {(trying || (phase === "unavailable" && !phaseMessageText)) && (
+          <>
+            {" "}
+            {/* Not disabled while it tries: that would lose the keyboard. */}
+            <button ref={retryRef} type="button" className="skink-plain" data-testid="agent-retry" aria-disabled={trying} onClick={() => trying || tryAgain()}>
+              Try again
+            </button>
+          </>
+        )}
       </p>
       {link && (
         <p data-testid="incoming-link" className="skink-incoming-link">
@@ -1366,7 +1397,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         </p>
       )}
       <WaitingNote value={waitingNote(choosing)}>
-        <Trouble value={phaseMessage(phase, phaseMessageText)}>
+        <Trouble value={trying ? "" : said}>
           <ListScreen
             agent={agent}
             choice={choice}

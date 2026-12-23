@@ -85,6 +85,8 @@ The to-do list, with a scripted agent, needs no model either:
 - test_suggestions_are_offered_started_and_dismissed: with no model, the
   list offers suggestions; dismissing one starts nothing, and starting one
   makes it an ordinary item.
+- test_try_again_starts_it, test_a_failed_start_doesnt_blame_the_sign_in: the
+  same with Try again, and with Otari chosen.
 - test_the_agent_failing_to_start_says_what_to_do: an agent that exits
   immediately leaves the window saying, in plain words, that Skink
   couldn't start and what to do about it.
@@ -3536,6 +3538,52 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return document.querySelector('[data-testid=agent-status]')?.innerText"),
                          "the message must still be there, readable, at a phone's own width")
         self.screenshot(m, f"{self._testMethodName}-unavailable-390")
+
+    # Doesn't start until there's a file named "well" beside its data.
+    UNWELL = "#!PYTHON -u\nimport os, sys\nif not os.path.exists('DATA/well'): sys.exit(1)\n"
+
+    def said(self, m):
+        return m.execute_script("""
+            const el = document.querySelector("[data-testid=agent-status]"), button = el?.querySelector("button");
+            return el && {state: el.dataset.state, text: el.innerText.trim(), retry: button?.getAttribute("aria-disabled") === "false"};
+        """) or {}
+
+    def test_try_again_starts_it(self):
+        """When Skink's AI can't start, Try again tries, says so when that
+        fails too, and what was typed stays through all of it."""
+        m = self.run_app(ui_next=True, agent=self.UNWELL + SCRIPTED_AGENT.split("\n", 1)[1])
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertEqual(self.said(m)["text"], "Skink’s AI couldn’t start, so your tasks can’t run yet. Try again")
+        self.real_type(m, "[data-testid=add-input]", "say hello")
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
+            self.real_click(m, "[data-testid=agent-retry]")
+            self.wait(lambda: self.said(m).get("retry") and "still" in self.said(m)["text"], "the second try to fail")
+            self.assertEqual(self.said(m)["text"], "Skink’s AI still can’t start. Download Skink again from meetskink.com. Try again")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+        (self.data_root / "well").touch()
+        self.real_type(m, "[data-testid=agent-retry]", Keys.ENTER)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.said(m)["text"], "")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the keyboard in the box")
+        self.assertEqual(m.execute_script("return document.activeElement.value"), "say hello")
+
+    def test_a_failed_start_doesnt_blame_the_sign_in(self):
+        """With Otari chosen and signed in, and Skink's own agent unable to start."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True, agent=self.UNWELL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait(lambda: self.question(m) or self.said(m).get("state") == "unavailable", "a question or an answer")
+        if self.question(m):
+            self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertIn("Skink’s AI", self.said(m)["text"])
+        self.assertNotIn("sign-in", self.said(m)["text"])
 
     def test_the_composer_works_before_the_agent_connects(self):
         """Before the agent has even connected (held here until a file

@@ -825,7 +825,7 @@
 
 /* Failures are in ink: orange means a task needs you. They can take several
    lines, so they have their own room, and the list starts below them. */
-.skink-status:is([data-state="closed"], [data-state="unavailable"]),
+.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]),
 .skink-error {
   position: static;
   flex: none;
@@ -834,7 +834,7 @@
   color: var(--ink);
 }
 
-:is(.skink-status:is([data-state="closed"], [data-state="unavailable"]), .skink-error) ~ .skink-list {
+:is(.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]), .skink-error) ~ .skink-list {
   margin-block-start: 0;
 }
 
