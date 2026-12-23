@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { needsYou, TaskList, type ListState } from "./list.ts";
+import { needsYou, TaskList, type ListState, type Sent } from "./list.ts";
 import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
@@ -119,6 +119,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     if (listRef.current) listRef.current.setModelState("ready");
     else {
       heldRef.current.push(...(closedRef.current?.release() ?? []));
+      closedRef.current = undefined;
       setBoots(count => count + 1);
     }
   }));
@@ -136,9 +137,14 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
         if (nextPhase === "closed") {
-          closedRef.current = listRef.current;
+          // What waits for the answer about a model can still get one, and
+          // then runs on another agent. Nothing else will start now.
+          if (choice.wanted) closedRef.current = listRef.current;
+          else list?.releaseWaiting();
           listRef.current = undefined;
         }
+        // No agent to run these on: their text goes back in the box.
+        if (nextPhase === "unavailable") for (const { resolve } of heldRef.current.splice(0)) resolve(null);
       },
       onReady(client, model) {
         list = new TaskList(client, cwd, model.state,
@@ -159,7 +165,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         void starting.start().then(() => {
           // Closed already: they wait for the next one.
           if (listRef.current !== starting) return;
-          for (const { id, followUp } of heldRef.current.splice(0)) void starting.run(id, followUp);
+          for (const { id, followUp, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp).then(resolve);
         });
       },
       onModelState(model) {
@@ -327,6 +333,11 @@ function PermissionPrompt({
   );
 }
 
+/** Text that was never sent, ahead of anything typed since. */
+function putBack(text: string, current: string): string {
+  return current === "" ? text : `${text}\n\n${current}`;
+}
+
 function Composer({
   label,
   action,
@@ -345,10 +356,10 @@ function Composer({
   busy?: boolean;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  /** False keeps the text, for another try. */
-  onSend: (text: string) => Promise<boolean>;
+  /** Anything but true puts the text back, for another try. */
+  onSend: (text: string) => Promise<Sent>;
   /** What Shift-Enter does instead of starting a new line. */
-  onStay?: (text: string) => Promise<boolean>;
+  onStay?: (text: string) => Promise<Sent>;
   /** Adds a button that finishes the task, or empties the box if there's
    * anything in it. */
   onDone?: () => void;
@@ -371,8 +382,9 @@ function Composer({
     setDraft("");
     const sent = await send(text);
     setSending(false);
-    // Only restore the sent text if the user hasn't typed something new.
-    if (!sent) setDraft(current => (current === "" ? text : current));
+    if (sent === null) setDraft(current => putBack(text, current));
+    // The conversation shows it already, so it gives way to anything newer.
+    else if (!sent) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -788,10 +800,10 @@ function ListScreen({
     pendingSendRef.current = null;
     setDraft("");
     void list.ask(pending.text, pending.stay).then(sent => {
-      if (!sent) setDraft(current => (current === "" ? pending.text : current));
+      if (!sent) setDraft(current => putBack(pending.text, current));
     });
   }, [list, setDraft]);
-  function trySend(text: string, stay: boolean): Promise<boolean> {
+  function trySend(text: string, stay: boolean): Promise<Sent> {
     if (list) return list.ask(text, stay);
     pendingSendRef.current = { text, stay };
     return Promise.resolve(false); // Composer restores the text; the effect above sends it for real

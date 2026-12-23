@@ -1981,6 +1981,31 @@ class UINext(unittest.TestCase):
                           "never opens a conversation: the add itself failed")
         self.screenshot(m, f"{self._testMethodName}-after")
 
+    def test_a_reply_stopped_before_it_is_sent_keeps_newer_typing_too(self):
+        """A reply that's stopped while it waits was never sent, so it goes
+        back in the box, ahead of anything typed since."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        go = self.data_root / "go"
+        go.write_text("")
+        self.add_item(m, "say First.")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "a conversation to reply in")
+        go.unlink()
+        self.add_item(m, "say Second.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Working…", "another item to keep Skink busy")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        box = "[data-testid=composer-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script(f"return document.querySelector('{box}')?.disabled") is False, "the reply box")
+        self.real_type(m, box, "say Held." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+                  == "Waiting for its turn…", "the reply to wait")
+        self.real_type(m, box, "something newer")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: m.execute_script(value) == "say Held.\n\nsomething newer", "both texts in the box")
+        go.write_text("")
+
     def test_typed_text_survives_an_agent_that_cant_start(self):
         """Enter's text stays in the box even once the agent is declared
         unavailable, since nothing could ever have sent it."""

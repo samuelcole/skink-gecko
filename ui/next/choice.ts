@@ -69,6 +69,11 @@ export class ModelChoice {
     return promise;
   }
 
+  /** Whether a task is waiting for the answer. */
+  get wanted(): boolean {
+    return this.#answer !== null;
+  }
+
   /** Whether what's under way was started for a task, so that it should stop
    * when none is left. One the person started themselves goes on. */
   get forTasks(): boolean {
