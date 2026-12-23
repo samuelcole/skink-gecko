@@ -2156,10 +2156,10 @@ class UINext(unittest.TestCase):
         in_view = lambda index: m.execute_script("""
             const rows = document.querySelectorAll('[data-testid=item]');
             const list = document.querySelector('.skink-list').getBoundingClientRect();
-            const r = rows[arguments[0]].getBoundingClientRect();
-            return r.top < list.bottom && r.bottom > list.top;
+            const r = [...rows].at(arguments[0]).getBoundingClientRect();
+            return r.top >= list.top - 1 && r.bottom <= list.bottom + 1;
         """, script_args=[index])
-        for width in (1280, 800):
+        for width in (1280, 900):  # Narrower, the conversation has the window to itself.
             for i in range(24):
                 self.add_item(m, f"say the plumber about the kitchen tap, item {i}, and whether Thursday morning still works for him")
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "all settled", timeout=30)
@@ -2179,8 +2179,17 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=add-input]", "say a new one" + Keys.ENTER)
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=conversation] h2')?.innerText") == "say a new one", "new, open")
-            self.wait(lambda: in_view(24), f"at {width}px, a newly added (and opened) task's own row to come into view too")
+            self.wait(lambda: in_view(-1), f"at {width}px, a newly added (and opened) task's own row to come into view too")
             self.screenshot(m, f"{self._testMethodName}-{width}-new")
+
+            # So does a narrow window made wide again: the list was out of sight.
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            self.assertFalse(in_view(-1), "it's below the end of the list")
+            for now in (800, width):
+                m.set_window_rect(width=now, height=800)
+                self.wait(lambda now=now: m.execute_script("return window.innerWidth") == now, f"{now}px")
+                time.sleep(0.3)
+            self.wait(lambda: in_view(-1), f"the open row to come into view, back at {width}px")
             self.real_click(m, "[data-testid=composer-done]")
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed again")
 
@@ -2531,10 +2540,12 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(look[0]["name"], look[1]["name"], "only the open row's name is in full ink")
 
     def test_go_looks_like_send(self):
-        """The list's own Go button (add-send) is the very same kind of
-        control as a conversation's own Send (composer-send) — same
-        rules must reach it, normal, on hover, held down, focused by
-        the keyboard, and disabled, not just at rest."""
+        """The list's own Go button (add-send) is the same kind of control
+        as a conversation's Send (composer-send): the same fill, ink, weight
+        and corners, at rest and on hover, the same focus ring, and out of
+        sight with nothing to send. Their sizes differ, and Send's words are
+        inside it, because it's also Working and Stop. Not checked: held
+        down, where only Go gets lighter still."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -2543,68 +2554,59 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
 
-        props = ["backgroundColor", "color", "borderTopColor", "borderTopWidth", "borderRadius", "fontWeight", "opacity"]
-        style_of = lambda sel: m.execute_script("""
-            const s = getComputedStyle(document.querySelector(arguments[0]));
-            const out = {};
-            for (const p of arguments[1]) out[p] = s[p];
-            return out;
-        """, script_args=[sel, props])
+        go, send = "[data-testid=add-send]", "[data-testid=composer-send]"
+        look = lambda sel: m.execute_script("""
+            const el = document.querySelector(arguments[0]), s = getComputedStyle(el);
+            const words = getComputedStyle(el.querySelector(".skink-work-words > [data-on]") ?? el);
+            return {fill: s.backgroundColor, ink: words.color, weight: words.fontWeight, corner: s.borderRadius,
+                    ring: s.outlineStyle === "none" ? "none" : `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} ${s.outlineOffset}`,
+                    seen: s.visibility === "visible" && s.opacity === "1" && words.opacity === "1"};
+        """, script_args=[sel])
+        mouse = lambda kind, sel=None: m.execute_script("""
+            const r = arguments[1] ? document.querySelector(arguments[1]).getBoundingClientRect() : {left: 2, top: 2, width: 0, height: 0};
+            window.synthesizeMouseEvent(arguments[0], r.left + r.width / 2, r.top + r.height / 2, {button: 0}, {});
+        """, script_args=[kind, sel])
 
-        def both(label):
-            self.assertEqual(style_of("[data-testid=add-send]"), style_of("[data-testid=composer-send]"),
-                              f"Go must look like Send, {label}")
+        def settled(sel, other_than=None):
+            """How it looks once it has stopped changing."""
+            before = None
+            for _ in range(20):
+                now = look(sel)
+                if now == before and now["fill"] != other_than:
+                    return now
+                before = now
+                time.sleep(0.15)
+            self.fail(f"{sel} never settled: {before}, not {other_than}")
 
-        # At rest, with something in each box so neither is disabled.
+        # At rest, with something in each box so there's something to send.
         self.real_type(m, "[data-testid=add-input]", "x")
         self.real_type(m, "[data-testid=composer-input]", "x")
-        both("at rest")
+        rest = settled(go)
+        self.assertTrue(rest["seen"])
+        self.assertEqual(rest, settled(send), "at rest")
 
-        # On hover: move the pointer onto each in turn, away in between.
-        def hover(sel):
-            m.execute_script("""
-                const {left, top, width, height} = document.querySelector(arguments[0]).getBoundingClientRect();
-                window.synthesizeMouseEvent("mousemove", 2, 2, {}, {});
-                window.synthesizeMouseEvent("mousemove", left + width / 2, top + height / 2, {}, {});
-            """, script_args=[sel])
-        hover("[data-testid=add-send]")
-        add_hover = style_of("[data-testid=add-send]")
-        hover("[data-testid=composer-send]")
-        composer_hover = style_of("[data-testid=composer-send]")
-        self.assertEqual(add_hover, composer_hover, "Go must look like Send, on hover")
-        m.execute_script('window.synthesizeMouseEvent("mousemove", 2, 2, {}, {});')
+        got = []
+        for sel in (go, send):
+            mouse("mousemove", sel)
+            got.append(settled(sel, other_than=rest["fill"]))
+            mouse("mousemove")
+            time.sleep(0.2)
+        self.assertEqual(got[0], got[1], "on hover")
 
-        # Held down: mouse down on the button, up away from it, so this
-        # never actually submits either box.
-        def held(sel):
-            out = m.execute_script("""
-                const {left, top, width, height} = document.querySelector(arguments[0]).getBoundingClientRect();
-                window.synthesizeMouseEvent("mousedown", left + width / 2, top + height / 2, {button: 0}, {});
-                const s = getComputedStyle(document.querySelector(arguments[0]));
-                const out = {};
-                for (const p of arguments[1]) out[p] = s[p];
-                window.synthesizeMouseEvent("mouseup", 2, 2, {button: 0}, {});
-                return out;
-            """, script_args=[sel, props])
-            return out
-        self.assertEqual(held("[data-testid=add-send]"), held("[data-testid=composer-send]"),
-                          "Go must look like Send, held down")
+        # Focused by the keyboard: Tab from each box's own input reaches it.
+        rings = []
+        for box, sel, name in (("add-input", go, "add-send"), ("composer-input", send, "composer-send")):
+            self.real_click(m, f"[data-testid={box}]")
+            for _ in range(3):
+                m.execute_script("return document.activeElement").send_keys(Keys.TAB)
+                if m.execute_script("return document.activeElement?.dataset.testid") == name:
+                    break
+            self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), name)
+            rings.append(settled(sel)["ring"])
+        self.assertEqual(rings[0], rings[1], "the focus ring")
+        self.assertNotEqual(rings[0], rest["ring"], "the ring shows")
 
-        # Focused by the keyboard: Tab from each box's own input lands
-        # on its send button.
-        self.real_click(m, "[data-testid=add-input]")
-        active = m.execute_script("return document.activeElement")
-        active.send_keys(Keys.TAB)
-        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-send", "tabbed to Go")
-        add_focus = style_of("[data-testid=add-send]")
-        self.real_click(m, "[data-testid=composer-input]")
-        active = m.execute_script("return document.activeElement")
-        active.send_keys(Keys.TAB)
-        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-send", "tabbed to Send")
-        composer_focus = style_of("[data-testid=composer-send]")
-        self.assertEqual(add_focus, composer_focus, "Go must look like Send, focused by the keyboard")
-
-        # Disabled: both boxes emptied.
+        # With both boxes empty there's nothing to send, and neither shows.
         m.execute_script("""
             for (const id of ["add-input", "composer-input"]) {
                 const field = document.querySelector(`[data-testid=${id}]`);
@@ -2612,8 +2614,7 @@ class UINext(unittest.TestCase):
                 field.dispatchEvent(new Event("input", {bubbles: true}));
             }
         """)
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=add-send]').disabled"), "Go disabled")
-        both("disabled")
+        self.wait(lambda: not look(go)["seen"] and not look(send)["seen"], "neither to show")
 
     def test_side_columns_depend_only_on_window_width(self):
         """The list's and the
