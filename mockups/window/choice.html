@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Where Skink's AI runs, over the whole window</title><link rel="stylesheet" href="window.css">
+<style>
+/* choice.html#choice, #keys, #otari, #signin, #waiting (for ChatGPT, in the person's own browser), #failed or #otarifailed, then -dark. Not now or Escape leaves; click the corner of the list to come back. */
+.behind{position:absolute;inset:0;width:1440px;height:900px;border:0}.opener{position:absolute;left:36px;bottom:12px;width:130px;height:26px}
+dialog{position:fixed;inset:0;width:1440px;height:900px;max-width:none;max-height:none;border:0;color:var(--quiet);background:var(--mat);opacity:0;transition:opacity .3s cubic-bezier(.3,.7,.2,1);outline:none}dialog.in{opacity:1}dialog::backdrop{background:none}
+/* Signing in is a page like any other: the frame around it, and its real address above. */
+.addr{position:absolute;left:252px;top:8px;width:936px;height:32px;padding:0 12px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line);line-height:32px}.back{position:absolute;left:184px;top:8px}.out{position:absolute;left:1200px;top:8px}dialog .sheet{left:252px}
+/* What's happening, or what went wrong, takes the place of the line that was there, so nothing moves. */
+.place:disabled:not(.chosen){color:var(--quiet);background:none}.place:disabled:not(.chosen) *{color:inherit}.place .now,.now{color:var(--ink);font-weight:500}
+@media (prefers-reduced-motion:reduce){dialog{transition:none}}
+</style><body>
+<iframe class="behind" title="The window behind"></iframe><button class="opener" aria-label="Change where Skink's AI runs"></button>
+<dialog aria-labelledby="t"></dialog>
+<script>
+const d = document.querySelector("dialog"), lights = '<div class="lights"><i></i><i></i><i></i></div>', title = "<h2 id='t'>Where should Skink’s AI run?</h2>", later = '<button class="plain later" data-go="leave">Not now</button>';
+const PLACES = [["Otari", "Your questions and page content go to the server you choose.", "Choose a server and sign in · No model download"], ["On this Mac", "Skink’s AI runs on your Mac, not on a server.", "5.1 GB download · Needs 16 GB of memory or more"], ["ChatGPT", "Your questions and page content go to OpenAI.", "Sign in through your browser · Uses your ChatGPT plan"]];
+const GO = ["otari", "leave", "waiting"];
+const places = (chosen = 0, now = "", busy = false) => lights + `<div class="question">${title}${PLACES.map(([n, a, b], i) => `<button class="place${i === chosen ? " chosen" : ""}" data-go="${GO[i]}"${busy ? " disabled" : ""}><b>${n}</b><span>${a}</span>${i === chosen && now ? `<small class="now" role="${busy ? "status" : "alert"}">${now}</small>` : `<small>${b}</small>`}</button>`).join("")}${later}</div>`;
+const server = (note = "Next, you’ll sign in on the server’s own page.") => lights + `<div class="question">${title}<label>Otari server<input value="https://otari.ai" spellcheck="false" autofocus></label>${note}<div class="do"><button class="main" data-go="signin">Connect</button><button class="plain" data-go="choice">Back</button></div>${later}</div>`;
+const STEPS = {
+  choice: () => places(),
+  waiting: () => places(2, "Waiting for you to sign in…", true),
+  failed: () => places(2, "Could not connect to ChatGPT. Check your sign-in, then try again."),
+  otarifailed: () => server('<span class="now" role="alert">Could not connect to Otari. Check the address and your sign-in, then try again.</span>'),
+  otari: () => server(),
+  signin: () => lights + `<h2 id="t" class="off" style="position:absolute">Sign in to Otari</h2><div class="addr">otari.ai</div><button class="plain back" data-go="otari">Back</button><button class="plain out" data-go="leave">Not now</button><div class="sheet whole"><iframe src="signin.html" title="otari.ai"></iframe></div>`,
+};
+function step(name) { d.innerHTML = STEPS[name](); (d.querySelector("input") ?? d.querySelector(".place.chosen:enabled") ?? d.querySelector("[data-go]:enabled"))?.focus(); }
+function open(name) { d.innerHTML = STEPS[name](); d.showModal(); step(name); requestAnimationFrame(() => d.classList.add("in")); }
+function leave() { d.classList.remove("in"); if (matchMedia("(prefers-reduced-motion:reduce)").matches) return d.close(); d.addEventListener("transitionend", () => d.close(), { once: true }); }
+d.addEventListener("click", e => { const go = e.target.closest("[data-go]")?.dataset.go; if (go) go === "leave" ? leave() : step(go); });
+d.addEventListener("cancel", e => { e.preventDefault(); leave(); });
+document.querySelector(".opener").addEventListener("click", () => open("choice"));
+const [start = "choice", dark] = (location.hash.slice(1) || "choice").split("-");
+if (dark) document.body.classList.add("dark");
+document.querySelector(".behind").src = "index.html#pots" + (dark ? "-dark" : "");
+open(STEPS[start] ? start : "choice");
+if (start === "keys") d.querySelector(".place").classList.add("focused");
+</script></body></html>

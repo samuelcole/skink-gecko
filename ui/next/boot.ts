@@ -7,19 +7,26 @@
 // arm/re-arm loop. No DOM or chrome dependency, so it's testable under
 // Node against a fake InProcessHost (boot.test.ts).
 
-import type { SkinkWireClient } from "../src/wire/client.ts";
-import { AcpClient, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
+import { SkinkWireError, type SkinkWireClient } from "../src/wire/client.ts";
+import { AcpClient, readModelState, type ModelState, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
 import { createChannelTransport, type ChannelTransport } from "../src/agent/channelTransport.ts";
 
 export type ConnectionPhase = "connecting" | "ready" | "unavailable" | "closed";
 
 export interface BootCallbacks {
   /** Called once immediately (with "connecting"), then on every later
-   * phase change. A failure anywhere in the sequence below carries a
-   * readable `message` with "unavailable"; nothing else ever does. */
+   * phase change. "unavailable" carries a readable `message` only when
+   * opening the channel was refused with one (SkinkUIHost's own words, for
+   * something the person can act on); an initialize failure or any other
+   * transport trouble carries none, leaving shell.tsx's own CANT_START. */
   onPhase(phase: ConnectionPhase, message?: string): void;
-  /** Called exactly once, the moment the phase first becomes "ready". */
-  onReady(client: AcpClient): void;
+  /** Called exactly once, the moment the phase first becomes "ready", with
+   * the model's own starting state (read from `initialize`'s result; never
+   * waited on — "ready" here means the agent, not the model). */
+  onReady(client: AcpClient, model: ModelState): void;
+  /** Every `_skink/model` push the agent sends once it's ready, in arrival
+   * order, starting after the one `onReady` already carried. */
+  onModelState(state: ModelState): void;
   /** Every `session/request_permission` the agent sends while connected,
    * forwarded verbatim. */
   onPermissionRequest(request: PermissionRequest): void;
@@ -31,12 +38,6 @@ export interface BootHandle {
   /** Stops following the agent channel, and the
    * link-arming subscription. Idempotent. */
   dispose(): void;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  const message = (error as { message?: unknown } | null)?.message;
-  return typeof message === "string" ? message : String(error);
 }
 
 /**
@@ -51,6 +52,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   let phase: ConnectionPhase = "connecting";
   let transport: ChannelTransport | undefined;
   let stopPermission: Unsubscribe | undefined;
+  let stopModel: Unsubscribe | undefined;
 
   function setPhase(next: ConnectionPhase, message?: string): void {
     if (disposed) return;
@@ -84,6 +86,14 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   stopPermission = client.onPermissionRequest(request => {
     if (!disposed) callbacks.onPermissionRequest(request);
   });
+  // Subscribed before `initialize`, so a fast-failing load can't be missed;
+  // `latestModel` keeps it from also replaying through `onModelState`.
+  let latestModel: ModelState | null = null;
+  let readyModelCaptured = false;
+  stopModel = client.onModelState(state => {
+    latestModel = state;
+    if (readyModelCaptured && !disposed) callbacks.onModelState(state);
+  });
 
   transport.onClose(() => {
     // A close before "ready" is already covered by `opened` rejecting
@@ -95,16 +105,25 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   (async () => {
     try {
       await transport!.opened;
-      await client.initialize();
+      const result = await client.initialize();
       if (disposed) return;
       setPhase("ready");
-      if (!disposed) callbacks.onReady(client);
+      if (disposed) return;
+      readyModelCaptured = true;
+      callbacks.onReady(client, latestModel ?? readModelState(result));
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no
       // message, and must not be overwritten.
       if (currentPhase() !== "closed") {
-        setPhase("unavailable", errorMessage(error));
+        // Only a SkinkWireError is the host's own answer to "open" itself
+        // (channelTransport's `opened` rejects with whatever `channel.open()`
+        // rejects with, and that request is the only thing on this path
+        // that goes through SkinkWireClient at all): an initialize failure,
+        // or the transport's own synthetic close/refuse, is never one, and
+        // neither carries a message meant for the person to read.
+        const message = error instanceof SkinkWireError && error.message ? error.message : undefined;
+        setPhase("unavailable", message);
         // initialize can fail after the channel itself opened;
         // closing it here (idempotent if it's already closed) stops the
         // agent process instead of leaving it running unobserved.
@@ -119,6 +138,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       disposed = true;
       stopIncoming();
       stopPermission?.();
+      stopModel?.();
       transport?.close();
     },
   };

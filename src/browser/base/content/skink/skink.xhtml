@@ -109,5 +109,7 @@
   <box hidden="true"><command id="View:FullScreen"/><menuitem id="enterFullScreenItem"/><menuitem id="exitFullScreenItem"/><box id="fullscr-toggler"/></box>
   <!-- PopupNotifications' icon box: Skink shows no address bar, so prompts anchor to the pane strip. -->
   <box id="notification-popup-box" hidden="true"/>
+  <!-- Firefox looks these up to place its "Password saved" hint, and fails if they're missing. The hint itself isn't shown: see app.mjs. -->
+  <box hidden="true"><box id="identity-icon-box"/><box id="password-notification-icon"/><box id="trust-icon-container"/></box>
   <html:script type="module" src="chrome://browser/content/skink/app.mjs"/>
 </window>
