@@ -97,6 +97,8 @@ record every request, need no model either:
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
 - test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
   Skink's AI runs, never Firefox's settings, and closing it changes nothing.
+- test_a_key_that_comes_after_a_cancel_is_revoked, and two like it: no key
+  goes on working at Otari unless Skink has kept it.
 - test_choosing_an_online_model_is_the_yes: no other question after it, and
   still one when the sign-in or the server isn't what was chosen.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
@@ -733,8 +735,13 @@ class StandIn(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         self.keep(body)
         if self.path == "/v1/oauth/apps/token":
+            if hold := getattr(self.server, "hold_key", None):
+                hold.wait(30)
             return self.answer(json.dumps({"access_token": self.server.issues}))
         if self.path == "/v1/oauth/apps/revoke":
+            if getattr(self.server, "refuse_revokes", 0):
+                self.server.refuse_revokes -= 1
+                return self.send_error(503)
             return self.answer("{}")
         if hold := getattr(self.server, "hold_answer", None):
             hold.wait(60)
@@ -1979,6 +1986,124 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["state"] for r in self.rows(m)], ["done"], "it can't leave while it's being stopped")
         (self.data_root / "go").touch()
         self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
+
+    def test_a_reply_while_skink_works_is_sent_next(self):
+        """Return while Skink is busy doesn't make you wait: the words go to
+        the end of the conversation, quiet, and are sent when it's done. Take
+        back and Stop put them in the box again, before anything newer. In a
+        narrow window over a page they're on show too."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        go = self.data_root / "go"
+        look = lambda: m.execute_script("""
+            const next = document.querySelector("[data-testid=next]"), words = next?.querySelector("[data-testid=next-words]");
+            const turns = [...document.querySelectorAll("[data-testid=turn]")], shown = turns.filter(t => t.checkVisibility());
+            const clear = el => { const r = el.getBoundingClientRect(), t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && el.contains(t); };
+            return {asked: turns.map(t => t.querySelector("[data-testid=turn-question]")?.textContent), shown: shown.length,
+                    next: words?.textContent ?? null, says: next?.querySelector("span").textContent ?? null, ink: words && getComputedStyle(words).color,
+                    now: turns.length ? getComputedStyle(turns.at(-1)).color : null, clear: next ? clear(words) && clear(next.querySelector("button")) : null,
+                    box: document.querySelector("[data-testid=composer-input]").value, focus: document.activeElement?.dataset.testid,
+                    working: document.querySelector(".skink-work").dataset.testid === "item-stop"};
+        """)
+        send = lambda words: self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+
+        self.run_item(m, "say one")
+        self.wait(lambda: look()["working"], "it to work")
+        send("say two")
+        self.wait(lambda: look()["next"] == "say two", "the words, at the end")
+        seen = look()
+        self.assertEqual((seen["asked"], seen["box"], seen["says"], seen["clear"], seen["focus"]),
+                         (["say one"], "", "Skink answers this next", True, "composer-input"))
+        self.assertNotEqual(seen["ink"], seen["now"], "what Skink is on now is in ink, and what waits is quiet")
+        time.sleep(0.6)  # The box is still on its way up.
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        send("and more")
+        self.wait(lambda: look()["next"] == "say two\n\nand more", "more words to join them")
+
+        # Taken back, they come before what's in the box.
+        self.real_type(m, "[data-testid=composer-input]", "newer")
+        self.real_click(m, "[data-testid=take-back]")
+        self.wait(lambda: look()["next"] is None, "nothing to wait")
+        self.assertEqual((look()["box"], look()["focus"]), ("say two\n\nand more\n\nnewer", "composer-input"))
+
+        # Stop gives them back too, and sends nothing.
+        send("")
+        self.wait(lambda: look()["next"] is not None, "them to wait again")
+        time.sleep(0.6)  # A press right after the button changes isn't meant for Stop.
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["next"] is None and look()["box"].startswith("say two"), "the words back in the box")
+        self.assertEqual(look()["asked"], ["say one"])
+
+        # Left alone they go by themselves, the work never seeming to end in between.
+        go.touch()
+        self.wait(lambda: not look()["working"], "the first to end")
+        go.unlink()
+        self.run_item(m, "say three")
+        self.wait(lambda: look()["working"], "it to work")
+        send("say four")
+        self.wait(lambda: look()["next"] == "say four", "the words to wait")
+        m.execute_script("""
+            const b = document.querySelector(".skink-work"); window.stops = 0;
+            new MutationObserver(() => { if (b.dataset.testid !== "item-stop" && document.querySelectorAll("[data-testid=turn]").length < 2) window.stops++; }).observe(b, {attributes: true});
+        """)
+        go.touch()
+        self.wait(lambda: look()["asked"] == ["say three", "say four"] and not look()["working"], "both to be answered")
+        self.assertEqual((look()["next"], look()["box"], m.execute_script("return window.stops")), (None, "", 0))
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)"), ["three", "four"])
+
+        # Over a page in a narrow window: what it's on now, and what waits.
+        self.run_item(m, f"open {self.serve_notice_pages()[0]}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page")
+        self.wait(lambda: not look()["working"], "it to end")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+            self.real_click(m, "[data-testid=bar]")
+        time.sleep(0.6)
+        go.unlink()
+        send("say five")
+        self.wait(lambda: look()["working"], "it to work")
+        send("say six")
+        self.wait(lambda: look()["next"] == "say six", "the words to wait")
+        time.sleep(0.5)
+        self.assertEqual((look()["shown"], look()["clear"]), (1, True), "the turn it's on, and the words after it")
+        self.screenshot(m, f"{self._testMethodName}-390")
+        go.touch()
+        self.wait(lambda: look()["asked"][-1] == "say six" and not look()["working"], "it to be answered")
+
+    def test_a_reply_waiting_behind_another_task_shows_in_the_list(self):
+        """A reply sent while another task is before it: its row says it waits
+        and offers Stop, which puts the words back in that task's box and
+        marks the answer that came meanwhile."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        first = lambda: next(row for row in self.rows(m) if row["name"] == "say one")
+        self.run_item(m, "say one")
+        self.wait(lambda: first()["status"] == "Working…", "it to work")
+        self.run_item(m, "ask me")  # A question, which holds the line once its turn comes.
+        press = """
+            const row = [...document.querySelectorAll("[data-testid=item]")].find(r => r.querySelector("[data-testid=item-open]").textContent === "say one");
+            row.querySelector(`[data-testid=${arguments[0]}]`).click();
+        """
+        m.execute_script(press, ["item-open"])
+        self.wait(lambda: first()["open"], "the first task to open")
+        self.real_type(m, "[data-testid=composer-input]", "say more" + Keys.ENTER)
+        says = lambda: m.execute_script("return document.querySelector('[data-testid=next] span')?.textContent")
+        self.wait(lambda: says() == "Waits for its turn", "the words to say another task is first")
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === "ask me").click();
+        """)
+        self.wait(lambda: not first()["open"], "the other task to open")
+        (self.data_root / "go").touch()
+        self.wait(lambda: first()["status"] == "Waiting for its turn…", "its row to say the words wait")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        m.execute_script(press, ["item-stop"])
+        self.wait(lambda: first()["status"] == "Ready", "its first answer to be marked")
+        m.execute_script(press, ["item-open"])
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
     def test_one_button_sends_works_and_stops(self):
         """Send, Working and Stop are one button that never moves. Its line is
@@ -5544,10 +5669,13 @@ class UINext(unittest.TestCase):
         self.assertIn('"q": "x"', prompt)
         self.screenshot(m, f"{self._testMethodName}-prompt")
         self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=next-words]')?.textContent") == "second",
+                  "Enter while a task runs to keep the words for next")
         self.assertEqual(m.execute_script(
             "return [document.querySelectorAll('[data-testid=turn]').length,"
-            " document.querySelector('[data-testid=composer-input]').value]"), [1, "second"],
-            "Enter must not send while a task runs, and must keep the draft")
+            " document.querySelector('[data-testid=composer-input]').value]"), [1, ""], "not sent yet")
+        self.real_click(m, "[data-testid=take-back]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "second", "the words back in the box")
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
@@ -7785,6 +7913,65 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
+
+    def sign_in_watched(self):
+        """The app, a server that signs in with "late-key", what Skink has saved, and which keys it has revoked."""
+        server = self.stand_in()
+        server.issues = "late-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        saved = lambda: m.execute_script('return Services.prefs.getStringPref("skink.otari.providers", "[]")')
+        revoked = lambda: [parse_qs(r["body"])["token"][0] for r in server.requests if r["path"] == "/v1/oauth/apps/revoke"]
+        return m, server, saved, revoked
+
+    def test_a_key_that_comes_after_a_cancel_is_revoked(self):
+        """Otari makes the key at the last step, so it can come once the person has stopped. If Otari can't revoke it just then,
+        Skink tries again."""
+        m, server, saved, revoked = self.sign_in_watched()
+        server.refuse_revokes = 1
+        server.hold_key = threading.Event()
+        self.addCleanup(server.hold_key.set)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: [r for r in server.requests if r["path"] == "/v1/oauth/apps/token"], "Otari to be making the key")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.assertEqual(revoked(), [])
+        server.hold_key.set()
+        self.wait(lambda: revoked() == ["late-key"] * 2, "the key to be revoked, at the second try", 25)
+        self.assertEqual(saved(), "[]")
+        self.assertFalse([r for r in server.requests if r["path"] == "/v1/models"], "it's never used")
+
+    def test_a_cancel_as_the_sign_in_is_saved(self):
+        """Stopped once the key is saved, but before the choice has gone on: the sign-in goes, and its key with it."""
+        m, server, saved, revoked = self.sign_in_watched()
+        m.execute_script("""
+            const seen = () => {
+              if (Services.prefs.getStringPref("skink.otari.providers", "[]") == "[]") return;
+              Services.prefs.removeObserver("skink.otari.providers", seen);
+              document.querySelector("[data-testid=model-cancel]").click();
+            };
+            Services.prefs.addObserver("skink.otari.providers", seen);
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: revoked() == ["late-key"], "the key to be revoked", 15)
+        self.wait(lambda: saved() == "[]", "the sign-in to go")
+
+    def test_a_key_that_cannot_be_saved_is_revoked(self):
+        m, server, saved, revoked = self.sign_in_watched()
+        m.execute_script("""
+            const id = "@mozilla.org/security/sdr;1", reg = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+            const real = Cc[id].getService(Ci.nsISecretDecoderRing), cid = Services.uuid.generateUUID();
+            const broken = {QueryInterface: ChromeUtils.generateQI(["nsISecretDecoderRing"]),
+              encryptString() { throw new Error("locked"); }, decryptString: text => real.decryptString(text)};
+            reg.registerFactory(cid, "", id, {createInstance: iid => broken.QueryInterface(iid)});
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: revoked() == ["late-key"], "the key to be revoked", 15)
+        self.assertEqual(saved(), "[]")
+        self.wait(lambda: "Unlock credential storage" in m.execute_script(
+            "return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''"), "why it didn't work")
 
     def test_choosing_an_online_model_is_the_yes(self):
         """Connect on the screen that asks where Skink's AI runs records the yes, with no other question, and it lasts. Without

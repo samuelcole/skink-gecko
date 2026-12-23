@@ -1330,6 +1330,7 @@ export function connect(window) {
         // One that was refused is replaced under its own address, because the
         // agent files that server's chats by it.
         const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
+        if (result === "locked") throw new Told("Unlock credential storage and try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
         if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
@@ -1339,9 +1340,14 @@ export function connect(window) {
     for (let again = false; !models; again = true) {
       api = saved();
       if (!api) {
+        const had = find([...savedGateways().keys()]);
         const result = await signIn();
-        if (job.cancelled || result === "cancelled") return false;
         api = saved();
+        // Stopped just as it was saved: its key is revoked, and it goes. If that
+        // fails it stays saved, and choosing Otari again uses it. One that took
+        // the place of an earlier sign-in stays too.
+        if (job.cancelled && result === "connected" && api && !had) await otari("otari.disconnect", [api]);
+        if (job.cancelled || result === "cancelled") return false;
         check(result === "connected" && api);
       }
       // Choosing the address on the screen is the yes, so that server may now be
