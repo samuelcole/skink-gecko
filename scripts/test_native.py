@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import e2e
+import otari_stand_in as otari
 
 
 MODEL_BYTES = 5_060_482_240
@@ -2209,7 +2210,7 @@ class Native(e2e.Skink):
         self.press_tab()
         self.wait(lambda: self.ui("return document.activeElement.id === 'otari-chat-address'"), "Otari server field")
         self.assertTrue(self.focus_ring())
-        self.assertEqual(self.ui("return document.activeElement.value"), "https://otari.ai")
+        self.assertEqual(self.ui("return document.activeElement.value"), "https://api.otari.ai")
         self.ui("""
             const field = document.activeElement;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, arguments[0]);
@@ -2295,6 +2296,140 @@ class Native(e2e.Skink):
         self.click_ui("Continue with ChatGPT")
         self.accept_dialog(cancel=True)
         self.welcome()
+
+    def moved_otari(self, key=None, provider="Otari"):
+        self.welcome()
+        there = self.enterContext(otari.StandIn())
+        self.addCleanup(there.shutdown)
+        there.attach(self.js)
+        if key:
+            there.sign_in(self.js, key, provider)
+            self.restart()
+            self.wait(lambda: "Use saved Otari" in self.text(), "saved sign-in", 20)
+        return there
+
+    def otari_records(self):
+        return self.js('return Services.prefs.getStringPref("skink.otari.providers", "[]")')
+
+    def otari_key(self, api):
+        return self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            return otariKeys().get(arguments[0])?.key ?? null;
+        """, api)
+
+    def otari_shot(self, name):
+        (e2e.args.output / f"otari-{name}.png").write_bytes(self.m.screenshot(format="binary", full=False))
+
+    def use_saved_otari(self):
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+
+    def start_with_otari(self):
+        """As after an update: Otari is already the choice. (A launch here clears it.)"""
+        self.js("""
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "mistralai/mistral-large-4"}));
+            Services.tm.dispatchToMainThread(() => window.skinkChooseProvider("--gateway"));
+        """, otari.SAVED)
+
+    def test_gateway_moved_default(self):
+        """A new person signs in without touching the address."""
+        there = self.moved_otari()
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Use saved Otari" in self.text(), "sign-in", 20)
+        self.assertEqual(self.otari_key("https://api.otari.ai/api/v1"), "new-key-api.otari.ai")
+        self.assertEqual({host for host, *_ in there.log}, {otari.NOW})
+
+    def test_gateway_moved_eu_sign_in(self):
+        there = self.moved_otari()
+        self.assertIn("EU accounts: use https://eu.api.otari.ai", self.text())
+        self.ui("""
+            const field = document.querySelector("#otari-chat-address");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "https://eu.api.otari.ai");
+            field.dispatchEvent(new Event("input", {bubbles:true}));
+        """)
+        self.otari_shot("eu")
+        self.click_ui("Sign in to Otari")
+        self.wait(lambda: "Use saved Otari" in self.text(), "sign-in", 20)
+        self.assertEqual(self.otari_key("https://eu.api.otari.ai/api/v1"), "new-key-eu.api.otari.ai")
+        self.assertEqual({host for host, *_ in there.log}, {otari.EU})
+
+    def test_gateway_moved_saved(self):
+        """A sign-in from before the move goes on working: chat, a restart, search and signing out."""
+        there = self.moved_otari("old-key")
+        before = self.otari_records()
+        self.use_saved_otari()
+        self.wait_for_chat_document(otari.SAVED)
+        self.wait_for_chat()
+        self.assertEqual(there.log.pop(), (otari.NOW, "/api/v1/models", "old-key"))
+        there.log.clear()
+        self.restart()
+        self.start_with_otari()
+        self.wait_for_chat_document(otari.SAVED)
+        self.wait_for_chat()
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "old-key")])
+        self.assertEqual(self.otari_records(), before)
+        # Chats stay filed under the address the agent has always been given.
+        self.assertEqual(json.loads(self.js('return Services.prefs.getStringPref("skink.agent.gateway")'))["api"], otari.SAVED)
+        self.ui("""
+            const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
+            window.wrappedJSObject.electron.search.web(request).then(found =>
+              document.body.dataset.result = found.ok ? found.response.results[0].title : found.error);
+        """)
+        self.wait(lambda: self.ui("return document.body.dataset.result"), "search")
+        self.assertEqual(self.ui("return document.body.dataset.result"), "Books")
+        self.open_search_settings()
+        self.click_ui("Disconnect Otari")
+        self.wait(lambda: self.otari_records() == "[]", "sign-out", 20)
+        self.assertIn((otari.NOW, "/api/v1/oauth/apps/revoke", "old-key"), there.log)
+        self.assertEqual({host for host, *_ in there.log}, {otari.NOW})
+
+    def test_gateway_moved_refused(self):
+        """A refused key is kept, said plainly, and replaced only by a new sign-in."""
+        there = self.moved_otari("refused-key", "chat")
+        before = self.otari_records()
+        self.use_saved_otari()
+        self.wait(lambda: "didn’t accept your saved sign-in" in self.text(), "refusal")
+        self.assertEqual(self.otari_records(), before)
+        self.otari_shot("refused")
+        there.log.clear()
+        self.start_with_otari()
+        self.wait(lambda: there.log, "the check at start", 20)
+        self.wait(lambda: "didn’t accept your saved sign-in" in self.text(), "refusal at start", 20)
+        self.assertEqual(self.otari_records(), before)
+        self.click_ui("Sign in to Otari again")
+        self.wait(lambda: self.otari_key(otari.SAVED) == "new-key-api.otari.ai", "new sign-in", 20)
+        self.wait(lambda: "again" not in self.text(), "the offer to go")
+        self.assertIn((otari.NOW, "/api/v1/oauth/apps/revoke", "refused-key"), there.log)
+        self.assertNotIn(otari.OLD, {host for host, *_ in there.log})
+        self.use_saved_otari()
+        self.wait_for_chat_document(otari.SAVED)
+        self.wait_for_chat()
+
+    def test_gateway_moved_eu_key(self):
+        """A key from the EU server is refused at the other one, and still revoked."""
+        there = self.moved_otari("eu-key", "chat")
+        self.use_saved_otari()
+        self.wait(lambda: "use https://eu.api.otari.ai" in self.text(), "refusal")
+        self.assertEqual(self.otari_key(otari.SAVED), "eu-key")
+        self.click_ui("Disconnect " + otari.SAVED)
+        self.wait(lambda: self.otari_records() == "[]", "sign-out", 20)
+        # Gecko itself repeats a request answered 421.
+        self.assertEqual(there.hosts("oauth/apps/revoke")[-1], otari.EU)
+        self.assertEqual(set(there.hosts("oauth/apps/revoke")), {otari.NOW, otari.EU})
+
+    def test_gateway_moved_offline(self):
+        """No answer isn't a refusal: the chat opens, and the key stays."""
+        there = self.moved_otari("old-key")
+        before = self.otari_records()
+        self.use_saved_otari()
+        self.wait_for_chat_document(otari.SAVED)
+        self.wait_for_chat()
+        there.offline = True
+        self.restart()
+        self.start_with_otari()
+        self.wait_for_chat_document(otari.SAVED)
+        self.wait_for_chat()
+        self.assertEqual(self.otari_records(), before)
 
     def tab_through_otari(self):
         self.wait(lambda: self.ui("return !!document.querySelector('#otari-chat-address')"), "server ready")

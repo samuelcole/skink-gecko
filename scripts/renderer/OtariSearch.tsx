@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
-import { HOSTED_OTARI_ADDRESS } from '../../../skink/otari/otariAddress';
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS } from '../../../skink/otari/otariAddress';
 
 export default function OtariSearch() {
   const api = window.electron.otari;
@@ -64,6 +64,7 @@ export default function OtariSearch() {
             <input id="otari-search-address" type="url" value={address} disabled={busy}
               className="rounded-lg border border-border-default bg-transparent px-3 py-2"
               onChange={event => setAddress(event.target.value)} />
+            <span className="text-text-muted">EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</span>
           </label>
         )}
         <Button disabled={busy || !saved || (!saved.length && !address.trim())} onClick={change}>

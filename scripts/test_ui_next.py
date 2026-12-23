@@ -135,12 +135,14 @@ import zlib
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 import e2e
 import model_place
+import otari_stand_in as otari
 
 MAC = sys.platform == "darwin"
 APP_NAME = "Skink Gecko.app" if MAC else "skink"
@@ -3508,6 +3510,31 @@ class UINext(unittest.TestCase):
         self.answer_question(m, False, "Use Otari?")
         self.wait(lambda: "needs your OK" in self.status(m), "the second no")
         self.assertEqual(len(server.requests), before)
+
+    def test_an_otari_sign_in_from_before_its_move(self):
+        """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""
+        there = self.enterContext(otari.StandIn())
+        self.addCleanup(there.shutdown)
+        m = self.run_app(ui_next=True)
+        js = lambda code, *values: m.execute_script(code, script_args=list(values))
+        there.attach(js)
+        old = SimpleNamespace(api=otari.SAVED)
+        there.sign_in(js, "refused-key")
+        saved = lambda: js('return Services.prefs.getStringPref("skink.otari.providers")')
+        before = saved()
+        self.choose_in_old_ui(m, old)
+        m = self.restart(m)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.assertEqual(there.log, [], "nothing goes out before the yes")
+        self.answer_question(m, True, "Use Otari?", otari.SAVED)
+        self.wait(lambda: "didn’t accept your saved sign-in" in self.status(m), "the refusal")
+        self.screenshot(m, "otari-refused")
+        self.assertEqual((self.agents(), saved()), ([], before))
+        there.sign_in(js, "old-key")
+        m = self.restart(m)
+        self.answer_question(m, True, "Use Otari?")
+        self.wait_agent_ready(m)
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
 
     def test_moving_a_conversation_online_asks_first(self):
         first, second = self.stand_in(), self.stand_in()

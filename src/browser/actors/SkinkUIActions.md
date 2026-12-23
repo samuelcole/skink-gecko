@@ -188,7 +188,7 @@ returns `null`/throws if no pane is attached.
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
-| `setupError` | — | `string` | Last provider-start failure, or `""`. |
+| `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |

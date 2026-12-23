@@ -4,6 +4,7 @@
 
 export {ChatGPT} from "./chatgpt.js";
 export {otariServices, otariKeys} from "./otari.js";
+export {otariRequestApi} from "skink/otari/otariAddress";
 export {memoryServices, disclosureRefusal} from "./memory.js";
 export {SiteRelay} from "./relay.js";
 export {appProxy} from "./appProxy.js";

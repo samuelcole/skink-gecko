@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { parseOtariAddress } from "skink/otari/otariAddress";
+import { otariRequestApi, parseOtariAddress } from "skink/otari/otariAddress";
 import { registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
 import { registerWebSearchIpc, WEB_SEARCH_IPC } from "skink/search/searchMain";
 
@@ -73,12 +73,22 @@ export function otariServices(open) {
       if (!parsed.ok) return "failed";
       // Bare addresses normally probe /models. That must wait for chat consent.
       address = parsed.origin + (parsed.prefix || "/api/v1");
-      if (records().has(address)) return "failed";
     }
+    // Otari may refuse a key saved before its API moved. Signing in again keeps
+    // that record's address, so the chats kept under it stay. The old key goes
+    // only once the new one is saved.
+    const old = provider === "chat" && otariRequestApi(address) !== address ? records().get(address) : null;
+    if (old) {
+      try {
+        cipher().encryptString("check"); // or a locked store would lose both keys
+      } catch {
+        return "locked";
+      }
+    } else if (provider === "chat" && records().has(address)) return "failed";
     const result = await handlers.get(OTARI_IPC.connect)(null, address, "skink");
     if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
-    if (records().has(result.api)) return "failed";
-    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, provider);
+    if (!old && records().has(result.api)) return "failed";
+    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, old?.provider ?? provider);
     const info = await handlers.get(OTARI_IPC.keyInfo)(null, result.api);
     return info.revocable ? "connected" : "locked";
   }

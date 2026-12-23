@@ -9,9 +9,12 @@ import type { AddressInfo } from 'node:net';
 import type { IpcMain } from 'electron';
 import {
   DEFAULT_OTARI_CLIENT_ID,
+  HOSTED_OTARI_ADDRESS,
+  HOSTED_OTARI_EU_ADDRESS,
   OTARI_API_PREFIXES,
   otariEndpoints,
   otariOperator,
+  otariRequestApi,
   parseOtariAddress,
   type OtariApiPrefix,
   type OtariEndpoints,
@@ -158,7 +161,7 @@ function canChatWithTools(model: OtariModelObject): boolean {
 export async function listOtariModels(api: string, key: string): Promise<OtariModelList> {
   try {
     const response = await otariFetch(
-      `${api}/models`,
+      `${otariRequestApi(api)}/models`,
       { headers: { authorization: `Bearer ${key}` } },
       REQUEST_TIMEOUT_MS
     );
@@ -192,7 +195,7 @@ async function probeCompletion(
   withTools: boolean
 ): Promise<number> {
   const response = await otariFetch(
-    `${api}/chat/completions`,
+    `${otariRequestApi(api)}/chat/completions`,
     {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
@@ -373,11 +376,14 @@ async function exchangeCode(
   }
 }
 
-/** RFC 7009: an unknown or already revoked key also succeeds. */
+/**
+ * RFC 7009: an unknown or already revoked key also succeeds. Otari's own server
+ * answers 421 for a key that belongs to its EU one, which then revokes it.
+ */
 export async function revokeOtariKey(endpoints: OtariEndpoints, key: string): Promise<boolean> {
-  try {
-    const response = await otariFetch(
-      endpoints.revoke,
+  const revoke = (url: string) =>
+    otariFetch(
+      url,
       {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -385,6 +391,12 @@ export async function revokeOtariKey(endpoints: OtariEndpoints, key: string): Pr
       },
       REQUEST_TIMEOUT_MS
     );
+  try {
+    let response = await revoke(endpoints.revoke);
+    const { origin, pathname } = new URL(endpoints.revoke);
+    if (response.status === 421 && origin === HOSTED_OTARI_ADDRESS) {
+      response = await revoke(HOSTED_OTARI_EU_ADDRESS + pathname);
+    }
     return response.ok;
   } catch {
     return false;
