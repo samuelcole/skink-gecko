@@ -2725,6 +2725,40 @@ class UINext(unittest.TestCase):
         self.assertEqual(gap_pixel("dark-no-page"), tuple(int(c) for c in dark_root_bg[4:-1].split(",")),
                           "the empty middle column must paint the same as #root (Canvas) in dark mode, not white")
 
+    def test_reopening_a_long_conversation_stays_at_the_bottom(self):
+        """A2 of the review list: the parent's layout effect sets the
+        "open" attribute (which makes #conversation-root visible) after
+        the child Transcript's own layout effect has already tried to pin
+        to the bottom (React runs child layout effects before the
+        parent's), so that first snap lands on a still-display:none,
+        zero-height element and does nothing; nothing re-applies it once
+        the conversation becomes visible."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say first")
+        for i in range(1, 22):
+            self.real_type(m, "[data-testid=composer-input]", f"say line {i}" + Keys.ENTER)
+            self.wait(lambda i=i: m.execute_script(
+                "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
+                f"turn {i}")
+        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
+        at_bottom = lambda: m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            return el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+        """)
+        self.assertTrue(at_bottom(), "freshly grown, it starts at the bottom")
+
+        # Close outright (Done, empty reply box), then reopen.
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                  "the conversation to close")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=transcript]')"),
+                  "the conversation to reopen")
+        self.assertTrue(at_bottom(), f"reopened, a long conversation must still show its bottom, not scrollTop={scroll_top()}")
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)

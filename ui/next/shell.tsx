@@ -162,6 +162,23 @@ function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) =>
     }
   }, [view]);
 
+  // On first mount only: the parent's own layout effect (which sets the
+  // "open" attribute that makes #conversation-root visible at all) runs
+  // after this component's children, so the snap-to-bottom above can land
+  // on a still-display:none, zero-height element and do nothing. Every
+  // layout effect in a commit (child and parent alike) runs before any
+  // passive effect, so a plain effect with no dependencies — guaranteed to
+  // fire once the whole commit, parent included, has already applied —
+  // can simply redo it once reopening a conversation is otherwise done.
+  useEffect(() => {
+    const el = ref.current;
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastSetRef.current = el.scrollTop;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function onScroll() {
     const el = ref.current;
     if (!el) return;
