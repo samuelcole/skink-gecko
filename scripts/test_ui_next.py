@@ -2038,6 +2038,10 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.querySelectorAll('.notice:not([leaving]) button').length"), 1)
 
         # A page can't fill the window with lines, or push out one about a failure with ones that aren't.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+        """, script_args=[url])
+        self.wait(ready, "the page again")
         for _ in range(5):
             self.download(m, "now")
         self.wait(lambda: len(list(self.saved.glob("now*.txt"))) == 6, "the downloads")
@@ -2045,6 +2049,8 @@ class UINext(unittest.TestCase):
         lines = self.notices(m)
         self.assertEqual(len(lines), 3, lines)
         self.assertIn("127.0.0.1 stopped working.", lines)
+        time.sleep(9)
+        self.assertEqual(self.notices(m), ["127.0.0.1 stopped working."], "none were waiting behind those")
 
         # With no page to sit over, a line stays off the buttons.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
