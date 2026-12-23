@@ -222,6 +222,11 @@
 
 .skink-composer-input {
   appearance: none;
+  /* Room for the caret at the very start, or the box's own edge cuts it. The
+     words stay where they are. */
+  box-sizing: content-box;
+  margin-inline: -2px;
+  padding-inline: 2px;
   height: 100%;
   resize: none;
   overflow: auto;
