@@ -436,11 +436,6 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state);
-  // A run's own failure is the one status here that can run past two
-  // lines, and the one that may still be shortened there: every other
-  // status is one of a short, fixed set of sentences that must never
-  // be cut, whatever width wraps it to more than two lines.
-  const isError = !!state.runErrors[id];
   const marked = needsYou(item, state);
   const open = state.open === id;
   const nameRef = useRef<HTMLButtonElement | null>(null);
@@ -539,9 +534,14 @@ function Row({
               }}
             />
           )}
+          {/* Never cut, whatever the status: a fixed one is one of a
+              short, known set of sentences that must always be fully
+              visible, and a run's own failure (test_too_little_memory_
+              still_lets_the_list_work) must stay in plain, readable
+              words too — nothing here currently needs shortening. */}
           <div aria-live="polite">
             {status && (
-              <p data-testid="item-status" className={isError ? "skink-item-note" : "skink-item-note skink-item-note-full"}>
+              <p data-testid="item-status" className="skink-item-note skink-item-note-full">
                 {status}
               </p>
             )}

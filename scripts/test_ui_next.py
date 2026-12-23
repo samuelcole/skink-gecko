@@ -1726,14 +1726,14 @@ class UINext(unittest.TestCase):
             self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
 
     def test_a_rows_fixed_status_is_never_cut(self):
-        """A row's own status line clamps to two lines (skink-item-note),
-        since a run's own failure can say more than that fits — but a
-        fixed status, one of a short, known set of sentences, must
-        never be cut by that clamp at any width this checks (unlike a
-        run's own error, which may still be shortened there). Measured
-        on the status line's own rendered geometry (a clone of the real
-        element, so it inherits the same width and font), not innerText,
-        which would read the same whether or not the clamp is biting."""
+        """A fixed status, one of a short, known set of sentences, must
+        never be cut by the row's own two-line clamp (skink-item-note)
+        at any width this checks — the same as a run's own failure
+        already gets (test_too_little_memory_still_lets_the_list_work).
+        Measured on the status line's own rendered geometry (a clone of
+        the real element, so it inherits the same width and font), not
+        innerText, which would read the same whether or not the clamp
+        is biting."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()

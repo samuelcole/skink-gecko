@@ -502,10 +502,11 @@
   overflow: hidden;
 }
 
-/* Every status but a run's own failure (ui/next/shell.tsx's isError) is
-   one of a short, fixed set of sentences that must never be cut, at
-   any width — only a run's own failure may still run past two lines
-   and get shortened there. */
+/* The row's own status (the only current use of .skink-item-note) always
+   gets this too, so the clamp above never actually bites it: a fixed
+   status is one of a short, known set of sentences that must always be
+   fully visible, and a run's own failure (test_too_little_memory_still_
+   lets_the_list_work) must stay in plain, readable words too. */
 .skink-item-note.skink-item-note-full {
   display: block;
   -webkit-line-clamp: unset;
