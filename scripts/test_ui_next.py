@@ -3382,6 +3382,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: any("What wood" in fact["content"] for fact in facts()), "the second chat to be remembered")
         self.assertNotEqual(chat("I prefer cedar"), chat("What wood"), "these were meant to be two chats")
 
+        # A reply in a conversation counts too, not only its first message.
+        self.run_item(m, "Plan a desk. CALL []")
+        self.wait(lambda: any("Plan a desk" in fact["content"] for fact in facts()), "the item to be remembered")
+        self.run_item(m, "Make it from oak. CALL []")
+        self.wait(lambda: any("Make it from oak" in fact["content"] for fact in facts()), "the reply to be remembered")
+        self.assertEqual(chat("Plan a desk"), chat("Make it from oak"), "this was meant to be one chat")
+
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_is_remembered_until_memory_is_on(self):
         """Memory is off until the person turns it on, even with its service

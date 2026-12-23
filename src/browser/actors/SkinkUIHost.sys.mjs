@@ -973,7 +973,7 @@ export function connect(window) {
       return;
     }
     mine.recorded = mine.sent = true;
-    mine.request.params._meta = { skinkShare: true };
+    mine.request.params._meta.skinkShare = true;
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n").catch(() => {});
   }
 
@@ -991,7 +991,7 @@ export function connect(window) {
       const route = mine.route = await agreedRoute(params.sessionId, current);
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
-      if (mine.recorded) params._meta = { skinkShare: true };
+      if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
         method = "_skink/prompt";
         if (route.provider === "Local") {
