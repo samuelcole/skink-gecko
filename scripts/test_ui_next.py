@@ -1726,6 +1726,46 @@ class UINext(unittest.TestCase):
                 self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
             self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
 
+    def test_a_rows_fixed_status_is_never_cut(self):
+        """A row's own status line clamps to two lines (skink-item-note),
+        since a run's own failure can say more than that fits — but a
+        fixed status, one of a short, known set of sentences, must
+        never be cut by that clamp at any width this checks (unlike a
+        run's own error, which may still be shortened there). Measured
+        on the status line's own rendered geometry (a clone of the real
+        element, so it inherits the same width and font), not innerText,
+        which would read the same whether or not the clamp is biting."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        # A real, live, non-error status ("Needs your answer"), so the
+        # status line carries the class a fixed status actually gets.
+        self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Working…",
+                 "Will be removed when Skink finishes its current task.", "This didn't work.", "Stopped.", "Ready"]
+        for width in (1280, 1000, 800, 640):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda w=width: m.execute_script("return window.innerWidth") == w, f"{width}px")
+            got = m.execute_script("""
+                const el = document.querySelector('[data-testid=item-status]');
+                const clone = el.cloneNode();
+                el.after(clone);
+                el.style.display = 'none';
+                const out = {};
+                for (const text of arguments[0]) {
+                    clone.textContent = text;
+                    out[text] = clone.scrollHeight > clone.clientHeight + 1 ? "cut" : "ok";
+                }
+                clone.remove();
+                el.style.display = '';
+                return out;
+            """, script_args=[cases])
+            self.assertEqual(got, {text: "ok" for text in cases}, f"a fixed status cut at {width}px: {got}")
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "answered")
+
     def test_the_open_row_is_marked(self):
         """Exactly one row, or none, carries the open mark (a filled
         background plus a solid inline-start bar, aria-current="true" on

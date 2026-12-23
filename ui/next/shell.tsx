@@ -429,9 +429,11 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state);
-  // A run's own failure says more than fits in the usual two lines —
-  // the only status here that can.
-  const fullStatus = !!state.runErrors[id];
+  // A run's own failure is the one status here that can run past two
+  // lines, and the one that may still be shortened there: every other
+  // status is one of a short, fixed set of sentences that must never
+  // be cut, whatever width wraps it to more than two lines.
+  const isError = !!state.runErrors[id];
   const marked = needsYou(item, state);
   const open = state.open === id;
   const nameRef = useRef<HTMLButtonElement | null>(null);
@@ -532,7 +534,7 @@ function Row({
           )}
           <div aria-live="polite">
             {status && (
-              <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
+              <p data-testid="item-status" className={isError ? "skink-item-note" : "skink-item-note skink-item-note-full"}>
                 {status}
               </p>
             )}

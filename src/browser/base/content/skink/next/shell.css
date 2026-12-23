@@ -496,9 +496,10 @@
   overflow: hidden;
 }
 
-/* A run's own failure (ui/next/shell.tsx's fullStatus) says more than two
-   lines can hold — the advice after "There isn't enough free memory…"
-   must stay on screen. */
+/* Every status but a run's own failure (ui/next/shell.tsx's isError) is
+   one of a short, fixed set of sentences that must never be cut, at
+   any width — only a run's own failure may still run past two lines
+   and get shortened there. */
 .skink-item-note.skink-item-note-full {
   display: block;
   -webkit-line-clamp: unset;
