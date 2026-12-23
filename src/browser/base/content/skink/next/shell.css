@@ -76,18 +76,26 @@
      again, forever. Reserving the gutter up front keeps the width (and
      every line's wrap) the same whether a scrollbar is showing or not. */
   scrollbar-gutter: stable;
-  /* The browser's own scroll anchoring also adjusts scrollTop on its own,
-     to counteract layout shifts — fighting this component's own scroll
-     management (ui/next/shell.tsx's Transcript), which already does the
-     same job deliberately. */
-  overflow-anchor: none;
+  display: flex;
+  /* Reversed, so scrollTop 0 is the bottom (ui/next/shell.tsx's Transcript
+     has no scroll logic of its own): a short conversation sits at the top
+     (.skink-transcript-list's own margin-bottom: auto, below, pushes it
+     there), a full one rests at the bottom, growth there keeps scrollTop
+     at 0 on its own, and the browser's own scroll anchoring (the default
+     overflow-anchor, left alone here) holds a scrolled-up position
+     steady as later turns grow underneath it. */
+  flex-direction: column-reverse;
+  max-width: 44rem;
+}
+
+.skink-transcript-list {
   margin: 0;
+  margin-bottom: auto;
   padding: var(--space-medium, 0.75rem);
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-large, 1rem);
-  max-width: 44rem;
 }
 
 .skink-transcript li[data-testid="turn"] {

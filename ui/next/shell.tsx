@@ -221,60 +221,22 @@ function Turn({ turn, onLink, wire, session }: { turn: TurnView; onLink: (url: s
   );
 }
 
+// Following the bottom as turns arrive, holding a scrolled-up position as
+// later ones grow underneath it, starting a short conversation at the top
+// and a long one at the bottom, surviving a resize or being hidden and
+// shown again: all of this is shell.css's own layout (.skink-transcript,
+// reversed, around .skink-transcript-list), not this component's job.
 function Transcript({ view, onLink, wire, session }: { view: TaskView; onLink: (url: string) => void; wire: SkinkWireClient; session: string }) {
-  const ref = useRef<HTMLOListElement | null>(null);
-  // Whether to keep following new turns as they arrive.
-  const stickToBottomRef = useRef(true);
-  // Where this component itself last put scrollTop, so onScroll (below)
-  // can tell its own echo from a real scroll.
-  const lastSetRef = useRef(0);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastSetRef.current = el.scrollTop;
-    }
-  }, [view]);
-
-  // On first mount only: the parent's own layout effect (which sets the
-  // "open" attribute that makes #conversation-root visible at all) runs
-  // after this component's children, so the snap-to-bottom above can land
-  // on a still-display:none, zero-height element and do nothing. Every
-  // layout effect in a commit (child and parent alike) runs before any
-  // passive effect, so a plain effect with no dependencies — guaranteed to
-  // fire once the whole commit, parent included, has already applied —
-  // can simply redo it once reopening a conversation is otherwise done.
-  useEffect(() => {
-    const el = ref.current;
-    if (el && stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastSetRef.current = el.scrollTop;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  function onScroll() {
-    const el = ref.current;
-    if (!el) return;
-    // An echo of this component's own last assignment, not something a
-    // person did — leave stickToBottomRef as it was. Without this, a late
-    // 'scroll' event (fired after a newer turn has already grown
-    // scrollHeight again) reads as "far from the bottom" even though
-    // nobody left it, and the transcript stops following for good.
-    if (Math.abs(el.scrollTop - lastSetRef.current) < 1) return;
-    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-  }
-
   return (
-    <ol ref={ref} onScroll={onScroll} data-testid="transcript" className="skink-transcript">
-      {view.turns.map((turn, index) => (
-        // Turns have no id of their own on the wire; position is stable
-        // for a view that only ever appends or edits its own last turn.
-        <Turn key={index} turn={turn} onLink={onLink} wire={wire} session={session} />
-      ))}
-    </ol>
+    <div data-testid="transcript" className="skink-transcript">
+      <ol className="skink-transcript-list">
+        {view.turns.map((turn, index) => (
+          // Turns have no id of their own on the wire; position is stable
+          // for a view that only ever appends or edits its own last turn.
+          <Turn key={index} turn={turn} onLink={onLink} wire={wire} session={session} />
+        ))}
+      </ol>
+    </div>
   );
 }
 
