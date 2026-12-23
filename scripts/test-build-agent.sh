@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/gecko/scripts" "$tmp/agent"
 cp scripts/build-agent.sh scripts/slot.sh "$tmp/gecko/scripts/" # build-agent.sh queues through slot.sh too
+cp macos.txt "$tmp/gecko/"
 export SKINK_AGENT_SOURCE="$tmp/agent"
 export SKINK_SLOT_ROOT="$tmp/builds" # its own shared agents, and agent-build queue root
 cd "$tmp/agent"
@@ -50,6 +51,19 @@ sed 's/first-/second-/' main.cpp > next.cpp
 mv next.cpp main.cpp
 pin
 build second-2b
+
+# The agent runs on the oldest macOS in macos.txt, whatever this Mac has, and
+# a change there builds another one.
+if [ "$(uname)" = Darwin ]; then
+  oldest() { xcrun vtool -show-build "../gecko/test bin/skink-agent" | awk '/minos/ { print $2 }'; }
+  test "$(oldest)" = "$(cat ../gecko/macos.txt)"
+  mv ../gecko/macos.txt macos.kept
+  echo 15.0 > ../gecko/macos.txt
+  build second-2b
+  test "$(oldest)" = 15.0
+  mv macos.kept ../gecko/macos.txt
+  build second-2b
+fi
 
 # With SKINK_SHARED_AGENT, another worktree takes the finished agent, and only
 # one built with the same flags.

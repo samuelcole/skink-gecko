@@ -24,7 +24,7 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 
 ## What you need to run it
 
-- A Mac with Apple silicon;
+- A Mac with Apple silicon and macOS 14 or later;
 - an x86-64 PC running Windows 11. Run `skink-gecko-<version>+<N>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink Gecko** to the applications menu and `skink-gecko` to the path.
 
@@ -73,6 +73,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `firefox.txt` | The Firefox release it builds on, by tag and commit |
 | `goose.txt` | Goose checkout used to build the React renderer |
 | `agent.txt` | Exact skink-agent source commit |
+| `macos.txt` | The oldest macOS it runs on. The agent is built for it, `patches/skink.patch` puts it in `Info.plist`, and `scripts/check.sh` fails if they differ or if any program in the app or the memory archive needs a newer one |
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
 | `ui/` | Skink's own UI code. `ui/src/` holds Skink's files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout. `ui/next/` is the new UI, behind the `skink.ui.next` pref: its own Vite build (`ui/vite.config.ts`, with its own `package.json` and lockfile) that takes nothing from goose |
 | `DESIGN.md`, `mockups/` | How the new UI should look, and pictures of it to open in a browser. The app doesn't match all of it yet |
