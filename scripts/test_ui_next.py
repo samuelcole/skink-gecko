@@ -1634,11 +1634,9 @@ class UINext(unittest.TestCase):
         """A task's own name has no length limit on the way in (the add
         box, an edit) — so the conversation's own heading must not simply
         grow with it and push the reply box, Done and a pending
-        question's own Allow/Deny off the bottom of the window. Its own
-        height is bounded (shell.css's .skink-item-head h2 scrolls inside
-        itself, reachable there by keyboard, rather than the name itself
-        being shortened), at every size this checks, with or without a
-        question showing too."""
+        question's own Allow/Deny off the bottom of the window, at every
+        size this checks, with or without a question showing too. The name
+        scrolls with the conversation instead of being shortened."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -1694,25 +1692,24 @@ class UINext(unittest.TestCase):
             self.real_click(m, "[data-testid=composer-done]")
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
 
-        # The whole name is still reachable: scrolled inside the heading,
-        # by keyboard, not shortened. Reopening the second (4000-char) item
-        # (scrolled into view first: this check is about the heading, not
-        # the list's own scrolling, which item 3's check covers).
+        # The whole name is still there to read, not shortened: the first
+        # thing in the conversation, reached from the keyboard. The heading
+        # itself is only read out, so it's no invisible Tab stop.
         m.execute_script("document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')"
                           ".scrollIntoView({block: 'center'})")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
-        full_height = m.execute_script("return document.querySelector('[data-testid=conversation] h2').scrollHeight")
-        heading_box = m.execute_script("return document.querySelector('[data-testid=conversation] h2').getBoundingClientRect().height")
-        self.assertGreater(full_height, heading_box + 1, "a 4000-char name must actually overflow its own heading")
-        m.execute_script("document.querySelector('[data-testid=conversation] h2').focus()")
-        m.execute_script("document.querySelector('[data-testid=conversation] h2').scrollTop = 0")
-        before = m.execute_script("return document.querySelector('[data-testid=conversation] h2').scrollTop")
-        active = m.execute_script("return document.activeElement")
-        active.send_keys(Keys.END)
-        time.sleep(0.3)
-        after = m.execute_script("return document.querySelector('[data-testid=conversation] h2').scrollTop")
-        self.assertGreater(after, before, "the keyboard must be able to scroll the heading to reach the rest of the name")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] h2').tabIndex"), -1)
+        first = lambda: m.execute_script("""
+            const list = document.querySelector("[data-testid=transcript]"), question = document.querySelector("[data-testid=turn-question]");
+            const a = list.getBoundingClientRect(), b = question.getBoundingClientRect();
+            return [question.innerText.length, b.top >= a.top - 1 && b.top < a.bottom];
+        """)
+        self.assertEqual(first(), [4004, False], "it opens at its end, with the whole name above")
+        m.execute_script("document.querySelector('[data-testid=transcript]').focus()")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "transcript", "the keyboard can go there")
+        m.execute_script("return document.activeElement").send_keys(Keys.HOME)
+        self.wait(lambda: first() == [4004, True], "the start of the name, from the keyboard")
 
     def test_done_stops_the_work_first(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -1890,7 +1887,10 @@ class UINext(unittest.TestCase):
         words = "a wood stove and room for the dog " * 40
 
         def check(box, where):
-            self.real_type(m, f"[data-testid={box}-input]", words)
+            # The first letter brings Go or Send, which takes some of the room.
+            self.real_type(m, f"[data-testid={box}-input]", words[0])
+            time.sleep(0.5)
+            self.real_type(m, f"[data-testid={box}-input]", words[1:])
             got = m.execute_script("""
                 const input = document.querySelector(`[data-testid=${arguments[0]}-input]`);
                 const r = input.getBoundingClientRect(), box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();

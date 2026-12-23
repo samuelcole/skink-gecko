@@ -1561,6 +1561,19 @@
       padding-inline: 0;
     }
 
+    /* Try again is as easy to press as the rest, and its words stay on the
+       status's line. */
+    & .skink-pane-root .skink-item-head button {
+      height: 44px;
+      margin: -13px -12px;
+      padding: 0 12px;
+      font-size: 13px;
+    }
+
+    & .skink-item-head:has(button) {
+      padding-block-end: 8px;
+    }
+
     & .skink-answer,
     & .skink-answer h2,
     & .skink-permission {
