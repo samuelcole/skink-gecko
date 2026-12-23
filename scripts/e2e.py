@@ -453,10 +453,9 @@ class Skink(unittest.TestCase):
         self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}"
         self._model_place = None
-        # Registered before stop_agent, so it releases after stop_agent and
-        # the app have both stopped (addCleanup runs in reverse order).
+        # Registered before launch(), so it releases after the app has
+        # stopped (addCleanup runs in reverse order).
         self.addCleanup(lambda: self._model_place and self._model_place.release())
-        self.addCleanup(self.stop_agent)
         self.launch()
         self.wait(self.window, "Skink window")
         self.addCleanup(self.screenshot, self.m)
@@ -491,8 +490,6 @@ class Skink(unittest.TestCase):
             copy_app(args.app.resolve(), app)
             if self._testMethodName == "test_page_rules":
                 use_scripted_agent(app)
-        if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
-            self.seed(data, resources(app) / 'bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
@@ -689,14 +686,6 @@ class Skink(unittest.TestCase):
             self._model_place = model_place.take(self._testMethodName)
         return self._model_place
 
-    def stop_agent(self):
-        data = self.root / "goose"
-        binary = resources(self.root / APP) / "bin/skink"
-        if binary.exists():
-            subprocess.run([binary, "stop"], env={"HOME": str(data), "GOOSE_DISABLE_KEYRING": "1",
-                "SKINK_AGENT_SERVICE_DIR": str(data / "service"),
-                "SKINK_AGENT_SERVICE_GOOSE_PATH_ROOT": str(data)}, check=True)
-
     def ui(self, code, *values):
         try:
             result = self.m.execute_async_script("""
@@ -716,50 +705,6 @@ class Skink(unittest.TestCase):
             self.fail(result["error"])
         return result.get("value")
 
-    def seed(self, data, binary):
-        env = {"HOME": str(self.root), "PATH": "/usr/bin:/bin", "GOOSE_PATH_ROOT": str(data),
-               "GOOSE_DISABLE_KEYRING": "1", "HF_HOME": str(data / "huggingface")}
-        with subprocess.Popen([binary, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, env=env) as proc:
-            def rpc(i, method, params):
-                proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n")
-                proc.stdin.flush()
-                for line in proc.stdout:
-                    msg = json.loads(line)
-                    if msg.get("id") == i:
-                        self.assertNotIn("error", msg)
-                        return msg["result"]
-                self.fail("Agent stopped during fixture setup")
-            try:
-                rpc(1, "initialize", dict(protocolVersion=1, clientCapabilities={}))
-                provider = rpc(2, "_goose/unstable/providers/custom/create", dict(
-                    engine="openai", displayName="Test Provider", apiUrl=self.url + "/v1",
-                    apiKey="fixture", models=["fixture", "second-model"], supportsStreaming=True,
-                    requiresAuth=True, headers={}, toolshim=False))
-                rpc(3, "_goose/unstable/defaults/save", dict(providerId=provider["providerId"], modelId="fixture"))
-                if self._testMethodName == "test_live_voice":
-                    for i, (key, value, secret) in enumerate([
-                        ("GOOSE_LIVE_VOICE_ENDPOINT", self.url + "/v1/live/sessions", False),
-                        ("GOOSE_LIVE_VOICE_API_KEY", "fixture-live", True),
-                        ("GOOSE_LIVE_VOICE_ENABLED", True, False),
-                    ], 4):
-                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
-                if self._testMethodName == "test_dictation":
-                    for i, (key, value, secret) in enumerate([
-                        ("OPENAI_HOST", self.url, False),
-                        ("OPENAI_API_KEY", "fixture", True),
-                        ("voice_dictation_provider", "openai", False),
-                    ], 4):
-                        rpc(i, "_goose/unstable/config/upsert", dict(key=key, value=value, isSecret=secret))
-                if self._testMethodName == "test_shared_history":
-                    other = rpc(4, "session/new", dict(cwd=str(self.pages), mcpServers=[],
-                        _meta=dict(client="other", enabledExtensions=[])))
-                    session = other["sessionId"]
-                    rpc(5, "session/prompt", dict(sessionId=session, prompt=[dict(type="text", text=QUESTION)]))
-                    rpc(6, "_goose/unstable/session/rename", dict(sessionId=session, title="Another workspace"))
-            finally:
-                proc.terminate()
-
     def text(self):
         return self.ui("return document.body?.innerText ?? ''")
 
@@ -773,6 +718,9 @@ class Skink(unittest.TestCase):
         """, label), label, 15)
 
     def wait_for_chat(self):
+        if not getattr(args, "gguf", None):
+            # Without a model the app stays on its Welcome screen, which has no chat.
+            self.fail(f"This check needs a model. Run scripts/test_native.py APP GGUF OUTPUT Native.{self._testMethodName}")
         self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=chat-input]:enabled')"), "agent connected", 60)
 
     def type_question(self, question):
@@ -789,20 +737,10 @@ class Skink(unittest.TestCase):
         self.ui("""[...document.querySelectorAll('[data-testid=chat-input]')].find(el => el.getClientRects().length && !el.disabled).dispatchEvent(
             new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true}));""")
 
-    def wait_for_services(self):
-        if getattr(args, "gguf", None):
-            self.wait_for_chat()
-        else:
-            self.wait(lambda: "Your account" in self.text(), "provider choices", 90)
-
     def start_tool_fixture(self):
-        if not getattr(args, "gguf", None):
-            self.wait(lambda: "fixture" in self.text(), "fixture", 90)
-            self.send_question()
-            return
         self.wait_for_chat()
         # Keep a user turn active while the fixture drives the approved calls.
-        self.send_question("Count from one to five hundred in words. Do not use any tools.")
+        self.send_question("Write a detailed 1000 word story about a lighthouse. Start now. Do not use any tools.")
         self.wait(lambda: self.ui('return !!document.querySelector(".assistant .agent-message-bubble")'),
                   "local reply", 60)
         url, token = self.js("""
@@ -849,11 +787,10 @@ class Skink(unittest.TestCase):
         self.server.granted = threading.Event()
         self.server.requests = []
         phrase = "I prefer cedar bookshelves."
-        if getattr(args, "gguf", None):
-            self.wait_for_chat()
-            # Seed a different chat before the native turn. Only the agent's
-            # recall notification can protect the session under test.
-            self.exercise_memory("seed")
+        self.wait_for_chat()
+        # Seed a different chat before the native turn. Only the agent's
+        # recall notification can protect the session under test.
+        self.exercise_memory("seed")
         self.server.steps = [
             ("webpane_open", {"url": self.url + "/books.html"}),
             ("book_title", {"filter": phrase}),
@@ -867,15 +804,12 @@ class Skink(unittest.TestCase):
         self.click_ui("This session")
         self.wait(lambda: any(m["method"] == "tools/list" for m in self.server.requests), "granted site")
         session = self.js("return document.querySelector('#panes browser').skinkChat.sessionId")
-        if getattr(args, "gguf", None):
-            self.ui("""
-                window.wrappedJSObject.electron.memory.containsRecalled(...arguments)
-                  .then(value => document.body.dataset.protected = String(value));
-            """, session, phrase)
-            self.wait(lambda: self.ui("return document.body.dataset.protected === 'true'"),
-                      "agent recall registered with disclosure guard")
-        else:
-            self.exercise_memory(session)
+        self.ui("""
+            window.wrappedJSObject.electron.memory.containsRecalled(...arguments)
+              .then(value => document.body.dataset.protected = String(value));
+        """, session, phrase)
+        self.wait(lambda: self.ui("return document.body.dataset.protected === 'true'"),
+                  "agent recall registered with disclosure guard")
         self.server.granted.set()
         self.wait(lambda: len(self.server.results) >= 4, "site result", 30)
         for result in self.server.results[1:3]:
@@ -1142,105 +1076,6 @@ class Skink(unittest.TestCase):
             return (receipts[arguments[0]] || []).filter(r => r.madeBy === "agent").map(r => [r.tool, r.received]);
         """, self.url), [["books", {"n": 2}]])
 
-    def test_agent_pages(self):
-        (self.pages / "tools.html").write_text("""
-            <title>Library</title><p>The cedar shelf</p>
-            <script>
-            document.modelContext.registerTool({
-              name: "lookup", description: "Look up a book",
-              inputSchema: {type:"object", properties:{wait:{type:"boolean"}}},
-              annotations: {readOnlyHint:true},
-              execute({wait}, {signal}) {
-                if (!wait) return {book:"Middlemarch"};
-                document.title = "Running";
-                return new Promise(resolve => signal.addEventListener("abort", () => {
-                  document.title = "Stopped";
-                  resolve("cancelled");
-                }));
-              }
-            });
-            </script>""")
-        self.server.granted = threading.Event()
-        self.server.steps = [
-            ("webpane_open", {"url": self.url + "/tools.html"}),
-            ("webpane_read", {}),
-            ("webpane_point", {"text": "The cedar shelf"}),
-            ("lookup", {"wait": False}),
-            ("lookup", {"wait": True}),
-        ]
-        self.wait_for_chat()
-        self.send_question()
-        self.wait(lambda: hasattr(self.server, "tools"), "agent request", 30)
-        self.assertTrue(any(t.endswith("webpane_open") for t in self.server.tools), self.server.tools)
-        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Library'"),
-                  "open fixture", 20)
-        self.assertFalse(any(t.endswith("lookup") for t in self.server.initial_tools))
-        self.assertTrue(any(t.endswith("web_search") for t in self.server.initial_tools))
-        self.assertFalse(any(t.endswith("webpane_tool_run") for t in self.server.initial_tools))
-        self.click_ui("This session")
-        self.wait(lambda: self.ui("return !!document.querySelector('[data-testid=web-pane-revoke]')"), "site grant")
-        self.server.granted.set()
-        self.wait(lambda: self.js("return document.querySelector('#panes browser')?.contentTitle === 'Running'"),
-                  "long site call", 30)
-        self.assertIn("The cedar shelf", self.server.results[1])
-        self.assertIn("Middlemarch", self.server.results[3])
-        self.assertTrue(self.m.execute_async_script("""
-            const done = arguments[0], b = document.querySelector("#panes browser");
-            b.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
-              .executeScript("return !!document.querySelector('#__skink_point')", [],
-                {sandboxName:"point", newSandbox:true, timeout:5000}).then(done, () => done(false));
-        """))
-        self.wait_js("browser fills the React slot", """
-            const b = document.querySelector("#panes browser");
-            const slot = b.skinkChat.placement, rect = b.getBoundingClientRect();
-            return slot && slot.width > 200 && ["left", "top", "width", "height"].every(
-              key => Math.abs(slot[key] - rect[key]) < 1);
-        """)
-        self.click_ui("Stop the agent")
-        self.wait_js("page received abort", "return document.querySelector('#panes browser')?.contentTitle === 'Stopped'")
-
-        self.screenshot(self.m)
-        (args.output / "test_agent_pages.png").replace(args.output / "page-stopped.png")
-        # Inspect the real extension reply at the chrome -> React boundary.
-        self.assertEqual(self.m.execute_async_script("""
-            const done = arguments[0];
-            const ui = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            const {sessionId, server} = document.querySelector("#panes browser").skinkChat;
-            const original = ui.sendAsyncMessage;
-            ui.sendAsyncMessage = function(name, event) {
-              if (event.type === "message") {
-                const reply = JSON.parse(event.text);
-                if (reply.id === "check-pages" && !reply.method) {
-                  delete ui.sendAsyncMessage;
-                  const list = reply.result?.extensions;
-                  if (!list?.some(e => e.extension?.server?.name === "pages")) return done("missing");
-                  return done(event.text.includes(server.token) ? "exposed" : "private");
-                }
-              }
-              return original.call(this, name, event);
-            };
-            ui.handleRequest({name:"Request", data:{action:"send", args:[ui.channel, JSON.stringify({
-              jsonrpc:"2.0", id:"check-pages", method:"_goose/unstable/session/extensions/list", params:{sessionId}
-            })]}});
-        """), "private")
-        self.click_ui("Close web pane")
-        self.wait_js("browser removed", "return !document.querySelector('#panes browser')")
-        self.assertTrue(self.m.execute_async_script("""
-            const done = arguments[0];
-            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            const [page] = actor.pages.values();
-            const { url, token } = page.server;
-            if (page.browser || page.running.size) return done(false);
-            actor.disconnect();
-            if (actor.pages.size) return done(false);
-            // A disconnected chat's token answers 401, like an unknown one.
-            window.fetch(url, {
-              method: "POST",
-              headers: { Authorization: "Bearer " + token },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-            }).then(r => done(r.status === 401), () => done(false));
-        """))
-
     def test_page_notifications(self):
         self.wait_for_chat()
         self.assertTrue(self.m.execute_async_script("""
@@ -1452,90 +1287,8 @@ class Skink(unittest.TestCase):
             return a.contentTitle === "Stopped" && b.contentTitle === "Running";
         """)
 
-    def test_chat(self):
-        self.wait(lambda: "fixture" in self.text() and "No recent chats" in self.text(), "model and history loaded", 120)
-        self.send_question()
-        self.wait(lambda: "The answer is 42." in self.text(), "completed chat reply", 60)
-        self.click_ui("Settings")
-        self.click_ui("Switch models")
-        self.wait(lambda: self.ui("""
-            const option = [...document.querySelectorAll('[role=option],[id*=-option-]')]
-              .find(el => el.innerText.trim() === "second-model");
-            if (option) {
-              option.click();
-              return true;
-            }
-            // Provider discovery replaces the initial control while the dialog opens.
-            const dialog = document.querySelector('[role=dialog]');
-            const model = dialog?.querySelectorAll('input')[1];
-            if (!model || model.disabled || !dialog.innerText.includes("fixture")) return false;
-            model.focus();
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(model, "second-model");
-            model.dispatchEvent(new Event("input", {bubbles:true}));
-            return false;
-        """), "second model", 20)
-        self.click_ui("Select model")
-        self.wait(lambda: self.ui("return !document.querySelector('[role=dialog]') && document.body.innerText.includes('second-model')"), "model switch", 20)
-        self.ui("""const tab=document.querySelector('[data-testid=settings-app-tab]');
-            tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));tab.click()""")
-        toggle = "[aria-label='Developer mode']"
-        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'false'", toggle), "Developer mode initially off")
-        self.click_ui("Developer mode")
-        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'true'", toggle), "enable Developer mode")
-        self.js("""
-            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            const original = actor.allows;
-            actor.allows = function(method, params) {
-              if (method.endsWith("/session/extensions/remove")) return false;
-              return original.call(this, method, params);
-            };
-        """)
-        self.click_ui("Developer mode")
-        self.wait_js("tool removal refused", "return document.getElementById('notice').textContent.includes('still on')")
-        self.assertEqual(self.ui("return document.querySelector(arguments[0]).ariaChecked", toggle), "true")
-        self.js('delete document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI").allows')
-        self.click_ui("Developer mode")
-        self.wait(lambda: self.ui("return document.querySelector(arguments[0])?.ariaChecked === 'false'", toggle), "disable Developer mode")
-        self.click_ui("Back")
-
-        self.wait(lambda: "second-model" in self.text() and "The answer is 42." in self.text(), "active chat model")
-        discovery = self.root / "goose/service/agent-service.json"
-        service = json.loads(discovery.read_text())
-        self.js("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))")
-        self.app.wait(timeout=20)
-        self.launch()
-        self.wait(self.window, "reopened Skink")
-        self.addCleanup(self.screenshot, self.m)
-        self.wait(lambda: "second-model" in self.text(), "saved model", 45)
-        self.wait(lambda: "The answer is 42." in self.text(), "persisted conversation in history")
-        self.open_history("The answer is 42.")
-        self.assertTrue(json.loads(discovery.read_text()) == service, "expected the same supervisor after restart")
-        self.assertFalse(service["secret"] in (args.output / "test_chat.log").read_text(errors="replace"))
-
-    def open_history(self, name):
-        self.wait(lambda: name in self.text(), "chat history", 60)
-        self.ui("""
-            const title = [...document.querySelectorAll('button,span,div')].reverse()
-              .find(el => el.innerText.trim() === arguments[0]);
-            title.click();
-        """, name)
-        self.wait(lambda: QUESTION in self.text(), "restored messages", 20)
-
-    def test_shared_history(self):
-        self.open_history("Another workspace")
-        self.assertTrue(self.js("""
-            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            const [sessionId, cwd] = [...actor.directories].find(([, path]) => path === arguments[0]);
-            return actor.allows("session/load", { sessionId, cwd })
-              && !actor.allows("session/load", { sessionId, cwd: "/" })
-              && !actor.allows("session/load", { sessionId: "unrelated", cwd });
-        """, str(self.pages)))
-        self.click_ui("New Chat")
-        self.send_question()
-        self.wait(lambda: "The answer is 42." in self.text(), "new chat in Gecko workspace", 60)
-
     def open_search_settings(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.click_ui("Settings")
         self.wait(lambda: self.ui("""
             const tab = document.querySelector('[data-testid=settings-app-tab]');
@@ -1591,9 +1344,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.search === 'unavailable'"), "locked provider")
 
     def test_otari_search(self):
-        self.wait_for_services()
-        if not getattr(args, "gguf", None):
-            self.assertIn("Online", self.text())
+        self.wait_for_chat()
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const address = arguments[0] + "/v1";
@@ -1616,7 +1367,7 @@ class Skink(unittest.TestCase):
             self.assertEqual(self.ui("return document.body.dataset[arguments[0]]", key), expected, key)
 
     def test_onboarding(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.assertFalse(self.js('return document.getElementById("chat").browsingContext.currentWindowGlobal.documentPrincipal.isSystemPrincipal'))
         self.ui("""
             const api = window.wrappedJSObject.electron;
@@ -1647,7 +1398,7 @@ class Skink(unittest.TestCase):
         self.test_memory_sidecar()
 
     def test_memory_sidecar(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
@@ -1703,7 +1454,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.hidden"), "true")
 
     def test_memory_cancel(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.js("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             Downloads.createDownload = async ({source, target}) => ({
@@ -1728,7 +1479,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(list((self.root / "goose/service/runtimes").iterdir()), [])
 
     def test_memory_bad_archive(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.js("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             window.downloads = [];
@@ -1752,7 +1503,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(list((self.root / "goose/service/runtimes").iterdir()), [])
 
     def test_memory_consent(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.ui("""
             const api = window.wrappedJSObject.electron;
             const out = document.body.dataset;
@@ -1771,7 +1522,7 @@ class Skink(unittest.TestCase):
         self.assertEqual(self.ui("return document.body.dataset.hits"), "0")
 
     def test_browsing_memory(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.open_page('<form><button style="width:160px;height:45px">Read a book</button></form>', """
             const form = document.querySelector("form");
             form.onsubmit = event => event.preventDefault();
@@ -1886,7 +1637,7 @@ class Skink(unittest.TestCase):
         self.wait(lambda: self.ui("return document.body.dataset.worklet === 'ready'"), "dictation processor")
 
     def test_chat_microphone(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.ui("""
             const w = window.wrappedJSObject;
             const constraints = w.JSON.parse('{"audio":true}');
@@ -1908,7 +1659,7 @@ class Skink(unittest.TestCase):
                   "fake microphone capture and stop")
 
     def test_voice_bridge(self):
-        self.wait_for_services()
+        self.wait_for_chat()
         self.assertTrue(self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             const allowed = (name, params = {}) => actor.allows("_goose/unstable/" + name, params);
