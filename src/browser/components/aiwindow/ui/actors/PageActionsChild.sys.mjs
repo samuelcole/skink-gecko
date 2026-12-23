@@ -79,7 +79,9 @@ export class PageActionsChild extends JSWindowActorChild {
       try {
         this.#register(win, tool, null, true);
       } catch {
-        win.console.error("addTool: this tool can't be offered");
+        try {
+          win.console.error("addTool: this tool can't be offered");
+        } catch {}
       }
     });
     // Writable, so that a page can put its own there.
@@ -159,7 +161,7 @@ export class PageActionsChild extends JSWindowActorChild {
     };
     const wanted = options === undefined || options === null ? undefined : waived(options, "options").signal;
     const signal = wanted === undefined || wanted === null ? null : Cu.unwaiveXrays(wanted);
-    if (signal && !win.AbortSignal.isInstance(signal)) {
+    if (signal !== null && !win.AbortSignal.isInstance(signal)) {
       throw new win.TypeError("signal must be an AbortSignal");
     }
     check(name);

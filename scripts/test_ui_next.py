@@ -639,6 +639,7 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   got["pretend abort"] = await answer(() => mc.registerTool(tool("pretend"), {signal: pretend.signal}));
   pretend.signal.dispatchEvent(new Event("abort"));
   got["pretend signal"] = await answer(() => mc.registerTool(tool("a4"), {signal: {}}));
+  got["false signal"] = await answer(() => mc.registerTool(tool("a6"), {signal: false}));
   got["bad options"] = await answer(() => mc.registerTool(tool("a5"), 5));
   got["registered while read"] = await answer(() => mc.registerTool(tool("nested", {inputSchema: {toJSON() {
     mc.registerTool(tool("nested")).catch(() => {}); return {type: "object"}; }}})));
@@ -656,6 +657,25 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   frame.src = "frame.html";
   await new Promise(done => { frame.onload = done; document.body.append(frame); });
   got.frame = typeof frame.contentDocument.modelContext;
+  // A page can replace or remove what the browser gives it.
+  const kept = {Promise, TypeError, DOMException, AbortSignal, console};
+  for (const name of Object.keys(kept)) window[name] = function () { throw own; };
+  const changed = [];
+  const settle = run => { try { changed.push(run()); } catch (e) { changed.push("threw " + e); } };
+  settle(() => mc.registerTool(tool("changed")));
+  settle(() => mc.registerTool(null));
+  settle(() => mc.addTool(null));
+  for (const name of Object.keys(kept)) delete window[name];
+  settle(() => mc.registerTool(tool("removed")));
+  settle(() => mc.registerTool({}));
+  settle(() => mc.addTool(null));
+  for (const [name, value] of Object.entries(kept)) Object.defineProperty(window, name, {value, configurable: true, writable: true});
+  got["changed built-ins"] = await Promise.all(changed.map(c => c instanceof Promise ? c.then(() => "resolved", e => e.name) : String(c)));
+  // Taken back and offered again in one go, as a page that draws itself again does.
+  const again = new AbortController();
+  await mc.registerTool(tool("again", {execute: async () => "the first"}), {signal: again.signal});
+  again.abort();
+  got.again = await answer(() => mc.registerTool(tool("again")));
   got.assigned = (() => { "use strict"; const mine = {}; try { navigator.modelContext = mine; return navigator.modelContext === mine; } catch (e) { return String(e); } })();
   got["newer parts"] = [typeof window.toolManager, typeof mc.getTools, typeof mc.waitForToolsUntil];
   got.errors = errors;
@@ -8489,10 +8509,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "long name": invalid, "own error": "the same", "own schema error": "the same",
             "cyclic schema": ["TypeError", True], "bigint schema": ["TypeError", True], "schema says undefined": ["TypeError", True],
             "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
-            "pretend signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "pretend signal": ["TypeError", True],
+            "false signal": ["TypeError", True], "bad options": ["TypeError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
-            "bad unregisterTool": "undefined", "assigned": True, "newer parts": ["undefined"] * 3, "errors": [],
+            "bad unregisterTool": "undefined", "assigned": True, "again": "resolved",
+            "changed built-ins": ["resolved", "TypeError", "undefined"] * 2, "newer parts": ["undefined"] * 3, "errors": [],
         }.items():
             with self.subTest(case=case):
                 self.assertEqual(got.get(case), want)
@@ -8500,9 +8522,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
             return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.map(tool => tool.name) ?? [];
         """)
-        want = sorted(["site", "good", "nested", "pretend", "old"] + [f"tool-{n}" for n in range(40)])
+        want = sorted(["site", "good", "nested", "pretend", "old", "changed", "removed", "again"] + [f"tool-{n}" for n in range(40)])
         self.wait(lambda: sorted(offered()) == want, f"the page's tools to reach the browser: {offered()}")
-        for name in ("site", "good", "old", "tool-39"):
+        for name in ("site", "good", "old", "tool-39", "again"):
             with self.subTest(runs=name):
                 self.assertEqual(m.execute_async_script("""
                     const [name, done] = arguments;
