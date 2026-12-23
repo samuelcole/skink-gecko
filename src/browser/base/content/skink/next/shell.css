@@ -108,6 +108,12 @@
 
 /* --- Shared parts ------------------------------------------------------ */
 
+/* Whatever a click does something to says so, in the whole window: Skink's own
+   parts, the find bar, notices and Firefox's prompts. Pages set their own. */
+:is(button, toolbarbutton, a[href], input[type="checkbox"]):not(:disabled, [disabled]) {
+  cursor: pointer;
+}
+
 /* Every button starts as plain words. The main one on a screen is filled. */
 .skink-pane-root button {
   appearance: none;
