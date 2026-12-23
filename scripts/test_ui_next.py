@@ -138,7 +138,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_each_item_goes_to_the_model_it_was_sent_to,
   test_an_item_whose_model_is_gone_stays: the model changes while items wait.
 - test_memory_that_never_answers: a stand-in service that says nothing.
-- test_nothing_is_refused_while_memory_starts, test_memory_for_a_new_person, test_memory_after_an_online_model,
+- test_nothing_is_refused_while_memory_starts, test_memory_for_a_new_person,
+  test_memory_with_only_an_online_model, test_memory_after_an_online_model,
   test_memory_downloads_by_itself, test_memory_download_interrupted,
   test_memory_after_an_update, test_memory_that_cannot_start,
   test_memory_over_the_network,
@@ -148,7 +149,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   on the screen. The update also needs a later version's,
   SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
-  messages, never the memories looked up for them (Mac only).
+  messages and what fits the new one, never the memories looked up for
+  the earlier ones (Mac only).
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -6264,52 +6266,72 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
 
+    def download_memory(self, m: Marionette, archive: Path) -> None:
+        self.wait_memory(m, "failed", 30)
+        self.serve_memory(m, archive)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.let_memory_through(m)
+        self.wait_memory(m, "installed", 180)
+
+    def ask_online(self, m: Marionette, server, words: str) -> str:
+        """What the server got as this item's first message."""
+        before = len(self.chats(server))
+        self.run_item(m, words)
+        self.wait(lambda: len(self.chats(server)) > before, "it to go online", 30)
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to finish", 60)
+        return self.chats(server)[before]["body"]
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
+    def test_memory_with_only_an_online_model(self):
+        """Someone who never gets the local model has memory too: it
+        downloads, keeps what they say, and the next chat is given it. The
+        shipped agent and the real memory service."""
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.memory_line(m)[0], "", "no word about memory before there's a model")
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.answer_question(m, True, "Use Otari?", server.api, "things Skink remembers")
+        self.wait_agent_ready(m)
+        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        self.download_memory(m, archive)
+        self.ask_online(m, server, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"), "what's said to an online model is remembered")
+        self.assertIn("I prefer cedar", self.ask_online(m, server, "What wood do I like for bookshelves?"),
+                      "the next chat wasn't given it")
+
     @REAL_MEMORY
     def test_memory_after_an_online_model(self):
-        """Changing from Otari to the local model turns memory on in the same
-        window, once the running task is done, with the open item still open."""
+        """What someone tells Otari, the local model recalls after a change to
+        it, in the same window and agent, with the open item still open."""
         archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
         self.open_shop()
         server = self.stand_in()
         server.issues = "first-key"
         m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.sign_in(m, server, "first-key")
-        self.choose_in_old_ui(m, server)
-        m = self.restart(m)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
-        self.wait_agent_ready(m)
-        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
-        self.assertEqual(self.memory_line(m)[0], "", "nothing about memory with an online model")
-        self.serve_memory(m, archive)
-        self.let_memory_through(m)
-        self.run_item(m, "I like birch spoons.")
-        self.wait(lambda: m.execute_script(
-            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to finish")
-        before = self.agents()
+        self.download_memory(m, archive)
+        agents = self.agents()
+        self.assertFalse(self.recalls(m, "before"), "there was nothing to recall yet")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"), "what's said to an online model is remembered")
         self.real_type(m, "[data-testid=composer-input]", "half a thought")
-
-        # The model is there already: its download is another test's.
-        content = b"not a model"
-        path = Path(m.execute_script("""
-            Services.env.set("SKINK_TEST_MODEL", arguments[0]);
-            return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").modelPath();
-        """, script_args=[json.dumps({"url": self.shop, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})]))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        self.real_click(m, "[data-testid=model-change]")
-        self.choose(m, "local")
-        self.wait_memory(m, "installed", 180)
-        self.assertNotEqual(self.agents(), before, "an agent that can use memory takes over")
-        self.assertEqual(len(self.agents()), 1)
-        self.wait_agent_ready(m)
-        self.wait(lambda: "birch" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the open item")
+        self.use_local(m)
+        self.wait_memory(m, "installed", 60)
+        self.assertEqual(self.agents(), agents, "one agent, from the start")
+        self.assertIn("cedar", m.execute_script("return document.getElementById('conversation-root').innerText"), "the open item")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "half a thought")
-        self.assertFalse(self.kept("birch"), "words sent to an online model aren't remembered")
-        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
-        self.assertTrue(self.kept("I prefer cedar"))
-        self.assertTrue(self.recalls(m, "switched"))
+        self.assertTrue(self.recalls(m, "switched"), "the local model wasn't given what the online one was told")
 
     @REAL_MEMORY
     def test_memory_that_cannot_start(self):
@@ -8491,7 +8513,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
         self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.",
-                             "Other chats and credentials stay private. Skink may also send things it remembers that fit what you ask.")
+                             "Your other chats aren’t sent, but Skink may send things it remembers from them that fit what you ask. Credentials stay private.")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
         self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
         self.assertEqual(len(server.requests), 1)
