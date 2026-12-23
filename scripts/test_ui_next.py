@@ -6295,7 +6295,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
-        self.use_otari(m, server, asks=False)
+        self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
         self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
         self.assertEqual(len(facts()), 4)
@@ -6330,12 +6330,12 @@ class UINext(unittest.TestCase):
         self.sign_in(m, server, "first-key")
         return m
 
-    def use_otari(self, m, server, asks=True) -> None:
+    def use_otari(self, m, server) -> None:
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
-        if asks:
-            self.answer_question(m, True, "Use Otari?", server.api)
-        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari") and
+                  not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')"), "the online model")
+        self.assertIsNone(self.question(m))
 
     def use_local(self, m) -> None:
         self.real_click(m, "[data-testid=model-change]")
