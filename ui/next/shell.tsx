@@ -702,20 +702,15 @@ function ListScreen({
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", conversationShown);
   }, [conversationShown]);
-  // The list's own box never unmounts, so nothing else puts the keyboard
-  // there on its own when a conversation closes. But only when it needs
-  // to: closing from the list itself (ticking the open row's own
-  // checkbox, say) leaves the keyboard exactly where it was, on an
-  // element the conversation closing never touched. What tells the two
-  // apart, once the conversation (and whatever in it had focus) is
-  // already gone: if that was where the keyboard was, it's nowhere now
-  // (the browser's own default once a focused element is removed), not
-  // still sitting on some other control of the list's own.
+  // When a conversation closes, the keyboard goes to the list's own box if
+  // it was in the conversation (gone by now, so it's nowhere) or in the
+  // task's page (still there, but hidden next). Anywhere else, such as the
+  // checkbox that closed it, it stays.
   const wasOpenRef = useRef(conversationShown);
   useEffect(() => {
     if (wasOpenRef.current && !conversationShown) {
       const now = document.activeElement;
-      if (!now || now === document.body || now === document.documentElement) {
+      if (!now || now === document.body || now === document.documentElement || now.closest("#panes")) {
         document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
       }
     }

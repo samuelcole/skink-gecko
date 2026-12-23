@@ -3173,6 +3173,43 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the other item")
         self.assertIsNone(shown(), "the other item has no page")
 
+    def test_closing_a_task_takes_the_keyboard_back_from_its_page(self):
+        """The page goes with its task, and focus in it would go too: after
+        a click in the page, closing the task any way puts the keyboard in
+        the list's own box."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1><input>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        for way, close in (
+            ("Cmd-W", lambda: self.close_key(m)),
+            ("Done", lambda: self.real_click(m, "[data-testid=composer-done]")),
+            ("the row's checkbox", lambda: self.real_click(m, "[data-testid=item-check]")),
+        ):
+            self.run_item(m, f"open http://127.0.0.1:{server.server_port}/a.html")
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "a", "its page")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "its run to end")
+            m.execute_script("""
+                const {left, top} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ["mousemove", "mousedown", "mouseup"])
+                    window.synthesizeMouseEvent(type, left + 120, top + 200, {button: 0, clickCount: 1}, {});
+            """)
+            self.wait(lambda: m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"),
+                      "the click to put the keyboard in the page")
+            close()
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+            time.sleep(0.5)  # the page is hidden after the conversation goes, and takes its focus along
+            self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), "add-input",
+                              f"after a click in the page, closing by {way} must leave the keyboard in the list's box")
+            self.real_click(m, "[data-testid=item-remove]")
+            self.wait(lambda: self.rows(m) == [], "removed, for the next way")
+
     def test_an_opening_page_does_not_interrupt_typing(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")

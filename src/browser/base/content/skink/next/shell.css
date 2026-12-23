@@ -269,6 +269,7 @@
 }
 
 .skink-composer-input:focus-visible,
+.skink-item-head h2:focus-visible,
 [data-testid="permission-allow"]:focus-visible,
 [data-testid="permission-deny"]:focus-visible,
 [data-testid="composer-send"]:focus-visible,
