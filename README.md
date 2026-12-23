@@ -96,6 +96,8 @@ scripts/check.sh "dist/Skink Gecko.app"
 
 `cd ui && npm test` type-checks the new UI, runs the client, in-process transport and bridge tests, and runs the drift check. `scripts/check.sh` also fails if the packaged new-UI bundle's module list (`skink/next/bundle/modules.json`) names a file from goose, or if the new UI's source, or anything it imports, uses web storage (`scripts/check-ui-next-storage.py`).
 
+The new UI's right-click menu has its own check, `scripts/test_ui_menu.py`, run the same way as the one below, without a model.
+
 To check the new UI's shell on a packaged app (both pref states, and that its in-process host refuses other callers):
 
 ```sh
@@ -103,12 +105,6 @@ scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_next.py "$PWD/dist/
 ```
 
 Add `--model <the pinned Nemotron GGUF>` to also run both ways in with a real agent: a prompt that opens a page and uses its tool, and a link from the command line. Without it those two are skipped.
-
-The right-click menu on pages has its own check, run the same way and with no model:
-
-```sh
-scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_menu.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
-```
 
 Install CMake 3.24+, Ninja and rsync. The local agent checkout must contain the commit in `agent.txt`. The build exports that revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
 

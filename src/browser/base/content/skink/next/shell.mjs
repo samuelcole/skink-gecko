@@ -16,8 +16,8 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
-import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
+import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -29,8 +29,8 @@ let shown = null;
 let viewing = null;
 const front = new Map();
 const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
-const menu = installMenu();
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
+const menu = installMenu();
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default
@@ -186,8 +186,8 @@ function render() {
   panes.hidden = !any;
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
-    prompting = shown;
     menu.close();
+    prompting = shown;
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }
