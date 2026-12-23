@@ -1878,6 +1878,54 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         self.assertEqual(ends, [False, True], "too long: its start is cut, and its end is on show")
 
+    def test_a_full_box_scrolls(self):
+        """More words than a box to type in has room for scroll inside it,
+        with the last of them on show: What's next? on its own and above a
+        page, and the reply, in a wide window and a narrow one."""
+        url = self.pages_server(Path(self.enterContext(tempfile.TemporaryDirectory()))) + "/"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        words = "a wood stove and room for the dog " * 40
+
+        def check(box, where):
+            self.real_type(m, f"[data-testid={box}-input]", words)
+            got = m.execute_script("""
+                const input = document.querySelector(`[data-testid=${arguments[0]}-input]`);
+                const r = input.getBoundingClientRect(), box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
+                return {inside: r.top >= box.top && r.bottom <= box.bottom, onScreen: box.top >= 0 && box.bottom <= innerHeight,
+                        scrolls: input.scrollHeight > input.clientHeight + 10,
+                        end: Math.abs(input.scrollHeight - input.clientHeight - input.scrollTop) < 3};
+            """, script_args=[box])
+            self.screenshot(m, f"{self._testMethodName}-{where}")
+            self.assertEqual(got, {"inside": True, "onScreen": True, "scrolls": True, "end": True}, where)
+            m.execute_script("""
+                const input = document.querySelector(`[data-testid=${arguments[0]}-input]`);
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "");
+                input.dispatchEvent(new Event("input", {bubbles: true}));
+            """, script_args=[box])
+
+        check("add", "whats-next")
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
+        check("composer", "reply")
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn to end")
+        time.sleep(0.4)
+        check("add", "above-a-page")
+        check("composer", "reply-beside-a-page")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+            self.real_click(m, "[data-testid=bar]")
+        time.sleep(0.6)
+        check("composer", "narrow-reply")
+        self.real_click(m, "[data-testid=to-list]")
+        time.sleep(0.6)
+        check("add", "narrow-whats-next")
+
     def test_a_narrow_window(self):
         """One thing at a time: the list, a conversation, or a page with a
         bar under it that opens into the conversation. Done, Escape and a

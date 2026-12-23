@@ -188,9 +188,11 @@
 }
 
 /* A box to type in grows with its words: the hidden copy after it has the
-   same text, and both share one grid cell. */
+   same text, and both share one grid cell. The cell is never taller than the
+   box, so words past its limit scroll. */
 .skink-field {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -206,6 +208,7 @@
   grid-area: 1 / 1;
   width: 100%;
   min-width: 0;
+  min-height: 0;
   margin: 0;
   padding: 0;
   border: 0;
