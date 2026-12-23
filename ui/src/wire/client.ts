@@ -387,7 +387,7 @@ export class SkinkWireClient {
     signOutChatGPT: (id: string): Promise<unknown> => this.request("signOutChatGPT", id),
     modelCached: (): Promise<boolean> => this.request("modelCached"),
     cancelModel: (): Promise<unknown> => this.request("cancelModel"),
-    setupError: (): Promise<string> => this.request("setupError"),
+    setupError: (): Promise<string | { error: string; signInAgain: string }> => this.request("setupError"),
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
