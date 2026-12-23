@@ -84,7 +84,7 @@ export class TaskList {
   #chain: Promise<unknown> = Promise.resolve();
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
-  #tickets = new Map<string, symbol>();
+  #tickets = new Map<string, { giveUp(): void }>();
   #refreshes = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
@@ -308,8 +308,12 @@ export class TaskList {
       entry!.resolve(null);
       return;
     }
-    if (this.#tickets.delete(id)) this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
-    else if ("runErrors" in cleared) this.#set(cleared);
+    const ticket = this.#tickets.get(id);
+    if (ticket) {
+      this.#tickets.delete(id);
+      ticket.giveUp();
+      this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
+    } else if ("runErrors" in cleared) this.#set(cleared);
     const session = this.#item(id)?.sessionId;
     if (this.#state.running !== id) return;
     this.#stopped = true;
@@ -340,10 +344,14 @@ export class TaskList {
   }
 
   #enqueue(id: string, followUp: string | undefined): Promise<Sent> {
-    const ticket = Symbol(id);
+    // Settles at Stop, not when its turn would have come.
+    const ticket = { giveUp: () => {} };
+    const stopped = new Promise<null>(resolve => {
+      ticket.giveUp = () => resolve(null);
+    });
     this.#tickets.set(id, ticket);
     this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
-    return this.#inTurn(async () => {
+    const turn = this.#inTurn(async () => {
       if (this.#tickets.get(id) !== ticket) return null; // stopped while waiting
       this.#tickets.delete(id);
       this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
@@ -364,6 +372,7 @@ export class TaskList {
       this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
       return prompted ? ran : null;
     });
+    return Promise.race([turn, stopped]);
   }
 
   async #newSession(id: string): Promise<string> {
