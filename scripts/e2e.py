@@ -529,6 +529,7 @@ class Skink(unittest.TestCase):
             "browser.smartwindow.pageActions.enabled": self._testMethodName == "test_live_chat",
             "browser.smartwindow.liveSiteTools.enabled": self._testMethodName == "test_live_chat",
             "skink.goose.dataRoot": str(data),
+            "skink.ui.next": False,  # these checks are for the old UI
             "skink.memory.backgroundIdleSeconds": 0,
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
