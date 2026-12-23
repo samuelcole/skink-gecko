@@ -129,8 +129,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued } = list.getSnapshot();
-      return running !== null || queued.length > 0;
+      const { running, queued, next } = list.getSnapshot();
+      return running !== null || queued.length > 0 || Object.keys(next).length > 0;
     };
     do {
       if (busy()) {
@@ -306,7 +306,21 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
 // and a long one at the bottom, surviving a resize or being hidden and
 // shown again: all of this is shell.css's own layout (.skink-transcript,
 // reversed, around .skink-transcript-list), not this component's job.
-function Transcript({ view, unsent, onLink }: { view: TaskView; /** What you asked, until Skink has it. */ unsent: string; onLink: (url: string) => void }) {
+function Transcript({
+  view,
+  unsent,
+  next,
+  onTakeBack,
+  onLink,
+}: {
+  view: TaskView;
+  /** What you asked, until Skink has it. */
+  unsent: string;
+  /** What you wrote while it was busy. */
+  next: ListState["next"][string] | undefined;
+  onTakeBack: () => void;
+  onLink: (url: string) => void;
+}) {
   return (
     <div data-testid="transcript" className="skink-transcript">
       <ol className="skink-transcript-list">
@@ -320,6 +334,15 @@ function Transcript({ view, unsent, onLink }: { view: TaskView; /** What you ask
           // for a view that only ever appends or edits its own last turn.
           <Turn key={index} turn={turn} onLink={onLink} />
         ))}
+        {next && (
+          <li data-testid="next" className="skink-next">
+            <p data-testid="next-words">{next.text}</p>
+            <span>{next.first ? "Skink answers this next" : "Waits for its turn"}</span>
+            <button type="button" data-testid="take-back" onClick={onTakeBack}>
+              Take back
+            </button>
+          </li>
+        )}
       </ol>
     </div>
   );
@@ -448,6 +471,7 @@ function Composer({
   draft,
   setDraft,
   onSend,
+  onNext,
   onStay,
   onDone,
   doneDisabled = false,
@@ -475,6 +499,9 @@ function Composer({
   setDraft: Dispatch<SetStateAction<string>>;
   /** Anything but true puts the text back, for another try. */
   onSend: (text: string) => Promise<Sent>;
+  /** Takes the text while Skink is `busy`, to be sent next. Without it the
+   * text stays in the box. */
+  onNext?: (text: string) => void;
   /** What Shift-Enter does instead of starting a new line. */
   onStay?: (text: string) => Promise<Sent>;
   /** Adds a button that finishes the task, or empties the box if there's
@@ -506,7 +533,15 @@ function Composer({
 
   async function submit(send = onSend) {
     const text = draft.trim();
-    if (!text || disabled || busy || sending) return;
+    if (!text || disabled) return;
+    // First: the reply before this one counts as being sent until it's answered.
+    if (busy) {
+      if (!onNext) return;
+      setDraft("");
+      onNext(text);
+      return;
+    }
+    if (sending) return;
     setSending(true);
     setDraft("");
     const sent = await send(text);
@@ -886,7 +921,8 @@ function Conversation({
   const queued = state.queued.includes(id);
   const waitsForModel = state.modelWaiting.includes(id);
   const trouble = useContext(Trouble);
-  const busy = !trouble && (state.running === id || queued || waitsForModel);
+  const next = state.next[id];
+  const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
   const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status);
@@ -1000,7 +1036,11 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} onLink={openLink} />
+          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} onTakeBack={() => {
+            list.takeBack(id);
+            // This button goes, and the words are in the box again.
+            sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+          }} onLink={openLink} />
           <div className="skink-item-head">
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
               {/* The button already says it's working, and a question speaks for itself. */}
@@ -1022,6 +1062,7 @@ function Conversation({
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
+        onNext={waitsForModel ? undefined : text => list.sendNext(id, text)}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled}
         onClose={() => void list.show(null)}
@@ -1040,7 +1081,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+  items: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
   runErrors: {},
 };
 
@@ -1160,6 +1201,14 @@ function ListScreen({
   // to Shell, so it survives the agent not existing yet.
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [edits, setEdits] = useState<Record<string, string | null>>({});
+  // Before anything newer in the box, unless the conversation has them already.
+  useEffect(() => {
+    if (!list) return;
+    list.returned = (id, text, shown) => setReplies(all => {
+      const now = all[id] ?? "";
+      return { ...all, [id]: shown ? now || text : putBack(text, now) };
+    });
+  }, [list]);
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
   // Enter before `list` exists queues the text, sent once it shows up
