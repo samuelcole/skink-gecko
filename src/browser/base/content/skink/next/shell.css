@@ -1304,6 +1304,13 @@
   color: var(--quiet);
 }
 
+/* True of all three, so it's said once, under them. */
+.skink-choice-note {
+  margin-block: 14px 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
 /* The one chosen is marked by its fill alone, like the open task. Before
    that, the first has only the keyboard's ring: nobody has chosen it. Nor by
    pointing: the question can open under a pointer that hasn't moved. */
