@@ -62,11 +62,10 @@ The to-do list, with a scripted agent, needs no model either:
 - test_three_columns_and_no_back_button: the list and an open item's
   conversation are both on screen at once, there is no "<- List" button
   anywhere, and a page opening, finishing its own load or closing for the
-  currently-open item never moves the list or any other control outside
-  the conversation — the conversation itself moves once, to its own column
-  on the right, without losing its scroll position, its reply draft, the
-  keyboard or being re-created, and returns exactly to where it was when
-  the page closes.
+  currently-open item never moves the list, the conversation, or any
+  control in either — the conversation is a fixed column at the window's
+  right edge whether or not the open item has a page, keeping its scroll
+  position, its reply draft, the keyboard and its own DOM node throughout.
 - test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it: the
   list and the box appear, focused and typeable, with no "Connecting to
   the agent…" text, before a scripted agent's own model ever says it's

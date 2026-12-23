@@ -411,10 +411,10 @@ function overlayAnchor() {
   return { left: r.left + r.width * 0.3, top: r.top + r.height * 0.3 };
 }
 
-// A small marker inside #root (the chat column), created here (chrome JS)
+// A small marker inside #root (the list column), created here (chrome JS)
 // rather than from the React bundle, so the tooltip demo below has a real
 // "anchor element inside #root" to sit near, the way a real tooltip would
-// anchor to a chat button. Appended once, lazily: by the time anything
+// anchor to a list control. Appended once, lazily: by the time anything
 // calls tooltip() the bundle's one-shot render into #root has long
 // settled, so adding a sibling child here doesn't race React's own commit.
 const root = document.getElementById("root");

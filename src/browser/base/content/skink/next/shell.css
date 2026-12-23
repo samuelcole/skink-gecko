@@ -544,10 +544,11 @@
   width: 100%;
 }
 
-/* The conversation's own column is 420px (shell.xhtml): too narrow for the
-   reply box and Send/Done on one line, so the box gets its own full-width
-   row below, same as the list's add box (.skink-list .skink-composer,
-   above). */
+/* The conversation's own column is 420px (shell.xhtml): too narrow for
+   the reply box and Send/Done on one line, so the box gets its own
+   full-width row below them — unlike the list's own add box above
+   (.skink-list .skink-composer), which has only the reply box and Go,
+   and stays on one row at any width this shell allows. */
 .skink-conversation .skink-composer {
   flex-wrap: wrap;
 }
