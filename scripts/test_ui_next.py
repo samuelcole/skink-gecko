@@ -1933,6 +1933,15 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(found["convTag"], "main", "the conversation must not be a second <main>")
         self.assertEqual(found["convLabelledby"], "first", "named by its own heading, not a generic label")
         self.assertEqual(found["convHeading"], "h2", "the conversation's own heading is an h2, not a second h1")
+        # Looks the same as the list's own h1 (f5a4928's regression:
+        # becoming an h2 silently dropped the margin, typeface and weight
+        # an h1 had, down to the browser's own h2 defaults).
+        style = lambda sel: m.execute_script(f"""
+            const s = getComputedStyle(document.querySelector('{sel}'));
+            return {{fontFamily: s.fontFamily, fontWeight: s.fontWeight, margin: s.margin}};
+        """)
+        self.assertEqual(style("#conversation-root [data-testid=conversation] h2"),
+                          style("[data-testid=list-heading]"), "the conversation's own heading must look like the list's h1")
 
     def test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it(self):
         """The list and the box appear, focused and typeable, without
