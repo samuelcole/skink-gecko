@@ -110,7 +110,7 @@ function confirmLocal(win) {
   return Services.prompt.confirm(win, "Continue on " + LOCAL_ROUTE.destination + "?",
     "This conversation started with another model. From your next message on, the local model on " +
     LOCAL_ROUTE.destination.replace("This", "this") + " will answer, and will read the earlier messages here. " +
-    "The earlier model gets nothing more from it.");
+    "The earlier model gets nothing more from this conversation.");
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an

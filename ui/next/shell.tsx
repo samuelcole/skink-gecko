@@ -157,6 +157,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setAgent({ wire, client, list });
         const starting = list;
         void starting.start().then(() => {
+          // Closed already: they wait for the next one.
+          if (listRef.current !== starting) return;
           for (const { id, followUp } of heldRef.current.splice(0)) void starting.run(id, followUp);
         });
       },
