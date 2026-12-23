@@ -17,6 +17,7 @@
 // follow-up, not required here.
 
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
+import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -34,6 +35,7 @@ const notices = createNotices({
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
+const menu = installMenu();
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default
@@ -205,6 +207,7 @@ function render() {
   panes.hidden = !any;
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
+    menu.close();
     prompting = shown;
     // A form's list belongs to the page that was in front, which may not close it itself.
     document.getElementById("PopupAutoComplete").hidePopup();
