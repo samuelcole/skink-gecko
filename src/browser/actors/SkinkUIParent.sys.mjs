@@ -5,7 +5,7 @@
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, checkGrant, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
+import { LOCAL_ROUTE, OTARI_PREF, checkGrant, checkMovedSignIn, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
   gatewayIdentity, gatewayModels, grantSavedChoice, saveGateway, savedGateway, savedGateways,
 } from "resource:///actors/SkinkProviders.sys.mjs";
 
@@ -1173,6 +1173,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.gateway = {api, model, account:gatewayIdentity(api)};
     const { secret, key } = gatewayCredentials(api);
     this.watchGateways(win, api, secret);
+    await checkMovedSignIn(win, api);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
     return startAgent("--gateway", { api, model, key }, {
       grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
@@ -1715,7 +1716,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               check(this.setup && !this.reloading);
               saveGateway(selection);
               return await win.skinkChooseProvider("--gateway");
-            } catch {
+            } catch (error) {
+              if (error.name === "SkinkSignInRefused") return { error: error.message, signInAgain: error.api };
               return { error: "Could not connect to Otari. Check your sign-in and connection, then try again." };
             }
           }
@@ -1759,6 +1761,8 @@ export class SkinkUIParent extends JSWindowActorParent {
           this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
             : error.name === "ChatGPTPortBusy"
             ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            : error.name === "SkinkSignInRefused"
+            ? { error: error.message, signInAgain: error.api }
             : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"
