@@ -2065,6 +2065,30 @@ class Native(e2e.Skink):
         turns = [m["content"] for m in requests[-1]["messages"] if m["role"] in ("user", "assistant")]
         self.assertEqual(turns, [e2e.QUESTION, "The answer is 42.", "second question"])
 
+    def test_gateway_recalled_chat(self):
+        """A conversation in which Skink remembered something goes on after a
+        restart, though this UI looks nothing up for an online model."""
+        self.choose_gateway()
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "saved answer", 25)
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        chats = json.loads(store.read_text())
+        (key, chat), = chats.items()
+        # As the new UI leaves it.
+        chat["turns"][-1]["recalled"] = True
+        store.write_text(json.dumps(chats))
+        self.restart()
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        self.ui("""document.querySelector('button[aria-label="Open navigation"]')?.click()""")
+        self.click_ui("Session History")
+        self.open_history(1)
+        self.wait(lambda: "The answer is 42" in self.text(), "the conversation", 25)
+        self.send_question("And one more")
+        self.wait(lambda: len(json.loads(store.read_text())[key]["turns"]) == 2, "an answer to the next message", 25)
+
     def test_gateway_history(self):
         self.choose_gateway()
         for question in ["keep-orchid", "remove-cobalt"]:

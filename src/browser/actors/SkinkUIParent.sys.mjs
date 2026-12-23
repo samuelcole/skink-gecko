@@ -1794,15 +1794,17 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (proc !== this.proc) return;
           this.window();
           if (type === "close" || type === "error") this.disconnectAgent(!!this.nativeVoice && !!this.window().skinkPaneHost.dictate);
-          if (type === "message" && this.localMemory) {
+          if (type === "message") {
             const reply = JSON.parse(text);
-            const request = this.memoryRequests.get(reply.id);
+            const request = this.localMemory && this.memoryRequests.get(reply.id);
             if (request && !reply.method) {
               this.memoryRequests.delete(reply.id);
               if (reply.error) request.reject(memoryRefusal(reply) ?? new Error("Memory unavailable"));
               else request.resolve(reply.result);
               return;
             }
+            // An online model's agent asks too, for a conversation in which
+            // something was recalled. Unanswered, every message there fails.
             if (reply.method === "_skink/recalled") {
               const {noteRecalled} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
               noteRecalled(reply.params.sessionId, reply.params.contents);
