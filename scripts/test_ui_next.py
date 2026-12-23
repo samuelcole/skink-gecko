@@ -1547,21 +1547,45 @@ class UINext(unittest.TestCase):
         self.add_item(m, "say third")
         self.assertEqual(marked(), [False, False, False], "nothing open yet")
 
+        # A row shown for the first time is taller by a line (its own
+        # first-view state, already out of scope here the same as a run's
+        # own status line) until it's been opened once — unrelated to the
+        # mark, but still a real shift in an untouched row's own position
+        # if an earlier sibling settles mid-comparison. Opened and left in
+        # turn, so every row below "say first" has already settled before
+        # the comparisons below ever sample one.
+        for n in (3, 2):
+            self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+            self.wait(lambda n=n: marked()[n - 1], f"row {n} to open while settling first-view heights")
+
         # Show: opening a row marks only it.
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
         self.wait(lambda: marked() == [True, False, False], "only the opened row is marked")
+        marked_first = geometry(0)
         unmarked_second = geometry(1)
+        untouched_third = geometry(2)
         self.screenshot(m, f"{self._testMethodName}-first-open")
 
         # Switch: opening a different row moves the mark, it doesn't also
-        # leave it behind on the one before.
+        # leave it behind on the one before. Checked three ways — the row
+        # arriving at the mark (its own geometry, across its own two
+        # states), the row leaving it (does its name end up back where it
+        # was, or did marking the other row shift it too?), and the row
+        # never involved at all (same question, the other direction) —
+        # since an equal shift of every row's own name, from something
+        # list-wide rather than this one row's own look, would read the
+        # same on one row alone, compared only to its own earlier self.
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: marked() == [False, True, False], "the mark follows, not stays on the row before")
         self.assertEqual(geometry(1), unmarked_second, "becoming marked must not move the row's own parts")
+        self.assertEqual(geometry(0), marked_first, "losing the mark elsewhere must not move this row's own parts")
+        self.assertEqual(geometry(2), untouched_third, "a row never involved at all must not move either")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: marked() == [True, False, False], "and back again")
         self.assertEqual(geometry(1), unmarked_second, "losing the mark must not move the row's own parts either")
+        self.assertEqual(geometry(0), marked_first, "becoming marked again must land exactly where it did before")
+        self.assertEqual(geometry(2), untouched_third, "switching back and forth must not move an uninvolved row either")
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: marked() == [False, True, False], "switched again, for what follows")
 
