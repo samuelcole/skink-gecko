@@ -2094,7 +2094,8 @@ class Native(e2e.Skink):
         self.wait(lambda: "The answer is 42" in self.text(), "the conversation", 25)
         self.assertTrue(saved()[0].get("recalled"))
         self.send_question("And one more")
-        self.wait(lambda: len(saved()) == 2, "an answer to the next message", 25)
+        # One that failed is kept too, as cancelled.
+        self.wait(lambda: len(saved()) == 2 and "42" in saved()[1]["assistant"], "an answer to the next message", 25)
 
     def test_gateway_history(self):
         self.choose_gateway()
