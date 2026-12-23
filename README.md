@@ -385,7 +385,7 @@ The default tests use temporary profiles, synthetic loopback pages and the refer
 
 Local fixtures exercise OAuth with PKCE, provider-specific search, revocation, microphone permissions and the memory sidecar transport. The sidecar fixture installs a local zip with the test interpreter. Run `Native.test_memory_restart` and `Native.test_memory_adoption` with the native test runner to check local client isolation across restart, a failed profile copy, explicit adoption and forgetting. It checks retention, local model sampling, recall across chats and turning memory off. It downloads no model. An offline ChatGPT fixture checks that automatic recall and memory sampling stay out of hosted chat.
 
-After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history.
+After a page lookup, Skink may ask the model to highlight the supporting passage. The chat shows the original answer once. The automatic follow-up can show directions if highlighting fails. Its text stays out of saved history. The highlight marks the quoted words themselves, so it moves with them and stays under the page's own pop-ups. If the page pushes them out of view in the next 10 seconds, Skink scrolls back to them, unless you've scrolled, clicked or typed there.
 
 To check a linked site's MCP App with a loopback provider and a fixture site, run
 
