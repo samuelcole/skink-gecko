@@ -23,6 +23,8 @@
   <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/notices.css"/>
+  <!-- How Firefox draws the list under a form field. -->
+  <html:link rel="stylesheet" href="chrome://browser/skin/autocomplete.css"/>
   <html:style>
     hbox#shell-body { flex: 1; min-height: 0; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
@@ -44,6 +46,9 @@
        dialog, which only means to show the dialog's own box stacking over
        the pane there. Transparent here keeps the demo to that one point. */
     dialog#shell-overlay-dialog::backdrop { background: transparent; }
+    /* A saved password's own menu is Edit, then Delete. Edit opens Firefox's
+       password manager, which Skink doesn't have. */
+    panel#PopupAutoComplete > menupopup > menuitem:first-child:not(:only-child) { display: none; }
     div#skink-update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px; font: menu; background: Canvas; color: CanvasText; border-bottom: 1px solid ThreeDShadow; }
   </html:style>
   <hbox id="shell-body" flex="1">
@@ -60,8 +65,17 @@
     <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
     <html:link rel="localization" href="browser/firefoxRelay.ftl"/>
   </linkset>
+  <!-- Firefox's password prompts look this icon up. -->
+  <box hidden="true"><box id="password-notification-icon"/></box>
   <popupset id="mainPopupSet">
     <tooltip id="aHTMLTooltip" page="true"/>
+    <!-- What a form field offers: earlier entries, saved passwords, a site's
+         own suggestions. As in Firefox's main-popupset.inc.xhtml; each page
+         finds it by its autocompletepopup attribute (shell.mjs). -->
+    <panel is="autocomplete-richlistbox-popup" type="autocomplete-richlistbox"
+           id="PopupAutoComplete" role="group" level="top" noautofocus="true"
+           hidden="true" overflowpadding="4" norolluponanchor="true"
+           nomaxresults="true" locationspecific="true"/>
 #include ../../popup-notifications.inc.xhtml
   </popupset>
   <!-- External module scripts: browser.xhtml's chrome CSP blocks both an
