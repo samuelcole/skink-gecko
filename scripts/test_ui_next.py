@@ -6528,6 +6528,7 @@ class UINext(unittest.TestCase):
             "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
         self.run_item(m, "REPORT_PROMPT")
         self.wait(lambda: len(said()) > 0, "the echoed prompt")
+        self.assertIn("Today is", said()[-1], "the note that would name a page isn't there at all")
         self.assertNotIn("A page is already open", said()[-1], said()[-1])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
@@ -6581,6 +6582,34 @@ class UINext(unittest.TestCase):
         prompt = report()
         self.assertIn("Second Page", prompt, prompt)
         self.assertNotIn("First Page", prompt, prompt)
+
+        # Another item is never told of this one's page.
+        shown = len(self.rows(m))
+        self.add_item(m, "REPORT_PROMPT")
+        self.wait(lambda: len(self.rows(m)) == shown + 1, "the second item")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the second item to finish")
+        self.real_click(m, f"[data-testid=item]:nth-child({shown + 1}) [data-testid=item-open]")
+        self.wait(lambda: len(said()) == 1, "the second item's own conversation")
+        self.assertIn("Today is", said()[-1])
+        self.assertNotIn("A page is already open", said()[-1], said()[-1])
+
+        # Nor is an item told of a page that didn't load.
+        self.real_click(m, f"[data-testid=item]:nth-child({shown}) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Second Page",
+                   "the first item's page again")
+        with socket.socket() as gone:
+            gone.bind(("127.0.0.1", 0))
+            closed = f"http://127.0.0.1:{gone.getsockname()[1]}/"
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[closed])
+        self.wait(lambda: m.execute_script("""
+            return window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.documentURI.spec""").startswith("about:neterror"),
+                   "the page that says it couldn't load")
+        prompt = report()
+        self.assertIn("Today is", prompt)
+        self.assertNotIn("A page is already open", prompt, prompt)
 
     def test_an_online_turn_learns_only_that_a_page_is_open(self):
         """The browser offers the open page to every agent turn; the agent tells
