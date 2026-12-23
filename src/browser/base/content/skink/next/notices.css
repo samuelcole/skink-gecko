@@ -10,10 +10,19 @@
 .skink-conversation .skink-composer { anchor-name: --composer; }
 .skink-conversation .skink-permission { anchor-name: --question; }
 .skink-model { anchor-name: --model; }
+/* With an item open (a fixed column of its own, regardless of a page —
+   shell.xhtml's own stylesheet), a notice with no page to anchor to must
+   still stay inside the middle column, not spill under the list or the
+   conversation: these give its left/right fallback somewhere to land
+   other than the window's own edges. Only named while open, so a closed
+   list (full width, nothing to stay clear of) falls through to the
+   window's edges exactly as before. */
+:root[open] #root { anchor-name: --list; }
+:root[open] #conversation-root { anchor-name: --conv; }
 #notices {
   position: fixed;
   z-index: 10;
-  inset: auto anchor(--page right, 0px) anchor(--page bottom, anchor(--question top, anchor(--composer top, anchor(--model top, 0px)))) anchor(--page left, 0px);
+  inset: auto anchor(--page right, anchor(--conv left, 0px)) anchor(--page bottom, anchor(--question top, anchor(--composer top, anchor(--model top, 0px)))) anchor(--page left, anchor(--list right, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;

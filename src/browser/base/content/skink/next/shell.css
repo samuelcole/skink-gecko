@@ -6,10 +6,15 @@
    colors and type of Skink's own site; dark mode isn't designed yet, so it
    falls back to Firefox's design-system tokens, loaded by shell.xhtml's
    own global.css link. #root's own sizing is shell.xhtml's; this file only
-   fills the box #root already is. */
+   fills the box #root already is.
+
+   .skink-pane-root: a class, not #skink-next-shell's id, because the open
+   item's conversation is portaled into its own sibling element
+   (#conversation-root, shell.xhtml) and needs these same tokens and base
+   layout too. */
 
 @media (prefers-color-scheme: light) and (not (forced-colors: active)) {
-  #skink-next-shell {
+  .skink-pane-root {
     --text-color: #183e35;
     --text-color-deemphasized: #466259;
     --background-color-canvas: #fffefa;
@@ -23,7 +28,7 @@
   }
 }
 
-#skink-next-shell {
+.skink-pane-root {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -36,7 +41,7 @@
   background-color: var(--background-color-canvas, Canvas);
 }
 
-#skink-next-shell * {
+.skink-pane-root * {
   box-sizing: border-box;
 }
 
@@ -64,7 +69,28 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Without this, the scrollbar only exists once content overflows, and
+     taking its own width out of the line length right at that moment can
+     rewrap a turn just enough to go back under the threshold — removing
+     the scrollbar, undoing the rewrap, and growing past the threshold
+     again, forever. Reserving the gutter up front keeps the width (and
+     every line's wrap) the same whether a scrollbar is showing or not. */
+  scrollbar-gutter: stable;
+  display: flex;
+  /* Reversed, so scrollTop 0 is the bottom (ui/next/shell.tsx's Transcript
+     has no scroll logic of its own): a short conversation sits at the top
+     (.skink-transcript-list's own margin-bottom: auto, below, pushes it
+     there), a full one rests at the bottom, growth there keeps scrollTop
+     at 0 on its own, and the browser's own scroll anchoring (the default
+     overflow-anchor, left alone here) holds a scrolled-up position
+     steady as later turns grow underneath it. */
+  flex-direction: column-reverse;
+  max-width: 44rem;
+}
+
+.skink-transcript-list {
   margin: 0;
+  margin-bottom: auto;
   padding: var(--space-medium, 0.75rem);
   list-style: none;
   display: flex;
@@ -243,9 +269,11 @@
 }
 
 .skink-composer-input:focus-visible,
+.skink-item-head h2:focus-visible,
 [data-testid="permission-allow"]:focus-visible,
 [data-testid="permission-deny"]:focus-visible,
 [data-testid="composer-send"]:focus-visible,
+[data-testid="add-send"]:focus-visible,
 [data-testid="composer-done"]:focus-visible {
   outline: var(--focus-outline, 2px solid Highlight);
   outline-offset: var(--focus-outline-offset, 2px);
@@ -258,6 +286,7 @@
    page's own text already does; an accent-colored border still marks
    Send and Allow as the primary action. */
 [data-testid="composer-send"],
+[data-testid="add-send"],
 [data-testid="composer-done"],
 [data-testid="permission-allow"],
 [data-testid="permission-deny"] {
@@ -271,16 +300,19 @@
 }
 
 [data-testid="composer-send"],
+[data-testid="add-send"],
 [data-testid="permission-allow"] {
   border-color: var(--color-accent-primary, AccentColor);
 }
 
 [data-testid="composer-send"]:hover:not(:disabled),
+[data-testid="add-send"]:hover:not(:disabled),
 [data-testid="permission-allow"]:hover:not(:disabled) {
   background-color: var(--button-background-color-hover, color-mix(in srgb, currentColor 17%, transparent));
 }
 
 [data-testid="composer-send"]:active:not(:disabled),
+[data-testid="add-send"]:active:not(:disabled),
 [data-testid="permission-allow"]:active {
   background-color: var(--button-background-color-active, color-mix(in srgb, currentColor 30%, transparent));
 }
@@ -289,6 +321,7 @@
    different color pairing — matching that here keeps this button
    legible as a button, in both themes, the same way. */
 [data-testid="composer-send"]:disabled,
+[data-testid="add-send"]:disabled,
 [data-testid="composer-done"]:disabled,
 [data-testid="permission-allow"]:disabled {
   opacity: var(--button-opacity-disabled, 0.5);
@@ -306,14 +339,14 @@
   background-color: var(--button-background-color-ghost-hover, var(--button-background-color-ghost));
 }
 
-#skink-next-shell h1 {
+.skink-pane-root h1 {
   margin: 0;
   font-family: Georgia, serif;
   font-weight: normal;
   overflow-wrap: anywhere;
 }
 
-#skink-next-shell :is(button, input):focus-visible {
+.skink-pane-root :is(button, input):focus-visible {
   outline: var(--focus-outline, 2px solid Highlight);
   outline-offset: var(--focus-outline-offset, 2px);
 }
@@ -352,6 +385,26 @@
 
 .skink-item {
   border-block-start: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+  /* Always reserved, matching the row's own ambient background (Canvas,
+     same as #root), so marking the open row below never changes this
+     row's own rect, or any other row's. Canvas, not transparent: under
+     forced colors, a literal "transparent" border-color still gets
+     filtered to a visible foreground color, same as any other literal —
+     only a system color keyword is kept as itself. */
+  border-inline-start: 4px solid Canvas;
+}
+
+/* The open row: a soft fill edge to edge, plus a solid bar (not a
+   background or box-shadow alone, since forced-colors mode drops both)
+   that's distinct from the needs-you dot, the checkbox and the focus
+   outline — none of which this touches. */
+.skink-item[data-open] {
+  background-color: var(--background-color-box, Canvas);
+  /* SelectedItem, not Highlight (the focus outline's own fallback, used
+     elsewhere in this file): a different system color keeps this from
+     reading as a focus ring in forced-colors mode, where both fall back
+     to a literal color rather than a custom one. */
+  border-inline-start-color: var(--color-accent-primary, SelectedItem);
 }
 
 .skink-item fieldset {
@@ -450,9 +503,11 @@
   overflow: hidden;
 }
 
-/* A run's own failure (ui/next/shell.tsx's fullStatus) says more than two
-   lines can hold — the advice after "There isn't enough free memory…"
-   must stay on screen. */
+/* The row's own status (the only current use of .skink-item-note) always
+   gets this too, so the clamp above never actually bites it: a fixed
+   status is one of a short, known set of sentences that must always be
+   fully visible, and a run's own failure (test_too_little_memory_still_
+   lets_the_list_work) must stay in plain, readable words too. */
 .skink-item-note.skink-item-note-full {
   display: block;
   -webkit-line-clamp: unset;
@@ -507,12 +562,13 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  /* Not centered: a page opening beside it narrows the column, and nothing
-     in it may move sideways. */
-  max-width: 44rem;
 }
 
-/* The buttons sit under the box, from the left, for the same reason. */
+/* The conversation's own column is 420px (shell.xhtml): too narrow for
+   the reply box and Send/Done on one line, so the box gets its own
+   full-width row below them — unlike the list's own add box above
+   (.skink-list .skink-composer), which has only the reply box and Go,
+   and stays on one row at any width this shell allows. */
 .skink-conversation .skink-composer {
   flex-wrap: wrap;
 }
@@ -535,10 +591,24 @@
   border-block-end: 1px solid var(--border-color-deemphasized, ThreeDShadow);
 }
 
-.skink-item-head h1 {
+.skink-item-head h2 {
   flex: 1;
   min-width: 0;
   font-size: 1.25rem;
+  /* The same rules .skink-pane-root h1 gave this heading before it
+     became an h2: margin and the heading's own typeface are an h1's
+     doing, not .skink-pane-root's selector, so becoming an h2 silently
+     dropped them to the browser's own h2 defaults. */
+  margin: 0;
+  font-family: Georgia, serif;
+  font-weight: normal;
+  overflow-wrap: anywhere;
+  /* A name has no length limit elsewhere (the add box, an edit): bound
+     the height on screen, not the name itself, so the reply box, Done
+     and a question below it never go off the bottom of the window. The
+     rest of a long name is still there, reachable by scrolling. */
+  max-height: 4.5em;
+  overflow-y: auto;
 }
 
 .skink-asking-area {

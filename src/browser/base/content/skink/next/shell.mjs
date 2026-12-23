@@ -172,6 +172,10 @@ window.addEventListener("DOMWindowClose", e => {
 
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
+// shell.xhtml's own stylesheet reads "pages" to split the list/page column
+// when no item is open at all; the open item's own conversation is a fixed
+// column regardless of "pages" (its own [open] rule). This attribute
+// doesn't flip again while the same page is loading.
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
@@ -407,10 +411,10 @@ function overlayAnchor() {
   return { left: r.left + r.width * 0.3, top: r.top + r.height * 0.3 };
 }
 
-// A small marker inside #root (the chat column), created here (chrome JS)
+// A small marker inside #root (the list column), created here (chrome JS)
 // rather than from the React bundle, so the tooltip demo below has a real
 // "anchor element inside #root" to sit near, the way a real tooltip would
-// anchor to a chat button. Appended once, lazily: by the time anything
+// anchor to a list control. Appended once, lazily: by the time anything
 // calls tooltip() the bundle's one-shot render into #root has long
 // settled, so adding a sibling child here doesn't race React's own commit.
 const root = document.getElementById("root");

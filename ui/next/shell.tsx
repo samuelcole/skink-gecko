@@ -11,7 +11,7 @@
 // thin: components that render the list and one item's TaskView
 // (ui/src/agent/task.ts) as they come.
 
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
@@ -107,6 +107,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   // The list of an agent that has closed, and the tasks it was holding.
   const closedRef = useRef<TaskList | undefined>(undefined);
   const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
+  // The task that was open when an agent closed. The next one opens it again.
+  const openRef = useRef<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
   const [model, setModel] = useState("");
@@ -132,6 +135,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   useEffect(() => {
     let list: TaskList | undefined;
+    const reopen = openRef.current;
+    let shown = false;
     const handle = boot(wire, {
       onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
@@ -142,6 +147,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
           if (choice.wanted) closedRef.current = listRef.current;
           else list?.releaseWaiting();
           listRef.current = undefined;
+          if (shown) openRef.current = list?.getSnapshot().open ?? null;
         }
         // The agent they were handed to is gone: their text goes back in the box.
         if (nextPhase === "closed" || nextPhase === "unavailable") for (const { resolve } of heldRef.current.splice(0)) resolve(null);
@@ -160,9 +166,23 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         subscribe(() => {
           if (choice.forTasks && !getSnapshot().modelWaiting.length) choice.cancel();
         });
-        setAgent({ wire, client, list });
         const starting = list;
+        const show = () => {
+          shown = true;
+          setAgent({ wire, client, list: starting });
+        };
+        // With a task open, the closed agent's list stays on screen until
+        // this one has the task too, so nothing moves in between.
+        if (reopen === null) show();
+        else setReplacing(true);
         void starting.start().then(() => {
+          if (reopen !== null) {
+            setReplacing(false);
+            if (listRef.current === starting) {
+              void starting.show(reopen);
+              show();
+            }
+          }
           for (const { id, followUp, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp).then(resolve);
         });
       },
@@ -198,7 +218,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -235,28 +255,22 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
   );
 }
 
+// Following the bottom as turns arrive, holding a scrolled-up position as
+// later ones grow underneath it, starting a short conversation at the top
+// and a long one at the bottom, surviving a resize or being hidden and
+// shown again: all of this is shell.css's own layout (.skink-transcript,
+// reversed, around .skink-transcript-list), not this component's job.
 function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
-  const ref = useRef<HTMLOListElement | null>(null);
-  const atBottomRef = useRef(true);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [view]);
-
-  function onScroll() {
-    const el = ref.current;
-    if (el) atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-  }
-
   return (
-    <ol ref={ref} onScroll={onScroll} data-testid="transcript" className="skink-transcript">
-      {view.turns.map((turn, index) => (
-        // Turns have no id of their own on the wire; position is stable
-        // for a view that only ever appends or edits its own last turn.
-        <Turn key={index} turn={turn} onLink={onLink} />
-      ))}
-    </ol>
+    <div data-testid="transcript" className="skink-transcript">
+      <ol className="skink-transcript-list">
+        {view.turns.map((turn, index) => (
+          // Turns have no id of their own on the wire; position is stable
+          // for a view that only ever appends or edits its own last turn.
+          <Turn key={index} turn={turn} onLink={onLink} />
+        ))}
+      </ol>
+    </div>
   );
 }
 
@@ -337,6 +351,7 @@ function putBack(text: string, current: string): string {
 }
 
 function Composer({
+  testId = "composer",
   label,
   action,
   disabled,
@@ -347,7 +362,12 @@ function Composer({
   onStay,
   onDone,
   doneDisabled = false,
+  onClose,
 }: {
+  /** The list's "add an item" box and a conversation's reply box can both
+   * be on screen at once, so each needs its own test-id; "composer" stays
+   * the default for the reply box. */
+  testId?: string;
   label: string;
   action: string;
   disabled: boolean;
@@ -362,6 +382,11 @@ function Composer({
    * anything in it. */
   onDone?: () => void;
   doneDisabled?: boolean;
+  /** While doneDisabled is for a reason this stays stuck for (no agent
+   * to reach), the same button instead reads Close and does this, so
+   * there's always a way out besides Cmd-W: it finishes nothing and
+   * leaves the draft as it was. */
+  onClose?: () => void;
 }) {
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
@@ -394,19 +419,19 @@ function Composer({
 
   return (
     <form
-      data-testid="composer"
+      data-testid={testId}
       className="skink-composer"
       onSubmit={event => {
         event.preventDefault();
         void submit();
       }}
     >
-      <label htmlFor="skink-composer-input" className="skink-visually-hidden">
+      <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
       <textarea
-        id="skink-composer-input"
-        data-testid="composer-input"
+        id={`skink-${testId}-input`}
+        data-testid={`${testId}-input`}
         className="skink-composer-input"
         rows={2}
         value={draft}
@@ -421,16 +446,17 @@ function Composer({
           composingRef.current = false;
         }}
       />
-      <button type="submit" data-testid="composer-send" disabled={disabled || busy || sending || draft.trim() === ""}>
+      <button type="submit" data-testid={`${testId}-send`} disabled={disabled || busy || sending || draft.trim() === ""}>
         {action}
       </button>
       {onDone && (
         <button
           type="button"
           data-testid="composer-done"
-          disabled={doneDisabled}
+          disabled={doneDisabled && !onClose}
           onClick={event => {
-            if (draft !== "") {
+            if (doneDisabled && onClose) onClose();
+            else if (draft !== "") {
               setDraft("");
               inputRef.current?.focus();
             } else if (event.detail < 2) {
@@ -439,7 +465,7 @@ function Composer({
             }
           }}
         >
-          {draft === "" ? "Done" : "Clear"}
+          {doneDisabled && onClose ? "Close" : draft === "" ? "Done" : "Clear"}
         </button>
       )}
     </form>
@@ -511,19 +537,33 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
   const status = rowStatus(item, state, useContext(WaitingNote));
-  // A run's own failure says more than fits in the usual two lines —
-  // the only status here that can.
-  const fullStatus = !!state.runErrors[id];
   const marked = needsYou(item, state);
+  const open = state.open === id;
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
-    if (!done || busy || disabled) return;
+    // Reopened to add something: not archived while open, and the five
+    // seconds start again once it's closed, not from whenever it first
+    // finished.
+    if (!done || busy || disabled || open) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, busy, disabled, id, list]);
+  }, [done, busy, disabled, open, id, list]);
+
+  // A task becoming open — by a click, by Enter adding it, or any other
+  // way — brings its own row into view, moving as little as possible.
+  // Opening also narrows the list to its own column, rewrapping every
+  // row's own name and so changing its height and position: a frame,
+  // not this same effect, so it reads where the row ends up once that
+  // reflow (elsewhere in the tree, its own effect) has already applied,
+  // not before.
+  useEffect(() => {
+    if (!open) return;
+    const raf = requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
 
   async function remove() {
     const row = rowRef.current;
@@ -533,7 +573,9 @@ function Row({
     // since moved to something else stays there.
     const now = document.activeElement;
     if (!now || now === document.body || now === document.documentElement || row?.contains(now)) {
-      document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+      // The list's own box, not a conversation's reply box: the list is
+      // always on screen, so it's always there to receive the keyboard.
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
     }
   }
 
@@ -555,7 +597,7 @@ function Row({
   }
 
   return (
-    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} className="skink-item">
+    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} data-open={open || undefined} className="skink-item">
       <fieldset disabled={disabled || state.removing.includes(id)}>
         <legend className="skink-visually-hidden">{name}</legend>
         <input
@@ -563,12 +605,18 @@ function Row({
           data-testid="item-check"
           aria-label={`Done: ${name}`}
           checked={done}
-          onChange={event => void list.tick(id, event.target.checked)}
+          // Ticking the open row does what its own Done button does:
+          // finish() closes the conversation at once if this is the one
+          // open, through the same list method, rather than leaving the
+          // reply box behind for some later pass (list.archive()) to pull
+          // out from under whoever's still typing. Unticking is still a
+          // plain tick(false): there's nothing open to close.
+          onChange={event => void (event.target.checked && open ? list.finish(id) : list.tick(id, event.target.checked))}
         />
         <span className="skink-item-mark">{marked && <span id={`needs-you-${id}`} role="img" aria-label="Needs you" title="Needs you" />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={marked ? `needs-you-${id}` : undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
@@ -587,10 +635,15 @@ function Row({
               }}
             />
           )}
+          {/* Never cut, whatever the status: a fixed one is one of a
+              short, known set of sentences that must always be fully
+              visible, and a run's own failure (test_too_little_memory_
+              still_lets_the_list_work) must stay in plain, readable
+              words too — nothing here currently needs shortening. */}
           {/* A download's every percent would be read aloud. */}
           <div aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
             {status && (
-              <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
+              <p data-testid="item-status" className="skink-item-note skink-item-note-full">
                 {status}
               </p>
             )}
@@ -623,7 +676,7 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
     const wasHere = rowRef.current?.contains(document.activeElement);
     void change();
     // The button is going; don't leave the keyboard nowhere.
-    if (wasHere) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    if (wasHere) document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
   }
 
   return (
@@ -683,13 +736,27 @@ function Conversation({
     }
   }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
 
+  // Stopped before it started: there's no conversation to reply to.
+  const unstarted = !busy && !item.sessionId;
+  useEffect(() => {
+    // The reply box had the keyboard and can't keep it.
+    const focused = document.activeElement;
+    if (!disabled && unstarted && (!focused?.closest("#root, #conversation-root") || focused.matches(":disabled"))) {
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+    }
+  }, [disabled, unstarted]);
+
+  const headingId = `conversation-title-${id}`;
   return (
-    <main className="skink-conversation">
+    // A region, not a second <main>: the list (below) is the document's
+    // one main landmark. Named by its own heading, an h2 under the one
+    // page h1 (the list's own), not a second top-level heading.
+    <section className="skink-conversation" data-testid="conversation" aria-labelledby={headingId}>
       <div className="skink-item-head">
-        <button type="button" data-testid="back" onClick={() => void list.show(null)}>
-          ← List
-        </button>
-        <h1>{itemName(item)}</h1>
+        {/* tabIndex: shell.css bounds this heading's own height for a
+            long name, scrolling inside it — reachable from the keyboard,
+            since a heading isn't in the tab order on its own. */}
+        <h2 id={headingId} tabIndex={0}>{itemName(item)}</h2>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
       <Transcript view={view} onLink={openLink} />
@@ -700,21 +767,27 @@ function Conversation({
       <Composer
         label="Reply"
         action="Send"
-        // Stopped before it started: there's no conversation to reply to.
-        disabled={disabled || (!busy && !item.sessionId)}
+        disabled={disabled || unstarted}
         busy={busy}
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled}
+        onClose={() => void list.show(null)}
       />
-    </main>
+    </section>
   );
 }
 
 /** The shell lays pages out itself; the wire only needs a place to be given. */
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
+
+// The open item's conversation portals here (shell.xhtml), a sibling of
+// #panes, so the list and the conversation can both be on screen at once.
+const conversationRootOrNull = document.getElementById("conversation-root");
+if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversation-root");
+const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
@@ -773,6 +846,27 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
+  // The conversation renders exactly when open && agent && list (below);
+  // the root's own "open" attribute, which the shell's layout reads, is
+  // kept exactly in step with that, not just with which item is open.
+  const conversationShown = open !== undefined && !!agent && !!list;
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute("open", conversationShown);
+  }, [conversationShown]);
+  // When a conversation closes, the keyboard goes to the list's own box if
+  // it was in the conversation (gone by now, so it's nowhere) or in the
+  // task's page (still there, but hidden next). Anywhere else, such as the
+  // checkbox that closed it, it stays.
+  const wasOpenRef = useRef(conversationShown);
+  useEffect(() => {
+    if (wasOpenRef.current && !conversationShown) {
+      const now = document.activeElement;
+      if (!now || now === document.body || now === document.documentElement || now.closest("#panes")) {
+        document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+      }
+    }
+    wasOpenRef.current = conversationShown;
+  }, [conversationShown]);
   // Replies and edits are by item; the main composer's own draft is lifted
   // to Shell, so it survives the agent not existing yet.
   const [replies, setReplies] = useState<Record<string, string>>({});
@@ -821,55 +915,67 @@ function ListScreen({
           </button>
         )}
       </div>
-      {open && agent && list ? (
-        <Conversation
-          key={open.identifier}
-          item={open}
-          state={state}
-          agent={agent}
-          disabled={disabled}
-          draft={replies[open.identifier] ?? ""}
-          setDraft={next =>
-            setReplies(all => {
-              const id = open.identifier;
-              return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
-            })
-          }
-          permissionRequest={permissionRequest}
-          setPermissionRequest={setPermissionRequest}
+      {
+        // Always rendered, from the first frame, agent or not: full width
+        // until an item is open, then a column beside it. Switching
+        // conversations is clicking a different row, below, which stays
+        // on screen the whole time.
+      }
+      <main className="skink-list">
+        <h1 data-testid="list-heading">What’s next?</h1>
+        <Composer
+          testId="add"
+          label="What’s next?"
+          action="Go"
+          disabled={false}
+          draft={draft}
+          setDraft={setDraftTracked}
+          onSend={text => trySend(text, false)}
+          onStay={text => trySend(text, true)}
         />
-      ) : (
-        <main className="skink-list">
-          <h1 data-testid="list-heading">What’s next?</h1>
-          <Composer
-            label="What’s next?"
-            action="Go"
-            disabled={false}
-            draft={draft}
-            setDraft={setDraftTracked}
-            onSend={text => trySend(text, false)}
-            onStay={text => trySend(text, true)}
-          />
-          <ul data-testid="list">
-            {list &&
-              state.items?.map(item => (
-                <Row
-                  key={item.identifier}
-                  item={item}
-                  state={state}
-                  list={list}
-                  disabled={disabled}
-                  draft={edits[item.identifier] ?? null}
-                  setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
-                />
-              ))}
-            {list &&
-              state.suggestions.map(suggestion => (
-                <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
-              ))}
-          </ul>
-        </main>
-      )}
+        <ul data-testid="list">
+          {list &&
+            state.items?.map(item => (
+              <Row
+                key={item.identifier}
+                item={item}
+                state={state}
+                list={list}
+                disabled={disabled}
+                draft={edits[item.identifier] ?? null}
+                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+              />
+            ))}
+          {list &&
+            state.suggestions.map(suggestion => (
+              <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
+            ))}
+        </ul>
+      </main>
+      {open &&
+        agent &&
+        list &&
+        createPortal(
+          <div className="skink-pane-root">
+            <Conversation
+              key={open.identifier}
+              item={open}
+              state={state}
+              agent={agent}
+              disabled={disabled}
+              draft={replies[open.identifier] ?? ""}
+              setDraft={next =>
+                setReplies(all => {
+                  const id = open.identifier;
+                  return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
+                })
+              }
+              permissionRequest={permissionRequest}
+              setPermissionRequest={setPermissionRequest}
+            />
+          </div>,
+          CONVERSATION_ROOT,
+        )}
     </>
   );
 }
@@ -894,7 +1000,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   );
 
   return (
-    <div id="skink-next-shell" data-goose-version={version}>
+    <div id="skink-next-shell" className="skink-pane-root" data-goose-version={version}>
       <p className="skink-visually-hidden">Skink {version}</p>
       <p
         data-testid="agent-status"

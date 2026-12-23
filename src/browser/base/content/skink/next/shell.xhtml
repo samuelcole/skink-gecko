@@ -24,19 +24,51 @@
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/notices.css"/>
   <html:style>
-    hbox#shell-body { flex: 1; min-height: 0; }
+    /* With a task open and no page, #panes collapses to nothing
+       (shell.mjs's own panes.hidden = !any): the gap it would have filled,
+       between #root and #conversation-root, is otherwise unpainted by any
+       element and falls through to the window's own default appearance,
+       not Canvas — visibly white regardless of dark mode. Same color as
+       #root/#panes below, so the gap reads as part of the same surface. */
+    hbox#shell-body { flex: 1; min-height: 0; background: Canvas; }
+    /* div#root, stack#panes and div#conversation-root sit outside the
+       .skink-pane-root subtree that resets box-sizing for what React draws
+       (shell.css), so a border on a fixed-width one of them needs its own
+       reset too, or it changes that element's own rendered width. */
+    div#root, stack#panes, div#conversation-root { box-sizing: border-box; }
     /* position:relative: shell.mjs's tooltip demo anchors a marker
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
     div#root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
-    /* The chat (#root) fills the window until a page opens; then it
-       keeps a fixed width and the pages take the rest, same idea as
-       skink.xhtml's :root[pages] #chat. */
-    :root[pages] #root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
+    /* The list's own width depends only on the window's width, the same
+       whether a conversation or a page (or both) is what it's sharing
+       the window with — never a second number for "a page, no item
+       open" (an incoming link, say). At 1280px (this window's own
+       default size) this clamps to the same 320px it always has. */
+    :root[open] div#root, :root[pages]:not([open]) div#root {
+      flex: none; width: clamp(170px, 25vw, 320px); border-inline-end: 1px solid ThreeDShadow;
+    }
     stack#panes { flex: 1; min-width: 0; background: Canvas; }
     /* Page prompts hang from here: the page's own top corner. It has the id
        of Firefox's address bar icon, which saving a password looks up. */
     box#identity-icon-box { width: 1px; height: 1px; margin-inline-end: -1px; align-self: flex-start; }
+    /* The open item's conversation, portaled here from the React bundle
+       (ui/next/shell.tsx's CONVERSATION_ROOT). Always a fixed column at
+       the window's right edge once an item is open, whether or not that
+       item has a page: #panes (above), not this, is what a page fills,
+       in the middle between the list and the conversation. */
+    /* display:block, not flex: its one child (the portaled .skink-pane-root
+       wrapper) is a plain block div with no width of its own. A flex
+       *item* doesn't default to filling its container's width the way a
+       block child does, so flex here left the conversation shrunk to its
+       own content width instead of filling this column. */
+    div#conversation-root { display: none; }
+    :root[open] div#conversation-root {
+      /* The window's width alone, same as the list above; at 1280px this
+         clamps to the same 420px it always has. */
+      display: block; flex: none; width: clamp(220px, 33vw, 420px); margin-inline-start: auto;
+      border-inline-start: 1px solid ThreeDShadow;
+    }
     /* The UA default ::backdrop for a modal dialog element dims the whole
        viewport, not just the box the dialog itself sits in. That's real,
        expected top-layer behavior, not something to hide — but it would
@@ -50,6 +82,7 @@
     <html:div id="root"/>
     <box id="identity-icon-box"/>
     <stack id="panes" flex="1" hidden="true"/>
+    <html:div id="conversation-root"/>
   </hbox>
   <!-- The words in Firefox's own prompts, as skink.xhtml loads them. -->
   <linkset>
