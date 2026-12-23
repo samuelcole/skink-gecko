@@ -164,6 +164,11 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setBoots(count => count + 1);
     }
   }));
+  // The menu bar's Settings: where the AI runs is all there is to set. Before
+  // boot below, which asks for what a window was opened for.
+  useEffect(() => wire.app.onSetView(view => {
+    if (view === "settings") choice.change();
+  }), [wire, choice]);
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);

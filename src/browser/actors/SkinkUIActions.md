@@ -333,7 +333,7 @@ is `{channel, type, text}`.
 | Pane | Args | Notes |
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
-| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. |
+| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI shows its question about where Skink's AI runs. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

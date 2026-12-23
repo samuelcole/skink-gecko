@@ -1253,7 +1253,12 @@ export function connect(window) {
 
   let links = null;
   function deliverLink() {
-    if (!links?.pending.length || links.ready !== deliverLink) return;
+    if (links?.ready !== deliverLink) return;
+    if (links.settings) {
+      links.settings = false;
+      emit({ pane: "set-view", args: ["settings"] });
+    }
+    if (!links.pending.length) return;
     links.ready = null;
     const raw = links.pending.shift();
     const url = parseWebUrl(raw);
