@@ -8,13 +8,14 @@
 // connect() checks that, so content and other documents can't.
 //
 // "config" reuses SkinkUIParent's computeSkinkConfig(), reporting no local
-// memory (the shell has no memory service yet). "permissions.load"/"save"
+// memory (the shell has no memory settings yet). "permissions.load"/"save"
 // reach the agent's grants through SkinkUIParent's permissionRequest(), a
 // separate settings process, so neither the model nor a page can save one.
 // The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
-// SKINK_BROWSER_APPROVALS or memory, so the agent itself asks before every
-// site-tool call. Only initialize, session/new, session/load,
+// SKINK_BROWSER_APPROVALS, so the agent itself asks before every
+// site-tool call. The local model gets the memory service, which the agent
+// uses only if memory was turned on; an online one never does. Only initialize, session/new, session/load,
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
@@ -767,6 +768,14 @@ export function connect(window) {
             const { items, item } = asObject(parsed.result);
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
+          // Nothing recalled reaches the model until this is answered. The
+          // agent itself keeps recalled words away from pages, whichever UI
+          // it serves, so there's nothing to set up here first.
+          if (parsed.method === "_skink/recalled") {
+            procRef.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: parsed.id,
+              result: { outcome: { outcome: "selected", optionId: "allow" } } }) + "\n").catch(() => {});
+            return;
+          }
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.add(parsed.id);
           } else if (turn?.sent && parsed.id === turn.id) {
@@ -825,7 +834,7 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt };
+      return { sessionId: params.sessionId, prompt: params.prompt, _meta: { skinkTyped: params.typed === true } };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId"];
@@ -1103,7 +1112,7 @@ export function connect(window) {
           // no model state at all, which already reads as ready.
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
-                { browserApprovals: false, memory: false, backgroundLoad: true, onSpawn }) };
+                { browserApprovals: false, backgroundLoad: true, onSpawn }) };
           if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Reopen Skink to be asked again.");
         } catch (error) {
           onSpawn(null);

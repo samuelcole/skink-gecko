@@ -59,13 +59,17 @@ handles.
 
 `config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
-service, so it reports `localMemory: false`.
+settings yet, so it reports `localMemory: false`.
 
 `open`/`send`/`close` run the host's own, much smaller agent socket: one
 skink-agent process per shell window, started (and read) with
-`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
-`memory` both off, so the agent itself asks before every site-tool call and
-never touches local memory, and `backgroundLoad` on for a local model only
+`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals`
+off, so the agent itself asks before every site-tool call. The local model gets
+the memory service, which the agent uses only if memory was turned on (in the
+old UI, for now); an online model starts with `memory` off. The bundle says
+which prompts were typed in this window (`typed` on `session/prompt`, passed on
+as `_meta.skinkTyped`), and only those are looked up and saved. The host answers
+the agent's `_skink/recalled` itself. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
 at once instead of waiting for the local model to load, and reports the

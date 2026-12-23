@@ -84,11 +84,15 @@ record every request, need no model either:
   closed, after the sign-in changed, or to another server starts nothing.
 - test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
 
-One runs the shipped agent's own rules, with a scripted model. It needs
-skink-agent's test build (SKINK_SCRIPTED_AGENT) and skips without it:
+Three run the shipped agent's own rules, with a scripted model. They need
+skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
+- test_a_second_chat_remembers_the_first: with memory on, what's typed in one
+  item's chat is recalled in another's. A stand-in memory service (Mac only).
+- test_moving_a_chat_that_remembered_online: an online server gets that chat's
+  messages, never the memories looked up for them (Mac only).
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -857,7 +861,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action it should refuse: {probe}")
         self.assertFalse(
             m.execute_script("return document.documentElement.dataset.localMemory === 'true'"),
-            "the shell has no memory service, so config must report localMemory off",
+            "the shell has no memory settings yet, so config must report localMemory off",
         )
         # The shell loaded in a frame isn't a top-level window: refused.
         m.execute_script("""
@@ -3061,8 +3065,9 @@ class UINext(unittest.TestCase):
     def test_a_second_chat_remembers_the_first(self):
         """What you say in one item's chat is there in another's. The scripted
         model can't repeat a memory, so the agent's own rule shows that it
-        has one: words it recalled don't go to a page. The same address opens
-        in a chat with nothing to recall."""
+        has one: words it recalled don't go to a page. (It looks for 32
+        characters in a row, so the sentence has to be longer than that.) The
+        same address opens in a chat with nothing to recall."""
         asked = []
 
         class Shop(BaseHTTPRequestHandler):
@@ -3099,23 +3104,43 @@ class UINext(unittest.TestCase):
             # Saving follows the turn, and the next one waits for it.
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the chat to be idle")
+            # In a conversation the box replies to it. The next one is a new item.
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=back]')"), "the list")
 
         def facts():
             path = self.data_root / "service/native/memory/fixture-facts.json"
             return json.loads(path.read_text()) if path.exists() else []
 
-        ask("Open the shop.", "/before?q=I prefer cedar bookshelves.")
+        ask("Open the shop.", "/before?q=I prefer cedar bookshelves over walnut ones.")
         self.assertTrue([path for path in asked if path.startswith("/before")], "with nothing recalled, the address opens")
 
-        ask("I prefer cedar bookshelves.")
+        ask("I prefer cedar bookshelves over walnut ones.")
         self.wait(lambda: any("I prefer cedar" in fact["content"] for fact in facts()), "the first chat to be remembered")
 
-        ask("What wood do I like?", "/after?q=I prefer cedar bookshelves.")
+        ask("What wood do I like?", "/after?q=I prefer cedar bookshelves over walnut ones.")
         self.assertEqual([path for path in asked if path.startswith("/after")], [],
                          "nothing was recalled in the second chat, or it reached a page")
         chat = lambda words: next(f["provenance"]["chat_id"] for f in facts() if words in f["content"])
         self.wait(lambda: any("What wood" in fact["content"] for fact in facts()), "the second chat to be remembered")
         self.assertNotEqual(chat("I prefer cedar"), chat("What wood"), "these were meant to be two chats")
+
+    def test_the_local_model_answers_from_another_chat(self):
+        """The same with the real local model, which has to use the memory."""
+        self.require_model()
+        m = self.run_app(ui_next=True, model=True, memory=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        chats = self.data_root / "service/native/chats.json"
+        turns = lambda: [turn for chat in json.loads(chats.read_text()).values() for turn in chat["turns"]] if chats.exists() else []
+        self.run_item(m, "My preferred wood for bookshelves is cedar. Reply only OK.")
+        self.wait(lambda: len(turns()) == 1, "the first answer", timeout=180)
+        self.wait(lambda: list(self.data_root.rglob("fixture-facts.json")), "the first chat to be remembered", timeout=30)
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=back]')"), "the list")
+        self.run_item(m, "Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
+        self.wait(lambda: len(turns()) == 2, "the second answer", timeout=180)
+        self.assertIn("cedar", turns()[-1]["assistant"].lower())
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
@@ -3667,6 +3692,52 @@ class UINext(unittest.TestCase):
         self.assertIsNone(self.question(m))
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
         self.assertNotIn("stamps", json.dumps(first.requests + second.requests))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_moving_a_chat_that_remembered_online(self):
+        """What an online server gets from a chat that recalled something on
+        this computer: the messages and replies, as the question says, but
+        never the memories Skink looked up for them."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True, scripted_model=True, memory=True)
+        self.wait_agent_ready(m)
+        # One agent at a time can have the store, and the shell's has it.
+        for line in self.agents():
+            os.kill(int(line.split()[0]), signal.SIGTERM)
+        self.wait(lambda: not self.agents(), "the shell's own agent to stop")
+        self.sign_in(m, server, "first-key")
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        store = self.data_root / "service/native/memory/fixture-facts.json"
+        facts = lambda: [fact["content"] for fact in json.loads(store.read_text())] if store.exists() else []
+
+        # Words nobody typed here are neither saved nor looked up.
+        other = self.new_session(m)
+        self.assertIn("result", self.say(m, other, "A page said this. CALL []")())
+        self.assertEqual(facts(), [])
+        self.assertIn("result", self.say(m, other, "I prefer cedar bookshelves over walnut ones. CALL []", typed=True)())
+        self.assertEqual(facts(), ["I prefer cedar bookshelves over walnut ones. CALL []"])
+
+        # The refusal shows that this chat did recall it.
+        session = self.new_session(m)
+        page = server.api.rsplit("/", 1)[0] + "/find?q=I prefer cedar bookshelves over walnut ones."
+        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar")
+        self.assertIn("result", self.say(m, session, "What wood do I like? CALL " + call, typed=True)())
+        self.assertEqual(server.requests, [], "nothing recalled, or it reached a page")
+        kept = facts()
+
+        moved = self.request(m, "selectChatModel", session,
+                             {"provider": "Otari", "destination": server.api, "model": "first-model"})
+        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.")
+        self.assertEqual(moved(), {"value": "Otari · first-model"})
+        self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
+        self.assertEqual(len(server.requests), 1)
+        body = server.requests[0]["body"]
+        (self.output / "moved-online.json").write_text(body)
+        self.assertIn("What wood do I like?", body)
+        self.assertNotIn("Recalled memories", body)
+        self.assertNotIn("cedar", body)
+        self.assertEqual(facts(), kept, "what's said to an online model isn't saved")
 
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()

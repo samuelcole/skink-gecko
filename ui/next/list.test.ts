@@ -569,3 +569,33 @@ test("a closed connection stops items saying they'll start, and gives their text
   assert.deepEqual(list.getSnapshot().modelWaiting, []);
   assert.deepEqual(prompts(), []);
 });
+
+test("only words typed in this window count as typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }]);
+  const typed = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.typed]);
+  const run = async (id: string, reply?: string) => {
+    void list.run(id, reply);
+    await settle();
+    finish("ok");
+    await settle();
+  };
+  await list.start();
+  await run("i1");
+  await run("i1", "a reply");
+  await list.edit("i1", "from before, edited");
+  await run("i1");
+  await run("i2");
+  await list.edit("i2", "https://example.org/ please");
+  await run("i2");
+  await list.ask("typed here");
+  await settle();
+  finish("ok");
+  await settle();
+  await list.edit("i3", "typed again");
+  await run("i3");
+  assert.deepEqual(typed(), [
+    ["from before", false], ["a reply", true], ["from before, edited", false],
+    ["https://example.org/", false], ["https://example.org/ please", false],
+    ["typed here", true], ["typed again", true],
+  ]);
+});

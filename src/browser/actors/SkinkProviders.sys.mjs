@@ -101,8 +101,9 @@ export function confirmShare(win, { name, destination }) {
   return Services.prompt.confirm(win, "Share this conversation?",
     "Switch this chat to " + name + " at " + destination + "? " +
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
-    "including any page content or tool results in them. The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, saved memories and credentials stay private.");
+    "including any page content or tool results in them. Replies may include things Skink remembered. " +
+    "The new provider also receives tool definitions " +
+    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private.");
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an

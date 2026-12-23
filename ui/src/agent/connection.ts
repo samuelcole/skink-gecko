@@ -75,6 +75,9 @@ export interface LoadSessionParams {
 export interface PromptParams {
   sessionId: string;
   prompt: TextContent[];
+  /** True only if the person typed all of it here. Memory is looked up and
+   * saved only for these; anything else may carry a page's words. */
+  typed?: boolean;
 }
 export interface PromptResult {
   stopReason: string;

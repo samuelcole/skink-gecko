@@ -85,6 +85,9 @@ export class TaskList {
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
   #tickets = new Map<string, { giveUp(): void }>();
+  // The text of items typed in this window. The agent's list doesn't say who
+  // wrote an item, so any other text counts as not typed.
+  #typed = new Map<string, string>();
   #refreshes = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
@@ -249,7 +252,9 @@ export class TaskList {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
-      if (clean) id = (await this.#client.addItem({ text: clean })).identifier;
+      if (!clean) return;
+      id = (await this.#client.addItem({ text: clean })).identifier;
+      this.#typed.set(id, clean);
     });
     if (added && this.#item(id)) {
       if (!stay) void this.show(id);
@@ -261,7 +266,11 @@ export class TaskList {
   edit(id: string, text: string): Promise<boolean> {
     return this.#try(async () => {
       const clean = this.#clean(text);
-      if (clean && clean !== this.#item(id)?.text) await this.#update(id, { text: clean });
+      const before = this.#item(id)?.text;
+      if (!clean || clean === before) return;
+      await this.#update(id, { text: clean });
+      // An edit can keep some of the words that were there.
+      if (before !== undefined && this.#typed.get(id) === before) this.#typed.set(id, clean);
     });
   }
 
@@ -288,6 +297,7 @@ export class TaskList {
     return this.#inTurn(async () => {
       const session = this.#item(id)?.sessionId;
       const removed = await this.#try(() => this.#client.removeItem(id));
+      if (removed) this.#typed.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
         this.#stores.delete(session);
@@ -366,7 +376,8 @@ export class TaskList {
         if (this.#bound !== sessionId) await this.#load(sessionId);
         if (this.#stopped) return;
         prompted = true;
-        await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }] });
+        const typed = followUp !== undefined || this.#typed.get(id) === text;
+        await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed });
       });
       const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
       this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
