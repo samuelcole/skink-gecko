@@ -33,7 +33,7 @@ export interface ListState {
 interface ModelWaitingEntry {
   id: string;
   followUp: string | undefined;
-  resolve(ran: boolean): void;
+  resolve(sent: Sent): void;
 }
 
 /** Whether an item waits for the person: it's open, and Skink isn't on it,
@@ -57,6 +57,11 @@ function readable(error: unknown): string {
   }
   return error instanceof Error ? error.message : String(error);
 }
+
+/** What became of text someone sent: true if it was handled, false if Skink
+ * got it but failed, null if it never reached the agent, so only the box it
+ * came from can keep it. */
+export type Sent = boolean | null;
 
 export class TaskList {
   #client: AcpClient;
@@ -111,9 +116,15 @@ export class TaskList {
     this.#stopTask();
     for (const store of this.#stores.values()) store.dispose();
     this.#listeners.clear();
+    this.releaseWaiting();
+  }
+
+  /** Gives up on what waits for the model, once the agent is gone. */
+  releaseWaiting(): void {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
-    for (const entry of waiting) entry.resolve(false);
+    if (waiting.length) this.#set({ modelWaiting: [] });
+    for (const entry of waiting) entry.resolve(null);
   }
 
   /** A later `_skink/model` push. "Ready" and "failed" are treated alike;
@@ -234,7 +245,7 @@ export class TaskList {
 
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
-  async ask(text: string, stay = false): Promise<boolean> {
+  async ask(text: string, stay = false): Promise<Sent> {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
@@ -244,7 +255,7 @@ export class TaskList {
       if (!stay) void this.show(id);
       void this.run(id);
     }
-    return added;
+    return added || null;
   }
 
   edit(id: string, text: string): Promise<boolean> {
@@ -294,7 +305,7 @@ export class TaskList {
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
       this.#set({ ...cleared, modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
-      entry!.resolve(false);
+      entry!.resolve(null);
       return;
     }
     if (this.#tickets.delete(id)) this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
@@ -311,16 +322,16 @@ export class TaskList {
    * model already is left alone. While the model is still loading, this
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
-  run(id: string, followUp?: string): Promise<boolean> {
+  run(id: string, followUp?: string): Promise<Sent> {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
       this.#state.modelWaiting.includes(id)
     ) {
-      return Promise.resolve(false);
+      return Promise.resolve(null);
     }
     if (!this.#modelReady) {
-      return new Promise<boolean>(resolve => {
+      return new Promise<Sent>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, resolve });
         this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
       });
@@ -328,15 +339,16 @@ export class TaskList {
     return this.#enqueue(id, followUp);
   }
 
-  #enqueue(id: string, followUp: string | undefined): Promise<boolean> {
+  #enqueue(id: string, followUp: string | undefined): Promise<Sent> {
     const ticket = Symbol(id);
     this.#tickets.set(id, ticket);
     this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
     return this.#inTurn(async () => {
-      if (this.#tickets.get(id) !== ticket) return false; // stopped while waiting
+      if (this.#tickets.get(id) !== ticket) return null; // stopped while waiting
       this.#tickets.delete(id);
       this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
       this.#stopped = false;
+      let prompted = false;
       const ran = await this.#tryRun(id, async () => {
         const item = this.#item(id);
         const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
@@ -345,11 +357,12 @@ export class TaskList {
         const sessionId = item.sessionId ?? (await this.#newSession(id));
         if (this.#bound !== sessionId) await this.#load(sessionId);
         if (this.#stopped) return;
+        prompted = true;
         await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }] });
       });
       const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
       this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-      return ran;
+      return prompted ? ran : null;
     });
   }
 

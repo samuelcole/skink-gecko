@@ -142,7 +142,7 @@ test("text the agent can't take is caught here, with a message and nothing sent"
   await settle();
   assert.equal(items[0]!.text, "half an emoji \ufffd");
   const before = sent.filter(m => m.params.action).length;
-  assert.equal(await list.ask("é".repeat(3000)), false);
+  assert.equal(await list.ask("é".repeat(3000)), null);
   assert.match(list.getSnapshot().error!, /too long/);
   assert.equal(sent.filter(m => m.params.action).length, before);
   await list.ask("short");
@@ -154,7 +154,7 @@ test("items run one at a time, in order, each in its own chat", async () => {
   await list.start();
   const one = list.run("i1");
   const two = list.run("i2");
-  assert.equal(await list.run("i2"), false, "already waiting");
+  assert.equal(await list.run("i2"), null, "already waiting");
   await settle();
   assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2"]]);
   assert.equal(list.getSnapshot().items![0]!.status, "running");
@@ -218,7 +218,7 @@ test("stopping, ticking off or removing an item ends its run, waiting or not", a
   const removed = list.remove("i1");
   assert.deepEqual(list.getSnapshot().removing, ["i1"]);
   assert.equal(await removed, true);
-  assert.deepEqual((await Promise.all(runs)).slice(1), [false, false]);
+  assert.deepEqual((await Promise.all(runs)).slice(1), [null, null]);
   assert.deepEqual(prompts(), ["a"]);
   assert.deepEqual(items.map(item => item.text), ["b", "c", "d"]);
   assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued, list.getSnapshot().removing], [null, [], []]);
@@ -248,7 +248,7 @@ test("a follow-up stopped while waiting stays stopped when another is queued aft
   finish("ok");
   await settle();
   finish("ok");
-  assert.deepEqual([await stopped, await wanted], [false, true]);
+  assert.deepEqual([await stopped, await wanted], [null, true]);
   assert.deepEqual(prompts(), ["long", "wanted"]);
 });
 
@@ -360,7 +360,7 @@ test("asking adds the item, opens it and starts it, or keeps the text if it can'
   await list.show(null);
   assert.equal(await list.ask("  "), true);
   failNext({ code: -32603, message: "no" });
-  assert.equal(await list.ask("lost?"), false);
+  assert.equal(await list.ask("lost?"), null);
   assert.deepEqual([list.getSnapshot().items!.length, list.getSnapshot().open, list.getSnapshot().error], [2, null, "no"]);
 });
 
@@ -440,7 +440,7 @@ test("show, edit, tick and remove keep working on an item while it waits for the
   assert.equal(await list.remove("i1"), true);
   assert.deepEqual(items, []);
   assert.deepEqual(list.getSnapshot().modelWaiting, [], "removed from the model queue along with everything else");
-  assert.equal(await ran, false);
+  assert.equal(await ran, null);
 });
 
 test("stop takes a run out of the model queue instead of ever sending it", async () => {
@@ -449,7 +449,7 @@ test("stop takes a run out of the model queue instead of ever sending it", async
   const ran = list.run("i1");
   await settle();
   list.stop("i1");
-  assert.equal(await ran, false);
+  assert.equal(await ran, null);
   assert.deepEqual(list.getSnapshot().modelWaiting, []);
   list.setModelState("ready");
   await settle();
@@ -499,7 +499,7 @@ test("the agent's reasons become messages a person can read, and a failed run fr
   assert.deepEqual(list.getSnapshot().removing, []);
   const bannerBefore = list.getSnapshot().error;
   failNext({ code: -32603, message: "no session" });
-  assert.equal(await list.run("i1"), false);
+  assert.equal(await list.run("i1"), null);
   assert.equal(list.getSnapshot().running, null);
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "no session" }, "a run's own failure shows on the item, not the shared banner");
   assert.equal(list.getSnapshot().error, bannerBefore, "the shared banner is untouched by a run's own failure");
@@ -515,7 +515,7 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
   failNext({ code: -32000, message: "Unsupported or failed agent request", data: { reason: "turn_failed" } });
-  assert.equal(await list.run("i1"), false);
+  assert.equal(await list.run("i1"), null);
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "This didn't work. Try again." });
   assert.equal(list.getSnapshot().error, null, "never the shared banner");
 
@@ -539,7 +539,31 @@ test("an item waiting for the model isn't marked, but one whose run failed is", 
 
   failNext({ code: -32000, message: "Unsupported or failed agent request", data: { reason: "turn_failed" } });
   list.setModelState("ready");
-  assert.equal(await ran, false);
+  assert.equal(await ran, null);
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "This didn't work. Try again." });
   assert.equal(marked("i1"), true, "a failed run needs the person's attention");
+});
+
+test("a run says whether its text ever reached the agent, so text that didn't can go back in the box", async () => {
+  const { list, prompts, failNext } = fakeAgent([{ text: "a", sessionId: "old" }], "loading");
+  await list.start();
+  const stopped = list.run("i1", "stopped");
+  list.stop("i1");
+  assert.equal(await stopped, null, "stopped before it was sent");
+  list.setModelState("ready");
+  await list.show("i1"); // loads the chat, so the next request is the prompt
+  await settle();
+  failNext({ code: -32603, message: "x", data: { reason: "memory" } });
+  assert.equal(await list.run("i1", "sent"), false, "the agent got it, and failed");
+  assert.deepEqual(prompts(), ["sent"]);
+});
+
+test("a closed connection stops items saying they'll start, and gives their text back", async () => {
+  const { list, prompts } = fakeAgent([{ text: "a" }, { text: "b" }], "loading");
+  await list.start();
+  const runs = [list.run("i1"), list.run("i2")];
+  list.releaseWaiting();
+  assert.deepEqual(await Promise.all(runs), [null, null]);
+  assert.deepEqual(list.getSnapshot().modelWaiting, []);
+  assert.deepEqual(prompts(), []);
 });
