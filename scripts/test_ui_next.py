@@ -2030,12 +2030,12 @@ class UINext(unittest.TestCase):
         self.kill_page(m)
         self.wait(lambda: self.notices(m), "the crash notice")
         self.assertEqual(self.notices(m), ["127.0.0.1 stopped working, so Skink reloaded it."])
-        self.assertFalse(m.execute_script("return !!document.querySelector('.notice button')"), "it recovered, so it goes by itself")
+        self.assertFalse(m.execute_script("return !!document.querySelector('.notice:not([leaving]) button')"), "it recovered, so it goes by itself")
         self.wait(ready, "the reloaded page")
         self.kill_page(m)
         self.wait(lambda: len(self.notices(m)) == 2, "the second crash")
         self.assertEqual(self.notices(m)[1], "127.0.0.1 stopped working.")
-        self.assertEqual(m.execute_script("return document.querySelectorAll('.notice button').length"), 1)
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.notice:not([leaving]) button').length"), 1)
 
         # A page can't fill the window with lines, or push out one about a failure with ones that aren't.
         for _ in range(5):
