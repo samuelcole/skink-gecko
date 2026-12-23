@@ -4,15 +4,16 @@
 
 /* Over the bottom of the page. With no page, over the task's own box to type
    in (and a question above that, whose buttons it mustn't cover either), or
-   the bottom of the list. Fixed, so a
+   the bottom of the list, clear of the line that names the model. Fixed, so a
    line coming or going never moves anything. */
 #panes { anchor-name: --page; }
 .skink-conversation .skink-composer { anchor-name: --composer; }
 .skink-conversation .skink-permission { anchor-name: --question; }
+.skink-model { anchor-name: --model; }
 #notices {
   position: fixed;
   z-index: 10;
-  inset: auto anchor(--page right, 0px) anchor(--page bottom, anchor(--question top, anchor(--composer top, 0px))) anchor(--page left, 0px);
+  inset: auto anchor(--page right, 0px) anchor(--page bottom, anchor(--question top, anchor(--composer top, anchor(--model top, 0px)))) anchor(--page left, 0px);
   display: flex;
   flex-direction: column;
   align-items: center;

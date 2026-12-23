@@ -13,7 +13,7 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
+import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -21,7 +21,9 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { needsYou, TaskList, type ListState, type Sent } from "./list.ts";
 import { Markdown } from "./markdown.ts";
-import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
+import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
+import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
+import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
@@ -68,7 +70,59 @@ interface Agent {
   list: TaskList;
 }
 
+function modelChoice(wire: SkinkWireClient, ready: () => void): ModelChoice {
+  return new ModelChoice({
+    async choose(place, onProgress, address) {
+      const stop = wire.providers.onModelProgress(onProgress);
+      try {
+        const result = await wire.providers.chooseProvider(place, address);
+        const error = (result as { error?: unknown } | null)?.error;
+        if (typeof error === "string") throw new Error(error);
+        return result === true;
+      } finally {
+        stop();
+      }
+    },
+    cancel: () => void wire.providers.cancelModel().catch(() => {}),
+    ready,
+  });
+}
+
+const STARTING: Record<Place, string> = {
+  local: "Starting the download",
+  otari: "Connecting",
+  chatgpt: "Waiting for you to sign in",
+};
+
+/** What a task waiting for a model says. */
+function waitingNote({ asking, working, progress }: ChoiceState): string {
+  if (working) return `${progress ?? STARTING[working]}. Starts when done.`.replace("….", "…");
+  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
+}
+const WaitingNote = createContext("");
+
 function useShell(wire: SkinkWireClient, cwd: string) {
+  const listRef = useRef<TaskList | undefined>(undefined);
+  const chosenRef = useRef(false);
+  // The list of an agent that has closed, and the tasks it was holding.
+  const closedRef = useRef<TaskList | undefined>(undefined);
+  const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
+  // Goes up when a model is chosen with no agent to use it, to start one.
+  const [boots, setBoots] = useState(0);
+  const [model, setModel] = useState("");
+  const [missing, setMissing] = useState(false);
+  const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
+  const [choice] = useState(() => modelChoice(wire, () => {
+    chosenRef.current = true;
+    setMissing(false);
+    nameModel();
+    if (listRef.current) listRef.current.setModelState("ready");
+    else {
+      heldRef.current.push(...(closedRef.current?.release() ?? []));
+      closedRef.current = undefined;
+      setBoots(count => count + 1);
+    }
+  }));
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
@@ -82,15 +136,41 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
-        if (nextPhase === "closed") list?.releaseWaiting();
+        if (nextPhase === "closed") {
+          // What waits for the answer about a model can still get one, and
+          // then runs on another agent. Nothing else will start now.
+          if (choice.wanted) closedRef.current = listRef.current;
+          else list?.releaseWaiting();
+          listRef.current = undefined;
+        }
+        // The agent they were handed to is gone: their text goes back in the box.
+        if (nextPhase === "closed" || nextPhase === "unavailable") for (const { resolve } of heldRef.current.splice(0)) resolve(null);
       },
       onReady(client, model) {
-        list = new TaskList(client, cwd, model.state);
+        list = new TaskList(client, cwd, model.state,
+          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false));
+        listRef.current = list;
+        chosenRef.current = false;
+        list.setModelState(model.state, model.reason);
+        setMissing(model.reason === "model_missing");
+        nameModel();
+        // A download or sign-in that tasks asked for shows on them, so it
+        // stops with the last of them.
+        const { subscribe, getSnapshot } = list;
+        subscribe(() => {
+          if (choice.forTasks && !getSnapshot().modelWaiting.length) choice.cancel();
+        });
         setAgent({ wire, client, list });
-        void list.start();
+        const starting = list;
+        void starting.start().then(() => {
+          for (const { id, followUp, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp).then(resolve);
+        });
       },
       onModelState(model) {
-        list?.setModelState(model.state);
+        // Another model has been chosen since, so this one's isn't news.
+        if (chosenRef.current) return;
+        list?.setModelState(model.state, model.reason);
+        setMissing(model.reason === "model_missing");
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
@@ -109,15 +189,16 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const dispose = () => {
       handle.dispose();
       list?.dispose();
+      listRef.current = undefined;
     };
     window.addEventListener("unload", dispose, { once: true });
     return () => {
       window.removeEventListener("unload", dispose);
       dispose();
     };
-  }, []);
+  }, [boots]);
 
-  return { phase, phaseMessageText, agent, link, permissionRequest, setPermissionRequest };
+  return { phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -369,10 +450,10 @@ function Composer({
 const FADE_MS = 5000;
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState): string {
+function rowStatus(item: Item, state: ListState, waiting: string): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
-  if (state.modelWaiting.includes(id)) return "Starts when the model has loaded.";
+  if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
@@ -429,7 +510,7 @@ function Row({
   const done = item.state === "done";
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
-  const status = rowStatus(item, state);
+  const status = rowStatus(item, state, useContext(WaitingNote));
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -506,7 +587,8 @@ function Row({
               }}
             />
           )}
-          <div aria-live="polite">
+          {/* A download's every percent would be read aloud. */}
+          <div aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
             {status && (
               <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                 {status}
@@ -523,6 +605,45 @@ function Row({
           )}
           <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => void remove()}>
             Remove
+          </button>
+        </div>
+      </fieldset>
+    </li>
+  );
+}
+
+/** Something Skink offers. No checkbox and no way to open it, because it
+ * isn't the person's until they start it. */
+function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion; list: TaskList; disabled: boolean }) {
+  const { identifier: id, reason } = suggestion;
+  const name = suggestion.text ?? suggestion.url ?? "";
+  const rowRef = useRef<HTMLLIElement | null>(null);
+
+  function settle(change: () => Promise<unknown>) {
+    const wasHere = rowRef.current?.contains(document.activeElement);
+    void change();
+    // The button is going; don't leave the keyboard nowhere.
+    if (wasHere) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+  }
+
+  return (
+    <li ref={rowRef} data-testid="suggestion" className="skink-item skink-suggestion">
+      <fieldset disabled={disabled}>
+        <legend className="skink-visually-hidden">Suggestion: {name}</legend>
+        <div className="skink-item-body">
+          <p data-testid="suggestion-name">{name}</p>
+          {reason && (
+            <p data-testid="suggestion-reason" className="skink-item-note">
+              {reason}
+            </p>
+          )}
+        </div>
+        <div className="skink-item-actions">
+          <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => settle(() => list.accept(id))}>
+            Start
+          </button>
+          <button type="button" data-testid="suggestion-dismiss" aria-label={`Dismiss: ${name}`} onClick={() => settle(() => list.dismiss(id))}>
+            Dismiss
           </button>
         </div>
       </fieldset>
@@ -553,6 +674,7 @@ function Conversation({
   const openLink = useCallback((url: string) => void wire.links.open(url).catch(() => {}), [wire]);
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
+  const waiting = useContext(WaitingNote);
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
 
   useEffect(() => {
@@ -571,8 +693,8 @@ function Conversation({
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
       <Transcript view={view} onLink={openLink} />
-      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
-        {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
+      <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
+        {disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status)}
       </p>
       {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
       <Composer
@@ -595,7 +717,7 @@ function Conversation({
 const HERE = { left: 0, top: 0, width: 0, height: 0 };
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+  items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
   runErrors: {},
 };
 
@@ -741,6 +863,10 @@ function ListScreen({
                   setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
                 />
               ))}
+            {list &&
+              state.suggestions.map(suggestion => (
+                <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
+              ))}
           </ul>
         </main>
       )}
@@ -749,8 +875,9 @@ function ListScreen({
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
+  const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
@@ -782,14 +909,38 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
-      <ListScreen
-        agent={agent}
-        disabled={!ready}
-        draft={draft}
-        setDraft={setDraft}
-        permissionRequest={permissionRequest}
-        setPermissionRequest={setPermissionRequest}
-      />
+      <WaitingNote value={waitingNote(choosing)}>
+        <ListScreen
+          agent={agent}
+          disabled={!ready}
+          draft={draft}
+          setDraft={setDraft}
+          permissionRequest={permissionRequest}
+          setPermissionRequest={setPermissionRequest}
+        />
+      </WaitingNote>
+      <p className="skink-model">
+        {choosing.working ? (
+          <>
+            <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>
+            <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            {choosing.error && !choosing.asking ? (
+              <span role="alert" data-testid="model-error">The download didn’t finish.</span>
+            ) : (
+              <span data-testid="model-name">Skink’s AI: {model || "not set up yet"}</span>
+            )}
+            <button type="button" data-testid="model-change" onClick={() => choice.change()}>
+              {choosing.error && !choosing.asking ? "Try again" : model ? "Change" : "Set up"}
+            </button>
+          </>
+        )}
+      </p>
+      <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
 }
