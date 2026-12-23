@@ -8179,9 +8179,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         done = send("Look, buy it, then open the next one.", tool("look"), tool("buy"), opening("/next"))
         allow()
         use_while_looking()
-        self.wait(lambda: asks() or done(), "the next step", timeout=30)
-        if asks():
-            allow(answer="deny")  # a no doesn't hand the page back
+        allow(answer="deny")  # a no doesn't hand the page back
         self.wait(done, "the turn to end", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-in-use")
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")

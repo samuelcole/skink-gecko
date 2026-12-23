@@ -475,6 +475,7 @@ export function connect(window) {
       pane.task = sessionId;
       panes.set(sessionId, pane);
       const use = SkinkAgent.uses.get(null);
+      SkinkAgent.uses.delete(null);
       if (use) SkinkAgent.uses.set(sessionId, use);
     }
     window.skinkPaneHost?.adopt(sessionId);
@@ -581,6 +582,7 @@ export function connect(window) {
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const busy = inUse(session);
     if (busy) return busy;
+    const at = Date.now();
     const found = await askPage(global, "Skink:Point", { quote }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
@@ -589,7 +591,7 @@ export function connect(window) {
     if (!found) return { text: "The page isn't answering.", isError: true };
     if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
     // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, at: Date.now() };
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, at };
     return { text: "Highlighted." };
   }
 
@@ -630,7 +632,8 @@ export function connect(window) {
       `${seconds < 2 ? "just now" : seconds + " seconds ago"}, so it's theirs until they write again. ` +
       "Don't try this again, and don't open, highlight or change a page in this answer. You can still read the page and search. " +
       "Answer from what you already have, and tell the user why you stopped, for example: " +
-      "\"You're using this page, so I stopped opening others. Tell me to go on if you'd like more.\"", isError: true };
+      "\"You're using this page, so I stopped opening others. Tell me to go on if you'd like more.\"", isError: true,
+      structuredContent: { skink: "page_in_use" } }; // for skink-agent, which words the step
   }
 
   async function openPane(session, args, signal) {
