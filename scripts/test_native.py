@@ -1689,6 +1689,27 @@ class Native(e2e.Skink):
             self.assertEqual(set(env), {home, "PATH", "SKINK_BROWSER_APPROVALS"} | system)
             self.assertEqual(Path(env[home]).resolve(), (self.root / "goose").resolve())
 
+    def test_gateway_history_folder(self):
+        """A chat reopens only with its own folder."""
+        self.choose_gateway()
+        (self.pages / "shelf.html").write_text("<title>Shelf</title><p>The cedar shelf</p>")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [("webpane_open", {"url": self.url + "/shelf.html"}), ("webpane_read", {})]
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "reply", 30)
+        self.wait_js("the chat's folder", """
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            return actor.directories.has(window.skinkPaneHost.selected().skinkChat.sessionId);
+        """)
+        self.assertEqual(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const {sessionId} = window.skinkPaneHost.selected().skinkChat;
+            const cwd = actor.directories.get(sessionId);
+            return [{sessionId, cwd}, {sessionId, cwd: "/"}, {sessionId: "unrelated", cwd}]
+              .map(params => actor.allows("session/load", params));
+        """), [True, False, False])
+
     def test_gateway_restore(self):
         self.choose_gateway()
         self.server.granted = threading.Event()
@@ -4438,6 +4459,7 @@ if __name__ == "__main__":
                     "Native.test_chatgpt_switch_model",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_history_folder",
                     "Native.test_gateway_onboarding",
                     "Native.test_gateway_onboarding_recovery",
                     "Native.test_gateway_focus",
