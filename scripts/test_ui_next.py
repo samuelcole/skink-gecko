@@ -1017,10 +1017,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/index.html"
 
-        self.assertTrue(
-            m.execute_script("return !!window.skinkPaneHost"),
-            "shell.mjs must install window.skinkPaneHost",
-        )
+        self.wait(lambda: m.execute_script("return !!window.skinkPaneHost"), "shell.mjs to install window.skinkPaneHost")
         m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[url])
         self.wait(
             lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") == url,
