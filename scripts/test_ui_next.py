@@ -637,7 +637,8 @@ class UINext(unittest.TestCase):
             const text = (row, id) => row.querySelector(`[data-testid=${id}]`)?.innerText ?? null;
             return [...document.querySelectorAll('[data-testid=item]')].map(row => ({
               name: text(row, "item-open"), status: text(row, "item-status"),
-              run: text(row, "item-run"), state: row.dataset.state}));
+              run: text(row, "item-run"), state: row.dataset.state,
+              open: row.querySelector('[data-testid=item-open]')?.getAttribute("aria-current") === "true"}));
         """)
 
     def add_item(self, m: Marionette, text: str) -> None:
@@ -651,10 +652,16 @@ class UINext(unittest.TestCase):
     def run_item(self, m: Marionette, text: str) -> None:
         """Enter, in the list's own box: starts Skink on it and opens its
         conversation (there's no back button in the three-column shell;
-        switching away is clicking a different item's own row)."""
+        switching away is clicking a different item's own row). Waits for
+        this item itself to be the one marked open, not just for any
+        conversation to be showing: two items can share the same name (for
+        example the same URL with a different query string isn't the
+        concern, but a test that types the exact same text twice is), and
+        a conversation already open from an earlier item would otherwise
+        satisfy a weaker wait before the switch actually happens."""
         self.real_type(m, "[data-testid=add-input]", text + Keys.ENTER)
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
-                  "Enter to open the item's conversation")
+        self.wait(lambda: any(row["name"] == text and row["open"] for row in self.rows(m)),
+                  f"{text!r} itself to be the open item's conversation")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
         """The tool-call row (test-id contract) for a tool with a name ending in `title_contains` (e.g. "webpane_open" or
@@ -1528,7 +1535,6 @@ class UINext(unittest.TestCase):
         # item is open is just clicking a different row directly (there's
         # no back button to close one first).
         go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
-        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')")
 
         self.wait_agent_ready(m)
         for name in ("one", "two", "three"):
@@ -1558,8 +1564,11 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-quit")
         for n in (3, 4):
             go(n)
-            self.wait(opened, f"item {n}'s conversation")
-            time.sleep(0.5)
+            # item 1's own conversation is already open at this point, so a
+            # bare "any conversation" check (opened()) is already satisfied
+            # before the switch to item n actually happens; this item
+            # itself being the open one is the real signal.
+            self.wait(lambda n=n: self.rows(m)[n - 1]["open"], f"item {n}'s conversation, not whichever was open before")
             self.assertIsNone(showing(), f"item {n} has no page to bring back")
         go(1)
         self.wait(lambda: showing() == f"{site}/next", "the same page")
@@ -2256,20 +2265,17 @@ class UINext(unittest.TestCase):
         self.run_item(m, f"open {url}")
         self.wait(on_page, "the first item's page")
         self.download(m, "later")
-        # Downloads.onDownloadAdded is its own async event, well before the
-        # server answers (this download is still held): notices.mjs reads
-        # the page's task where the download is noticed, not where it was
-        # clicked, so switching away before that lands a line meant for the
-        # first item on the second's page instead (reproduced down to
-        # 1 second; 5 is a safe margin, confirmed against this build). A
-        # margin here, where the back button's own click and its wait used
-        # to leave one incidentally, waits it out without weakening the
-        # check below. No script-visible signal exists to poll instead:
-        # Downloads.getList(ALL) itself doesn't show this download before
-        # the server responds, which is what "held" delays.
-        time.sleep(5)
         self.run_item(m, f"open {url}?second")
-        self.wait(on_page, "the second item's page")
+        # notices.mjs ties a download to the page it was clicked on
+        # (d.source.browsingContextId), not to whichever task is on show,
+        # so switching away itself isn't the race: it's this test's own
+        # waits (run_item, on_page) passing before the switch has actually
+        # happened. Both are now specific: run_item's own wait is for this
+        # item itself to be the open one (not just any conversation), and
+        # this one further waits for the second item's own address, not
+        # just a title the two pages share.
+        self.wait(lambda: (m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") or "").endswith("?second"),
+                  "the second item's own page, not just a page with the same title")
         go.set()
         saved = self.saved / "later.txt"
         self.wait(lambda: saved.exists() and saved.read_text() == "hello", "the download")
