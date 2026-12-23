@@ -8055,7 +8055,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIsNone(self.question(m))
         self.assertEqual(there.log, [], "nothing goes until the next message")
 
-    @unittest.skipUnless(MAC, "the application menu is macOS only")
     @unittest.skipUnless(MAC, "only a Mac shows a menu bar while no window is open, and only a Mac has a Dock")
     def test_no_menu_opens_a_firefox_window(self):
         """Nothing in the Mac's menu bar or the Dock's menu opens a plain Firefox window, offers a Mozilla
@@ -8075,7 +8074,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         dock = ["macDockMenuNewWindow", "macDockMenuNewPrivateWindow"]
         never = ["menu_newAIWindow", "menu_openFile", "bookmarksRemoteTabsPromo", "historyRemoteTabsPromo", "sync-tabs-menuitem", "sync-setup",
                  "sync-enable", "menu_openFirefoxView", "historyRestoreLastSession", "historyUndoMenu", "historyUndoWindowMenu",
-                 "profiles-menu", "menu_referralsPage"]
+                 "profiles-menu", "menu_referralsPage", "menu_newUserContext"]
         kept = ["menu_newNavigator", "menu_FileQuitItem", "menu_showAllHistory", "bookmarksShowAll", "menu_openDownloads", "sanitizeItem"]
         find = """const [where, id] = arguments;
             const w = where ? Services.wm.getMostRecentWindow(where) : Services.appShell.hiddenDOMWindow, d = w.document;"""
@@ -8088,6 +8087,26 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 }
                 return id.filter(i => { const e = d.getElementById(i); return e && !e.hidden && !e.closest("[hidden]"); });
             """, script_args=[where, ids])
+
+        # Anything else these menus show is new or was missed.
+        fine = [*kept, "menu_close", "menu_closeWindow", "goOfflineMenuitem", "aboutName", "helpSafeMode", "menu_preferences"]
+
+        def strays(where):
+            return m.execute_script(find + """
+                return [...d.querySelectorAll("#file-menu, #history-menu, #bookmarksMenu, #profiles-menu, #tools-menu, #helpMenu")]
+                  .flatMap(menu => [...menu.querySelectorAll("menuitem")])
+                  .filter(i => !i.hidden && !i.closest("[hidden]") && !i.disabled && !i._placesNode && !id.includes(i.id))
+                  .map(i => i.id || i.label || i.dataset.l10nId || i.outerHTML);
+            """, script_args=[where, fine])
+
+        def manage_containers(where):
+            """File > New Container Tab > Manage Containers, which Firefox adds as that menu opens."""
+            m.execute_script(find + """
+                const popup = d.getElementById("menu_newUserContextPopup");
+                popup.dispatchEvent(new w.Event("popupshowing", {bubbles: true}));
+                const item = popup.querySelector("[data-l10n-id=user-context-manage-containers2]");
+                Services.tm.dispatchToMainThread(() => item.doCommand());
+            """, script_args=[where, None])
 
         def choose(where, item):
             m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
@@ -8116,12 +8135,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             seen = shown(where, run + never + list(extra))
             if seen:
                 problems.append(f"{name}: offers {seen}")
+            others = set(strays(where)) - set(seen)
+            if others:
+                problems.append(f"{name}: also offers {sorted(others)}")
             missing = set(kept) - set(shown(where, kept))
             if missing:
                 problems.append(f"{name}: lost {sorted(missing)}")
             # Run even when hidden: Firefox's own code can show an item again.
-            for item in [*run, *extra]:
-                choose(where, item)
+            for item in [*run, *extra, "Manage Containers"]:
+                manage_containers(where) if item == "Manage Containers" else choose(where, item)
                 time.sleep(1)
                 opened = [w for w in windows() if w[0] not in keep]
                 if opened:
@@ -8184,6 +8206,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             problems.append("no window open: New Window didn't open Skink's")
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
+    @unittest.skipUnless(MAC, "the application menu is macOS only")
     def test_the_menus_settings_open_the_choice(self):
         """Skink > Settings asks where Skink's AI runs: with a page on show, a
         task running and a reply half typed, wide and narrow, with the question already up, and with no

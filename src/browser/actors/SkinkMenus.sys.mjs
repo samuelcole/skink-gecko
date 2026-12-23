@@ -28,8 +28,14 @@ const KEPT_COMMANDS = new Set([
   "Tools:Sanitize",
 ]);
 
+// The same, for items that act without a command, in the menus that need it.
+const KEPT_ITEMS = new Set(["aboutName", "helpSafeMode", "menu_preferences"]);
+const FIREFOX_MENUS =
+  "#file-menu, #history-menu, #bookmarksMenu, #profiles-menu, #tools-menu, #helpMenu";
+
 // These have no command of their own.
 const HIDDEN_ITEMS = [
+  "menu_newUserContext",
   "macDockMenuNewWindow",
   "macDockMenuNewPrivateWindow",
   "profiles-menu",
@@ -64,10 +70,16 @@ function hideItems(document) {
       item.hidden = true;
     }
   }
-  for (const item of document.querySelectorAll("#main-menubar menuitem[command]")) {
+  for (const item of document.querySelectorAll(
+    "#main-menubar menuitem[command]"
+  )) {
     if (isOff(document.getElementById(item.getAttribute("command")))) {
       item.hidden = true;
     }
+  }
+  // A bookmark folder's Open All in Tabs.
+  for (const item of document.querySelectorAll("#main-menubar .openintabs-menuitem")) {
+    item.hidden = true;
   }
 }
 
@@ -88,8 +100,10 @@ function onCommand(event) {
     lazy.openSkinkWindow();
   } else if (isOff(target) || HIDDEN_ITEMS.includes(target.id)) {
     event.stopImmediatePropagation();
-  } else if (target.closest("#history-menu, #bookmarksMenu, #profiles-menu")) {
-    // A page, or something Firefox adds as the menu opens (Open All in Tabs).
+  } else if (target.closest("#mainKeyset")) {
+    // A shortcut without a command: home, the sidebars, tabs by number.
+    event.stopImmediatePropagation();
+  } else if (target.closest(FIREFOX_MENUS) && !KEPT_ITEMS.has(target.id)) {
     event.stopImmediatePropagation();
     if (target.localName == "menuitem" && target._placesNode) {
       openInSkink(target._placesNode.uri);
