@@ -603,24 +603,21 @@ export function connect(window) {
     const { signal } = controller;
     try {
       const pane = panes.get(session);
-      if (!pane) return { ok: false, reason: "cantOpen" };
-      const current = webDocument(pane.browser);
+      const current = pane && webDocument(pane.browser);
       const here = current && (url ? sameAddress(current.uri, url) : site && current.uri.host === site);
       if (here) return await markQuoted(pane, text, current.global, signal);
       if (!url) return { ok: false, reason: "cantOpen" };
-      let browser;
-      try {
-        browser = await ensurePaneLoaded(pane, url.href, signal);
-      } catch {
-        return { ok: false, reason: signal.aborted ? "stale" : "cantOpen" };
-      }
+      // The same path and the same safety rules as webpane_open itself
+      // (a 4xx/5xx response, a net error, a stuck load that loses to a
+      // newer one — openPane already knows what each of those means for
+      // this pane), rather than a second copy of that logic here.
+      const opened = await openPane(session, { url: url.href }, signal);
       if (signal.aborted) return { ok: false, reason: "stale" };
-      if (!browser.isConnected || pane.browser !== browser) return { ok: false, reason: "cantOpen" };
-      const loaded = webDocument(browser);
-      // The person may have navigated elsewhere while this was loading: only
-      // the address asked for is ever marked.
-      if (!loaded || !sameAddress(loaded.uri, url)) return { ok: false, reason: "cantOpen" };
-      return await markQuoted(pane, text, loaded.global, signal);
+      if (opened.isError) return { ok: false, reason: "cantOpen" };
+      const afterOpen = panes.get(session);
+      const loaded = afterOpen && webDocument(afterOpen.browser);
+      if (!loaded) return { ok: false, reason: "cantOpen" };
+      return await markQuoted(afterOpen, text, loaded.global, signal);
     } finally {
       if (pointAbort.get(session) === controller) pointAbort.delete(session);
     }
