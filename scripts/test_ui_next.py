@@ -67,6 +67,19 @@ The to-do list, with a scripted agent, needs no model either:
   on the right, without losing its scroll position, its reply draft, the
   keyboard or being re-created, and returns exactly to where it was when
   the page closes.
+- test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it: the
+  list and the box appear, focused and typeable, with no "Connecting to
+  the agent…" text, before a scripted agent's own model ever says it's
+  ready; a run started meanwhile waits, says so on the row and in its
+  conversation, offers Stop, and starts by itself, in order, once the
+  model is — while the list itself, and other items, keep working.
+- test_a_missing_model_still_lets_the_list_work: a scripted agent whose
+  model load fails with "model_missing" still lets the list be used; the
+  plain-language message appears only once something is run, not as an
+  upfront banner.
+- test_the_agent_failing_to_start_says_what_to_do: an agent that exits
+  immediately leaves the window saying, in plain words, that Skink
+  couldn't start and what to do about it.
 
 Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
@@ -91,6 +104,10 @@ Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
 without it:
 
+- test_list_is_usable_while_the_model_loads: the issue's own check, with a
+  forced model-load delay (SKINK_TEST_LOAD_SECONDS). Times the shell
+  document's own clock from navigation to a usable, loaded list, and
+  separately reports (not asserts) how long the app took to launch.
 - test_list_survives_a_restart: items, a ticked-off chore and an item's
   conversation are what the real agent kept, after the app restarts.
 
@@ -257,6 +274,7 @@ def task(**t):
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
 items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
+item_seq = 0
 said = {}
 pages = {}
 def use(name, args):
@@ -314,7 +332,8 @@ while True:
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
-            found = [{"identifier": f"i{len(items) + 1}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
@@ -354,6 +373,139 @@ while True:
 """
 
 
+# A second scripted agent, for the model's own background-load checks: it
+# answers initialize() at once (never waiting on a model), reports the
+# model's own background-load state through initialize's _meta.skink.model
+# and then exactly one _skink/model push, and fails session/prompt in-band
+# — with the exact reason named in DATA/model-state, read by a background
+# thread — once that load has failed. DATA/model-state holds one JSON
+# object, written by the test itself, at whatever point it wants the load
+# to settle; until it exists the agent keeps answering "loading".
+SCRIPTED_AGENT_MODEL = """#!PYTHON -u
+import json, os, select, sys, threading, time
+data = "DATA"
+def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def task(sid, **t):
+    out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
+def update(sid, u):
+    out(method="session/update", params={"sessionId": sid, "update": u})
+print("skink-agent 0.2.0", flush=True)
+items = []
+item_seq = 0
+sessions = 0
+model = {"state": "loading"}
+def watch_model():
+    while True:
+        try:
+            with open(data + "/model-state") as f:
+                state = json.load(f)
+        except FileNotFoundError:
+            time.sleep(0.05)
+            continue
+        model.clear()
+        model.update(state)
+        out(method="_skink/model", params=state)
+        return
+threading.Thread(target=watch_model, daemon=True).start()
+while True:
+    if not select.select([sys.stdin], [], [], 0.1)[0]:
+        continue
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    method = m.get("method")
+    p = m.get("params") or {}
+    if method == "initialize":
+        out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"skink": {"model": dict(model)}}})
+    elif method == "session/new":
+        sessions += 1
+        out(id=m["id"], result={"sessionId": f"s{sessions}"})
+    elif method == "session/load":
+        out(id=m["id"], result={})
+    elif method == "skink/items":
+        found = [i for i in items if i["identifier"] == p.get("id")]
+        if p.get("action") == "add":
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            items += found
+        elif p.get("action") == "remove":
+            items.remove(found[0])
+        elif found:
+            found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+    elif method == "session/prompt":
+        sid = p["sessionId"]
+        text = p["prompt"][0]["text"]
+        with open(data + "/prompts.log", "a") as f:
+            f.write(text + "\\n")
+        update(sid, {"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
+        task(sid, status="running")
+        if model["state"] == "failed":
+            task(sid, status="failed")
+            data_fields = {k: model[k] for k in ("reason", "required", "available") if k in model}
+            out(id=m["id"], error={"code": -32000, "message": "model unavailable", "data": data_fields})
+            continue
+        answer = text[len("say "):] if text.startswith("say ") else text
+        update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}})
+        for i in items:
+            if i.get("sessionId") == sid:
+                i["result"] = answer
+        task(sid, status="idle", stopReason="end_turn")
+        out(id=m["id"], result={"stopReason": "end_turn"})
+    elif method == "session/cancel":
+        pass
+"""
+
+
+# A third scripted agent, for the window before the agent itself has even
+# connected: it holds its own readiness line (the one SkinkUIHost waits on
+# before opening the channel at all) until DATA/start exists, so nothing
+# here reaches initialize() — or any other ACP message — until then.
+SCRIPTED_AGENT_HELD_READY = """#!PYTHON -u
+import json, os, sys, time
+data = "DATA"
+while not os.path.exists(data + "/start"):
+    time.sleep(0.05)
+print("skink-agent 0.2.0", flush=True)
+def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+items = []
+item_seq = 0
+sessions = 0
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    method = m.get("method")
+    p = m.get("params") or {}
+    if method == "initialize":
+        out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new":
+        sessions += 1
+        out(id=m["id"], result={"sessionId": f"s{sessions}"})
+    elif method == "skink/items":
+        if p.get("action") == "add" and os.path.exists(data + "/fail-add"):
+            out(id=m["id"], error={"code": -32603, "message": "no"})
+            continue
+        found = [i for i in items if i["identifier"] == p.get("id")]
+        if p.get("action") == "add":
+            item_seq += 1
+            found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
+            items += found
+        elif found:
+            found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+    elif method == "session/prompt":
+        sid = p["sessionId"]
+        text = p["prompt"][0]["text"]
+        with open(data + "/prompts.log", "a") as f:
+            f.write(text + "\\n")
+        out(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}})
+        out(id=m["id"], result={"stopReason": "end_turn"})
+"""
+
+
 class StandIn(BaseHTTPRequestHandler):
     """An Otari server that keeps every request and always answers "Noted."."""
 
@@ -386,10 +538,13 @@ class UINext(unittest.TestCase):
     extra_env: dict = {}
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False, extra_prefs: dict = {},
+                again: bool = False, extra_env: dict = None, extra_prefs: dict = {},
                 data_root: Path = None, scripted_model: bool = False) -> Marionette:
         """again: start the copy this test already ran, with the same profile
-        and data, after quit_app().
+        and data, after quit_app(). extra_env: test-only environment
+        variables for the app process itself (SKINK_TEST_LOAD_SECONDS and
+        friends), forwarded to skink-agent only under skink.goose.dataRoot
+        (see SkinkUIParent.sys.mjs's own startAgent).
 
         data_root: a fresh app copy and a fresh profile, but pointed at an
         already-written skink.goose.dataRoot (an earlier run_app()'s
@@ -397,6 +552,7 @@ class UINext(unittest.TestCase):
 
         scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
         whose model makes exactly the calls a message asks for."""
+        self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -442,10 +598,12 @@ class UINext(unittest.TestCase):
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
             "skink.ui.next": ui_next,
-            # No provider chosen ("--setup") unless a model was asked for:
-            # most checks here never need a live agent, and must not hang
-            # waiting for one. An absolute GGUF path is the only way the
-            # shell's own agent starts; unset means unavailable.
+            # Most checks here never need a live agent anyway, so they skip
+            # a model entirely for speed. An unset or relative pref no
+            # longer means "unavailable" for the new UI: the host
+            # falls back to the default download location and starts the
+            # agent regardless, which then reports the model missing
+            # through the model state, not through a refusal to start.
             "skink.agent.model": model_path,
             "browser.crashReports.onDemand": False,
             "browser.crashReports.unsubmittedCheck.enabled": False,
@@ -1775,6 +1933,356 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(found["convTag"], "main", "the conversation must not be a second <main>")
         self.assertEqual(found["convLabelledby"], "first", "named by its own heading, not a generic label")
         self.assertEqual(found["convHeading"], "h2", "the conversation's own heading is an h2, not a second h1")
+
+    def test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it(self):
+        """The list and the box appear, focused and typeable, without
+        waiting for the model; "Connecting to the agent…" never appears; a
+        run started while the model is still loading waits, says so in
+        plain words on the row and in the conversation, offers Stop, and
+        starts by itself once the model becomes ready, with nothing typed
+        lost. The list itself — opening, editing, ticking and removing any
+        item — keeps working throughout."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        # The model never settles until this test says so, below — so
+        # reaching "ready" here proves the shell didn't wait on it.
+        self.wait_agent_ready(m)
+        # shell.xhtml is a XUL <window> document: there is no document.body.
+        body_text = lambda: m.execute_script("return document.getElementById('root')?.innerText ?? ''")
+        self.assertNotIn("Connecting to the agent", body_text())
+        # The list's own box, not the reply box (which is "composer-input"
+        # here too, but only once a conversation is open): three columns
+        # keep it on its own testid ("add"), distinct from a reply.
+        focused = "return document.activeElement?.dataset.testid"
+        self.wait(lambda: m.execute_script(focused) == "add-input", "the box to have focus on open")
+        self.assertEqual(self.rows(m), [], "no text may claim the list is empty, so this only checks there are no rows")
+        # Not the actual first frame (wait_agent_ready, above, already let
+        # the agent connect) — that's test_the_composer_works_before_the_agent_connects,
+        # below. This only shows the list empty with nothing yet to read.
+        self.screenshot(m, f"{self._testMethodName}-list-empty")
+
+        self.run_item(m, "say The answer.")
+        self.wait(
+            lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+            == "Starts when the model has loaded.",
+            "the item's own conversation, already open from Enter, to say it's waiting for the model",
+        )
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        # No back button: the list is already on screen beside the open
+        # conversation.
+        self.assertNotEqual(self.rows(m), [], "the item to be on the list")
+        self.assertEqual(self.rows(m)[0]["status"], "Starts when the model has loaded.", "the same wording on the row")
+        # Typed while still waiting: nothing here may be lost once it runs.
+        self.add_item(m, "fold the laundry")
+        self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
+                         "a second run started while still loading waits too, in order")
+
+        # A third item, stopped while still waiting: Stop must be offered in
+        # place of Start, and stopping it must keep it off the agent
+        # entirely — never sent, not even once the model is ready.
+        self.add_item(m, "check the weather")
+        self.wait(lambda: self.rows(m)[2]["status"] == "Starts when the model has loaded.",
+                  "the third item to wait for the model too")
+        self.assertIsNotNone(
+            m.execute_script("return document.querySelectorAll('[data-testid=item]')[2].querySelector('[data-testid=item-stop]')"),
+            "a waiting item offers Stop, not Start, which would do nothing")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-stop]")
+        self.wait(lambda: self.rows(m)[2]["status"] in (None, ""), "stopping it while it waits clears its status")
+
+        # The list stays itself while two items still wait: open an earlier
+        # one's conversation, edit it, tick it off and on, then remove it —
+        # none of that needs the model either.
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.innerText") == "Starts when the model has loaded.",
+            "the second item's own conversation, also waiting")
+        # No back button: the list, and this row's own Edit, are already there.
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[1]["name"] == "fold the laundry (edited)", "editing a waiting item")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "done", "ticking a waiting item off stops its own wait")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "open", "and undo")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 2, "removing a waiting item, leaving the first and the stopped one")
+
+        # A fourth item, queued behind the first while both still wait for
+        # the model: proves the agent sees them in the order they were
+        # asked for, not just that each one, in isolation, eventually runs.
+        self.add_item(m, "say second.")
+        self.assertEqual(self.rows(m)[2]["status"], "Starts when the model has loaded.", "queued behind the first, still waiting")
+
+        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when the model has loaded."),
+                  "the first waiting run to start by itself once the model is ready")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "it finishes")
+        self.assertIn(self.rows(m)[1]["status"], (None, ""), "the stopped item is never restarted by itself")
+        self.wait(lambda: self.rows(m)[2]["status"] == "Ready", "the one queued behind it runs next, and finishes too")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "The answer.",
+            "the waiting run's own answer, once it was free to actually run")
+        self.screenshot(m, f"{self._testMethodName}-ready")
+        self.assertEqual(
+            (self.data_root / "prompts.log").read_text().splitlines(),
+            ["say The answer.", "say second."],
+            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order",
+        )
+
+    def test_a_missing_model_still_lets_the_list_work(self):
+        """When the model can't load (a missing file here; too little
+        memory is the same code path with a different reason, covered
+        below), the list still works, and the plain-language message this
+        host rewrote onto the in-band failure (SkinkUIHost.sys.mjs) appears
+        only once something is actually run — on that item, its row and
+        its conversation, not as an upfront banner, and not the shared
+        list-wide one either."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "model-state").write_text(json.dumps({"state": "failed", "reason": "model_missing"}))
+        self.wait_agent_ready(m)
+        self.assertIsNone(m.execute_script(
+            "return document.querySelector('[data-testid=list-error]')"),
+            "nothing may announce the failed load before anyone asks Skink for anything")
+        self.screenshot(m, f"{self._testMethodName}-before")
+
+        # Adding an item starts it (same as the old UI): this is already
+        # "asking Skink for something", so this is where the message must
+        # show up, not before.
+        self.run_item(m, "say This never runs.")
+        self.wait(
+            lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
+            not in ("", "Working…"),
+            "the message to appear once something was actually asked for",
+        )
+        message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
+        self.assertIn("no model on this computer yet", message, f"got: {message!r}")
+        self.assertNotIn("model_missing", message, "a raw reason code must never reach the window")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
+                          "a run's own failure is never the shared, list-wide banner")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+
+        # No back button: the list keeps working after the failure too, right
+        # beside the open conversation.
+        self.assertNotEqual(self.rows(m), [], "the list keeps working after the failure too")
+        self.assertEqual(self.rows(m)[0]["status"], message, "the same message on the row")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["name"] == "say This never runs. (edited)", "editing still works after the failure")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking off still works after the failure")
+        self.real_click(m, "[data-testid=item-remove]")
+        self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
+
+    def test_too_little_memory_still_lets_the_list_work(self):
+        """The other reason a load can fail — too little free memory,
+        with its own required/available byte counts — gets the same
+        plain-language treatment: on the item, row and conversation, no
+        banner, no raw reason or number of bytes. The byte counts here are
+        realistic (not round, short numbers), so the row's text is as long
+        as a real refusal's, and must fit the box that clips it, not just
+        be present in innerText (which reads past any clipping)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "model-state").write_text(json.dumps(
+            {"state": "failed", "reason": "memory", "required": 6_871_947_674, "available": 1_073_741_824}))
+        self.wait_agent_ready(m)
+        self.run_item(m, "say This never runs either.")
+        self.wait(
+            lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
+            not in ("", "Working…"),
+            "the message to appear once something was actually asked for",
+        )
+        message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
+        self.assertIn("isn’t enough free memory", message, f"got: {message!r}")
+        self.assertIn("6.4 GB", message, f"got: {message!r}")
+        self.assertIn("1.0 GB", message, f"got: {message!r}")
+        self.assertNotIn("6871947674", message, "a raw byte count must never reach the window")
+        self.assertNotIn("1073741824", message, "a raw byte count must never reach the window")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
+                          "a run's own failure is never the shared, list-wide banner")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+
+        # No back button: the list keeps working after the failure too, right
+        # beside the open conversation.
+        self.assertNotEqual(self.rows(m), [], "the list keeps working after the failure too")
+        self.assertEqual(self.rows(m)[0]["status"], message, "the same message on the row")
+        # innerText reads the whole string regardless of clipping, so
+        # measure what's actually visible: the status text's own laid-out
+        # range against the element's box, the same way as other clipped
+        # labels elsewhere in this app (see AGENTS.md's "Rendered checks").
+        fit = m.execute_script("""
+            const el = document.querySelector('[data-testid=item-status]');
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            return {fits: text.bottom <= box.bottom + 1, textBottom: text.bottom, boxBottom: box.bottom};
+        """)
+        self.assertTrue(fit["fits"], f"the row cuts the message off: {fit}")
+        self.screenshot(m, f"{self._testMethodName}-row")
+
+    def test_the_agent_failing_to_start_says_what_to_do(self):
+        """"Connecting to the agent…" is gone, and if the agent can't
+        start at all, the window says what's wrong and what to do, in
+        plain words."""
+        m = self.run_app(ui_next=True, agent="#!PYTHON -u\nimport sys\nsys.exit(1)\n")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        def status():
+            return m.execute_script("""
+                const el = document.querySelector('[data-testid=agent-status]');
+                return el && {state: el.dataset.state, text: el.innerText};
+            """)
+        self.wait(lambda: (status() or {}).get("state") == "unavailable", "the status to settle on unavailable")
+        info = status()
+        self.assertTrue(info["text"], "an unavailable agent must still say something, not a blank window")
+        self.assertNotIn("agent", info["text"].lower(), "wording for a non-developer never says \"agent\"")
+        self.screenshot(m, f"{self._testMethodName}-unavailable")
+
+    def test_the_composer_works_before_the_agent_connects(self):
+        """Before the agent has even connected (held here until a file
+        appears, well before initialize() could ever be sent), the box is
+        already enabled and focused, with no "Connecting" text. Enter
+        keeps the typed text in the box; once the agent connects, it's
+        sent exactly once and its conversation opens."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        # The list's own box, not a reply: "add-input" here, not the
+        # "composer-input" a reply box (or main's single screen) would be.
+        box = "[data-testid=add-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        body_text = lambda: m.execute_script("return document.getElementById('root')?.innerText ?? ''")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                  "the box focused before the agent has connected at all")
+        self.assertNotIn("Connecting to the agent", body_text())
+        self.screenshot(m, f"{self._testMethodName}-held")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello",
+                  "Enter keeps the text on screen; nothing can send it yet")
+        (self.data_root / "start").write_text("")
+        # No back button: a conversation on screen is what "opened" means.
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                  "its conversation to open once the agent connects and the queued send goes through")
+        self.wait(lambda: (self.data_root / "prompts.log").exists() and
+                  (self.data_root / "prompts.log").read_text().splitlines() == ["say hello"],
+                  "sent exactly once, only once the hold was released")
+
+    def test_editing_before_the_agent_connects_drops_the_queued_send(self):
+        """Enter before the agent connects queues the typed text; editing
+        the box for real (not Composer's own optimistic clear-and-restore)
+        before it connects abandons that queued send — the edited text
+        stays, and the original message never reaches the agent. Emptying
+        the box entirely is still a real edit, the same as any other: it
+        must abandon the queue too, not just everything but "" ("" is also
+        what Composer's own clear-before-send uses, but only while nothing
+        is queued yet, which is what actually tells the two apart)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        # The list's own box, not a reply.
+        box = "[data-testid=add-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                  "the box focused before the agent has connected at all")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello", "queued, held in the box")
+        self.real_type(m, box, " there")
+        self.wait(lambda: m.execute_script(value) == "say hello there", "a real edit, kept as typed")
+
+        # A second queued send, abandoned by emptying the box instead of
+        # editing it: the bug was that this exact case (an edit down to
+        # "", not away from it) fell through to the exception that only
+        # Composer's own pre-send clear needed, so the first queued send
+        # (not this one) escaped and still reached the agent. Backspace,
+        # not WebElement.clear(): the latter can set the field's value
+        # without an input event React notices, which would make this
+        # pass for the wrong reason (nothing ever reaching setDraftTracked
+        # at all) rather than for the fix actually being right.
+        self.real_type(m, box, Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello there", "queued again, held in the box")
+        self.real_type(m, box, Keys.BACK_SPACE * len("say hello there"))
+        self.wait(lambda: m.execute_script(value) == "", "emptying it for real, kept empty")
+
+        (self.data_root / "start").write_text("")
+        # No back button: a conversation on screen is what "opened" means.
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')") is False,
+                  "never opens a conversation: nothing queued survived the edits")
+        time.sleep(1)  # a wrongly-sent message would have reached this file by now
+        self.assertFalse((self.data_root / "prompts.log").exists(), "neither abandoned message may reach the agent")
+        self.assertEqual(m.execute_script(value), "", "the box is exactly as it was left: empty")
+        self.screenshot(m, f"{self._testMethodName}-after")
+
+    def test_a_queued_send_that_fails_once_the_agent_connects_keeps_the_text(self):
+        """Enter before the agent connects queues the text; if the add
+        itself then fails once the agent connects, the text comes back —
+        the same as a send typed after the agent was already there."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_HELD_READY)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "fail-add").write_text("")
+        # The list's own box, not a reply.
+        box = "[data-testid=add-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                  "the box focused before the agent has connected at all")
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(value) == "say hello", "queued, held in the box")
+        (self.data_root / "start").write_text("")
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script(value) == "say hello",
+                  "a failed add must bring the queued text back, not lose it")
+        # No back button: a conversation on screen is what "opened" means.
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=conversation]')"),
+                          "never opens a conversation: the add itself failed")
+        self.screenshot(m, f"{self._testMethodName}-after")
+
+    def test_a_reply_stopped_before_it_is_sent_keeps_newer_typing_too(self):
+        """A reply that's stopped while it waits was never sent, so it goes
+        back in the box, ahead of anything typed since."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        go = self.data_root / "go"
+        go.write_text("")
+        self.add_item(m, "say First.")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "a conversation to reply in")
+        go.unlink()
+        self.add_item(m, "say Second.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Working…", "another item to keep Skink busy")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        box = "[data-testid=composer-input]"
+        value = f"return document.querySelector('{box}')?.value"
+        self.wait(lambda: m.execute_script(f"return document.querySelector('{box}')?.disabled") is False, "the reply box")
+        self.real_type(m, box, "say Held." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+                  == "Waiting for its turn…", "the reply to wait")
+        self.real_type(m, box, "something newer")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: m.execute_script(value) == "say Held.\n\nsomething newer", "both texts in the box")
+        go.write_text("")
+        # No back button: the list is already there.
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the other item to finish")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(value) == "say Held.\n\nsomething newer", "the unsent text, still in the box")
+        asked = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].map(q => q.innerText)")
+        self.assertEqual(asked, ["say First."], "the stopped reply must never be sent")
+
+    def test_typed_text_survives_an_agent_that_cant_start(self):
+        """Enter's text stays in the box even once the agent is declared
+        unavailable, since nothing could ever have sent it."""
+        m = self.run_app(ui_next=True, agent="#!PYTHON -u\nimport sys\nsys.exit(1)\n")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        # The list's own box, not a reply.
+        box = "[data-testid=add-input]"
+        self.real_type(m, box, "say hello" + Keys.ENTER)
+        def status():
+            return m.execute_script("""
+                const el = document.querySelector('[data-testid=agent-status]');
+                return el && el.dataset.state;
+            """)
+        self.wait(lambda: status() == "unavailable", "the status to settle on unavailable")
+        self.assertEqual(m.execute_script(f"return document.querySelector('{box}')?.value"), "say hello",
+                          "typed text must never vanish just because the agent couldn't start")
+        self.screenshot(m, f"{self._testMethodName}-unavailable")
 
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -3189,6 +3697,104 @@ class UINext(unittest.TestCase):
         self.assertAlmostEqual(scroll_top(), scrolled_to, delta=1,
                                 msg="scrolling up 15px, then a new turn arriving, must not snap back to the bottom")
 
+    def test_list_is_usable_while_the_model_loads(self):
+        """The issue's own acceptance check, against the real pinned agent
+        with a forced background-load delay (SKINK_TEST_LOAD_SECONDS,
+        test-only, forwarded by SkinkUIParent.sys.mjs's startAgent only
+        under skink.goose.dataRoot). Needs --model; skips without it like
+        every other real-agent check here (require_model).
+
+        Seeded with add_item (Shift-Enter): it stays on the list, where
+        "Ready" actually shows — run_item opens the conversation instead,
+        and an open item never says "Ready" on a row that isn't there.
+
+        Timed from the shell document's own clock (performance.now()), not
+        Python's wall clock across the whole app launch: a loaded Mac makes
+        that span flaky for reasons that have nothing to do with this. The
+        poll itself runs well past the forced delay, so a slow app still
+        gets a measured time to fail on, rather than "never became usable".
+        Process launch time is printed, not asserted. This must fail
+        against an app where "ready" itself (and so the list) waits for
+        the full model load.
+
+        Also checks, during the delay: an existing conversation (seeded at
+        ordinary speed first, then reopened on a slow relaunch) opens with
+        no run needed; edit, tick, undo and remove (a second seeded item,
+        so the first stays around for the edit/tick steps) all still
+        work; and a run started during all of that still says it's
+        waiting once that's done, proving the model genuinely hadn't
+        loaded yet."""
+        self.require_model()
+        load_seconds = 20
+
+        m = self.run_app(ui_next=True, model=True)
+        self.wait_agent_ready(m)
+        self.add_item(m, "Reply with only the word heron.")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "the seed item to finish", timeout=MODEL_STEP)
+        self.add_item(m, "Reply with only the word pelican.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the second seed item to finish", timeout=MODEL_STEP)
+        seeded = self.rows(m)[0]["name"]
+        self.quit_app(m)
+
+        started = time.monotonic()
+        m = self.run_app(ui_next=True, model=True, again=True, extra_env={"SKINK_TEST_LOAD_SECONDS": str(load_seconds)})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        print(f"[{self._testMethodName}] process launch to window: {time.monotonic() - started:.1f}s (reported, not asserted)")
+
+        def usable():
+            # The list's own box, not a reply.
+            return m.execute_script("""
+                const composer = document.querySelector('[data-testid=add-input]');
+                const ready = !!composer && !composer.disabled && document.activeElement === composer;
+                const loaded = document.querySelector('[data-testid=item]') !== null;
+                return ready && loaded ? performance.now() : null;
+            """)
+        # Past the whole forced delay: a slow app still gets measured here,
+        # rather than this loop giving up and reporting "never usable".
+        deadline = time.monotonic() + load_seconds + 10
+        elapsed_ms = None
+        while time.monotonic() < deadline:
+            elapsed_ms = usable()
+            if elapsed_ms is not None:
+                break
+            time.sleep(0.1)
+        if elapsed_ms is None:
+            self.fail("the list and box never became usable")
+        print(f"[{self._testMethodName}] usable in {elapsed_ms / 1000:.1f}s, by the shell document's own clock")
+        self.screenshot(m, f"{self._testMethodName}-usable")
+        self.assertLess(
+            elapsed_ms / 1000, 2,
+            f"the list took {elapsed_ms / 1000:.1f}s, by the shell document's own clock, to become usable "
+            f"against a {load_seconds}s model load; it must not wait for the model at all",
+        )
+
+        # During the delay: the existing conversation opens with no run
+        # needed, edit, tick and undo all still work on the first seeded
+        # item, and removing works too, on the second.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: bool(m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText")),
+            "the existing conversation's own answer, with no run needed to see it")
+        # No back button: the list, and this row's own Edit, are already there.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-edit]")
+        self.real_type(m, "[data-testid=item-edit-input]", " (edited)" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["name"] == seeded + " (edited)", "editing during the delay")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking during the delay")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "and undo")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 1, "removing a second seeded item during the delay too")
+
+        self.add_item(m, "Reply with only the word heron.")
+        self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
+                         "still waiting for the model after everything above, not coincidentally already loaded")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
+                  "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)
@@ -3219,6 +3825,8 @@ class UINext(unittest.TestCase):
         ignores stdin and SIGTERM, whether it got stuck before or after
         saying it was ready, and must not block the next open."""
         m = self.run_app(ui_next=True)
+        # The window's own, which would count as one more if it started late.
+        self.wait_agent_ready(m)
         agent = next(Path(m.execute_script(
             'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
         self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
@@ -3555,8 +4163,8 @@ class UINext(unittest.TestCase):
         search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
         threading.Thread(target=search.serve_forever, daemon=True).start()
         self.addCleanup(search.shutdown)
-        self.extra_env = {"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"}
-        m = self.run_app(ui_next=True, model=True)
+        m = self.run_app(ui_next=True, model=True,
+                          extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
 
@@ -3668,15 +4276,26 @@ class UINext(unittest.TestCase):
     def restart(self, m):
         """Quit and start again with the old UI's choice in place. Marionette
         dismisses a prompt that is open when it attaches, so the app starts
-        with no choice (user.js) and the shell reloads once it is attached."""
+        with no choice (user.js); the list is there at once regardless (no
+        local model is ever a reason to wait), and the shell reloads once
+        it is attached."""
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
-        self.wait(lambda: "No local model" in self.status(m), "the shell without a choice")
+        composer = "[data-testid=composer-input]"
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
+                  "the shell without a choice")
         m.execute_script("""
+            window.__skinkRestartMarker = true;
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
             Services.tm.dispatchToMainThread(() => window.location.reload());
         """)
-        self.wait(lambda: "No local model" not in self.status(m), "the shell to reload")
+        # The marker (unlike composer-input, which exists again right after
+        # the reload too) only survives until the navigation that reload()
+        # causes actually happens, so its being gone is what proves the
+        # document, not just the React tree, is the new one.
+        self.wait(lambda: m.execute_script(
+            f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
+            "the shell to reload")
         return m
 
     def question(self, m):
@@ -3699,8 +4318,29 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not self.question(m), "the question to close")
 
     def agents(self):
-        listed = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
-        return [line for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+        """pid and command line of every skink-agent under this test's own
+        app copy. A default local one can already be running with no model
+        chosen at all, so "no agent" means comparing against this, not
+        against []."""
+        listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
+        return [line.strip() for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+
+    def shells_own_local_agent(self):
+        """The baseline agents() list right after the shell's own window
+        opens with no model chosen yet, before this test's own, separate
+        "open" calls add or replace anything: at most the one local agent
+        that can already be running then. A check further down meaning
+        "nothing else started" has to compare against this, not against []."""
+        deadline = time.monotonic() + 3
+        baseline = self.agents()
+        while not baseline and time.monotonic() < deadline:
+            time.sleep(0.1)
+            baseline = self.agents()
+        if baseline:
+            self.assertEqual(len(baseline), 1, f"at most the shell's own local agent may be running here: {baseline}")
+            self.assertNotIn("--gateway", baseline[0], f"must be the local agent, not online: {baseline}")
+            self.assertNotIn("--chatgpt", baseline[0], f"must be the local agent, not online: {baseline}")
+        return baseline
 
     def status(self, m):
         return m.execute_script("return document.querySelector('[data-testid=agent-status]')?.textContent ?? ''") or ""  # nothing while it reloads
@@ -3904,6 +4544,7 @@ class UINext(unittest.TestCase):
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
+        baseline = self.shells_own_local_agent()
         self.sign_in(m, first, "first-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
@@ -3914,7 +4555,7 @@ class UINext(unittest.TestCase):
         self.request(m, "close", 1)()
         self.answer_question(m, True, "Use Otari?")
         opened()
-        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.agents(), baseline)
         m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
 
         # Signed in as someone else while it's up: that yes was for the old one.
@@ -3923,7 +4564,7 @@ class UINext(unittest.TestCase):
         self.sign_in(m, first, "replaced-key")
         self.answer_question(m, True, "Use Otari?")
         self.assertIn("Could not open Otari", opened()["error"])
-        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.agents(), baseline)
 
         # A yes to another server, from another window, ends this one's.
         opened = self.request(m, "open", 1)
@@ -3954,6 +4595,7 @@ class UINext(unittest.TestCase):
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
+        baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
         """
@@ -3976,7 +4618,7 @@ class UINext(unittest.TestCase):
         opened = self.request(m, "open", 1)
         self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
         self.assertIn("needs your OK to use ChatGPT", opened()["error"])
-        self.assertEqual((self.agents(), sent()), ([], "[]"))
+        self.assertEqual((self.agents(), sent()), (baseline, "[]"))
         opened = self.request(m, "open", 1)
         self.answer_question(m, True, "Use ChatGPT?")
         self.assertEqual(opened(), {"value": None})

@@ -130,6 +130,21 @@ export interface PermissionOption {
   [key: string]: unknown;
 }
 
+/** Why the local model failed to load. */
+export type ModelFailureReason = "memory" | "model_missing" | "load_failed";
+
+/** The agent's own background-load state, read once from `initialize`'s
+ * `_meta.skink.model` (see `readModelState`) and again from every later
+ * `_skink/model` push, applied in arrival order (./boot.ts). Only `state`
+ * drives anything here (./list.ts): a failed load still reaches the agent,
+ * which retries and fails in-band on its own `session/prompt`. */
+export interface ModelState {
+  state: "loading" | "ready" | "failed";
+  reason?: ModelFailureReason;
+  required?: number;
+  available?: number;
+}
+
 /** A `session/request_permission` request from the agent, normalized:
  * `requestId` is this request's own JSON-RPC id, turned into a string so it
  * can key a map and travel through a view without caring whether the wire
@@ -221,6 +236,8 @@ const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "expired",
   "cancelled",
 ]);
+const MODEL_LOAD_STATES: ReadonlySet<string> = new Set<ModelState["state"]>(["loading", "ready", "failed"]);
+const MODEL_FAILURE_REASONS: ReadonlySet<string> = new Set<ModelFailureReason>(["memory", "model_missing", "load_failed"]);
 
 function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && TASK_STATUSES.has(value);
@@ -276,6 +293,30 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   }
 }
 
+/** The shape check a `_meta.skink.model` object or a `_skink/model` push's
+ * own `params` must pass before this client reads it. */
+function isModelState(value: unknown): value is ModelState {
+  if (!isRecord(value)) return false;
+  if (typeof value.state !== "string" || !MODEL_LOAD_STATES.has(value.state)) return false;
+  if (value.reason !== undefined && (typeof value.reason !== "string" || !MODEL_FAILURE_REASONS.has(value.reason))) {
+    return false;
+  }
+  if (value.required !== undefined && !Number.isSafeInteger(value.required)) return false;
+  if (value.available !== undefined && !Number.isSafeInteger(value.available)) return false;
+  return true;
+}
+
+/** `initialize`'s own result carries the agent's starting model state at
+ * `_meta.skink.model`, read once, right after `initialize` resolves (see
+ * ./boot.ts). Anything else — no `_meta` at all, a malformed `model` —
+ * reads as `{state: "ready"}`, same as an agent that never mentions one. */
+export function readModelState(initializeResult: unknown): ModelState {
+  const meta = isRecord(initializeResult) ? (initializeResult as { _meta?: unknown })._meta : undefined;
+  const skink = isRecord(meta) ? (meta as { skink?: unknown }).skink : undefined;
+  const model = isRecord(skink) ? (skink as { model?: unknown }).model : undefined;
+  return isModelState(model) ? model : { state: "ready" };
+}
+
 /** The shape check a `_skink/task` push's own `task` field must pass. */
 function isTaskNotification(value: unknown): value is TaskNotification {
   if (!isRecord(value)) return false;
@@ -319,6 +360,7 @@ export class AcpClient {
   #updateHandlers = new Set<(sessionId: string, update: SessionUpdate) => void>();
   #taskHandlers = new Set<(sessionId: string, task: TaskNotification) => void>();
   #permissionHandlers = new Set<(request: PermissionRequest) => void>();
+  #modelHandlers = new Set<(state: ModelState) => void>();
 
   constructor(transport: LineTransport) {
     this.#transport = transport;
@@ -381,6 +423,16 @@ export class AcpClient {
     this.#permissionHandlers.add(handler);
     return () => {
       this.#permissionHandlers.delete(handler);
+    };
+  }
+
+  /** Every `_skink/model` push: the agent's background model load finishing,
+   * loaded or not. Subscribe before calling `initialize()` — a fast-failing
+   * load can have the agent answer both in the same synchronous read. */
+  onModelState(handler: (state: ModelState) => void): Unsubscribe {
+    this.#modelHandlers.add(handler);
+    return () => {
+      this.#modelHandlers.delete(handler);
     };
   }
 
@@ -564,6 +616,16 @@ export class AcpClient {
         return;
       }
       this.#dispatchTask(sessionId, task);
+      return;
+    }
+    if (method === "_skink/model") {
+      // `params` *is* the model state object, with no sessionId or wrapper
+      // key: one model per agent process, not one per session.
+      if (!isModelState(params)) {
+        this.#droppedCount++;
+        return;
+      }
+      this.#dispatchModel(params);
     }
   }
 
@@ -596,6 +658,16 @@ export class AcpClient {
     for (const handler of [...this.#permissionHandlers]) {
       try {
         handler(request);
+      } catch (error) {
+        reportOrLog(error);
+      }
+    }
+  }
+
+  #dispatchModel(state: ModelState): void {
+    for (const handler of [...this.#modelHandlers]) {
+      try {
+        handler(state);
       } catch (error) {
         reportOrLog(error);
       }
