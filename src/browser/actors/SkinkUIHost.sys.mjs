@@ -38,8 +38,8 @@
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, gatewayCredentials, gatewayIdentity,
-  onlineRoute, sameAccount, saveChatRoute, savedGateway } from "resource:///actors/SkinkProviders.sys.mjs";
+import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, forgetChatRoute, gatewayCredentials, gatewayIdentity,
+  gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, savedGateway, savedGateways } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -194,12 +194,18 @@ export function connect(window) {
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once.
   const pendingAgentRequests = new Set();
-  let defaultRoute = null; // the provider the live agent was started with
+  let agentRoute = null; // what the live agent was started with
+  // What new conversations use. Choosing another model changes only this:
+  // the agent takes a route with each prompt, so it needn't restart.
+  let defaultRoute = null;
+  const removals = new Map(); // id of a request to remove an item -> its session
+  const fresh = new Set(); // sessions made here that no model has seen yet
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled}
   let localVerified = false;
+  let ownModel = null; // a model file other than Skink's own that the agent was started with
   // Every pages-registry token ever minted this window, so a stale one is
   // still scrubbed from agent output after the registry that issued it is
   // gone.
@@ -732,7 +738,8 @@ export function connect(window) {
     pendingAgentRequests.clear();
     for (const { record } of saving.values()) record.busy = false;
     saving.clear();
-    defaultRoute = null;
+    removals.clear();
+    agentRoute = defaultRoute = null;
     chatGPT = new Map();
     turn = null;
     if (pendingRegistry) {
@@ -764,12 +771,23 @@ export function connect(window) {
               addressSaved(parsed);
               return;
             }
+            if (removals.has(parsed.id)) {
+              if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
+              removals.delete(parsed.id);
+            }
             const { items, item } = asObject(parsed.result);
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.add(parsed.id);
           } else if (turn?.sent && parsed.id === turn.id) {
+            if (parsed.error?.data?.reason === "other_provider") {
+              void continueHere(turn, procRef);
+              return;
+            }
+            // Where it went, so that a later change of model asks first.
+            if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
+            fresh.delete(turn.session);
             turn = null;
           } else if (pendingRegistry && parsed.id === pendingRegistry.requestId) {
             // session/load's reply carries no sessionId; it's already known
@@ -777,6 +795,7 @@ export function connect(window) {
             const sessionId = pendingRegistry.method === "session/load"
               ? pendingRegistry.knownSessionId : parsed.result?.sessionId;
             if (!parsed.error && typeof sessionId === "string") {
+              if (pendingRegistry.method === "session/new") fresh.add(sessionId);
               pendingRegistry.sessionId = sessionId;
               registry = pendingRegistry;
               registry.update(computeTools(panes.get(sessionId)));
@@ -878,17 +897,18 @@ export function connect(window) {
   }
 
   // The route this conversation's next message takes, asking first if it was
-  // switched online without a yes here, or the sign-in has changed since.
+  // switched online without a yes here, the sign-in has changed since, or
+  // the model for everything has.
   async function agreedRoute(session, current) {
     const record = chatRoute(session);
-    if (!record) {
+    if (!record || record.byDefault) {
       // This agent is tied to the account it started with. Otari's sign-in
       // is watched (watchSignIns), but ChatGPT has nothing to watch.
       if (defaultRoute.provider === "ChatGPT") {
         const now = await onlineRoute(defaultRoute);
         current();
         if (!sameAccount(now, defaultRoute)) {
-          throw new Told("Not sent. ChatGPT is signed in to a different account now. Reopen Skink to use it.");
+          throw new Told("Not sent. ChatGPT is signed in to a different account now. Choose ChatGPT again to use it.");
         }
       }
       // Another window may have replaced the yes this agent started with.
@@ -896,16 +916,49 @@ export function connect(window) {
         throw new Told("Not sent. Skink needs your OK to use " + defaultRoute.provider + ".");
       }
       current();
+      // The agent itself knows when it has no record of its own (it answers
+      // "other_provider"), as long as it's the one the message is for.
+      const same = record ? sameAccount(record.route, defaultRoute)
+        : fresh.has(session) || sameAccount(agentRoute, defaultRoute);
+      if (!same && !agreeToShare(window, session, defaultRoute, true)) throw new Told(notShared(defaultRoute));
+      current();
       return defaultRoute;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
     if ((!record.agreed || !sameAccount(record.route, route)) && !agreeToShare(window, session, route)) {
-      throw new Told("Not sent. You chose not to share this conversation with " + route.provider + ".");
+      throw new Told(notShared(route));
     }
     current();
     return route;
+  }
+
+  function notShared({ provider }) {
+    return "Not sent. " + (provider === "Local" ? "You chose not to continue this conversation with the local model."
+      : "You chose not to share this conversation with " + provider + ".");
+  }
+
+  // The agent says another provider started this conversation, so it goes on
+  // only after a yes.
+  async function continueHere(mine, liveProc) {
+    mine.sent = false;
+    await null; // the question waits for an answer, and this was called from the agent's reader
+    let error = null;
+    try {
+      if (!agreeToShare(window, mine.session, mine.route, true)) error = notShared(mine.route);
+    } catch {
+      error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
+    }
+    if (proc !== liveProc || turn !== mine) return;
+    if (error || mine.cancelled) {
+      turn = null;
+      replyToBundle(mine.id, error ? { error: { code: -32603, message: error } } : { result: { stopReason: "cancelled" } });
+      return;
+    }
+    mine.recorded = mine.sent = true;
+    mine.request.params._meta = { skinkShare: true };
+    await liveProc.stdin.write(JSON.stringify(mine.request) + "\n").catch(() => {});
   }
 
   async function sendPrompt(id, params) {
@@ -920,7 +973,10 @@ export function connect(window) {
     let method = "session/prompt";
     try {
       const route = mine.route = await agreedRoute(params.sessionId, current);
-      if (!sameAccount(route, defaultRoute) || (route.provider === "Otari" && route.model !== defaultRoute.model)) {
+      // Read again: a yes just now is recorded.
+      mine.recorded = !!chatRoute(params.sessionId);
+      if (mine.recorded) params._meta = { skinkShare: true };
+      if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
         method = "_skink/prompt";
         if (route.provider === "Local") {
           if (!localVerified) await verifyLocalModel();
@@ -956,7 +1012,8 @@ export function connect(window) {
       return replyToBundle(id, { result: { stopReason: "cancelled" } });
     }
     mine.sent = true;
-    await liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    mine.request = { jsonrpc: "2.0", id, method, params };
+    await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
 
   // Moves a conversation to another model from its next message on. Returns
@@ -1032,6 +1089,10 @@ export function connect(window) {
     if (msg.method === "session/new" || msg.method === "session/load") {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
+    if (msg.method === "skink/items" && params.action === "remove") {
+      const [session] = [...addresses].find(([, record]) => record.item === params.id) ?? [];
+      if (session) removals.set(msg.id, session);
+    }
     const rebuilt = { jsonrpc: "2.0", method: msg.method, params };
     if (msg.id !== undefined) rebuilt.id = msg.id;
     await proc.stdin.write(JSON.stringify(rebuilt) + "\n");
@@ -1059,11 +1120,109 @@ export function connect(window) {
   function cancelModel() {
     if (!modelJob) return undefined;
     modelJob.cancelled = true;
+    modelJob.stop?.();
     return modelJob.download?.cancel();
   }
 
-  async function installLocalModel() {
-    // A cancelled download may still be closing its file.
+  // Uses `route` from the next message on, once the person agrees.
+  function useByDefault(route, pref) {
+    // Without an agent, the next "open" starts one with it.
+    if (proc) defaultRoute = route;
+    Services.prefs.setStringPref("skink.agent.model", pref);
+    return true;
+  }
+
+  const hostOf = address => {
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : "https://" + address;
+    return URL.canParse(url) ? new URL(url).host : null;
+  };
+
+  async function chooseOtari(job, address) {
+    check(typeof address === "string" && address.length <= 512);
+    const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    let page = null;
+    const otari = otariServices(async url => {
+      page = await window.skinkPaneHost.open(url, { window: true });
+      // A sign-in page is never where a task was, so it isn't kept as that.
+      window.skinkPaneHost.hold(page);
+      job.progress("Sign in to Otari beside this");
+    });
+    job.stop = () => void otari("otari.cancelConnect", []);
+    const saved = () => [...savedGateways().keys()].find(api => new URL(api).host === hostOf(address));
+    async function signIn() {
+      try {
+        const result = await otari("otari.connectChat", [address]);
+        return result === "connected" || result === "cancelled" ? result : "failed";
+      } finally {
+        if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
+      }
+    }
+    let api, route, models;
+    for (let again = false; !models; again = true) {
+      api = saved();
+      if (!api) {
+        const result = await signIn();
+        if (job.cancelled || result === "cancelled") return false;
+        api = saved();
+        check(result === "connected" && api);
+      }
+      // Asked before the server hears from Skink about anything but signing in.
+      route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
+      if (!agreeToUse(window, route) || job.cancelled) return false;
+      try {
+        models = await gatewayModels(window, api);
+      } catch (error) {
+        // A sign-in the server no longer takes is replaced once, unless web
+        // search uses it too.
+        if (again || job.cancelled || error?.name !== "NotAllowedError" || !otari("otari.chatServers", []).includes(api)) throw error;
+        check(await otari("otari.disconnect", [api]) === "revoked");
+      }
+    }
+    if (job.cancelled) return false;
+    const { id: model } = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
+    route = await onlineRoute({ provider: "Otari", destination: api, model });
+    if (job.cancelled) return false;
+    saveGateway({ api, model });
+    return useByDefault(route, "--gateway");
+  }
+
+  async function chooseChatGPT(job) {
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    if (!(await ChatGPT.accounts()).some(a => a.active && a.connected)) {
+      const login = new AbortController();
+      const timer = setTimeout(() => login.abort(), 300000);
+      job.stop = () => login.abort();
+      if (job.cancelled) return false;
+      try {
+        await ChatGPT.connect(null, login.signal);
+      } catch (error) {
+        if (job.cancelled) return false;
+        throw new Told(error?.name === "BrowserUnavailable"
+          ? "Could not open sign-in. Choose a different default browser and try again."
+          : "Could not connect to ChatGPT. " + ChatGPT.failure(error));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (job.cancelled) return false;
+    const route = await onlineRoute({ provider: "ChatGPT" });
+    if (!agreeToUse(window, route) || job.cancelled) return false;
+    const liveProc = proc;
+    if (!liveProc) return useByDefault(route, "--chatgpt");
+    if (!chatGPT.has(route.account)) {
+      const service = await startChatGPT();
+      closeWith(service, liveProc);
+      check(proc === liveProc);
+      chatGPT.set(service.account, service);
+    }
+    const { gateway: { model }, modelName } = chatGPT.get(route.account);
+    if (job.cancelled) return false;
+    return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
+  }
+
+  // One choice at a time: {progress, ended, cancelled, stop?, download?}.
+  async function choose(place, address) {
+    // A cancelled one may still be closing its file or its sign-in.
     while (modelJob?.cancelled) await modelJob.ended.promise;
     check(!modelJob);
     const job = modelJob = {
@@ -1071,22 +1230,32 @@ export function connect(window) {
       ended: Promise.withResolvers(),
     };
     try {
-      const result = await installModel(job, modelDamaged);
+      if (place === "local") return await installLocalModel(job);
+      return await (place === "otari" ? chooseOtari(job, address) : chooseChatGPT(job));
+    } catch (error) {
       if (job.cancelled) return false;
-      if (result.error) {
-        modelDamaged = !!result.damaged;
-        return result;
-      }
-      modelDamaged = false;
-      Services.prefs.setStringPref("skink.agent.model", result);
-      return true;
-    } catch {
-      return job.cancelled ? false :
-        { error: "Skink couldn’t finish the download. Check your connection and free space, then start this again." };
+      return { error: error instanceof Told ? error.message
+        : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
+        : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
+        : "Could not connect to ChatGPT. Check your sign-in, then try again." };
     } finally {
       modelJob = null;
       job.ended.resolve();
     }
+  }
+
+  async function installLocalModel(job) {
+    if (ownModel && agentRoute?.provider === "Local") return useByDefault(LOCAL_ROUTE, ownModel);
+    const result = await installModel(job, modelDamaged);
+    if (job.cancelled) return false;
+    if (result.error) {
+      modelDamaged = !!result.damaged;
+      return result;
+    }
+    modelDamaged = false;
+    localVerified = true;
+    return useByDefault(LOCAL_ROUTE, result);
   }
 
   window.addEventListener("unload", () => {
@@ -1114,7 +1283,10 @@ export function connect(window) {
         // given when absolute; empty or relative falls back to where a
         // downloaded model would be, same as "chooseProvider"'s own default.
         const model = Services.prefs.getStringPref("skink.agent.model", "");
-        const resolvedModel = PathUtils.isAbsolute(model) ? model : modelPath();
+        // One that's gone falls back too, so that a new download is found.
+        const resolvedModel = PathUtils.isAbsolute(model) && await IOUtils.exists(model) ? model : modelPath();
+        if (attempt !== token) return;
+        ownModel = resolvedModel === modelPath() ? null : resolvedModel;
         const provider = { "--gateway": "Otari", "--chatgpt": "ChatGPT" }[model];
         let online = null;
         // A missing or unreadable local model file is never a reason to
@@ -1144,7 +1316,7 @@ export function connect(window) {
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
                 { browserApprovals: false, memory: false, backgroundLoad: true, onSpawn }) };
-          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Reopen Skink to be asked again.");
+          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Choose where Skink’s AI runs to be asked again.");
         } catch (error) {
           onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
@@ -1164,7 +1336,7 @@ export function connect(window) {
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
         const liveProc = proc = started.proc;
-        defaultRoute = started.route;
+        agentRoute = defaultRoute = started.route;
         if (started.service) chatGPT.set(started.service.account, started.service);
         watchSignIns.observe(); // it may have changed while the agent was starting
         if (proc !== liveProc) return;
@@ -1188,8 +1360,20 @@ export function connect(window) {
         return;
       }
 
-      // The agent reads the file at the next prompt, so it isn't restarted.
-      if (action === "chooseProvider" && args[0] === "local") return installLocalModel();
+      if (action === "chooseProvider") {
+        const [place, address] = args;
+        check(["local", "otari", "chatgpt"].includes(place));
+        return choose(place, address);
+      }
+
+      // What new conversations use.
+      if (action === "chatModel") {
+        if (!defaultRoute) return "";
+        const { provider, name, destination } = defaultRoute;
+        return provider === "Local" ? "On " + destination.replace("This", "this") : provider + " · " + name;
+      }
+
+      if (action === "otari.chatServers") return [...savedGateways().keys()].map(api => new URL(api).origin);
 
       if (action === "cancelModel") return cancelModel();
 

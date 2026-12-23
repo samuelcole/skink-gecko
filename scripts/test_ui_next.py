@@ -143,6 +143,7 @@ import zlib
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
@@ -524,12 +525,43 @@ class StandIn(BaseHTTPRequestHandler):
     def keep(self, body=""):
         self.server.requests.append({"path": self.path, "key": self.headers.get("Authorization"), "body": body})
 
+    # With `issues` set to a key, the server also signs apps in and lists
+    # models, for that key only. `sign_in` is "no" to refuse to start one, or
+    # "wait" to show a page.
+    def answer(self, body, kind="application/json"):
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
     def do_GET(self):
         self.keep()
-        self.send_error(404)
+        server = self.server
+        issues, mode = getattr(server, "issues", None), getattr(server, "sign_in", "yes")
+        if issues and self.path.startswith("/v1/oauth/apps/authorize?"):
+            if mode == "no":
+                return self.send_error(403)
+            fields = parse_qs(urlsplit(self.path).query)
+            back = fields["redirect_uri"][0]
+            if mode == "wait" and "49152" not in back:
+                return self.answer("<!doctype html><title>Sign in</title><h1>Sign in to Otari</h1>", "text/html")
+            self.send_response(302)
+            self.send_header("Location", back + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
+            self.end_headers()
+            return None
+        if issues and self.path == "/v1/models":
+            if self.headers.get("Authorization") != "Bearer " + issues:
+                return self.send_error(401)
+            return self.answer(json.dumps({"data": [{"id": "fixture"}]}))
+        return self.send_error(404)
 
     def do_POST(self):
-        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self.keep(body)
+        if self.path == "/v1/oauth/apps/token":
+            return self.answer(json.dumps({"access_token": self.server.issues}))
+        if self.path == "/v1/oauth/apps/revoke":
+            return self.answer("{}")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -1726,7 +1758,8 @@ class UINext(unittest.TestCase):
         stand_in = {"url": f"http://127.0.0.1:{server.server_port}/model", "bytes": len(content),
                     "sha256": hashlib.sha256(content).hexdigest()}
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, extra_env={"SKINK_TEST_MODEL": json.dumps(stand_in)},
-                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}},
+                         extra_prefs={"skink.agent.model": ""})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         models = self.data_root / "service/models"
@@ -3385,6 +3418,177 @@ class UINext(unittest.TestCase):
         self.answer_question(m, False, "Use Otari?")
         self.wait(lambda: "needs your OK" in self.status(m), "the second no")
         self.assertEqual(len(server.requests), before)
+
+    def pick_otari(self, m, server):
+        """From the open question to pressing Connect. After a sign-in that
+        didn't work, the address is already on show."""
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        if not m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"):
+            self.choose(m, "otari")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+        m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
+        self.real_type(m, "[data-testid=choice-server]", server.api)
+        self.press_soon(m, "[data-testid=choice-connect]")
+
+    def press_soon(self, m, selector):
+        """For a button that can bring up one of Gecko's questions at once:
+        that would hold up a script that waits for the click."""
+        m.execute_script("setTimeout(() => document.querySelector(arguments[0]).click(), 0)".replace("arguments[0]", json.dumps(selector)))
+
+    def model_line(self, m):
+        return m.execute_script("return document.querySelector('.skink-model').innerText.replace(/\\s+/g, ' ')")
+
+    def chats(self, server):
+        return [r for r in server.requests if r["path"] == "/v1/chat/completions"]
+
+    def panes(self, m):
+        return m.execute_script("return window.skinkPaneHost.list().map(pane => pane.url)")
+
+    def test_a_first_task_runs_on_otari(self):
+        """From nothing set up: a sign-in that fails, one that's stopped and a
+        no each leave the task to retry, and a yes runs it, untyped, with the
+        same agent. Then another server, from inside the conversation."""
+        first, second = self.stand_in(), self.stand_in()
+        first.issues, second.issues = "first-key", "second-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "not set up yet" in self.model_line(m), "the line that says there's no model")
+        agents = self.agents()
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+        said = lambda: m.execute_script("return document.getElementById('root').innerText")
+
+        # The server won't sign Skink in.
+        first.sign_in = "no"
+        self.add_item(m, "Name a flower")
+        self.choose(m, "otari")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value") == "https://otari.ai",
+                  "Mozilla's server to be filled in")
+        self.screenshot(m, f"{self._testMethodName}-server")
+        self.real_click(m, "[data-testid=choice-back]")
+        self.pick_otari(m, first)
+        self.wait(lambda: "Could not connect to Otari" in said(), "a failed sign-in to say so")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: "isn't set up yet" in status(), "the task to stay, with what to do")
+
+        # Stopped half way.
+        first.sign_in = "wait"
+        self.real_click(m, "[data-testid=item-run]")
+        self.pick_otari(m, first)
+        self.wait(lambda: "Sign in to Otari beside this" in status(), "the task to say what's happening")
+        self.wait(lambda: any("/oauth/apps/authorize" in url for url in self.panes(m)), "the sign-in page")
+        self.screenshot(m, f"{self._testMethodName}-signing-in")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: self.panes(m) == [], "the sign-in page to close")
+        self.assertEqual(self.chats(first), [])
+
+        # Signed in, then no: nothing but the sign-in has reached the server.
+        first.sign_in = "yes"
+        self.real_click(m, "[data-testid=item-run]")
+        self.pick_otari(m, first)
+        self.answer_question(m, False, "Use Otari?", first.api)
+        self.assertFalse([r for r in first.requests if r["path"] == "/v1/models"], "no request with the key before a yes")
+        # The sign-in is kept, so this time only the question is asked.
+        signed_in = len([r for r in first.requests if r["path"].endswith("/token")])
+        self.pick_otari(m, first)
+        self.answer_question(m, True, "Use Otari?", first.api)
+        self.wait(lambda: self.chats(first), "the task to start by itself")
+        self.wait(lambda: status() == "Ready", "it to finish")
+        self.assertEqual(len([r for r in first.requests if r["path"].endswith("/token")]), signed_in)
+        self.assertIn("Name a flower", self.chats(first)[0]["body"])
+        self.assertEqual(self.chats(first)[0]["key"], "Bearer first-key")
+        self.assertEqual(self.agents(), agents, "the agent isn't restarted")
+        self.assertIn("Otari · fixture", self.model_line(m))
+        page = m.execute_async_script("""
+            const done = arguments[0];
+            const file = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "native", "items", "items.json");
+            IOUtils.readUTF8(file).then(done, error => done("error " + error));
+        """)
+        self.assertNotIn("oauth", page, "a sign-in page is never kept as the task's page")
+
+        # Another server, from inside the conversation.
+        self.real_click(m, "[data-testid=item-open]")
+        reply = "[data-testid=composer-input]"
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the conversation")
+        self.real_click(m, "[data-testid=model-change]")
+        self.screenshot(m, f"{self._testMethodName}-change")
+        self.pick_otari(m, second)
+        self.answer_question(m, True, "Use Otari?", second.api)
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice to end")
+        self.real_type(m, reply, "And a tree")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.wait(lambda: "You chose not to share" in said(), "the no to show")
+        self.assertEqual((len(self.chats(first)), self.chats(second)), (1, []))
+        self.real_type(m, reply, "And a bird")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.wait(lambda: self.chats(second), "the message to go to the new server")
+        self.assertIn("Name a flower", self.chats(second)[0]["body"])
+        self.assertEqual(len(self.chats(first)), 1)
+        self.wait(lambda: said().count("Noted.") == 2, "the second answer")
+
+        # After a restart another process, started for that server, has the
+        # list. It goes on with the conversation without asking again.
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.assertIsNone(self.question(m))
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: "Name a flower" in said() and "Noted." in said(), "the earlier conversation")
+        self.real_type(m, reply, "And a fish" + Keys.ENTER)
+        self.wait(lambda: len(self.chats(second)) == 2, "it to go on")
+        self.assertIsNone(self.question(m))
+        self.assertIn("And a bird", self.chats(second)[1]["body"])
+
+        # A server that stops taking the key gets a new sign-in.
+        second.issues = "third-key"
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        self.answer_question(m, True, "Use Otari?", second.api)
+        self.wait(lambda: [r["key"] for r in second.requests if r["path"] == "/v1/models"][-1] == "Bearer third-key",
+                  "the new sign-in to be used")
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m) or m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the task")
+
+        routes = lambda: m.execute_script("return Services.prefs.getBranch('skink.chatRoute.').getChildList('').length")
+        if not self.rows(m):
+            self.real_click(m, "[data-testid=back]")
+        self.assertEqual(routes(), 1)
+        self.real_click(m, "[data-testid=item-remove]")
+        self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
+
+    def test_a_first_task_runs_on_chatgpt(self):
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        fixture = """
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        mode = lambda value: m.execute_script(fixture + "fixture.mode = arguments[0]", script_args=[value])
+        sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
+        said = lambda: m.execute_script("return document.getElementById('root').innerText")
+        mode("deny")
+        self.add_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: "Could not connect to ChatGPT" in said(), "a refused sign-in to say so")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+        # Not now, while the browser waits for the person.
+        mode("hold")
+        self.real_click(m, "[data-testid=choice-chatgpt]")
+        self.wait(lambda: "Waiting for you to sign in" in said(), "the wait")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: "isn't set up yet" in (self.rows(m)[0]["status"] or ""), "the task to stay")
+        mode("ok")
+        self.real_click(m, "[data-testid=item-run]")
+        self.choose(m, "chatgpt")
+        self.answer_question(m, True, "Use ChatGPT?", "OpenAI")
+        self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
+        self.wait(lambda: "ChatGPT · GPT Test" in self.model_line(m), "the line to name it")
 
     def test_moving_a_conversation_online_asks_first(self):
         first, second = self.stand_in(), self.stand_in()

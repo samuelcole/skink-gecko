@@ -70,12 +70,12 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: () => void): ModelChoice {
   return new ModelChoice({
-    async choose(place, onProgress) {
+    async choose(place, onProgress, address) {
       const stop = wire.providers.onModelProgress(onProgress);
       try {
-        const result = await wire.providers.chooseProvider(place);
+        const result = await wire.providers.chooseProvider(place, address);
         const error = (result as { error?: unknown } | null)?.error;
         if (typeof error === "string") throw new Error(error);
         return result === true;
@@ -84,6 +84,7 @@ function modelChoice(wire: SkinkWireClient): ModelChoice {
       }
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
+    ready,
   });
 }
 
@@ -91,12 +92,25 @@ function modelChoice(wire: SkinkWireClient): ModelChoice {
 function waitingNote({ asking, working, progress }: ChoiceState): string {
   if (asking) return "Waiting for you to choose where Skink’s AI runs.";
   if (!working) return "Starts when the model has loaded.";
-  return `${progress ?? "Starting the download"}. Starts when done.`.replace("….", "…");
+  return `${progress ?? (working === "local" ? "Starting the download" : "Connecting")}. Starts when done.`.replace("….", "…");
 }
 const WaitingNote = createContext("");
 
 function useShell(wire: SkinkWireClient, cwd: string) {
-  const [choice] = useState(() => modelChoice(wire));
+  const listRef = useRef<TaskList | undefined>(undefined);
+  const chosenRef = useRef(false);
+  // Goes up when a model is chosen with no agent to use it, to start one.
+  const [boots, setBoots] = useState(0);
+  const [model, setModel] = useState("");
+  const [missing, setMissing] = useState(false);
+  const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
+  const [choice] = useState(() => modelChoice(wire, () => {
+    chosenRef.current = true;
+    setMissing(false);
+    nameModel();
+    if (listRef.current) listRef.current.setModelState("ready");
+    else setBoots(count => count + 1);
+  }));
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
@@ -110,22 +124,30 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
+        if (nextPhase === "closed") listRef.current = undefined;
       },
       onReady(client, model) {
         list = new TaskList(client, cwd, model.state,
           async () => (await choice.ask()) || (choice.getSnapshot().error ?? false));
+        listRef.current = list;
+        chosenRef.current = false;
         list.setModelState(model.state, model.reason);
-        // The download shows on the tasks waiting for it, so it stops with
-        // the last of them.
+        setMissing(model.reason === "model_missing");
+        nameModel();
+        // A download or sign-in that tasks asked for shows on them, so it
+        // stops with the last of them.
         const { subscribe, getSnapshot } = list;
         subscribe(() => {
-          if (choice.getSnapshot().working && !getSnapshot().modelWaiting.length) choice.cancel();
+          if (choice.getSnapshot().working && choice.wanted && !getSnapshot().modelWaiting.length) choice.cancel();
         });
         setAgent({ wire, client, list });
         void list.start();
       },
       onModelState(model) {
+        // Another model has been chosen since, so this one's isn't news.
+        if (chosenRef.current) return;
         list?.setModelState(model.state, model.reason);
+        setMissing(model.reason === "model_missing");
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
@@ -144,15 +166,16 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const dispose = () => {
       handle.dispose();
       list?.dispose();
+      listRef.current = undefined;
     };
     window.addEventListener("unload", dispose, { once: true });
     return () => {
       window.removeEventListener("unload", dispose);
       dispose();
     };
-  }, []);
+  }, [boots]);
 
-  return { phase, phaseMessageText, agent, choice, link, permissionRequest, setPermissionRequest };
+  return { phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -823,7 +846,7 @@ function ListScreen({
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, choice, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
   const ready = phase === "ready";
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
@@ -867,7 +890,24 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           setPermissionRequest={setPermissionRequest}
         />
       </WaitingNote>
-      <ChoiceScreen choice={choice} />
+      <p className="skink-model">
+        {choosing.working && !choosing.asking ? (
+          <>
+            <span data-testid="model-progress">{choosing.progress ?? "Connecting…"}</span>
+            <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <span data-testid="model-name">Skink’s AI: {model || "not set up yet"}</span>
+            <button type="button" data-testid="model-change" onClick={() => choice.change()}>
+              {model ? "Change" : "Set up"}
+            </button>
+          </>
+        )}
+      </p>
+      <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
 }

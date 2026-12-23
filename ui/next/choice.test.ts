@@ -96,3 +96,28 @@ test("cancelling stops the work, and its late result changes nothing", async () 
   choice.cancel();
   assert.equal(await next, false);
 });
+
+test("Otari's sign-in closes the question, and a failure brings it back", async () => {
+  const { choice, calls } = setup();
+  const task = choice.ask();
+  let chosen = choice.choose("otari", "https://otari.ai");
+  assert.equal(choice.getSnapshot().asking, false);
+  calls[0].end.reject(new Error("Could not connect."));
+  await chosen;
+  const { asking, error } = choice.getSnapshot();
+  assert.deepEqual([asking, error], [true, "Could not connect."]);
+  assert.equal(choice.wanted, true);
+  chosen = choice.choose("otari", "https://otari.ai");
+  calls[1].end.resolve(true);
+  await chosen;
+  assert.equal(await task, true);
+});
+
+test("changing the model asks with no task waiting, and says when it's ready", async () => {
+  let ready = 0;
+  const choice = new ModelChoice({ choose: async () => true, cancel() {}, ready: () => void ready++ });
+  choice.change();
+  assert.deepEqual([choice.getSnapshot().asking, choice.wanted], [true, false]);
+  await choice.choose("chatgpt");
+  assert.deepEqual([choice.getSnapshot().asking, ready], [false, 1]);
+});

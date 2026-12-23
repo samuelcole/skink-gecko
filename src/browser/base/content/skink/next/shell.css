@@ -607,3 +607,37 @@
   min-height: 1.45em;
   margin: 0;
 }
+
+.skink-choice-server {
+  display: grid;
+  gap: var(--space-small, 0.5rem);
+  justify-items: start;
+}
+
+.skink-choice-server label,
+.skink-choice-server input {
+  display: block;
+  width: 100%;
+}
+
+/* One line that's always there, so a download's progress moves nothing. */
+.skink-model {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-small, 0.5rem);
+  min-height: 2.25rem;
+  margin: 0;
+  padding: var(--space-xsmall, 0.25rem) var(--space-small, 0.5rem);
+  font-size: 0.85em;
+  color: var(--text-color-deemphasized, GrayText);
+}
+
+#skink-next-shell .skink-model button {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  font: inherit;
+  color: var(--color-accent-primary, LinkText);
+  background: none;
+}

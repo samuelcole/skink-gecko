@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ModelChoice, Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
@@ -29,9 +29,24 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
   },
 ];
 
-export function ChoiceScreen({ choice }: { choice: ModelChoice }) {
+/** `servers` gives the Otari servers already signed in to. */
+export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers: () => Promise<string[]> }) {
   const state = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
+
+  // Otari's server address, once Otari is picked.
+  const [server, setServer] = useState<string | null>(null);
+
+  async function pick(place: Place) {
+    if (place !== "otari") return choice.choose(place);
+    const known = await servers().catch(() => []);
+    setServer(known.at(-1) ?? "https://otari.ai");
+  }
+
+  // A failed sign-in comes back to the address that was typed.
+  useEffect(() => {
+    if (!state.asking && !state.working) setServer(null);
+  }, [state.asking, state.working]);
 
   useEffect(() => {
     if (state.asking) ref.current?.showModal();
@@ -46,18 +61,42 @@ export function ChoiceScreen({ choice }: { choice: ModelChoice }) {
       aria-labelledby="skink-choice-title"
       onCancel={event => {
         event.preventDefault();
+        setServer(null);
         choice.cancel();
       }}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
-      {PLACES.map(({ place, name, needs, detail }) => (
+      {server !== null && (
+        <form
+          className="skink-choice-server"
+          onSubmit={event => {
+            event.preventDefault();
+            if (server.trim()) void choice.choose("otari", server.trim());
+          }}
+        >
+          <label>
+            Otari server
+            <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
+          </label>
+          <small>Skink opens its sign-in page beside this list.</small>
+          <div>
+            <button type="submit" data-testid="choice-connect">
+              Connect
+            </button>{" "}
+            <button type="button" data-testid="choice-back" onClick={() => setServer(null)}>
+              Back
+            </button>
+          </div>
+        </form>
+      )}
+      {server === null && PLACES.map(({ place, name, needs, detail }) => (
         <button
           key={place}
           type="button"
           data-testid={`choice-${place}`}
           className="skink-choice-place"
           disabled={state.working !== null}
-          onClick={() => void choice.choose(place)}
+          onClick={() => void pick(place)}
         >
           <strong>{name}</strong>
           <span>{detail}</span>
@@ -72,7 +111,10 @@ export function ChoiceScreen({ choice }: { choice: ModelChoice }) {
           {state.error}
         </p>
       )}
-      <button type="button" data-testid="choice-cancel" onClick={() => choice.cancel()}>
+      <button type="button" data-testid="choice-cancel" onClick={() => {
+        setServer(null);
+        choice.cancel();
+      }}>
         Not now
       </button>
     </dialog>

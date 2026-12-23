@@ -13,8 +13,10 @@ export type Place = "local" | "otari" | "chatgpt";
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address?: string): Promise<boolean>;
   cancel(place: Place): void;
+  /** There's a model to use from here on. */
+  ready?(): void;
 }
 
 export interface ChoiceState {
@@ -66,23 +68,36 @@ export class ModelChoice {
     return promise;
   }
 
-  async choose(place: Place): Promise<void> {
+  /** Whether a task is waiting for the answer. */
+  get wanted(): boolean {
+    return this.#answer !== null;
+  }
+
+  /** Asks because the person wants to change it, not because a task needs it. */
+  change(): void {
+    if (!this.#state.working) this.#set({ asking: true, error: null });
+  }
+
+  /** `address` is Otari's server. */
+  async choose(place: Place, address?: string): Promise<void> {
     if (this.#state.working) return;
     const attempt = ++this.#attempt;
-    // A download takes a while and shows in the list, so its question goes.
-    this.#set({ asking: place !== "local", working: place, progress: null, error: null });
+    // A download takes a while and shows in the list, and Otari's sign-in is
+    // a page in this window, so for those the question goes.
+    this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
     let ready = false;
     let error: string | null = null;
     try {
       ready = await this.#host.choose(place, progress => {
         if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
-      });
+      }, address);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
     }
     if (attempt !== this.#attempt) return;
-    // Without an answer yet, a sign-in leaves the question up for another go.
-    this.#set({ asking: !ready && this.#state.asking, working: null, progress: null, error });
+    // Without an answer yet, a sign-in puts the question up for another go.
+    this.#set({ asking: !ready && place !== "local", working: null, progress: null, error });
+    if (ready) this.#host.ready?.();
     if (!this.#state.asking) this.#settle(ready);
   }
 
