@@ -251,17 +251,17 @@ The reply: when a page opens beside a conversation that had none, the reply ease
 
 **What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works.
 
-**The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click in the box and the hint comes back. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
+**The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 
 **A new task (Command-T)** shows the same box in the same place, with the list still there. Suggestions stay in the list.
 
 **Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it.
 
-**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. Finished tasks are filled in and struck through.
+**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. Completed tasks are filled in and struck through. The words for a task are Complete and Completed everywhere, never Finish, Finished or Done.
 
 **The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
 
-**The reply** is one field with Complete at its left, which finishes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and finishes nothing. The field grows with your words, then scrolls.
+**The reply** is one field with Complete at its left, which completes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. The field grows with your words, then scrolls.
 
 **Send, Working and Stop** are one button that never moves. While Skink works it says Working, with the line beside the word, and after two seconds Stop, so you can read what a press does. While Skink waits for your answer it says Stop and the line is gone. For half a second after it changes, a press does nothing: it was meant for the button before.
 
