@@ -16,6 +16,7 @@ type Message = { id?: number; method: string; params: Record<string, any> };
 function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
                    askForModel?: () => Promise<boolean | string>, choice?: number) {
   let deliver: (line: string) => void = () => {};
+  let closed: (...args: any[]) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
     identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", ...item,
@@ -27,6 +28,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
   let failures: object[] = [];
+  const refused = new Map<string, object>(); // prompts the agent gets, and fails
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
   const task = (sessionId: string, status: string) =>
     out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
@@ -43,6 +45,11 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       turn = { id: id!, sessionId: params.sessionId };
       say(params.sessionId, "user_message_chunk", params.prompt[0].text);
       task(params.sessionId, "running");
+      const error = refused.get(params.prompt[0].text);
+      if (error) {
+        turn = null;
+        out({ id, error });
+      }
       return;
     }
     if (method === "session/new" || method === "session/load") {
@@ -103,12 +110,16 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       deliver = handler;
       return () => {};
     },
-    onClose: () => () => {},
+    onClose(handler) {
+      closed = handler;
+      return () => {};
+    },
     close() {},
   };
   const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
   return {
-    list, items, suggestions, sent, finish,
+    list, items, suggestions, sent, finish, refused,
+    die: () => closed(),
     failNext(...errors: object[]) {
       failures = errors;
     },
@@ -747,6 +758,149 @@ test("a closed connection stops items saying they'll start, and gives their text
   assert.deepEqual(await Promise.all(runs), [null, null]);
   assert.deepEqual(list.getSnapshot().modelWaiting, []);
   assert.deepEqual(prompts(), []);
+});
+
+/** The same list, with where given-back words go. */
+function withBox(...args: Parameters<typeof fakeAgent>) {
+  const agent = fakeAgent(...args);
+  const back: [string, string, boolean][] = [];
+  agent.list.returned = (id, text, shown) => back.push([id, text, shown]);
+  return { ...agent, back };
+}
+
+test("a reply written while Skink is busy is sent next, before tasks started later", async () => {
+  const { list, prompts, finish, back } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "and this");
+  void list.run("i2");
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "and this", first: true } });
+  assert.deepEqual(prompts(), ["a"], "not during the turn");
+  finish("A.");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().next, list.getSnapshot().running], [["a", "and this"], {}, "i1"]);
+  finish("This.");
+  await settle();
+  assert.deepEqual([prompts(), back], [["a", "and this", "b"], []]);
+});
+
+test("a reply behind another task says so until that one is done, and more words join it", async () => {
+  const { list, prompts, finish } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "one");
+  list.sendNext("i1", "two");
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "one\n\ntwo", first: false } });
+  finish("A.");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().next.i1!.first], ["i2", true]);
+  assert.deepEqual(list.getSnapshot().unseen, [], "not ready while there's more to answer");
+  finish("B.");
+  await settle();
+  assert.deepEqual(prompts(), ["a", "b", "one\n\ntwo"]);
+});
+
+test("a waiting reply goes back in the box when it's taken back, or the work is stopped, fails or can't go on", async () => {
+  for (const how of ["take back", "stop", "tick", "fail", "dispose"]) {
+    const { list, prompts, finish, back, failNext } = withBox([{ text: "a", sessionId: "s9" }]);
+    await list.start();
+    await list.show("i1");
+    if (how === "fail") failNext({ code: -32603, message: "x", data: { reason: "turn_failed" } });
+    const ran = list.run("i1", "first");
+    list.sendNext("i1", "second");
+    if (how !== "fail") await settle();
+    if (how === "take back") list.takeBack("i1");
+    if (how === "stop") list.stop("i1");
+    if (how === "tick") await list.tick("i1", true);
+    if (how === "dispose") list.dispose();
+    if (how === "take back" || how === "dispose") finish("Done.");
+    await ran;
+    await settle();
+    assert.deepEqual([back, prompts()], [[["i1", "second", false]], ["first"]], how);
+    if (how !== "dispose") assert.deepEqual(list.getSnapshot().next, {}, how);
+  }
+});
+
+test("a waiting reply the agent got, and failed, is in the conversation already, so it gives way to newer words", async () => {
+  const { list, finish, back, prompts, refused } = withBox([{ text: "a" }]);
+  refused.set("second", { code: -32603, message: "x", data: { reason: "turn_failed" } });
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "second");
+  finish("One.");
+  await settle();
+  assert.deepEqual([prompts(), back], [["a", "second"], [["i1", "second", true]]]);
+  assert.match(list.getSnapshot().runErrors.i1!, /didn't work/);
+});
+
+test("a reply waiting behind another task when the agent closes never reached it, so nothing newer replaces it", async () => {
+  const { list, back, prompts, die } = withBox([{ text: "a", sessionId: "s9" }, { text: "b" }]);
+  await list.start();
+  void list.run("i2");
+  await settle();
+  void list.show("i1");
+  list.sendNext("i1", "second");
+  die();
+  await settle();
+  assert.deepEqual([prompts(), back], [["b"], [["i1", "second", false]]]);
+});
+
+test("a reply in its own chat never reached an agent that had closed", async () => {
+  const { list, die } = withBox([{ text: "a", sessionId: "s9" }]);
+  await list.start();
+  await list.show("i1"); // the chat is the one the agent has
+  die();
+  assert.equal(await list.run("i1", "second"), null);
+});
+
+test("a waiting reply is held if the model is loading when its turn comes", async () => {
+  const { list, finish, back, prompts } = withBox([{ text: "a" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "second");
+  list.setModelState("loading");
+  finish("One.");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().modelWaiting, list.getSnapshot().next], [["a"], ["i1"], {}]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([prompts(), back], [["a", "second"], []]);
+});
+
+test("an answer that came while more was waiting is still news once that's stopped from the list", async () => {
+  const { list, finish } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  finish("A.");
+  await settle();
+  assert.equal(await list.run("i1"), null, "it has its place in the line already");
+  assert.deepEqual(list.getSnapshot().unseen, []);
+  list.stop("i1");
+  assert.deepEqual(list.getSnapshot().unseen, ["i1"]);
+});
+
+test("a waiting reply belongs to the model chosen when it was written", async () => {
+  const { list, sent, finish } = withBox([{ text: "a" }], "ready", [], undefined, 7);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "second");
+  list.chose(8);
+  finish("One.");
+  await settle();
+  finish("Two.");
+  await settle();
+  void list.run("i1", "third");
+  await settle();
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.choice), [7, 7, 8]);
 });
 
 test("only words typed in this window count as typed", async () => {
