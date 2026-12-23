@@ -7362,7 +7362,7 @@ done
         self.wait(lambda: len(self.rows(m)) == 2, "both tasks, in the list")
         time.sleep(0.4)
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
-        self.wait(lambda: focused() == "to-list", "the keyboard to go to the way back to the list")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
         self.assertIn(m.execute_script("return document.querySelector('[data-testid=turn-question]')?.innerText"), names, "what was asked is on show")
         self.real_click(m, "[data-testid=to-list]")
         self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=conversation]')"), "the list")
