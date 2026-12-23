@@ -115,7 +115,7 @@ export const SkinkAgent = {
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
     if (input && browser.skinkChat) {
       const url = new URL(browser.currentURI.spec);
-      browser.skinkChat.userActed?.(input, url); // only the old UI's chat keeps count
+      browser.skinkChat.userActed?.(input, url); // only the old UI's chat is told
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();

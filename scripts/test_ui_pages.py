@@ -9,8 +9,9 @@ Same app, helpers and arguments as test_ui_next.py; needs no model:
   nowhere.
 - test_an_unencrypted_sign_in_warns: its warning is on the list, and its link
   opens a page beside the task.
-- test_the_list_goes_with_its_page: it closes when another page comes to the
-  front, and a page that isn't on show can't open one.
+- test_the_list_goes_with_its_page: it closes when another page or task comes to
+  the front, even if its page won't close it, and a page that isn't on show
+  can't open one.
 - test_a_download_whose_page_closed: its notice still goes to the task it's from.
 """
 
@@ -264,13 +265,32 @@ class UIPages(UINext):
         m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[f"{url}/other"])
         self.on(m, "other")
         self.assertIsNone(self.list_shown(m), "not over another page")
-        # A page behind it can't put one up.
-        self.ui_in_pane(m, tab, "const c = document.querySelector('#city'); c.blur(); c.focus(); c.click()")
-        self.press(m, "ArrowDown")
+        # A page behind it can't put one up, whatever its own process says.
+        ask = """
+            const b = window.skinkPaneHost.find(arguments[0]);
+            b.browsingContext.currentWindowGlobal.getActor("AutoComplete").showPopupWithResults({
+              rect: {left: 450, top: 40, width: 200, height: 20}, dir: "ltr", isDarkBackground: false, selectedIndex: -1,
+              inputElementIdentifier: null, results: [{value: "from a page", label: "from a page", comment: "", style: "", image: ""}]});
+        """
+        m.execute_script(ask, script_args=[tab])
         time.sleep(1)
         self.assertIsNone(self.list_shown(m), "only the page on show has one")
+        self.click_page(m, "h1")
+        m.execute_script(ask, script_args=[m.execute_script("return String(window.skinkPaneHost.selected().browserId)")])
+        self.wait(lambda: self.list_shown(m), "the same request, from the page on show")
+        # Nor leave one behind over another task: this one has no field, so its page never closes it.
+        task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+        m.execute_script("window.skinkPaneHost.view('another task')")
+        self.assertIsNone(self.list_shown(m), "not over another task")
+        m.execute_script("window.skinkPaneHost.view(arguments[0])", script_args=[task])
         # And it works again when the page is back.
         m.execute_script("window.skinkPaneHost.focus(arguments[0])", script_args=[tab])
+        self.open_list(m, "#city")
+        # Another task chosen from the list, which leaves the keyboard where it was.
+        m.execute_script("window.skinkPaneHost.view('another task')")
+        time.sleep(1)
+        self.assertIsNone(self.list_shown(m), "not over another task")
+        m.execute_script("window.skinkPaneHost.view(arguments[0])", script_args=[task])
         self.open_list(m, "#city")
         # A page that closes takes it along.
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])

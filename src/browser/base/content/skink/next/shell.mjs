@@ -202,7 +202,7 @@ function render() {
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
     prompting = shown;
-    // A form's list belongs to the page that was in front.
+    // A form's list belongs to the page that was in front, which may not close it itself.
     document.getElementById("PopupAutoComplete").hidePopup();
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
