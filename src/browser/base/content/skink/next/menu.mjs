@@ -24,19 +24,19 @@ export function installMenu() {
     element.addEventListener("command", run);
     return element;
   };
-  // The page has the keyboard, so its editing commands come through the window's.
-  const controllerFor = name => document.commandDispatcher.getControllerForCommand(name);
+  // The clicked page's own editing commands. Not the window's: those are for
+  // whatever has the keyboard, which may still be on its way to the page.
+  let commands = null;
   const command = (label, name) => {
-    const element = item(label, () => controllerFor(name)?.doCommand(name));
+    const from = commands;
+    const element = item(label, () => from.doCommand(name));
     element.dataset.command = name;
     return element;
   };
-  // The page says which commands work there, often just after the menu opens,
-  // and in a second message if the click also gave the page the keyboard.
+  // The page says which commands work there, often just after the menu opens.
   function update() {
     for (const element of popup.querySelectorAll("[data-command]")) {
-      const { command: name } = element.dataset;
-      element.toggleAttribute("disabled", !controllerFor(name)?.isCommandEnabled(name));
+      element.toggleAttribute("disabled", !commands.isCommandEnabled(element.dataset.command));
     }
   }
   popup.addEventListener("commandupdate", update);
@@ -55,6 +55,7 @@ export function installMenu() {
   /** What there is to do about what was clicked, in groups. */
   function groups(data) {
     const { context, browser, spellInfo, selectionInfo, actor } = data;
+    commands = actor.manager.getActor("Controllers");
     const spelling = [];
     if (spellInfo?.overMisspelling) {
       // One for each click: clearing the last one makes the page forget this click too.

@@ -4,7 +4,8 @@ Same app, helpers and arguments as test_ui_next.py; needs no model. Each check
 picks items and looks at what they did, not only at the menu:
 
 - test_the_page_and_its_links: back, forward, reload, copy a link, copy the
-  selected words, and nothing to press that can't do anything.
+  selected words, in a frame from another site too, and nothing to press that
+  can't do anything.
 - test_a_field: cut, copy, paste, select all, a spelling suggestion, and a
   password that can't be copied.
 - test_a_picture: it's saved to the download folder, and copied. A page can't
@@ -38,6 +39,10 @@ PAGES = {
     "/picture": STYLE + b"<title>picture</title><img id=image src='/dot.png' width=120 height=80>",
     "/file": STYLE + b"<title>file</title><img id=image src='file:///etc/hosts' alt='A picture that is a file' width=120 height=80>",
     "/note": STYLE + b"<title>note</title><div id=note contenteditable spellcheck=false>a note</div>",
+    "/inside": STYLE + b"""<title>inside</title><style>body{margin:0}</style><p id=words>Words in a frame.</p>
+        <script>getSelection().selectAllChildren(document.getElementById("words"))</script>""",
+    "/outside": STYLE + b"""<title>outside</title><iframe id=frame width=300 height=100></iframe>
+        <script>document.getElementById("frame").src = location.href.replace("127.0.0.1", "localhost").replace("outside", "inside")</script>""",
     "/own": STYLE + b"<title>own</title><p id=words>Its own menu.</p><script>oncontextmenu=e=>{e.preventDefault();document.title='mine'}</script>",
 }
 
@@ -109,8 +114,26 @@ class UIMenu(UINext):
             return [named(false), named(true)];
         """)
 
-    def menu(self, m: Marionette, selector: str):
-        self.mouse(m, selector, 2, "mousemove", "mousedown", "contextmenu", "mouseup")
+    def frame_menu(self, m: Marionette, selector: str) -> None:
+        """Right-click in the page's first frame, from its own process: a made-up
+        event sent through the window goes to the page around it instead."""
+        error = m.execute_async_script("""
+            const [selector, done] = arguments;
+            window.skinkPaneHost.selected().browsingContext.children[0].currentWindowGlobal
+              .getActor("MarionetteCommands").executeScript(`
+                const r = document.querySelector(arguments[0]).getBoundingClientRect();
+                for (const type of ["mousemove", "mousedown", "contextmenu", "mouseup"])
+                  window.synthesizeMouseEvent(type, r.x + 14, r.y + r.height / 2, {button: 2, clickCount: 1}, {});
+              `, [selector], {sandboxName: "system", newSandbox: true, timeout: 5000})
+              .then(() => done(null), e => done(String(e)));
+        """, script_args=[selector])
+        self.assertIsNone(error)
+
+    def menu(self, m: Marionette, selector: str, frame: bool = False):
+        if frame:
+            self.frame_menu(m, selector)
+        else:
+            self.mouse(m, selector, 2, "mousemove", "mousedown", "contextmenu", "mouseup")
         self.wait(lambda: self.items(m) is not None, f"the menu on {selector}")
         return self.items(m)
 
@@ -126,9 +149,9 @@ class UIMenu(UINext):
         m.execute_script("document.getElementById('contentAreaContextMenu').hidePopup()")
         self.wait(lambda: self.items(m) is None, "the menu to close")
 
-    def pick(self, m: Marionette, selector: str, label: str) -> None:
+    def pick(self, m: Marionette, selector: str, label: str, frame: bool = False) -> None:
         """Right-click, then the item."""
-        self.menu(m, selector)
+        self.menu(m, selector, frame)
         self.wait(lambda: label in self.items(m)[0], f"{label!r} to press", 5)
         m.execute_script("""
             const popup = document.getElementById("contentAreaContextMenu");
@@ -180,6 +203,12 @@ class UIMenu(UINext):
         before = self.loads.count("/second")
         self.pick(m, "#words", "Reload")
         self.wait(lambda: self.loads.count("/second") > before, "the page to load again")
+
+        # A frame from another site, in its own process.
+        self.go(m, site + "/outside")
+        self.wait(lambda: "/inside" in self.loads, "the frame")
+        self.pick(m, "#words", "Copy", frame=True)
+        self.copied(m, "Words in a frame.")
 
     def test_a_field(self):
         m = self.start(self.serve() + "/field")
