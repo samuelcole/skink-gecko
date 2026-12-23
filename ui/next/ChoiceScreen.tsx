@@ -20,7 +20,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
   {
     place: "local",
     name: MAC ? "On this Mac" : "On this computer",
-    needs: "5.1 GB download · Needs 16 GB of memory or more",
+    needs: "5.4 GB download · Needs 16 GB of memory or more",
     detail: `Skink’s AI runs on your ${MAC ? "Mac" : "computer"}, not on a server.`,
   },
   {

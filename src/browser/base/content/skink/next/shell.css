@@ -838,6 +838,17 @@
   font-weight: 500;
 }
 
+/* Its words grow upward, so what's below them stays where it is. */
+.skink-model:has(.skink-memory) {
+  flex-wrap: wrap-reverse;
+  padding-bottom: 26px;
+}
+
+.skink-memory {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
 /* --- A conversation ---------------------------------------------------- */
 
 .skink-conversation {
@@ -1453,6 +1464,12 @@
       min-height: 44px;
       padding: 13px var(--side) 0;
       font-size: 13px;
+    }
+
+    /* At the top here, so they grow downward. */
+    & .skink-model:has(.skink-memory) {
+      flex-wrap: wrap;
+      padding-bottom: 8px;
     }
 
     & .skink-list {
