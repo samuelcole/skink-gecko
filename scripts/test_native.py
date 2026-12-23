@@ -2413,6 +2413,55 @@ class Native(e2e.Skink):
         self.wait_for_chat_document(otari.SAVED)
         self.wait_for_chat()
 
+    def test_gateway_sign_out_unreadable(self):
+        """A key Skink can't read can't be revoked. While the key store is locked, signing out waits and says so. A key that's
+        damaged is let go, and the person hears that it still works at Otari."""
+        there = self.moved_otari("old-key", "chat")
+        before = self.otari_records()
+        sign_out = "Disconnect " + otari.SAVED
+        token = """
+            const [done] = arguments, token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
+        """
+        # A primary password that nobody types.
+        self.assertIsNone(self.m.execute_async_script(token + """
+            token.changePassword("", "a primary password").then(() => token.logout()).then(() => done(null), e => done(String(e)));
+        """))
+        self.click_ui(sign_out)
+        self.wait(lambda: self.question_or("Unlock credential storage"), "the reason, or the password's question")
+        self.wait(lambda: "Unlock credential storage" in self.text(), "what to do")
+        self.assertEqual(self.otari_records(), before, "the sign-in stays until its key can be revoked")
+        self.assertEqual(there.hosts("oauth/apps/revoke"), [])
+        self.assertIsNone(self.m.execute_async_script(token + """
+            token.changePassword("a primary password", "").then(() => done(null), e => done(String(e)));
+        """))
+        self.js("""
+            const [[api, record]] = JSON.parse(Services.prefs.getStringPref("skink.otari.providers"));
+            Services.prefs.setStringPref("skink.otari.providers", JSON.stringify([[api, {...record, secret: "damaged"}]]));
+        """)
+        self.click_ui(sign_out)
+        self.wait(lambda: "its key couldn't be revoked. You can revoke it in Otari." in self.text(), "that the key still works")
+        self.otari_shot("not-revoked")
+        self.assertEqual(self.otari_records(), "[]")
+        self.assertEqual(there.hosts("oauth/apps/revoke"), [])
+
+    def test_gateway_no_dead_otari_card(self):
+        """goose's own Otari card can't save a sign-in here, so its key would go on working at Otari, unknown to Skink."""
+        self.choose_gateway()
+        self.click_ui("Settings")
+        self.click_ui("Configure providers")
+        self.wait(lambda: "Add Provider" in self.text(), "the providers")
+        self.assertNotIn("Connect Otari", self.text())
+
+    def question_or(self, words):
+        """Refuse the primary password's question if it's up, as pressing Cancel would."""
+        self.js("""
+            for (const w of Services.wm.getEnumerator(null)) {
+              const dialog = w.document.getElementById("commonDialog");
+              if (dialog?._buttons) dialog.cancelDialog();
+            }
+        """)
+        return words in self.text()
+
     def test_gateway_moved_eu_key(self):
         """A key from the EU server is refused at the other one, and still revoked."""
         there = self.moved_otari("eu-key", "chat")
@@ -4615,6 +4664,8 @@ if __name__ == "__main__":
                     "Native.test_gateway_composer",
                     "Native.test_provider_switch",
                     "Native.test_gateway_revoke",
+                    "Native.test_gateway_sign_out_unreadable",
+                    "Native.test_gateway_no_dead_otari_card",
                     "Native.test_gateway_start_needs_yes",
                     "Native.test_gateway_answer",
                     "Native.test_gateway_highlight",
