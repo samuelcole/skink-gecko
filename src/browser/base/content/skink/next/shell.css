@@ -370,9 +370,13 @@
 
 .skink-item {
   border-block-start: 1px solid var(--border-color-deemphasized, ThreeDShadow);
-  /* Always reserved and transparent, so marking the open row below never
-     changes this row's own rect, or any other row's. */
-  border-inline-start: 4px solid transparent;
+  /* Always reserved, matching the row's own ambient background (Canvas,
+     same as #root), so marking the open row below never changes this
+     row's own rect, or any other row's. Canvas, not transparent: under
+     forced colors, a literal "transparent" border-color still gets
+     filtered to a visible foreground color, same as any other literal —
+     only a system color keyword is kept as itself. */
+  border-inline-start: 4px solid Canvas;
 }
 
 /* The open row: a soft fill edge to edge, plus a solid bar (not a

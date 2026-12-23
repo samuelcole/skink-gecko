@@ -1474,6 +1474,47 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "unticking undoes it")
 
+    def test_the_open_rows_bar_survives_forced_colors(self):
+        """A6 of the review list: every row reserves a transparent 4px
+        border-inline-start (shell.css), so marking the open row never
+        moves anything. Under forced colors, "transparent" must stay
+        transparent — not every row's own reserved border turning into a
+        visible bar, with only the open row's own accent color meant to
+        show at all — and no rect may change."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "first")
+        self.add_item(m, "second")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: self.rows(m)[1]["open"], "the second item open")
+
+        def read():
+            return m.execute_script("""
+                const rows = [...document.querySelectorAll('[data-testid=item]')];
+                return rows.map(li => {
+                    const r = li.getBoundingClientRect();
+                    return {
+                      open: li.dataset.open === "true",
+                      color: getComputedStyle(li).borderInlineStartColor,
+                      rect: [r.x, r.y, r.width, r.height],
+                    };
+                });
+            """)
+
+        before = read()
+        self.assertEqual([row["open"] for row in before], [False, True])
+        m.execute_script("window.browsingContext.forcedColorsOverride = 'active';")
+        self.wait(lambda: m.execute_script("return matchMedia('(forced-colors)').matches"), "forced colors active")
+        after = read()
+        m.execute_script("window.browsingContext.forcedColorsOverride = 'none';")
+        self.assertEqual([row["rect"] for row in before], [row["rect"] for row in after],
+                          "forced colors must not move or resize any row")
+        self.assertNotEqual(after[0]["color"], after[1]["color"],
+                             "only the open row's bar may show under forced colors")
+        self.assertEqual(after[0]["color"], before[0]["color"],
+                          "a row that isn't open must still read as transparent, not a visible bar, under forced colors")
+
     def test_the_conversation_is_a_labelled_region_not_a_second_main(self):
         """A5 of the review list: the list is the document's one <main>, with
         the one <h1>. The conversation, display:none until a task is open
