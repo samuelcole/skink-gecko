@@ -1842,7 +1842,11 @@ class UINext(unittest.TestCase):
         some later archive pass removes the item (which, with someone
         mid-reply, would pull the reply box out from under them and move
         the keyboard to the add box well after the fact). Unticking still
-        undoes it."""
+        undoes it. Since ticking it happens on the list, not inside the
+        conversation, the keyboard stays right where it was — the
+        checkbox itself — so a second Space unticks it there and then;
+        it only jumps to the add box when focus was inside the
+        conversation that just closed (Done), or is nowhere at all."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -1851,18 +1855,36 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
         self.real_type(m, "[data-testid=composer-input]", "mid-thought")
-        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        checkbox = m.execute_script("return document.querySelector('[data-testid=item]:first-child [data-testid=item-check]')")
+        checkbox.send_keys(Keys.SPACE)
         # Well before the row itself goes, five seconds after it's ticked.
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
                   "the conversation to close as soon as the agent has the tick", timeout=2)
         self.assertEqual(len(self.rows(m)), 1, "the ticked row must still be there")
-        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
-                          "the keyboard goes to the list's own box, same as after Done")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "item-check",
+                          "ticking it happened on the list, not in the conversation, so the keyboard stays on the checkbox")
         self.assertEqual(self.rows(m)[0]["state"], "done")
 
-        # Undo: unticking still works, the same as it always has.
-        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
-        self.wait(lambda: self.rows(m)[0]["state"] == "open", "unticking undoes it")
+        # A second Space, right there, unticks it — the keyboard never left.
+        active = m.execute_script("return document.activeElement")
+        active.send_keys(Keys.SPACE)
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "a second Space unticks it")
+
+        # Done, from inside the conversation, still sends the keyboard to
+        # the add box: that's the "nowhere" case (the composer-done
+        # button itself is gone once the conversation closes).
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
+        # The box still has "mid-thought" in it, so this first click reads
+        # Clear, not Done; the second one is the one that closes it.
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "",
+                  "Clear first, since there was text")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                  "closed by Done")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
+                          "Done, from inside the conversation, still sends the keyboard to the list's own box")
 
     def test_the_open_rows_bar_survives_forced_colors(self):
         """Every row reserves a transparent 4px

@@ -680,11 +680,21 @@ function ListScreen({
     document.documentElement.toggleAttribute("open", conversationShown);
   }, [conversationShown]);
   // The list's own box never unmounts, so nothing else puts the keyboard
-  // there on its own when a conversation closes.
+  // there on its own when a conversation closes. But only when it needs
+  // to: closing from the list itself (ticking the open row's own
+  // checkbox, say) leaves the keyboard exactly where it was, on an
+  // element the conversation closing never touched. What tells the two
+  // apart, once the conversation (and whatever in it had focus) is
+  // already gone: if that was where the keyboard was, it's nowhere now
+  // (the browser's own default once a focused element is removed), not
+  // still sitting on some other control of the list's own.
   const wasOpenRef = useRef(conversationShown);
   useEffect(() => {
     if (wasOpenRef.current && !conversationShown) {
-      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+      const now = document.activeElement;
+      if (!now || now === document.body || now === document.documentElement) {
+        document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+      }
     }
     wasOpenRef.current = conversationShown;
   }, [conversationShown]);
