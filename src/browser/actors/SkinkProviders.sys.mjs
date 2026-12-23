@@ -257,11 +257,18 @@ export function agreeToUse(win, route) {
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;
     // The sign-in can be replaced while the question is open.
-    stillSignedIn(route);
-    const { provider, destination, account } = route;
-    Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
+    saveYes(route);
   }
   return grantFor(route);
+}
+
+// Records the yes without a question. Only for a provider the person has just
+// chosen in Skink's own window, whose screen says where their questions and
+// page content go.
+export function saveYes(route) {
+  stillSignedIn(route);
+  const { provider, destination, account } = route;
+  Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
 }
 
 // The model this conversation was switched to, or null if it never was. Both
