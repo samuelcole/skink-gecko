@@ -52,7 +52,8 @@ export class PageActionsChild extends JSWindowActorChild {
       this.sendAsyncMessage("PageActions:Ready");
     }
     const win = this.contentWindow;
-    const host = Cu.createObjectIn(win);
+    // Pages may listen on it, as the draft says, though no event is sent yet.
+    const host = Cu.waiveXrays(new win.EventTarget());
     const expose = (name, run) => Cu.exportFunction(run, host, { defineAs: name });
     // Never throws at the page: a tool it can't offer is a rejected promise.
     // https://webmachinelearning.github.io/webmcp/

@@ -674,6 +674,7 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   await mc.registerTool(tool("again", {execute: async () => "the first"}), {signal: again.signal});
   again.abort();
   got.again = await answer(() => mc.registerTool(tool("again")));
+  got.listening = plain(() => { mc.addEventListener("toolchange", () => {}); mc.ontoolchange = () => {}; return mc instanceof EventTarget; });
   got.assigned = (() => { "use strict"; const mine = {}; try { navigator.modelContext = mine; return navigator.modelContext === mine; } catch (e) { return String(e); } })();
   got["newer parts"] = [typeof window.toolManager, typeof mc.getTools, typeof mc.waitForToolsUntil];
   got.errors = errors;
@@ -8219,7 +8220,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "false signal": ["TypeError", True], "bad options": ["TypeError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
-            "bad unregisterTool": "undefined", "assigned": True, "again": "resolved",
+            "bad unregisterTool": "undefined", "assigned": True, "listening": "true", "again": "resolved",
             "changed built-ins": ["resolved", "TypeError", "undefined"] * 2, "newer parts": ["undefined"] * 3, "errors": [],
         }.items():
             with self.subTest(case=case):
