@@ -2333,6 +2333,31 @@ class UINext(unittest.TestCase):
         self.open_row(m, f"{site}/a.html")
         self.wait(lambda: look()["id"] == before, "its page")
 
+    def test_the_page_beside_the_list(self):
+        """It goes with a task added while it was there, and not with one
+        that was there before it."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        beside = lambda url: m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[url])
+        self.add_item(m, "say slow")  # so the others wait, with no conversation yet
+        self.wait(lambda: look()["rows"] == ["Working…"], "it to work")
+        self.add_item(m, "Lunch")
+        beside(f"{site}/a.html")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "a page beside the list")
+        self.open_row(m, "Lunch")
+        self.wait(lambda: look()["at"] is None, "Lunch, without the page")
+        time.sleep(0.5)
+        self.assertIsNone(look()["at"])
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the list, with the page beside it")
+        self.add_item(m, "Tea")
+        self.open_row(m, "Tea")
+        time.sleep(0.5)
+        self.assertEqual(look()["at"], f"{site}/a.html", "the page Tea is about")
+
     def test_the_address_can_be_changed(self):
         """A click anywhere on the address selects all of it, as it was drawn.
         An address goes there in the same task, words start a new one, and
@@ -2374,9 +2399,11 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "nowhere.exam" + Keys.ESCAPE)
         self.wait(lambda: not look()["here"], "Escape to leave the box")
         self.assertEqual((look()["value"], look()["at"]), ("", f"{site}/a.html"))
-        self.real_type(m, "[data-testid=add-input]", "nowhere.exam")
-        leave()
-        self.wait(lambda: look()["value"] == "", "the half-typed address to go")
+        for keys, what in ((Keys.BACK_SPACE, "nothing"), (Keys.END + Keys.BACK_SPACE * 3, "a half-changed address"), (f"{site}/b.html", "another address")):
+            self.real_type(m, "[data-testid=add-input]", keys)
+            leave()
+            self.wait(lambda: look()["value"] == "", f"{what} to go")
+        self.assertEqual(look()["at"], f"{site}/a.html")
 
         # Return with nothing changed only goes back to the page.
         m.execute_script("window.skinkPaneHost.selected().skinkLoads = 0; window.skinkPaneHost.selected().addProgressListener("
@@ -2386,13 +2413,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: look()["inPage"], "the keyboard in the page")
         time.sleep(0.5)
         self.assertEqual((m.execute_script("return window.skinkPaneHost.selected().skinkLoads"), len(look()["rows"])), (0, 1))
-        # A word is not an address, and is never lost. Nor is a file's name one.
-        self.real_type(m, "[data-testid=add-input]", "Lunch")
-        leave()
-        time.sleep(0.2)
-        self.assertEqual(look()["value"], "Lunch")
-        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 5)
-        leave()
+        # A word is not an address, and is never lost, even one that's in the
+        # address. Nor is a file's name one.
+        for word in ("Lunch", "html", "budget.xlsx"):
+            self.real_type(m, "[data-testid=add-input]", word)
+            leave()
+            time.sleep(0.2)
+            self.assertEqual(look()["value"], word)
+            self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len(word))
+            leave()
         known = m.execute_script("return ['nytimes.com', 'bbc.co.uk', 'budget.xlsx', 'index.html', 'Dr.Smith'].map(n => window.skinkPaneHost.knownSite(n))")
         self.assertEqual(known, [True, True, False, False, False])
 
@@ -2403,6 +2432,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: look()["inPage"], "the keyboard in the page")
         self.real_type(m, "[data-testid=add-input]", "say hello" + Keys.ENTER)
         self.wait(lambda: len(look()["rows"]) == 2, "words to start a new task")
+        self.assertIsNone(look()["at"], "with no page")
+        self.real_type(m, "[data-testid=add-input]", "budget.xlsx" + Keys.ENTER)
+        self.wait(lambda: len(look()["rows"]) == 3, "a file's name to start one too")
+        time.sleep(0.5)
+        self.assertIsNone(look()["at"], "and open nothing")
 
     def test_a_full_box_scrolls(self):
         """More words than a box to type in has room for scroll inside it,

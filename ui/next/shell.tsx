@@ -546,6 +546,7 @@ function Composer({
   // to change, all of it selected, so typing replaces it.
   const [changing, setChanging] = useState(false);
   const fromAddressRef = useRef(false);
+  const keptRef = useRef(false); // some of the page's address is still in the draft
   const whole = wholeAddress(address);
   const showsAddress = changing && draft === "" && whole !== "";
 
@@ -650,9 +651,12 @@ function Composer({
           disabled={disabled}
           ref={inputRef}
           onChange={event => {
-            if (showsAddress) fromAddressRef.current = true;
+            const { value } = event.target;
+            if (showsAddress) fromAddressRef.current = keptRef.current = true;
+            // Everything there was just put in: typed over, not changed.
+            if (value === "" || value === (event.nativeEvent as InputEvent).data) keptRef.current = false;
             setChanging(false);
-            setDraft(event.target.value);
+            setDraft(value);
           }}
           onMouseDown={event => {
             // The click would put the cursor somewhere in the address instead.
@@ -668,8 +672,8 @@ function Composer({
           }}
           onBlur={() => {
             setChanging(false);
-            // An address half changed isn't where the page is. Words stay.
-            if (fromAddressRef.current && !/\s/.test(draft) && (/[.:/]/.test(draft) || whole.includes(draft))) setDraft("");
+            // An address isn't where the page is, whole or half changed. Words stay.
+            if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
             fromAddressRef.current = false;
           }}
           onKeyDown={onKeyDown}
