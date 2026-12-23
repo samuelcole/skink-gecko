@@ -8091,7 +8091,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
-        used = []
+        used, looked = [], threading.Event()
 
         class Shop(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -8103,6 +8103,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 tool = lambda name, more: (f"document.modelContext.registerTool({{name: '{name}', description: '{name}',"
                                            f"inputSchema: {{type: 'object', properties: {{}}}}, {more}"
                                            f"async execute() {{ await fetch('/used/{name}'); return 'ok'; }}}});")
+                if self.path == "/used/look":
+                    looked.wait(30)
                 body = ("<!doctype html><title>Shop</title><h1>Shop</h1><script>" + tool("buy", "")
                         + tool("look", "annotations: {readOnlyHint: true},") + "</script>")
                 if self.path == "/link":
@@ -8149,10 +8151,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.run_item(m, text)
             return lambda: turns() > before and idle()
 
-        def allow(before=lambda: None):
+        def allow(before=lambda: None, answer="allow"):
             self.wait(asks, "the question about the page's tool", timeout=30)
             before()
-            self.real_click(m, "[data-testid=permission-allow]")
+            self.real_click(m, f"[data-testid=permission-{answer}]")
             self.wait(lambda: not asks(), "the question to go")
 
         def click_page():
@@ -8167,48 +8169,123 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(done, "the shop", timeout=30)
         self.wait(offered, "the shop's tools")
 
-        # In use while the agent works: it neither acts there nor opens another page over it.
-        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
-        allow(click_page)
+        # Used while the agent works: it neither acts there nor opens another page over it.
+        # The site's slow tool only reads, so it runs, and leaves time to use the page.
+        def use_while_looking():
+            self.wait(lambda: "/used/look" in used, "the tool that only reads", timeout=30)
+            click_page()
+            looked.set()
+
+        done = send("Look, buy it, then open the next one.", tool("look"), tool("buy"), opening("/next"))
+        allow()
+        use_while_looking()
+        self.wait(lambda: asks() or done(), "the next step", timeout=30)
+        if asks():
+            allow(answer="deny")  # a no doesn't hand the page back
         self.wait(done, "the turn to end", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-in-use")
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
-        self.assertEqual((used, showing(), errors), ([], base + "/", []))
+        self.assertEqual((used, showing(), errors), (["/used/look"], base + "/", []))
 
-        # Looking is fine.
-        click_page()
-        done = send("Look around.", tool("look"))
-        allow()
+        # A yes hands it back, for the rest of the answer.
+        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
+        allow(click_page)
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look"])
+        self.assertEqual((used, showing()), (["/used/look", "/used/buy"], base + "/next"))
 
-        # Asked for after using the page, another one opens.
-        clicked = time.monotonic()
-        click_page()
-        done = send("Open the next one.", opening("/next"))
-        self.wait(done, "the next page", timeout=30)
-        self.assertEqual(showing(), base + "/next")
-        self.assertLess(time.monotonic() - clicked, 10, "too slow to show anything")
-
-        # Left alone for a while, the page is the agent's to use again.
+        # Used before the message, it's the agent's from the message on.
         self.wait(offered, "the next page's tools")
-        time.sleep(10)
-        done = send("Buy it.", tool("buy"))
-        allow()
-        self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look", "/used/buy"])
+        click_page()
+        done = send("Open the shop.", opening("/"))
+        self.wait(done, "the shop again", timeout=30)
+        self.assertEqual(showing(), base + "/")
 
         # The click opened a page of its own: the one behind it is in use too.
         done = send("Open the one with a link.", opening("/link"))
         self.wait(done, "the page with a link", timeout=30)
         self.wait(offered, "its tools")
-        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
-        allow(click_page)
+        used.clear()
+        looked.clear()
+        done = send("Look, then open the next one.", tool("look"), opening("/next"))
+        allow()
+        use_while_looking()
         self.wait(done, "the turn to end", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-popup")
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
-                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
+                         (["/used/look"], base + "/popup", True), pages)
+
+    def test_a_page_you_use_is_yours_until_you_write_again(self):
+        """What the agent is told, and which input counts."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(
+                f"<!doctype html><title>{name} title</title><style>p{{height:3000px}}</style><h1>{name} page words</h1>"
+                "<input autofocus><p>Above.</p><b>Open until eight</b><p>Below.</p>")
+        base = self.pages_server(folder)
+        page = lambda name: ["webpane_open", {"url": f"{base}/{name}.html" + ("" if name == "slow" else "?private=1")}]
+        point, read = ["webpane_point", {"text": "Open until eight"}], ["webpane_read", {}]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+        def wheel(delta=600):
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, arguments[0], 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+            """, script_args=[delta])
+
+        def key(name, code):
+            m.execute_script("""
+                window.skinkPaneHost.selected().focus();
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+                const event = new KeyboardEvent("", {key: arguments[0], code: arguments[1]});
+                tip.keydown(event);
+                tip.keyup(event);
+            """, script_args=[name, code])
+
+        def ask(calls, during=None, stay=False):
+            """What each call answered. `during` runs while slow.html loads."""
+            used.unlink(missing_ok=True)
+            self.slow.clear()
+            slow = len(self.slow_requests)
+            (self.add_item if stay else self.run_item)(m, "use " + json.dumps(calls))
+            if during:
+                self.wait(lambda: len(self.slow_requests) > slow, "the slow page to be asked for", timeout=30)
+                during()
+                time.sleep(0.5)  # the page's process reports it
+            self.slow.set()
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        steps = [page("hours"), page("slow"), page("next"), point, read]
+        failed = lambda results: [r["failed"] for r in results]
+        for did, act in (("scrolled", wheel), ("typed", lambda: key("a", "KeyA"))):
+            with self.subTest(did):
+                results = ask(steps, act)
+                self.assertEqual(failed(results), [False, False, True, True, False], results)
+                for refused in results[2:4]:
+                    self.assertIn(f"They {did} on {base}/hours.html ", refused["text"])
+                    self.assertIn("until they write again", refused["text"])
+                    for secret in ("private", "title", "page words"):
+                        self.assertNotIn(secret, refused["text"])
+                self.assertIn("slow page words", results[4]["text"])
+                self.assertEqual(showing(), base + "/slow.html")
+
+        # None of these is the person using the page: Skink's own scrolling, a modifier pressed alone.
+        with self.subTest("not the person"):
+            results = ask([page("hours"), point, page("slow"), page("next"), point], lambda: key("Meta", "MetaLeft"))
+            self.assertEqual(failed(results), [False] * 5, results)
+
+        # Using one task's page doesn't hold another's.
+        with self.subTest("another task"):
+            before = showing()
+            results = ask(steps, wheel, stay=True)
+            self.assertEqual((failed(results), showing()), ([False] * 5, before), results)
 
 
 def alive(pid):

@@ -243,8 +243,8 @@ export function connect(window) {
   let permissionWrites = Promise.resolve();
   // Ids of requests skink-agent itself sent (session/request_permission and
   // the like): a bundle reply is forwarded only if it answers one of these,
-  // and only once.
-  const pendingAgentRequests = new Set();
+  // and only once. Each with the request itself.
+  const pendingAgentRequests = new Map();
   let agentRoute = null; // what the live agent was started with
   // What new conversations use. Choosing another model changes only this:
   // the agent takes a route with each prompt, so it needn't restart.
@@ -437,7 +437,7 @@ export function connect(window) {
         }
       },
       userActed() {
-        // SkinkAgent keeps when the page was last used; inUse() asks it.
+        // SkinkAgent keeps how the page was last used; inUse() asks it.
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -474,6 +474,8 @@ export function connect(window) {
       panes.delete(null);
       pane.task = sessionId;
       panes.set(sessionId, pane);
+      const use = SkinkAgent.uses.get(null);
+      if (use) SkinkAgent.uses.set(sessionId, use);
     }
     window.skinkPaneHost?.adopt(sessionId);
     pane?.report();
@@ -577,6 +579,8 @@ export function connect(window) {
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
+    const busy = inUse(session);
+    if (busy) return busy;
     const found = await askPage(global, "Skink:Point", { quote }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
@@ -585,7 +589,7 @@ export function connect(window) {
     if (!found) return { text: "The page isn't answering.", isError: true };
     if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
     // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, at: Date.now() };
     return { text: "Highlighted." };
   }
 
@@ -596,7 +600,7 @@ export function connect(window) {
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
-      if (webDocument(browser)?.global !== pointed.global) return;
+      if (webDocument(browser)?.global !== pointed.global || SkinkAgent.uses.get(pane.task)?.at > pointed.at) return;
       pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
     }));
   }
@@ -614,14 +618,19 @@ export function connect(window) {
     }
   }
 
-  // Says so if the person clicked, typed or scrolled in the session's page, or
-  // a pop-up from it, in the last few seconds and after `since`.
-  function inUse(session, since = 0) {
-    const used = [...window.document.querySelectorAll("browser")].some(b => {
-      const at = b.skinkTask === session && SkinkAgent.usedAt.get(b);
-      return at && at > since && SkinkAgent.holds(at);
-    });
-    return used && { text: "The user is using the page. Don't act on it; tell the user what you would do and wait.", isError: true };
+  // Refuses to move or change the session's page once the person has used it,
+  // or a pop-up from it, since the message being answered. It's theirs until
+  // they write again or say yes to a question (sendToAgent() moves turn.at).
+  function inUse(session) {
+    const use = SkinkAgent.uses.get(session);
+    if (!use || use.at <= (turn?.session === session ? turn.at : 0)) return null;
+    const did = { click: "clicked", type: "typed", scroll: "scrolled", touch: "touched" }[use.input] ?? "acted";
+    const seconds = Math.round((Date.now() - use.at) / 1000);
+    return { text: `Not done: the user is using the page themselves. They ${did} on ${use.url || "the page"} ` +
+      `${seconds < 2 ? "just now" : seconds + " seconds ago"}, so it's theirs until they write again. ` +
+      "Don't try this again, and don't open, highlight or change a page in this answer. You can still read the page and search. " +
+      "Answer from what you already have, and tell the user why you stopped, for example: " +
+      "\"You're using this page, so I stopped opening others. Tell me to go on if you'd like more.\"", isError: true };
   }
 
   async function openPane(session, args, signal) {
@@ -633,8 +642,7 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
-    // A message sent after using the page asks for what it takes to answer it.
-    const busy = inUse(session, turn?.at);
+    const busy = inUse(session);
     if (busy) return busy;
     let pane;
     try {
@@ -901,7 +909,7 @@ export function connect(window) {
             return;
           }
           if (parsed.method !== undefined) {
-            if (parsed.id != null) pendingAgentRequests.add(parsed.id);
+            if (parsed.id != null) pendingAgentRequests.set(parsed.id, parsed);
           } else if (turn?.sent && parsed.id === turn.id) {
             if (parsed.error?.data?.reason === "other_provider") {
               void continueHere(turn, procRef);
@@ -1217,8 +1225,11 @@ export function connect(window) {
     check(msg && msg.jsonrpc === "2.0");
     if (msg.method === undefined) {
       // A reply to a request skink-agent itself sent.
-      if (msg.id == null || !("result" in msg || "error" in msg) || !pendingAgentRequests.has(msg.id)) return;
+      const asked = pendingAgentRequests.get(msg.id);
+      if (msg.id == null || !("result" in msg || "error" in msg) || !asked) return;
       pendingAgentRequests.delete(msg.id);
+      if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&
+          turn?.session === asked.params?.sessionId) turn.at = Date.now(); // a yes hands the page back
       const reply = { jsonrpc: "2.0", id: msg.id };
       if ("error" in msg) reply.error = msg.error;
       else reply.result = msg.result;
