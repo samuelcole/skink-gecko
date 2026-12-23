@@ -307,7 +307,7 @@ export function connect(window) {
         name: exposed,
         description: typeof tool.description === "string" ? tool.description : "",
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
-        binding: { kind: "page", documentId, rawName: tool.name, revision: record.revision },
+        binding: { kind: "page", documentId, rawName: tool.name, version: tool.version },
       });
       pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId });
     }
@@ -703,7 +703,7 @@ export function connect(window) {
   }
 
   async function callPageTool(session, name, binding, args, signal) {
-    const { documentId, rawName, revision } = binding;
+    const { documentId, rawName, version } = binding;
     const browser = panes.get(session)?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
       return { text: "The page is no longer shown.", isError: true };
@@ -735,7 +735,7 @@ export function connect(window) {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       const reply = await record.actor.sendQuery("PageActions:Call", {
-        id, tool: rawName, input: asObject(args), revision,
+        id, tool: rawName, input: asObject(args), version: version ?? null,
       });
       if (signal.aborted) return { text: "Stopped", isError: true };
       // The reply is the page's own content: left as the page returned it,
