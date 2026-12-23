@@ -51,7 +51,7 @@ const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 const PAGE_ANSWER_MS = 10000;
-// The new UI has no way to choose another provider yet, so don't suggest one.
+// What to do when the local model doesn't fit in memory.
 const MEMORY_ADVICE = "Close some apps and try again.";
 
 function check(ok) {
@@ -906,6 +906,12 @@ export function connect(window) {
     }
   }
 
+  // Whether the agent sends a message there by itself. Told where to send one,
+  // it doesn't check who had the conversation before.
+  function agentsOwn(route) {
+    return sameAccount(route, agentRoute) && (route.provider !== "Otari" || route.model === agentRoute.model);
+  }
+
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
   // the model for everything has.
@@ -936,7 +942,7 @@ export function connect(window) {
       // The agent itself knows when it has no record of its own (it answers
       // "other_provider"), as long as it's the one the message is for.
       const same = record ? sameAccount(record.route, route)
-        : fresh.has(session) || sameAccount(agentRoute, route);
+        : fresh.has(session) || agentsOwn(route);
       if (!same && !agreeToShare(window, session, route, true)) throw new Told(notShared(route));
       unchanged();
       return route;
@@ -992,7 +998,7 @@ export function connect(window) {
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
       if (mine.recorded) params._meta.skinkShare = true;
-      if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
+      if (!agentsOwn(route)) {
         method = "_skink/prompt";
         if (route.provider === "Local") {
           if (!localVerified) await verifyLocalModel();
@@ -1043,7 +1049,9 @@ export function connect(window) {
     check(route.model && proc === liveProc && !turn);
     // Another model from the provider that already has this conversation
     // needs no new question, as long as the yes to that provider stands.
-    const same = sameAccount(record ? record.route : defaultRoute, route);
+    // With no record, another model (the local one, say) may have had it,
+    // unless no model has seen it yet.
+    const same = record ? sameAccount(record.route, route) : fresh.has(session) && sameAccount(defaultRoute, route);
     if (route.provider === "Local" || (record?.agreed && same)) saveChatRoute(session, route);
     else if (!record && same) {
       if (!agreeToUse(window, route)) return null;

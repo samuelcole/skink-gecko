@@ -562,7 +562,7 @@ class StandIn(BaseHTTPRequestHandler):
                 hold.wait(30)
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
-            return self.answer(json.dumps({"data": [{"id": "fixture"}]}))
+            return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -2036,6 +2036,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent="#!PYTHON -u\nimport sys\nsys.exit(1)\n")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         box = "[data-testid=composer-input]"
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{box}')"), "the box")
         self.real_type(m, box, "say hello" + Keys.ENTER)
         def status():
             return m.execute_script("""
@@ -4164,6 +4165,7 @@ class UINext(unittest.TestCase):
         real = agent.with_name("skink-agent.real")
         agent.rename(real)
         agent.write_text("""#!/bin/sh
+touch "$0.started"
 echo 'skink-agent 0.2.0'
 while read -r line; do
   case "$line" in
@@ -4176,6 +4178,8 @@ done
 """)
         agent.chmod(0o755)
         self.pick_otari(m, server)  # already agreed to
+        # The window still says "closed" from the first one until this one starts.
+        self.wait(agent.with_name("skink-agent.started").exists, "the next agent to start")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "closed",
                   "the next agent to die as well")
         real.replace(agent)
@@ -4436,6 +4440,25 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("result", self.say(m, session, "Again")())
         self.assertIsNone(self.question(m))
         self.assertEqual([json.loads(r["body"])["model"] for r in first.requests], ["fixture", "second-model"])
+
+        # With no record of who has had a conversation, it may have been the
+        # local model, so even the provider in use now needs a yes.
+        m.execute_script("Services.prefs.clearUserPref('skink.chatRoute.' + arguments[0])", script_args=[session])
+        there = {"provider": "Otari", "destination": first.api, "model": "fixture"}
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.assertEqual(moved(), {"value": None})
+        # Nor does a message go without one because the model for everything is
+        # now another from the same provider, which the agent wouldn't refuse.
+        first.issues, first.lists = "replaced-key", "third-model"
+        self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
+        reply = self.say(m, session, "Only with a yes")
+        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        self.assertNotIn("Only with a yes", json.dumps(first.requests))
+        # One that no model has seen has nothing to share yet.
+        self.assertEqual(self.request(m, "selectChatModel", self.new_session(m), there)(), {"value": "Otari · fixture"})
+        self.assertIsNone(self.question(m))
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
