@@ -3011,6 +3011,7 @@ class UINext(unittest.TestCase):
                 pass
 
             def do_GET(self):
+                requests.append(self.path)
                 if self.path == "/slow.html":
                     # Set before the wait, not after: a browser's own
                     # currentURI can lag behind the request actually
@@ -3031,6 +3032,7 @@ class UINext(unittest.TestCase):
 
         slow = self.slow = threading.Event()
         slow_requests = self.slow_requests = []
+        requests = self.requests = []
         self.addCleanup(slow.set)
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -4750,7 +4752,17 @@ class UINext(unittest.TestCase):
         self.assertRegex(answer, r"\b9\b", f"{answer!r} after {steps}")
         self.assertTrue(searches, steps)
         self.assertEqual(steps[0], "Searched the web")
-        self.assertIn("Couldn't open that page", steps)
+        # The model may skip the dead link the search turned up (covered
+        # without a model, on its own, by test_the_agent_reads_and_points_
+        # at_a_page) and go straight to the page that answers it: only
+        # when it actually asked this server for the dead one does the
+        # failure have to show; otherwise the right page must still be
+        # the one it opened first.
+        pages = [p for p in self.requests if p in ("/gone.html", "/hours.html")]
+        if "/gone.html" in pages:
+            self.assertIn("Couldn't open that page", steps)
+        else:
+            self.assertEqual(pages[:1], ["/hours.html"], f"the right page, opened first: {self.requests}, {steps}")
         self.assertIn("Read the page", steps)
         self.assertNotIn("pages__", " ".join(steps))
         self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), base + "/hours.html")
