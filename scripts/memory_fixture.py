@@ -1,8 +1,11 @@
 """Isolated MCP fixture for the packaged memory transport."""
 import json
 import sys
+import time
 from pathlib import Path
 
+if Path(__file__).with_name("slow").exists():
+    time.sleep(30)
 store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "fixture-facts.json"
 memories = json.loads(store.read_text()) if store.exists() else []
 # Site maps too, when the check asks for them: what the agent sends is what's kept.

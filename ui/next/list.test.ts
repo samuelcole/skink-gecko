@@ -14,7 +14,7 @@ import { needsYou, TaskList } from "./list.ts";
 type Message = { id?: number; method: string; params: Record<string, any> };
 
 function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
-                   askForModel?: () => Promise<boolean | string>) {
+                   askForModel?: () => Promise<boolean | string>, choice?: number) {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
@@ -106,7 +106,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel);
+  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
   return {
     list, items, suggestions, sent, finish,
     failNext(...errors: object[]) {
@@ -781,4 +781,53 @@ test("only words typed in this window count as typed", async () => {
     ["https://example.org/", false], ["https://example.org/ please", false],
     ["typed here", true], ["typed again", true], ["Skink's idea", false],
   ]);
+});
+
+test("what's sent belongs to the model chosen then, however long it waits", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "one" }, { text: "two" }, { text: "three" }]);
+  const choices = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.choice]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2", "a reply");
+  list.chose(3);
+  void list.run("i3");
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    finish("ok");
+  }
+  await settle();
+  assert.deepEqual(choices(), [["one", 0], ["a reply", 0], ["three", 3]]);
+});
+
+test("a task waits for its own model to load, but with none it takes the next one chosen", async () => {
+  for (const [reason, choice] of [[undefined, 0], ["model_missing", 2]] as const) {
+    const { list, sent } = fakeAgent([{ text: "one" }], "loading", [], () => new Promise(() => {}));
+    await list.start();
+    if (reason) list.setModelState("failed", reason);
+    void list.run("i1");
+    list.chose(2);
+    list.setModelState("ready");
+    await settle();
+    assert.equal(sent.find(m => m.method === "session/prompt")!.params.choice, choice);
+  }
+});
+
+test("a waiting task keeps its model when another agent takes over", async () => {
+  const first = fakeAgent([{ text: "one" }], "loading");
+  await first.list.start();
+  void first.list.run("i1", "a reply");
+  first.list.chose(4);
+  const [held] = first.list.release();
+  const next = fakeAgent([{ text: "one" }], "loading", [], undefined, -2);
+  await next.list.start();
+  void next.list.run(held!.id, held!.followUp, held!.choice);
+  void next.list.run("i1");
+  next.list.setModelState("ready");
+  await settle();
+  assert.deepEqual(next.sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.choice]), [["a reply", 0]]);
+  next.finish("ok");
+  await settle();
+  void next.list.run("i1");
+  await settle();
+  assert.equal(next.sent.filter(m => m.method === "session/prompt").at(-1)!.params.choice, -2, "what's sent now is for this agent's own");
 });

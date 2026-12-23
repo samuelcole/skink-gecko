@@ -35,6 +35,7 @@ export interface ListState {
 export interface ModelWaitingEntry {
   id: string;
   followUp: string | undefined;
+  choice: number;
   resolve(sent: Sent): void;
 }
 
@@ -93,9 +94,10 @@ export class TaskList {
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
   #tickets = new Map<string, { giveUp(): void }>();
-  // The text of items typed in this window. The agent's list doesn't say who
-  // wrote an item, so any other text counts as not typed.
-  #typed = new Map<string, string>();
+  #typed: Map<string, string>;
+  // The number of the model that's chosen now. What's sent belongs to the one
+  // chosen then, however long it waits and whichever agent runs it.
+  #choice: number;
   #refreshes = 0;
   #suggestionReads = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
@@ -104,8 +106,13 @@ export class TaskList {
   #stopTask: Unsubscribe;
 
   /** `askForModel` resolves true once there's a model to use, or to what
-   * went wrong, if anything did. */
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>) {
+   * went wrong, if anything did. `typed` is the text of items typed in this
+   * window, which outlives each agent's list. `choice` is the number of the
+   * model this agent started with. The agent's own doesn't say who
+   * wrote an item, so any other text counts as not typed. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, typed = new Map<string, string>(), choice = 0) {
+    this.#typed = typed;
+    this.#choice = choice;
     this.#askForModel = askForModel;
     this.#client = client;
     this.#cwd = cwd;
@@ -185,7 +192,7 @@ export class TaskList {
     // Entered in order, so the chain below (which itself serializes) runs
     // them in the order they were asked to start.
     for (const entry of waiting) {
-      void this.#enqueue(entry.id, entry.followUp).then(entry.resolve);
+      void this.#enqueue(entry.id, entry.followUp, entry.choice).then(entry.resolve);
     }
   }
 
@@ -418,7 +425,7 @@ export class TaskList {
    * model already is left alone. While the model is still loading, this
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
-  run(id: string, followUp?: string): Promise<Sent> {
+  run(id: string, followUp?: string, choice = this.#choice): Promise<Sent> {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
@@ -428,15 +435,22 @@ export class TaskList {
     }
     if (!this.#modelReady) {
       return new Promise<Sent>(resolve => {
-        this.#modelWaitingEntries.push({ id, followUp, resolve });
+        this.#modelWaitingEntries.push({ id, followUp, choice, resolve });
         this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
         void this.#findModel();
       });
     }
-    return this.#enqueue(id, followUp);
+    return this.#enqueue(id, followUp, choice);
   }
 
-  #enqueue(id: string, followUp: string | undefined): Promise<Sent> {
+  /** Another model was chosen. What was sent with none to use was waiting for
+   * this one. */
+  chose(choice: number): void {
+    this.#choice = choice;
+    if (this.#modelMissing) for (const entry of this.#modelWaitingEntries) entry.choice = choice;
+  }
+
+  #enqueue(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
     // Settles at Stop, not when its turn would have come.
     const ticket = { giveUp: () => {} };
     const stopped = new Promise<null>(resolve => {
@@ -460,7 +474,7 @@ export class TaskList {
         if (this.#stopped) return;
         prompted = true;
         const typed = followUp !== undefined || this.#typed.get(id) === text;
-        await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed });
+        await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
       });
       const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
       this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });

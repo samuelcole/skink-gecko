@@ -16,7 +16,9 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
+import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -26,9 +28,42 @@ let shown = null;
 // opened from outside, which shows beside the list. Only the viewed task's
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
+const find = createFind();
 const front = new Map();
-const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
+// Tasks that have had a page: their conversation stays beside it, also after it closes.
+const paged = new Set();
+// The task the last render drew.
+let drawn = null;
+
+/* When a page opens beside a conversation that had the open space, its box to
+   type in eases to its place on the right, and the words and the page fade in.
+   Only drawing: everything is already where it belongs, so typing never waits.
+   Call it before the change, and what it returns after. */
+function replyTravels() {
+  const box = document.querySelector("[data-testid=composer]");
+  // In a narrow window it becomes the bar under the page, which moves by itself.
+  if (!box || matchMedia("(prefers-reduced-motion: reduce), (max-width: 899px)").matches) return null;
+  const from = box.getBoundingClientRect();
+  return () => {
+    const to = box.getBoundingClientRect();
+    const move = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
+    box.animate([
+      { width: `${from.width}px`, translate: `${from.left - to.left}px ${from.bottom - to.bottom}px` },
+      { width: `${to.width}px`, translate: "0 0" },
+    ], move);
+    for (const el of [document.querySelector("[data-testid=transcript]"), panes]) {
+      el?.animate([{ opacity: 0 }, { opacity: 1 }], move);
+    }
+  };
+}
+const closedPanes = new WeakMap(); // the pane each closed page was in
+const notices = createNotices({
+  viewing: () => viewing,
+  focusPage: () => shown?.focus(),
+  paneOf: page => page?.embedderElement ?? closedPanes.get(page),
+});
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
+const menu = installMenu();
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default
@@ -37,8 +72,19 @@ const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.s
 // this file's shell.xhtml adds to #mainPopupSet.
 const PANE_ATTRS = {
   type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers",
-  manualactiveness: "true", tooltip: "aHTMLTooltip", flex: "1",
+  manualactiveness: "true", tooltip: "aHTMLTooltip", autocompletepopup: "PopupAutoComplete", flex: "1",
 };
+
+// What a form field offers. Left out is whatever opens Firefox's own settings,
+// password manager or import window, which Skink doesn't have: the links under
+// the list, and saved addresses and cards, which always come with one. Saved
+// entries can be deleted from the list instead.
+const formPrefs = Services.prefs.getDefaultBranch("");
+formPrefs.setBoolPref("signon.showAutoCompleteFooter", false);
+formPrefs.setStringPref("signon.showAutoCompleteImport", "");
+formPrefs.setBoolPref("browser.autocomplete.removeRecords.enabled", true);
+formPrefs.setBoolPref("extensions.formautofill.addresses.enabled", false);
+formPrefs.setBoolPref("extensions.formautofill.creditCards.enabled", false);
 
 function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
   const b = document.createXULElement("browser");
@@ -70,6 +116,7 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
         if (!b.skinkHeld) landed(b, uri);
       }
+      if (webProgress.isTopLevel && b === shown) tellAddress();
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
@@ -109,8 +156,10 @@ let prompting = null; // the page whose prompts may show
 
 // Takes a page's pane away, and withdraws whatever it was asking.
 function discard(b) {
+  find.leave(b);
   const { PopupNotifications: prompts } = window;
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
+  if (b.browsingContext) closedPanes.set(b.browsingContext, b);
   b.remove();
 }
 
@@ -170,8 +219,32 @@ window.addEventListener("DOMWindowClose", e => {
   }
 }, true);
 
+/* The address of the page on show, for the box above it. It comes from the
+   browser, never from the page: where the page really is, not where it's going,
+   without a user name or password. https:// goes without saying. */
+function address() {
+  const uri = shown?.currentURI;
+  if (!uri || uri.spec === "about:blank") return null;
+  const safe = Services.io.createExposableURI(uri);
+  let site = "";
+  try {
+    site = safe.displayHostPort;
+  } catch {
+    // No host: about:, data: and the like.
+  }
+  if (!site) return { before: "", site: "", path: safe.displaySpec.slice(0, 2000) };
+  return {
+    before: safe.scheme === "https" ? "" : `${safe.scheme}://`,
+    site,
+    path: safe.pathQueryRef === "/" ? "" : safe.pathQueryRef.slice(0, 2000),
+  };
+}
+const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
+
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
+// "beside" puts the open task's conversation in its own column on the right;
+// without it, the conversation has the space where a page would be.
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
@@ -182,9 +255,23 @@ function render() {
   }
   const any = !!shown;
   panes.hidden = !any;
+  find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
+  if (any && viewing !== null) paged.add(viewing);
+  const root = document.documentElement;
+  const beside = any || paged.has(viewing);
+  // Only for the task on show: another one's conversation is new, not moved.
+  const moves = beside && !root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
+  const travelled = moves ? replyTravels() : null;
+  root.toggleAttribute("beside", beside);
+  travelled?.();
+  drawn = viewing;
+  tellAddress();
   if (prompting !== shown) {
+    menu.close();
     prompting = shown;
+    // A form's list belongs to the page that was in front, which may not close it itself.
+    document.getElementById("PopupAutoComplete").hidePopup();
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }
@@ -208,11 +295,21 @@ function landed(b, uri) {
 function show(browser) {
   front.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
-  if (browser.skinkTask === viewing) {
+  const typing = typingIn(shown);
+  const here = browser.skinkTask === viewing;
+  if (here) {
     shown = browser;
     browser.focus();
   }
   render();
+  if (here && typing) browser.focus();
+}
+
+// Whether the keyboard is in this page or its find bar, so it goes on to the
+// page that takes its place: once that page is on show, as a hidden one can't
+// take it. Someone typing to Skink keeps it.
+function typingIn(page) {
+  return !!page && (page === document.activeElement || find.typing());
 }
 
 function lastOf(task) {
@@ -257,6 +354,7 @@ const host = {
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
+  address,
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
@@ -281,6 +379,7 @@ const host = {
       host.close(String(b.browserId));
     }
     front.delete(task);
+    paged.delete(task);
     notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {
@@ -325,6 +424,7 @@ const host = {
       b.skinkChat.event("closed");
       b.skinkChat = null;
     }
+    const typing = shown === b && typingIn(b);
     discard(b);
     const wasFront = front.get(b.skinkTask) === b;
     if (wasFront) {
@@ -334,14 +434,15 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
-    if (shown === b) {
-      shown = front.get(viewing) ?? null;
-      shown?.focus();
-    }
+    if (shown === b) shown = front.get(viewing) ?? null;
     render();
+    if (typing) shown?.focus();
   },
 };
 window.skinkPaneHost = host;
+// Firefox's own "Learn more" links, as on the warning in a sign-in form that
+// isn't encrypted. They open like any other page, beside the task on show.
+window.openTrustedLinkIn = url => { host.open(url, { window: true }); };
 SkinkAgent.useHost(host);
 
 // A page's process died: put a fresh pane in its place, reload the page
@@ -407,10 +508,10 @@ function overlayAnchor() {
   return { left: r.left + r.width * 0.3, top: r.top + r.height * 0.3 };
 }
 
-// A small marker inside #root (the chat column), created here (chrome JS)
+// A small marker inside #root (the list column), created here (chrome JS)
 // rather than from the React bundle, so the tooltip demo below has a real
 // "anchor element inside #root" to sit near, the way a real tooltip would
-// anchor to a chat button. Appended once, lazily: by the time anything
+// anchor to a list control. Appended once, lazily: by the time anything
 // calls tooltip() the bundle's one-shot render into #root has long
 // settled, so adding a sibling child here doesn't race React's own commit.
 const root = document.getElementById("root");

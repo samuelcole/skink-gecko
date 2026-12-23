@@ -66,6 +66,7 @@ export const SkinkAgent = {
   views: new Set(),
   pages: new WeakMap(),
   lastInput: 0,
+  usedAt: new WeakMap(), // the last input in each page
   agentActingUntil: 0,
   lastChoices: null,
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */
@@ -115,14 +116,15 @@ export const SkinkAgent = {
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
     if (input && browser.skinkChat) {
       const url = new URL(browser.currentURI.spec);
-      browser.skinkChat.userActed(input, url);
+      browser.skinkChat.userActed?.(input, url); // only the old UI's chat is told
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
+      this.usedAt.set(browser, this.lastInput);
     }
   },
-  holds() {
-    return Date.now() - this.lastInput < HOLD_MS;
+  holds(usedAt = this.lastInput) {
+    return Date.now() - usedAt < HOLD_MS;
   },
 
   /**

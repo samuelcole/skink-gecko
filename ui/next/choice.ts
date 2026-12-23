@@ -7,16 +7,17 @@
 // state, not the component that shows it.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
+import { HOSTED_OTARI_ADDRESS, otariRequestApi } from "../src/skink/otari/otariAddress.ts";
 
 export type Place = "local" | "otari" | "chatgpt";
 
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address?: string): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean>;
   cancel(place: Place): void;
-  /** There's a model to use from here on. */
-  ready?(): void;
+  /** There's a model to use from here on: the choice with this number. */
+  ready?(number: number): void;
 }
 
 export interface ChoiceState {
@@ -25,6 +26,13 @@ export interface ChoiceState {
   working: Place | null;
   progress: string | null;
   error: string | null;
+}
+
+/** The Otari server to offer: the last one signed in to, at the address it
+ * has now. The saved sign-in itself keeps the old address. */
+export function offeredServer(known: string[]): string {
+  const last = known.at(-1);
+  return last ? new URL(otariRequestApi(last + "/api/v1")).origin : HOSTED_OTARI_ADDRESS;
 }
 
 export class ModelChoice {
@@ -99,14 +107,14 @@ export class ModelChoice {
     try {
       ready = await this.#host.choose(place, progress => {
         if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
-      }, address);
+      }, address, attempt);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
     }
     if (attempt !== this.#attempt) return;
     // Without an answer yet, a sign-in puts the question up for another go.
     this.#set({ asking: !ready && place !== "local", working: null, progress: null, error });
-    if (ready) this.#host.ready?.();
+    if (ready) this.#host.ready?.(attempt);
     if (!this.#state.asking) this.#settle(ready);
   }
 

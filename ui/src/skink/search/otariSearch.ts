@@ -3,6 +3,7 @@
 // search server that speaks it can stand in later. Runs in the main process:
 // the Otari key never reaches the renderer or the model.
 import { randomBytes } from 'node:crypto';
+import { otariRequestApi } from '../otari/otariAddress';
 
 export interface SearchKey {
   api: string;
@@ -159,7 +160,7 @@ export async function searchWithOtari(
 
   let response: Response;
   try {
-    response = await fetch(`${otari.api}/search`, {
+    response = await fetch(`${otariRequestApi(otari.api)}/search`, {
       method: 'POST',
       headers: { authorization: `Bearer ${otari.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ query: asked.query, max_results: asked.maxResults }),
@@ -167,6 +168,15 @@ export async function searchWithOtari(
     });
   } catch {
     return { ok: false, reason: 'failed', error: "Couldn't reach Otari to search. Try again." };
+  }
+  // A key from Otari's other region.
+  if (response.status === 421) {
+    return {
+      ok: false,
+      reason: 'refused',
+      error:
+        'Otari refused the search: this sign-in belongs to its other region. Sign in again in Settings (EU accounts: https://eu.api.otari.ai).',
+    };
   }
   if ([401, 402, 403].includes(response.status)) {
     return {
