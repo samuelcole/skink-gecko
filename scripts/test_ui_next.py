@@ -5591,8 +5591,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
 
     def test_rename_in_the_list(self):
-        """Edit changes a task's name in its row, by mouse, keyboard and
-        touch, and nothing else in the list moves, however long the name."""
+        """Edit changes a task's name in its row, by mouse and keyboard
+        and as a touch screen lays it out, and nothing else in the list moves,
+        however long the name."""
         m = self.run_app(ui_next=True, scripted_model=True)
         self.wait_agent_ready(m)
         long = "find a quiet hotel by the sea for the four of us in the first week of June"
@@ -5619,9 +5620,10 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
             if touch:
                 self.wait(lambda: m.execute_script("return matchMedia('(hover: none)').matches"), "a touch screen")
-                shown = m.execute_script("""
-                    return [...document.querySelectorAll('.skink-item-actions')].map(row => getComputedStyle(row).opacity)""")
-                self.assertEqual(shown, ["1", "1"], "Edit and Remove are always on show")
+                # The styles follow the new settings a few milliseconds later.
+                self.wait(lambda: m.execute_script("""
+                    return [...document.querySelectorAll('.skink-item-actions')].map(row => getComputedStyle(row).opacity)""") == ["1", "1"],
+                          "Edit and Remove always on show")
             before = places()
             self.real_click(m, edit)
             self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "item-edit-input", "the field")

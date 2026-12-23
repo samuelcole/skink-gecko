@@ -605,6 +605,7 @@
   width: calc(100% + 8px);
   height: 100%;
   resize: none;
+  scrollbar-width: none;
   padding: 0 4px;
   margin: 0;
   border: 0;
