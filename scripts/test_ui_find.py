@@ -7,7 +7,8 @@ Same app, helpers and arguments as test_ui_next.py; needs no model:
 - test_find_from_the_box_and_on_a_phone: Command-F while typing to Skink keeps
   what was typed, and the bar fits a phone's width.
 - test_find_belongs_to_its_page: another page closes it and is what's searched
-  next, and a page that goes somewhere else keeps it.
+  next, and a page that goes somewhere else keeps it. Closing a page leaves the
+  keyboard with someone typing to Skink. A slash in the page is quick find.
 - test_a_page_with_its_own_find: that page gets Command-F. With no page, the
   key does nothing.
 """
@@ -201,7 +202,7 @@ class UIFind(UINext):
         m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[site + "/fish"])
         self.arrived(m, site + "/fish")
         self.closed(m)
-        self.click_page(m)
+        self.wait(lambda: self.in_page(m, "return document.hasFocus()"), "the keyboard in the new page, not the one left")
         self.assertEqual(self.open_bar(m)["says"], "", "the count was the other page's")
         self.type(m, "heron")
         self.says(m, "1 of 1 match")
@@ -226,13 +227,25 @@ class UIFind(UINext):
         self.type(m, "last heron")
         self.says(m, "1 of 1 match")
 
-        # A page that closes doesn't take the keyboard from the person's own typing.
+        # A page that closes, its bar open, doesn't take the keyboard from the person's own typing.
         m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[site + "/fish"])
         self.arrived(m, site + "/fish")
+        self.open_bar(m)
         self.real_type(m, "[data-testid=composer-input]", "half")
+        self.assertIsNotNone(self.bar(m), "the bar stays while the person types to Skink")
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[self.tab(m)])
         self.arrived(m, site + "/birds")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
+        self.closed(m)
+
+        # Firefox's quick find: a slash in the page.
+        self.click_page(m)
+        self.press(m, "/")
+        self.wait(lambda: (self.bar(m) or {}).get("typing"), "quick find")
+        self.type(m, "last")
+        self.wait(lambda: self.in_page(m, "return getSelection().toString()").lower() == "last", "the word found")
+        self.press(m, "Escape")
+        self.closed(m)
 
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[self.tab(m)])
         self.closed(m)

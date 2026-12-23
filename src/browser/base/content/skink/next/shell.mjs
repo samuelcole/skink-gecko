@@ -212,11 +212,21 @@ function landed(b, uri) {
 function show(browser) {
   front.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
-  if (browser.skinkTask === viewing) {
+  const typing = typingIn(shown);
+  const here = browser.skinkTask === viewing;
+  if (here) {
     shown = browser;
     browser.focus();
   }
   render();
+  if (here && typing) browser.focus();
+}
+
+// Whether the keyboard is in this page or its find bar, so it goes on to the
+// page that takes its place: once that page is on show, as a hidden one can't
+// take it. Someone typing to Skink keeps it.
+function typingIn(page) {
+  return !!page && (page === document.activeElement || find.typing());
 }
 
 function lastOf(task) {
@@ -329,7 +339,7 @@ const host = {
       b.skinkChat.event("closed");
       b.skinkChat = null;
     }
-    const typing = b === document.activeElement || find.typing();
+    const typing = shown === b && typingIn(b);
     discard(b);
     const wasFront = front.get(b.skinkTask) === b;
     if (wasFront) {
@@ -339,11 +349,9 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
-    const wasShown = shown === b;
-    if (wasShown) shown = front.get(viewing) ?? null;
+    if (shown === b) shown = front.get(viewing) ?? null;
     render();
-    // The page behind can take the keyboard only once it's on show.
-    if (wasShown && typing) shown?.focus();
+    if (typing) shown?.focus();
   },
 };
 window.skinkPaneHost = host;

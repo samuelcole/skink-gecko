@@ -69,7 +69,7 @@ export function createFind() {
       const before = bar.browser;
       if (page === before) return;
       if (before) {
-        // First, so that closing doesn't give the keyboard to the page being left.
+        // First: closing gives the page being left the keyboard if it's in the bar.
         if (this.typing()) document.activeElement.blur();
         bar.close(true);
         before.removeProgressListener(moves);
