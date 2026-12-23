@@ -1448,6 +1448,87 @@
   margin-inline-start: -12px;
 }
 
+/* --- Settings ----------------------------------------------------------- */
+
+.skink-settings {
+  padding-block: 88px 96px;
+}
+
+.skink-settings > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-block-end: 36px;
+}
+
+.skink-pane-root .skink-settings h2 {
+  margin: 0;
+}
+
+/* The words of these buttons line up with the page's edge. */
+.skink-settings > header > button,
+.skink-setting > button {
+  flex: none;
+  margin-inline-end: -12px;
+}
+
+.skink-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 60px;
+}
+
+.skink-pane-root .skink-setting h3 {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.skink-setting p {
+  min-height: 21px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-setting .skink-setting-note {
+  min-height: 0;
+  color: var(--ink);
+}
+
+@media (max-width: 899px) {
+  .skink-settings {
+    padding: 64px 20px 72px;
+  }
+
+  .skink-settings > header {
+    margin-block-end: 28px;
+  }
+
+  .skink-pane-root .skink-settings h2 {
+    font-size: 32px;
+    line-height: 40px;
+  }
+
+  .skink-setting {
+    padding-block: 8px;
+  }
+
+  .skink-pane-root .skink-settings .skink-plain {
+    height: 44px;
+  }
+
+  .skink-settings > header > button {
+    position: absolute;
+    inset: 12px 20px auto auto;
+  }
+}
+
 /* --- Narrow windows ---------------------------------------------------- */
 
 /* The narrow layout's own parts are laid out below. In a wide window these

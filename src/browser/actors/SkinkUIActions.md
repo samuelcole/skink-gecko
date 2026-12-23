@@ -56,7 +56,15 @@ agent socket (`open`/`send`/`close`), which only ever talks to the live chat
 agent.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
-handles.
+handles, apart from these, which are for the new UI's settings page and which
+the old UI doesn't have:
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
+| `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way. |
+| `settings.isDefaultBrowser` | — | `boolean` | |
+| `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
 
 `config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
