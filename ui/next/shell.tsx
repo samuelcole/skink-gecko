@@ -27,6 +27,8 @@ import { Markdown, onlyAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
+import { Settings } from "./settings.ts";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView } from "../src/agent/task.ts";
@@ -164,11 +166,24 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setBoots(count => count + 1);
     }
   }));
-  // The menu bar's Settings: where the AI runs is all there is to set. Before
-  // boot below, which asks for what a window was opened for.
+  const [settings] = useState(() => new Settings({
+    accounts: () => wire.page.accounts(),
+    signOut: ({ provider, id }) => wire.page.signOut(provider, id),
+    isDefaultBrowser: () => wire.page.isDefaultBrowser(),
+    makeDefaultBrowser: () => wire.page.makeDefaultBrowser(),
+    lost() {
+      // The list still works without an AI, so an agent starts for it.
+      setModel("");
+      setBoots(count => count + 1);
+      if (!settings.getSnapshot().open) choice.change();
+    },
+  }));
+  // The menu bar's Settings. A question about the AI that's already up stays,
+  // with what was typed in it. Before boot below, which asks for what a
+  // window was opened for.
   useEffect(() => wire.app.onSetView(view => {
-    if (view === "settings") choice.change();
-  }), [wire, choice]);
+    if (view === "settings" && !choice.getSnapshot().asking) settings.open();
+  }), [wire, choice, settings]);
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
@@ -261,7 +276,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1381,7 +1396,7 @@ function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClie
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
   const ready = phase === "ready";
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
@@ -1456,6 +1471,15 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         )}
         <MemoryLine wire={wire} replaceAgent={replaceAgent} about={`${phase} ${model} ${choosing.working}`} hidden={!!choosing.working || (!!choosing.error && !choosing.asking)} />
       </p>
+      <SettingsScreen
+        settings={settings}
+        ai={model.split(" · ")[0]}
+        busy={choosing.working !== null}
+        change={() => {
+          settings.close();
+          choice.change();
+        }}
+      />
       <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );

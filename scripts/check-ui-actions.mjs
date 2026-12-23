@@ -210,6 +210,8 @@ const bridgeEvents = new Set(matchAll(bridgeSource, /\.(?:on|emit)\(\s*"([^"]+)"
 // --- compare ---
 
 const problems = [];
+// For the new UI's settings page. The old UI has none of these.
+const hostOnly = new Set(["settings.accounts", "settings.signOut", "settings.isDefaultBrowser", "settings.makeDefaultBrowser"]);
 
 for (const action of exactActions) {
   if (!docActions.has(action)) problems.push(`doc (${docPath}) is missing action "${action}"`);
@@ -220,6 +222,7 @@ for (const pane of pushedEvents) {
   if (!clientEvents.has(pane)) problems.push(`client (${clientPath}) is missing pushed event "${pane}"`);
 }
 for (const action of clientActions) {
+  if (hostOnly.has(action)) continue; // checked with the host's own, below
   if (!isKnownAction(action)) {
     problems.push(`client (${clientPath}) requests action "${action}", which SkinkUIParent does not handle`);
     continue;
@@ -253,15 +256,20 @@ for (const pane of bridgeEvents) {
 // SkinkUIHost.sys.mjs (the new UI's in-process host, behind skink.ui.next)
 // serves an action only by an exact `action === "x"` literal; any name it
 // answers must be one SkinkUIParent handles too, so the new UI's host can't
-// grow an action the old wire never had. Other dispatch forms would hide
+// grow an action the old wire never had by accident. The ones it's meant to
+// have alone are listed here, and must be in the doc. Other dispatch forms would hide
 // actions from this check, so they fail it.
 const hostActions = new Set(matchAll(hostSource, /(?<![.\w])action\s*===\s*"([^"]+)"/g));
 if (!hostActions.size) problems.push(`host (${hostPath}) serves no action this check can see`);
 if (/\bcase\s*["'`]|\.includes\(\s*action\b|\bswitch\s*\(\s*action\b/.test(hostSource)) {
   problems.push(`host (${hostPath}) dispatches actions some way other than \`action === "x"\``);
 }
+for (const action of hostOnly) {
+  if (!hostActions.has(action)) problems.push(`"${action}" is listed as the host's own, but ${hostPath} doesn't serve it`);
+  if (!read(docPath).includes("`" + action + "`")) problems.push(`host (${hostPath}) serves "${action}", which isn't in ${docPath}`);
+}
 for (const action of hostActions) {
-  if (!isKnownAction(action)) {
+  if (!hostOnly.has(action) && !isKnownAction(action)) {
     problems.push(`host (${hostPath}) serves action "${action}", which SkinkUIParent does not handle`);
   }
 }

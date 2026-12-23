@@ -42,6 +42,7 @@ import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAg
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
+import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -1187,6 +1188,14 @@ export function connect(window) {
 
   // A sign-in that was removed or replaced stops at once: the yes was for
   // the old one.
+  function closeAgent() {
+    if (!proc) return;
+    const [id, liveProc] = [channel, proc];
+    disconnectAgent();
+    liveProc.kill().catch(() => {});
+    emit({ channel: id, type: "close" });
+  }
+
   const watchSignIns = {
     observe() {
       if (registry) registry.update(computeTools(panes.get(registry.sessionId)));
@@ -1198,11 +1207,7 @@ export function connect(window) {
           return false;
         }
       };
-      if (!proc || (valid(defaultRoute) && valid(turn?.route))) return;
-      const [id, liveProc] = [channel, proc];
-      disconnectAgent();
-      liveProc.kill().catch(() => {});
-      emit({ channel: id, type: "close" });
+      if (!valid(defaultRoute) || !valid(turn?.route)) closeAgent();
     },
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
@@ -1434,6 +1439,45 @@ export function connect(window) {
     }
   }
 
+  // Who is signed in, for the settings page. The AI in use is the saved
+  // choice, so this is right with no agent running too.
+  async function signedIn() {
+    const choice = Services.prefs.getStringPref("skink.agent.model", "");
+    let api = null;
+    try {
+      if (choice === "--gateway") api = savedGateway().api;
+    } catch {
+      // Nothing readable was saved.
+    }
+    const { ChatGPT, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const searches = searchServers();
+    return [
+      // Shown where it's served now. The sign-in keeps its own address.
+      ...[...savedGateways().keys()].reverse().map(id => ({ provider: "Otari", id, name: new URL(otariRequestApi(id)).host,
+        inUse: id === api, search: searches.includes(id) })),
+      ...(await ChatGPT.accounts()).filter(a => a.connected).map(({ id, label, active }) => ({ provider: "ChatGPT", id, name: label,
+        inUse: active && choice === "--chatgpt", search: false })),
+    ];
+  }
+
+  async function signOut(provider, id) {
+    check(!modelJob);
+    const account = (await signedIn()).find(a => a.provider === provider && a.id === id);
+    check(account);
+    const { ChatGPT, otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const outcome = provider === "Otari"
+      ? await otariServices(() => {})("otari.disconnect", [id])
+      : await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    check(["revoked", "unrevoked", "failed", "locked"].includes(outcome));
+    const lost = account.inUse && (outcome === "revoked" || outcome === "unrevoked");
+    if (lost) {
+      // Or the next agent would only say that it can't open it.
+      Services.prefs.clearUserPref("skink.agent.model");
+      closeAgent(); // Otari's has closed by now: watchSignIns
+    }
+    return { outcome, lost };
+  }
+
   async function installLocalModel(job) {
     if (ownModel && agentRoute?.provider === "Local") return useByDefault(LOCAL_ROUTE, ownModel);
     const result = await installModel(job, modelDamaged);
@@ -1623,6 +1667,14 @@ export function connect(window) {
         const { provider, name, destination } = defaultRoute;
         return provider === "Local" ? "On " + destination.replace("This", "this") : provider + " · " + name;
       }
+
+      if (action === "settings.accounts") return signedIn();
+
+      if (action === "settings.signOut") return signOut(...args);
+
+      if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
+
+      if (action === "settings.makeDefaultBrowser") return void ShellService.setDefaultBrowser(false);
 
       if (action === "otari.chatServers") return [...savedGateways().keys()].map(api => new URL(api).origin);
 
