@@ -6214,7 +6214,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertNotIn("pages__", " ".join(steps))
             self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
             self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), page)
-            self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
+            self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
 
         look_up("when does the marlow street library close on tuesdays?")
         self.screenshot(m, f"{self._testMethodName}-otari")
@@ -6288,7 +6288,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)"),
                          ["Searched the web", "Couldn't open that page", "Opened 127.0.0.1", "Read the page", "Pointed out the passage"])
         self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
-        self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
+        self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
 
     def test_the_first_suggestions_run_online(self):
         """From nothing set up: starting a suggestion asks where Skink's AI
@@ -6329,7 +6329,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: answer in m.execute_script(
                 "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer")
             self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == pages[words], "its page")
-            self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
+            self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
             self.assertIsNone(self.question(m))
             self.screenshot(m, f"{self._testMethodName}-{n + 1}")
         self.assertEqual(sorted(json.loads(r["body"])["query"] for r in other.requests), sorted(other.results))
