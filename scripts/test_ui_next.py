@@ -3115,6 +3115,8 @@ class UINext(unittest.TestCase):
         ignores stdin and SIGTERM, whether it got stuck before or after
         saying it was ready, and must not block the next open."""
         m = self.run_app(ui_next=True)
+        # The window's own, which would count as one more if it started late.
+        self.wait_agent_ready(m)
         agent = next(Path(m.execute_script(
             'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
         self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
@@ -3961,16 +3963,65 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "Name a flower")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.kill_agent()
+        self.pick_otari(m, server)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: self.chats(server), "the task to run on a new agent")
+        self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
+        self.assertEqual(len(self.chats(server)), 1)
+
+    def kill_agent(self):
         listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
         pids = [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
         self.assertTrue(pids)
         for pid in pids:
             os.kill(pid, signal.SIGKILL)
         self.wait(lambda: not self.agents(), "the agent to go")
+
+    def test_a_waiting_reply_comes_back_if_no_agent_can_send_it(self):
+        """The agent dies behind the question, and the next one dies before it
+        has given the list. The reply was never sent, so it's in the box."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.add_item(m, "Name a flower")
         self.pick_otari(m, server)
         self.answer_question(m, True, "Use Otari?", server.api)
-        self.wait(lambda: self.chats(server), "the task to run on a new agent")
-        self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
+        self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "a conversation to reply in")
+        # Starts with no model chosen (user.js), but the conversation is there.
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.disabled") is False
+                  and m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the reply box")
+        self.real_type(m, "[data-testid=composer-input]", "A yellow one" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.kill_agent()
+        agent = next(Path(m.execute_script(
+            'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
+        self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
+        agent.unlink()
+        agent.write_text("""#!/bin/sh
+echo 'skink-agent 0.2.0'
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\\1/')
+      echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"skink/'*) exit 1 ;;
+  esac
+done
+""")
+        agent.chmod(0o755)
+        self.pick_otari(m, server)  # already agreed to
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "closed",
+                  "the next agent to die as well")
+        self.wait(lambda: "A yellow one" in (m.execute_script(
+            "return document.querySelector('[data-testid=composer-input]')?.value") or ""), "the reply to be back in the box")
         self.assertEqual(len(self.chats(server)), 1)
 
     def test_a_first_task_runs_on_chatgpt(self):
