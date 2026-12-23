@@ -162,31 +162,73 @@ function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) =>
   // can tell its own echo from a real scroll.
   const lastSetRef = useRef(0);
 
-  useLayoutEffect(() => {
+  // When this component itself last snapped to the bottom, so onScroll
+  // (below) can tell a late settle — small, and only ever right after one
+  // of its own snaps — from a real scroll, which a person can make at any
+  // time, including right after one, and of any size. A scrollbar's own
+  // width settling in over more than one frame, the first time a
+  // conversation grows past needing one, moves scrollTop by a few pixels
+  // on its own shortly after this component's own snap already ran, with
+  // nobody having touched anything.
+  const lastSnapAtRef = useRef(0);
+
+  const snapToBottom = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    if (stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastSetRef.current = el.scrollTop;
-    }
-  }, [view]);
+    el.scrollTop = el.scrollHeight;
+    lastSetRef.current = el.scrollTop;
+    lastSnapAtRef.current = performance.now();
+  }, []);
 
-  // On first mount only: the parent's own layout effect (which sets the
-  // "open" attribute that makes #conversation-root visible at all) runs
-  // after this component's children, so the snap-to-bottom above can land
-  // on a still-display:none, zero-height element and do nothing. Every
-  // layout effect in a commit (child and parent alike) runs before any
-  // passive effect, so a plain effect with no dependencies — guaranteed to
-  // fire once the whole commit, parent included, has already applied —
-  // can simply redo it once reopening a conversation is otherwise done.
+  // Pins to the bottom, but a real scroll can still be in flight (its own
+  // 'scroll' event dispatches asynchronously, so onScroll below can still
+  // be waiting to run) when a view update or a resize asks for this. If
+  // scrollTop already reads well below where this component itself last
+  // put it, and the valid range (scrollHeight - clientHeight) didn't
+  // shrink enough on its own to explain that — a shrink is the browser's
+  // own clamp, not a person, and only lowers scrollTop as far as the new
+  // range allows — someone moved it, by more than any late settle this
+  // component has seen in practice. Respect that now rather than
+  // overriding it and having onScroll notice too late, once it already
+  // snapped back under them.
+  const maybeSnap = useCallback(() => {
+    const el = ref.current;
+    if (!el || !stickToBottomRef.current) return;
+    const max = el.scrollHeight - el.clientHeight;
+    if (el.scrollTop < lastSetRef.current - 20 && max >= lastSetRef.current - 20) {
+      stickToBottomRef.current = false;
+      return;
+    }
+    snapToBottom();
+  }, [snapToBottom]);
+
+  useLayoutEffect(() => {
+    maybeSnap();
+  }, [view, maybeSnap]);
+
+  // The transcript's own box can also change height for reasons that have
+  // nothing to do with a new turn arriving at all: the status line beside
+  // it wrapping or going away, the heading or reply box changing size.
+  // Nothing above re-fires for any of those, so a follow that was correct
+  // when it last ran can still end up short of the bottom. A
+  // ResizeObserver on this element's own box re-snaps whenever that box's
+  // size changes, for any reason, but (maybeSnap's own check) only while
+  // still following and only if nothing suggests a scroll already moved
+  // it instead — a person who scrolled away, even by a little, must not
+  // be pulled back by a resize they didn't cause. This also covers
+  // reopening a conversation: the parent's own layout effect (which makes
+  // #conversation-root visible at all) runs after this component's
+  // children, so the layout effect above can land on a still-
+  // display:none, zero-height element and do nothing; the element then
+  // resizing from zero to its real size, once the parent is done, is
+  // itself a resize this observer sees.
   useEffect(() => {
     const el = ref.current;
-    if (el && stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastSetRef.current = el.scrollTop;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!el) return;
+    const observer = new ResizeObserver(() => maybeSnap());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [maybeSnap]);
 
   function onScroll() {
     const el = ref.current;
@@ -197,7 +239,33 @@ function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) =>
     // scrollHeight again) reads as "far from the bottom" even though
     // nobody left it, and the transcript stops following for good.
     if (Math.abs(el.scrollTop - lastSetRef.current) < 1) return;
-    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    const max = el.scrollHeight - el.clientHeight;
+    // The same clamp, read here instead: scrollTop below lastSetRef with
+    // the valid range having shrunk to explain it (not a person) still
+    // means following holds — resync to the browser's own clamped value
+    // instead of reading it as having left the bottom.
+    if (el.scrollTop < lastSetRef.current - 1 && max < lastSetRef.current - 1) {
+      lastSetRef.current = el.scrollTop;
+      return;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 4) {
+      stickToBottomRef.current = true;
+      return;
+    }
+    // Away from the bottom, but within a small margin and soon after this
+    // component's own last snap: more likely that same kind of late
+    // settle than a person, who can scroll at any time, not only in the
+    // instant right after a snap, and typically moves it by far more than
+    // this. Redo the snap against the current (by now possibly taller
+    // still) content instead of accepting a stale, short reading as
+    // "left the bottom" — if a real scroll is genuinely what moved it,
+    // the very next snap attempt (the next turn, or this same check
+    // running again) still finds it still away and stops following then.
+    if (el.scrollTop >= lastSetRef.current - 20 && performance.now() - lastSnapAtRef.current < 150) {
+      snapToBottom();
+      return;
+    }
+    stickToBottomRef.current = false;
   }
 
   return (
