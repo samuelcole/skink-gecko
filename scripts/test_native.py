@@ -3754,6 +3754,7 @@ class Native(e2e.Skink):
 
     def test_recovery(self):
         self.welcome()
+        self.model_place()
         (self.root / "missing.gguf").symlink_to(e2e.args.gguf)
         self.js("document.getElementById('chat').reload()")
         self.wait(
@@ -4024,6 +4025,7 @@ class Native(e2e.Skink):
         self.click_ui("Cancel")
         self.wait(lambda: label in self.text(), "cancelled")
         self.assertFalse(any(self.model_file().parent.iterdir()))
+        self.model_place()
         self.click_ui(label)
         self.local_answer(timeout=1800)
         self.assertEqual(self.model_file().stat().st_size, MODEL_BYTES)
@@ -4216,6 +4218,7 @@ sys.stdin.read()
             self.assertTrue(source.is_file(), f"Expected an installed Nemotron GGUF at {source}")
             size = source.stat().st_size
             self.assertEqual(size, MODEL_BYTES, f"{source} has {size} bytes. Expected {MODEL_BYTES} for {self.model_file().name}")
+            self.model_place()
             self.model_file().parent.mkdir(parents=True, exist_ok=True)
             self.model_file().symlink_to(source)
         if self._testMethodName == "test_bad_cache":
