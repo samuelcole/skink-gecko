@@ -261,6 +261,7 @@ function Composer({
   onStay,
   onDone,
   doneDisabled = false,
+  onClose,
 }: {
   /** The list's "add an item" box and a conversation's reply box can both
    * be on screen at once, so each needs its own test-id; "composer" stays
@@ -280,6 +281,11 @@ function Composer({
    * anything in it. */
   onDone?: () => void;
   doneDisabled?: boolean;
+  /** While doneDisabled is for a reason this stays stuck for (no agent
+   * to reach), the same button instead reads Close and does this, so
+   * there's always a way out besides Cmd-W: it finishes nothing and
+   * leaves the draft as it was. */
+  onClose?: () => void;
 }) {
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
@@ -346,9 +352,10 @@ function Composer({
         <button
           type="button"
           data-testid="composer-done"
-          disabled={doneDisabled}
+          disabled={doneDisabled && !onClose}
           onClick={event => {
-            if (draft !== "") {
+            if (doneDisabled && onClose) onClose();
+            else if (draft !== "") {
               setDraft("");
               inputRef.current?.focus();
             } else if (event.detail < 2) {
@@ -357,7 +364,7 @@ function Composer({
             }
           }}
         >
-          {draft === "" ? "Done" : "Clear"}
+          {doneDisabled && onClose ? "Close" : draft === "" ? "Done" : "Clear"}
         </button>
       )}
     </form>
@@ -616,6 +623,7 @@ function Conversation({
         onSend={text => list.run(id, text)}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled}
+        onClose={() => void list.show(null)}
       />
     </section>
   );

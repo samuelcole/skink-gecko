@@ -4425,6 +4425,7 @@ class UINext(unittest.TestCase):
 
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.wait(shown, "the second permission prompt")
+        self.real_type(m, "[data-testid=composer-input]", "not sent")
         (self.data_root / "die").touch()
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed",
@@ -4450,6 +4451,33 @@ class UINext(unittest.TestCase):
             self.assertGreater(state["convWidth"], 0, f"{width}px: the conversation column must not go blank once the connection closes")
             self.assertGreater(state["turns"], 0, f"{width}px: the conversation's own turns must still be there, not wiped")
             self.screenshot(m, f"{self._testMethodName}-closed-{width}")
+
+            # No agent to reach: Done, in its place and size, instead
+            # reads Close and does what Cmd-W does here — someone who
+            # doesn't know that key still has a way out. The task isn't
+            # ticked, and the reply from before the connection closed
+            # ("not sent", above) is still there once reopened.
+            self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
+                              "not sent", f"{width}px: still mid-reply from before the connection closed")
+            self.assertFalse(m.execute_script("return document.querySelector('[data-testid=composer-done]').disabled"),
+                              f"{width}px: Close must not be disabled, unlike Done here before")
+            self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-done]').innerText"),
+                              "Close", f"{width}px")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                      f"{width}px: Close to close the conversation")
+            self.assertEqual(self.rows(m)[0]["state"], "open", f"{width}px: Close must not tick the task off")
+            # The row's own fieldset is disabled while there's no agent to
+            # reach at all (unrelated to Close itself — nothing on the
+            # list is clickable then): lifted only for this click, to
+            # read what Close actually left behind, the same as a real
+            # click would once reconnected.
+            m.execute_script("document.querySelector('[data-testid=item]:first-child fieldset').disabled = false")
+            self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                      f"{width}px: reopened")
+            self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
+                              "not sent", f"{width}px: Close must keep the reply's own text")
 
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the
