@@ -151,11 +151,14 @@ def use_scripted_agent(app):
     """Run skink-agent's own test build, whose model makes exactly the calls a
     message asks for, in a temporary copy of the app. Its code is the shipped
     agent's; only the model's choices are scripted. The app's own agent still
-    answers the settings requests (--setup), which the test build doesn't."""
+    answers the settings requests (--setup), which the test build doesn't.
+    Its model has nothing to load and never says that it's ready, so it starts
+    without background loading."""
     agent = resources(app) / "bin/skink-agent"
     agent.rename(agent.with_name("skink-agent-shipped"))
     shutil.copy2(os.environ["SKINK_SCRIPTED_AGENT"], agent.with_name("skink-agent-scripted"))
     agent.write_text("""#!/bin/sh
+unset SKINK_BACKGROUND_LOAD
 case "$2" in --setup) exec "$0-shipped" "$@" ;; *) exec "$0-scripted" "$@" ;; esac
 """)
     agent.chmod(0o755)

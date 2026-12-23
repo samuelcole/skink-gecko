@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AcpClient, AcpError, type LineTransport } from "./connection.ts";
+import { AcpClient, AcpError, readModelState, type LineTransport } from "./connection.ts";
 import { loadFixture, splitTranscript } from "./fixtures.ts";
 
 interface FakeTransport {
@@ -610,4 +610,71 @@ test("a number id and a string id that stringify the same stay independently ans
   ]);
   assert.equal(typeof (fake.sent[0] as { id: unknown }).id, "number");
   assert.equal(typeof (fake.sent[1] as { id: unknown }).id, "string");
+});
+
+test("readModelState reads a valid state from initialize's own _meta.skink.model", () => {
+  assert.deepEqual(
+    readModelState({ protocolVersion: 1, _meta: { skink: { model: { state: "loading" } } } }),
+    { state: "loading" },
+  );
+  assert.deepEqual(
+    readModelState({ _meta: { skink: { model: { state: "failed", reason: "memory", required: 8e9, available: 2e9 } } } }),
+    { state: "failed", reason: "memory", required: 8e9, available: 2e9 },
+  );
+});
+
+test("readModelState reads as ready when _meta is absent, or the model is malformed", () => {
+  assert.deepEqual(readModelState({ protocolVersion: 1 }), { state: "ready" }, "no _meta at all");
+  assert.deepEqual(readModelState(undefined), { state: "ready" }, "not even an object");
+  assert.deepEqual(
+    readModelState({ _meta: { skink: { model: { state: "not-a-real-state" } } } }),
+    { state: "ready" },
+    "a state outside the known set",
+  );
+  assert.deepEqual(
+    readModelState({ _meta: { skink: { model: { state: "failed", reason: "not-a-real-reason" } } } }),
+    { state: "ready" },
+    "a reason outside the known set",
+  );
+  assert.deepEqual(
+    readModelState({ _meta: { skink: { model: { state: "failed", reason: "memory", required: "a lot" } } } }),
+    { state: "ready" },
+    "required must be a safe integer, not just present",
+  );
+});
+
+test("a valid _skink/model push reaches onModelState, with no sessionId wrapper", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const models: unknown[] = [];
+  client.onModelState(state => models.push(state));
+  fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "_skink/model", params: { state: "ready" } }));
+  assert.deepEqual(models, [{ state: "ready" }]);
+  assert.equal(client.droppedMessageCount, 0);
+});
+
+test("a _skink/model push with a state outside the known set is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const models: unknown[] = [];
+  client.onModelState(state => models.push(state));
+  fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "_skink/model", params: { state: "booting" } }));
+  assert.equal(models.length, 0);
+  assert.equal(client.droppedMessageCount, 1);
+});
+
+test("a _skink/model push with a non-integer available is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const models: unknown[] = [];
+  client.onModelState(state => models.push(state));
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "_skink/model",
+      params: { state: "failed", reason: "memory", required: 8e9, available: 1.5 },
+    }),
+  );
+  assert.equal(models.length, 0);
+  assert.equal(client.droppedMessageCount, 1);
 });
