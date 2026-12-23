@@ -1,0 +1,261 @@
+"""Rendered check for learning where a site's search is (skink.ui.siteGuides).
+
+Same app, helpers and arguments as test_ui_pages.py; needs no model, but needs
+SKINK_SCRIPTED_AGENT (skink-agent's memory-agent test build). The shops are one
+https server on this machine, under made-up names:
+
+- test_a_search_by_hand_is_learned: a real search leaves its address and none of
+  its words with the agent, in its files or in a log. Forms that aren't a
+  search, a page that searches by itself, a page that fails and a site on a home
+  network leave nothing.
+- test_a_private_window_teaches_nothing
+- test_off_it_watches_nothing: as people have it today.
+"""
+
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, quote_plus, urlsplit
+
+from test_ui_next import executable, take_option
+from test_ui_pages import UIPages
+
+WORDS = "Quillfeather lanterns"
+PARTS = ("quillfeather", "lantern")
+BOX = '<input id=box name={name} style="display:block;margin:20px;width:260px">'
+
+
+def form(name="q", action="/search", method="get", more="", box=BOX):
+    return f'<form action="{action}" method={method}>{box.format(name=name)}{more}<button id=go>Go</button></form>'
+
+
+# A site for each case: its first page, and what should be known of its search.
+SITES = {
+    # Like the bookshop: only watching where it lands shows the address.
+    "post": (form("search", "/", "post"), "/search?q={words}"),
+    "get": (form("query", "/catalog/search"), "/catalog/search?query={words}"),
+    "enter": (form("s", "/"), "/?s={words}"),
+    "script": (form() + """<script>document.forms[0].onsubmit = e => { e.preventDefault();
+        history.pushState(null, "", "/find?q=" + encodeURIComponent(document.forms[0].q.value)); document.title = "answer"; }</script>""",
+        "/find?q={words}"),
+    "account": (form("q", "/ana-lee/search"), None),
+    "words-in-path": (form("q", "/tag"), None),
+    "sign-in": (form("q", "/search", more="<input type=password name=p>"), None),
+    "card": (form("q", "/search", more="<input name=n autocomplete=cc-number>"), None),
+    "address": (form("q", "/search", box='<input id=box name={name} autocomplete=street-address>'), None),
+    "failed": (form("q", "/broken"), None),
+    "elsewhere": (form("q", "https://post.example/search"), None),
+    "home": (form("q", "/search"), None),
+    # The person clicks, and later the page submits by itself.
+    "by-itself": (form() + f"""<script>onclick = () => setTimeout(() => {{ document.forms[0].q.value = "{WORDS}";
+        document.forms[0].requestSubmit(); }}, 1500)</script>""", None),
+    "framed": (f"<iframe id=frame width=400 height=200 srcdoc='{form()}'></iframe>", None),
+}
+
+
+class Shops(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, body="", **headers):
+        body = f"<!doctype html><title>{'answer' if self.path != '/' else 'front'}</title>{body}".encode()
+        self.send_response(status)
+        for name, value in {"Content-Type": "text/html", "Content-Length": len(body), **headers}.items():
+            self.send_header(name, str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/tag":
+            words = parse_qs(url.query)["q"][0]
+            self.answer(302, Location=f"/tag/{words.split()[0]}?q={quote_plus(words)}")
+        elif url.path == "/broken":
+            self.answer(500, "Something went wrong")
+        elif self.path == "/":
+            self.answer(200, SITES[self.headers["Host"].split(".")[0]][0])
+        else:
+            self.answer(200, "Two results")
+
+    def do_POST(self):
+        words = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())["search"][0]
+        self.answer(303, Location="/search?q=" + words.replace(" ", "%20"))
+
+
+class UISearches(UIPages):
+    def open_shops(self, on=True):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=shop.example",
+                        "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shops))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(scratch / "cert", scratch / "key")
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.internet = f"127.0.0.1:{server.server_port}"
+        # Everything the window sends the agent is kept, to be searched.
+        tap = scratch / "agent"
+        self.sent = scratch / "sent"
+        tap.write_text(f'#!/bin/sh\ntee -a "{self.sent}" | "{Path(os.environ["SKINK_SCRIPTED_AGENT"]).resolve()}" "$@"\n')
+        tap.chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, SKINK_SCRIPTED_AGENT=str(tap)))
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={
+            "skink.ui.siteGuides": on or None,
+            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
+            "network.socket.forcePort": f"443={server.server_port}",
+            "network.lna.address_space.public.override": self.internet,
+        })
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.execute_script("""Cc["@mozilla.org/security/certoverride;1"].getService(Ci.nsICertOverrideService)
+            .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true)""")
+        self.wait_agent_ready(m)
+        return m
+
+    def title(self, m):
+        return m.execute_script("const b = window.skinkPaneHost.selected(); return b?.webProgress.isLoadingDocument ? '' : b?.contentTitle")
+
+    def visit(self, m, name):
+        m.execute_script("window.skinkPaneHost.open(arguments[0])", script_args=[f"https://{name}.example/"])
+        self.wait(lambda: self.title(m) == "front" and m.execute_script("return window.skinkPaneHost.selected().currentURI.host") == f"{name}.example",
+                  f"the front page of {name}")
+
+    def search(self, m, name):
+        self.visit(m, name)
+        if name == "by-itself":
+            self.click_page(m, "#box")
+        elif name == "framed":
+            return
+        else:
+            self.click_page(m, "#box")
+            self.press(m, *WORDS)
+            self.wait(lambda: self.value(m, "#box") == WORDS, f"the words in {name}'s box")
+            if name == "enter":
+                self.press(m, "Enter")
+            else:
+                self.click_page(m, "#go")
+        self.wait(lambda: self.title(m) == "answer", f"the answer from {name}")
+
+    def guides(self):
+        found = {}
+        for path in (self.data_root / "native/site-guides").glob("*.json"):
+            body = json.loads(path.read_text())["revisions"][-1]["body"]
+            found[re.fullmatch(r"https-(.+)\.example", path.stem)[1]] = [s.get("urlPattern") for s in body["sections"]]
+        return found
+
+    def holding_words(self):
+        """The files under this test's own folder that hold a typed word."""
+        held = []
+        for path in [*self.root.rglob("*"), self.sent, self.output / f"{self._testMethodName}.log"]:
+            if path.is_file() and not path.is_symlink() and "/Contents/" not in str(path):
+                data = path.read_bytes().lower()
+                if any(word.encode(code) in data for word in PARTS for code in ("utf-8", "utf-16-le")):
+                    held.append(str(path.relative_to(self.root)) if path.is_relative_to(self.root) else path.name)
+        return held
+
+    def test_a_search_by_hand_is_learned(self):
+        m = self.open_shops()
+        for name, (_, known) in SITES.items():
+            with self.subTest(name):
+                if name == "home":
+                    m.execute_script("Services.prefs.clearUserPref('network.lna.address_space.public.override')")
+                    m.execute_script("Services.obs.notifyObservers(null, 'net:prune-all-connections')")
+                self.search(m, name)
+                if name == "home":
+                    m.execute_script("Services.prefs.setStringPref('network.lna.address_space.public.override', arguments[0])", script_args=[self.internet])
+                    m.execute_script("Services.obs.notifyObservers(null, 'net:prune-all-connections')")
+                if known:
+                    self.wait(lambda: name in self.guides(), f"{name}'s search to be kept")
+                    self.assertEqual(self.guides()[name], [known])
+                else:
+                    time.sleep(1.5)
+                    self.assertNotIn(name, self.guides())
+        self.assertEqual(set(self.guides()), {name for name, (_, known) in SITES.items() if known})
+        requests = [json.loads(line) for line in self.sent.read_text().splitlines()]
+        told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
+        print("told:", json.dumps(told))
+        self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
+        self.quit_app(m)
+        held = self.holding_words()
+        print("typed words are in:", held)
+        # Firefox's own record of where the person went, in their own profile.
+        for path in held:
+            self.assertRegex(path, r"^profile/(places\.sqlite|favicons\.sqlite|formhistory\.sqlite|sessionstore|cache2/|\.?startupCache|SiteSecurityServiceState)", path)
+
+    def test_a_private_window_teaches_nothing(self):
+        m = self.open_shops()
+        told = m.execute_async_script("""
+            const done = arguments[0];
+            (async () => {
+              const {learnSearches} = ChromeUtils.importESModule("resource:///actors/SkinkSearchParent.sys.mjs");
+              const told = {};
+              for (const kind of ["ordinary", "private"]) {
+                const win = Services.ww.openWindow(null, "chrome://browser/content/blanktab.html", "_blank",
+                  "chrome,remote,fission,width=700,height=500" + (kind === "private" ? ",private" : ",non-private"), null);
+                await new Promise(r => win.addEventListener("load", r, {once: true}));
+                told[kind] = {isPrivate: win.browsingContext.usePrivateBrowsing, searches: []};
+                learnSearches(win, search => told[kind].searches.push(search));
+                const b = win.document.createXULElement("browser");
+                for (const [k, v] of Object.entries({type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers"}))
+                  b.setAttribute(k, v);
+                b.style = "position:fixed;inset:0;width:600px;height:400px";
+                win.document.documentElement.append(b);
+                const loaded = async title => {
+                  for (let i = 0; i < 100 && (b.contentTitle !== title || b.webProgress.isLoadingDocument); i++) await new Promise(r => setTimeout(r, 100));
+                  if (b.contentTitle !== title) throw new Error(kind + " never showed " + title);
+                };
+                b.loadURI(Services.io.newURI("https://get.example/"), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
+                await loaded("front");
+                const run = code => b.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(code, [], {sandboxName: "s", newSandbox: true, timeout: 5000});
+                await run("document.querySelector('#box').value = 'Quillfeather lanterns'");
+                const [x, y] = await run("const r = document.querySelector('#go').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
+                for (const type of ["mousemove", "mousedown", "mouseup"])
+                  win.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});
+                await loaded("answer");
+                await new Promise(r => setTimeout(r, 1500));
+                win.close();
+              }
+              return told;
+            })().then(value => done(value), error => done(String(error)));
+        """, script_timeout=60000)
+        self.assertEqual(told, {
+            "ordinary": {"isPrivate": False, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
+            "private": {"isPrivate": True, "searches": []},
+        })
+
+    def test_off_it_watches_nothing(self):
+        m = self.open_shops(on=False)
+        self.search(m, "get")
+        time.sleep(1.5)
+        self.assertEqual(self.guides(), {})
+        self.assertNotIn("skink/site-guides", self.sent.read_text())
+        self.assertFalse(m.execute_script("""
+            try { return !!window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkSearch"); } catch { return false; }"""))
+
+
+def load_tests(loader, tests, pattern):
+    """Only this file's own checks, not the ones UIPages brings along."""
+    return unittest.TestSuite(UISearches(name) for name in loader.getTestCaseNames(UISearches) if name in UISearches.__dict__)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    UISearches.app_src = Path(sys.argv[1])
+    if not executable(UISearches.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+    output, rest = take_option(sys.argv[2:], "--output")
+    UISearches.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    UISearches.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_ui_searches", *rest], verbosity=2)

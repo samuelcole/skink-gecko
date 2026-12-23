@@ -128,7 +128,7 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
     if (name !== "SkinkSearch:Submitted") return;
     const { browsingContext, manager } = this;
     const browser = browsingContext.embedderElement;
-    const learn = browser && learners.get(browser.documentGlobal ?? browser.ownerGlobal);
+    const learn = browser && learners.get(browser.documentGlobal);
     if (!learn || browsingContext.parent || browsingContext.usePrivateBrowsing ||
         manager !== browsingContext.currentWindowGlobal) return;
     const words = data?.words;
