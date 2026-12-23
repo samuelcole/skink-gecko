@@ -4182,7 +4182,11 @@ class UINext(unittest.TestCase):
 
         def ask(words, *calls):
             before = len(said())
-            self.run_item(m, words + " CALL " + json.dumps(calls))
+            text = words + " CALL " + json.dumps(calls)
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
             self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
 
         offered = lambda: m.execute_script("""
