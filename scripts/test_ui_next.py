@@ -5339,11 +5339,12 @@ class UINext(unittest.TestCase):
         self.assertEqual(said[1:], [True, ""])
 
     def test_allow_waits_until_the_question_is_seen(self):
-        """In a narrow window a question can come while Skink is only a bar.
-        Allow's delay counts from when the question is on show, each time."""
+        """In a narrow window a question can be waiting while Skink is only a
+        bar. Allow's delay counts from when it's on show, each time."""
         url = self.pages_server(Path(self.enterContext(tempfile.TemporaryDirectory()))) + "/"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
         self.wait_agent_ready(m)
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
