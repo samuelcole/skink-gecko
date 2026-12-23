@@ -83,10 +83,14 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
           <small>Skink opens its sign-in page beside this list.</small>
           <div>
-            <button type="submit" data-testid="choice-connect">
+            <button type="submit" data-testid="choice-connect" className="skink-main">
               Connect
-            </button>{" "}
-            <button type="button" data-testid="choice-back" onClick={() => setServer(null)}>
+            </button>
+            <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => {
+              setServer(null);
+              // This button goes, and the keyboard with it.
+              requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[data-testid=choice-otari]")?.focus());
+            }}>
               Back
             </button>
           </div>
@@ -98,6 +102,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           type="button"
           data-testid={`choice-${place}`}
           className="skink-choice-place"
+          data-chosen={state.working === place || undefined}
           disabled={state.working !== null}
           onClick={() => void pick(place)}
         >
@@ -106,7 +111,8 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           <small>{needs}</small>
         </button>
       ))}
-      <p role="status" data-testid="choice-status">
+      {/* A download counts up here, a percent at a time: too much to read out. */}
+      <p role="status" aria-live={state.progress ? "off" : "polite"} data-testid="choice-status">
         {state.working ? (state.progress ?? "Waiting for you to sign in…") : ""}
       </p>
       {state.error && (
@@ -114,12 +120,19 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           {state.error}
         </p>
       )}
-      <button type="button" data-testid="choice-cancel" onClick={() => {
-        setServer(null);
-        choice.cancel();
-      }}>
-        Not now
-      </button>
+      <div className="skink-choice-later">
+        <button
+          type="button"
+          data-testid="choice-cancel"
+          className="skink-plain"
+          onClick={() => {
+            setServer(null);
+            choice.cancel();
+          }}
+        >
+          Not now
+        </button>
+      </div>
     </dialog>
   );
 }
