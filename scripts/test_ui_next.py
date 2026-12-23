@@ -118,8 +118,8 @@ without it:
   task's own JSONL log recording the decision.
 - test_a_question_is_looked_up: asked for a fact, the agent searches (a
   stand-in on this machine, never the real service) without asking first,
-  gets past a result that isn't there, and answers from a page that is on
-  show with the passage marked.
+  and answers from a page that is on show with the passage marked. It judges
+  what a person sees, not which result the model tries first.
 - test_link_opens_page_with_agent_alongside: a URL on the command line
   opens its own pane with the agent alongside it, ready in the same
   window.
@@ -3624,7 +3624,9 @@ class UINext(unittest.TestCase):
         self.assertRegex(answer, r"\b9\b", f"{answer!r} after {steps}")
         self.assertTrue(searches, steps)
         self.assertEqual(steps[0], "Searched the web")
-        self.assertIn("Couldn't open that page", steps)
+        # Which result it opens first is its own choice. The one that's gone
+        # has its own check, with a scripted model.
+        self.assertIn("Opened 127.0.0.1", steps)
         self.assertIn("Read the page", steps)
         self.assertNotIn("pages__", " ".join(steps))
         self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), base + "/hours.html")
@@ -4448,7 +4450,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         moved = self.request(m, "selectChatModel", session, there)
         self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
         self.assertEqual(moved(), {"value": None})
-        # Nor does a message go without one because the model for everything is
+        # The same for a message: the agent knows the server that had it, but
+        # not whose sign-in that was.
+        reply = self.say(m, session, "Only with a yes")
+        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        # Nor does one go without a yes because the model for everything is
         # now another from the same provider, which the agent wouldn't refuse.
         first.issues, first.lists = "replaced-key", "third-model"
         self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})

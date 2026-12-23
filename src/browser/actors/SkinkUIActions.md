@@ -132,15 +132,19 @@ window. There are two:
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks "Share this
   conversation?" before a conversation moves to another provider, and returns
-  `null` after a no. Moving to the local model, or to another model from the
-  same provider, doesn't ask.
+  `null` after a no. Moving to the local model never asks. Another model from
+  the same provider and account doesn't either, as long as there's a record of
+  which model had the conversation, or none has had it yet.
 
 The chosen model is kept per conversation in the old UI's own record
 (`skink.chatRoute.<session>`), so a conversation moved to the local model in
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
-old UI writes the record without it. `session/prompt` reads the record every
+old UI writes the record without it. `byDefault` means the conversation wasn't
+moved: it went to the model for everything, and goes with that one when it
+changes, after a question if that's another provider or account. `session/prompt` reads the record every
 time and asks first if it names an online provider without that yes, or if the
-sign-in was replaced since. With ChatGPT as the default, a change of its active
+sign-in was replaced since. Without a record it asks before going online,
+unless no model has had the conversation yet. With ChatGPT as the default, a change of its active
 account is noticed at the next prompt, which is refused until Skink is reopened
 and asks about the new one. After a no, the prompt gets a JSON-RPC error and
 nothing is sent. The bundle can't name a route: the host rebuilds the prompt,
