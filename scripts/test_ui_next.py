@@ -3322,7 +3322,7 @@ class UINext(unittest.TestCase):
             const dialog = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("commonDialog")).find(Boolean);
             if (arguments[0]) dialog.acceptDialog(); else dialog.cancelDialog();
         """, script_args=[yes])
-        self.wait(lambda: not self.question(m), "the question to close")
+        self.wait(lambda: self.question(m) != text, "the question to close")
 
     def agents(self):
         """pid and command line of every skink-agent under this test's own
@@ -3560,6 +3560,8 @@ class UINext(unittest.TestCase):
         self.assertNotIn("oauth", page, "a sign-in page is never kept as the task's page")
 
         # Another server, from inside the conversation.
+        choice_open = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
+        working = lambda: m.execute_script("return !!document.querySelector('[data-testid=model-progress]')")
         self.real_click(m, "[data-testid=item-open]")
         reply = "[data-testid=composer-input]"
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the conversation")
@@ -3567,7 +3569,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-change")
         self.pick_otari(m, second)
         self.answer_question(m, True, "Use Otari?", second.api)
-        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice to end")
+        self.wait(lambda: not choice_open() and not working(), "the choice to end")
         self.real_type(m, reply, "And a tree")
         self.press_soon(m, "[data-testid=composer-send]")
         self.answer_question(m, False, "Share this conversation?", second.api)
@@ -3583,8 +3585,6 @@ class UINext(unittest.TestCase):
 
         # The model changes while the question about sharing is open: a yes to
         # the server it named sends nothing to the other one.
-        choice_open = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
-        working = lambda: m.execute_script("return !!document.querySelector('[data-testid=model-progress]')")
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -3598,7 +3598,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: self.question(m), "the question about the first server")
+        # The yes to the second server replaced the one to the first.
+        self.answer_question(m, True, "Use Otari?", first.api)
+        self.wait(lambda: "Share this conversation?" in (self.question(m) or ""), "the question about the first server")
         second.hold_models.set()
         # The page can't be asked while the question holds it up.
         time.sleep(2)
@@ -3606,6 +3608,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "changed while it was asking" in said(), "the message to be held back")
         self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
         self.press_soon(m, "[data-testid=composer-send]")
+        self.answer_question(m, True, "Use Otari?", second.api)
         self.answer_question(m, True, "Share this conversation?", second.api)
         self.wait(lambda: len(self.chats(second)) == 2, "it to go once the right one is agreed to")
         self.wait(lambda: said().count("Noted.") == 3, "the third answer")
