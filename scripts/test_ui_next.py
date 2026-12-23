@@ -126,6 +126,9 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
+- test_no_open_page_is_named_with_nothing_shown,
+  test_the_open_page_is_named_and_updates_after_navigation: the local model is
+  told which page is open beside its chat, and only then.
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
@@ -6511,6 +6514,151 @@ class UINext(unittest.TestCase):
             self.assertTrue([r for r in records if "forget" in r["content"].lower() and r["status"] == "active"],
                             f"the request wasn't kept: {[r['content'] for r in records]}")
             self.assertNotEqual(after.strip(" ."), "cedar")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_no_open_page_is_named_with_nothing_shown(self):
+        """With no page open beside the chat, the local model's prompt
+        doesn't claim one is. A message that is exactly "REPORT_PROMPT"
+        makes the scripted model (memory.cpp) echo back the real prompt
+        Session::turn() built, hint() included."""
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.run_item(m, "REPORT_PROMPT")
+        self.wait(lambda: len(said()) > 0, "the echoed prompt")
+        self.assertNotIn("A page is already open", said()[-1], said()[-1])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_open_page_is_named_and_updates_after_navigation(self):
+        """The local model's prompt names the page already open beside the
+        chat, by host and title, and the current one once it's navigated —
+        never a page that's since been replaced. Fails on main, which never
+        tells the model a page is open at all."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "first.html").write_text("<!doctype html><title>First Page</title><p>one")
+        (folder / "second.html").write_text("<!doctype html><title>Second Page</title><p>two")
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_port}"
+        first, second = f"http://{host}/first.html", f"http://{host}/second.html"
+
+        # Launched with the page already open beside the list, as a delivered
+        # link would leave it. The first item opened takes it.
+        m = self.run_app(ui_next=True, scripted_model=True, url=first)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == first,
+                   "the pane to show the first page")
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script(
+            "const el = document.querySelector('[data-testid=add-input]'); return !!el && !el.disabled;"),
+            "the list's box to be enabled alongside the opened page")
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def report():
+            before = len(said())
+            if before:  # the same item, whose page it is
+                self.real_type(m, "[data-testid=composer-input]", "REPORT_PROMPT" + Keys.ENTER)
+            else:
+                self.run_item(m, "REPORT_PROMPT")
+            self.wait(lambda: len(said()) > before, "the echoed prompt")
+            return said()[-1]
+
+        prompt = report()
+        self.assertIn(host, prompt, prompt)
+        self.assertIn("First Page", prompt, prompt)
+
+        # Navigated: the next turn names the new page, not the one it replaced.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[second])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page",
+                   "the second page")
+        prompt = report()
+        self.assertIn("Second Page", prompt, prompt)
+        self.assertNotIn("First Page", prompt, prompt)
+
+    def test_an_online_turn_learns_only_that_a_page_is_open(self):
+        """The browser offers the open page to every agent turn; the agent tells
+        an online model only that a page is open. So this checks both halves
+        for the same message: this chat's own tools/list named the page, and
+        what's sent to the provider says one is open, without its address or
+        title."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "page.html").write_text("<!doctype html><title>Secret Page Title</title><p>hello")
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_port}"
+        url = f"http://{host}/page.html"
+
+        gateway = self.stand_in()
+        # Launched local-first (no gateway prefs yet), same as restart():
+        # the shell must not attempt Otari before the sign-in below exists,
+        # or onlineRoute()'s gatewayIdentity() check fails it immediately.
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        composer = "[data-testid=add-input]"
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
+                   "the shell without a choice")
+        self.sign_in(m, gateway, "test-key")
+        # Keep what each tools/list says about the open page.
+        m.execute_script("""
+            const { SkinkPagesServer } = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.skinkTestOffered = [];
+            SkinkPagesServer.bindRegistry = function(registry, frame, openPage) {
+                return bind.call(this, registry, frame, () => {
+                    const page = openPage();
+                    SkinkPagesServer.skinkTestOffered.push(page);
+                    return page;
+                });
+            };
+        """)
+        offered = lambda: m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.skinkTestOffered;""")
+        # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
+        # saved yes for this exact account skips the dialog, which nothing
+        # here could otherwise click.
+        m.execute_script("""
+            const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const account = gatewayIdentity(arguments[0]);
+            Services.prefs.setStringPref("skink.next.onlineYes",
+                JSON.stringify({provider: "Otari", destination: arguments[0], account}));
+            window.__skinkRestartMarker = true;
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            Services.prefs.setStringPref("skink.agent.model", "--gateway");
+            Services.tm.dispatchToMainThread(() => window.location.reload());
+        """, script_args=[gateway.api])
+        self.wait(lambda: m.execute_script(
+            f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
+            "the shell to reload with the Otari choice")
+        self.wait_agent_ready(m)
+        # Arrives as a link from outside does, so the chat started next takes
+        # it. A page from skinkPaneHost.open() belongs to no chat.
+        m.execute_script("""
+            const { skinkLinks } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.pending.push(arguments[0]);
+            links.ready();
+        """, script_args=[url])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Secret Page Title",
+                   "the page beside the list")
+        self.assertEqual(gateway.requests, [], "nothing should have been asked yet")
+        self.run_item(m, "What does this page say?")
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length") == 1, "the answer")
+
+        self.assertIn({"host": host, "title": "Secret Page Title"}, offered(),
+                      "the page was never offered to this chat, so the check below would prove nothing")
+        self.assertTrue(any("What does this page say?" in r["body"] for r in gateway.requests), "the message went elsewhere")
+        self.assertTrue(any("A page is open beside this chat" in r["body"] for r in gateway.requests), "it wasn't told that a page is open")
+        for request in gateway.requests:
+            for private in (host, "Secret Page Title", "page.html"):
+                self.assertNotIn(private, request["body"], request["body"])
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes

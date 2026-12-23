@@ -215,13 +215,15 @@ async function handle(method, path, headers, body) {
   switch (msg.method) {
     case "ping":
       return reply({});
-    case "tools/list":
+    case "tools/list": {
       binding.unlisted = null;
       binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
+      const openPage = binding.openPage?.();
       return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
-      })) });
+      })), ...(openPage?.host && { _meta: { skink: { openPage } } }) });
+    }
     case "tools/call": {
       const key = `${token}:${msg.id}`;
       const controller = new AbortController();
@@ -250,12 +252,12 @@ async function handle(method, path, headers, body) {
 
 export const SkinkPagesServer = {
   // A chat can open its first pane before there is a tab to bind.
-  bindRegistry(registry, frame) {
+  bindRegistry(registry, frame, openPage) {
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
     const binding = {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      registry, frame, tools: [], listed: new Map(), streams: new Set(),
+      registry, frame, openPage, tools: [], listed: new Map(), streams: new Set(),
       cleanup() {
         for (const stream of this.streams) {
           try { stream.close(); } catch { /* client already disconnected */ }

@@ -747,6 +747,21 @@ export function connect(window) {
     }
   }
 
+  // The page on show beside this chat, for tools/list's _meta, so that a
+  // question about it is answered from it instead of from a search. Host and
+  // title are the site's own words. The agent gives them to the local model
+  // only: an online one learns that a page is open, and must read it for more.
+  function openPage(session) {
+    const browser = panes.get(session)?.browser;
+    const shown = window.skinkPaneHost?.selected() === browser && webDocument(browser);
+    if (!shown) return null;
+    try {
+      return { host: shown.uri.displayHostPort, title: browser.contentTitle || "" };
+    } catch {
+      return null; // an address without a host
+    }
+  }
+
   // The query, and nothing else about the conversation, goes to Otari.
   async function searchOtari({ query }, signal) {
     const failed = why => ({ text: why + " Tell the user you couldn't search.", isError: true });
@@ -805,7 +820,8 @@ export function connect(window) {
       registry = null;
     }
     const record = { sessionId: null };
-    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame);
+    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
+      () => openPage(record.sessionId));
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
