@@ -1,0 +1,40 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* Over the bottom of the page, or of the window when there is no page. Fixed,
+   so a line coming or going never moves anything. */
+#panes { anchor-name: --page; }
+#notices {
+  position: fixed;
+  z-index: 10;
+  inset: auto anchor(--page right, 0px) anchor(--page bottom, 0px) anchor(--page left, 0px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 16px;
+  pointer-events: none;
+}
+.notice {
+  box-sizing: border-box;
+  max-width: min(100%, 36rem);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--text-color, CanvasText);
+  background: var(--background-color-canvas, Canvas);
+  border: 1px solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.3s ease-out;
+}
+/* A whole file name stays readable: its end says what kind of file it is. */
+.notice span { min-width: 0; overflow-wrap: anywhere; }
+.notice button { flex: none; }
+.notice[leaving] { opacity: 0; pointer-events: none; }
+@starting-style { .notice { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .notice { transition: none; } }
