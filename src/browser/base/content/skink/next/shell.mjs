@@ -16,6 +16,7 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 
@@ -27,6 +28,7 @@ let shown = null;
 // opened from outside, which shows beside the list. Only the viewed task's
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
+const find = createFind();
 const front = new Map();
 const closedPanes = new WeakMap(); // the pane each closed page was in
 const notices = createNotices({
@@ -127,6 +129,7 @@ let prompting = null; // the page whose prompts may show
 
 // Takes a page's pane away, and withdraws whatever it was asking.
 function discard(b) {
+  find.leave(b);
   const { PopupNotifications: prompts } = window;
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
   if (b.browsingContext) closedPanes.set(b.browsingContext, b);
@@ -205,6 +208,7 @@ function render() {
   }
   const any = !!shown;
   panes.hidden = !any;
+  find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
     menu.close();
@@ -234,11 +238,21 @@ function landed(b, uri) {
 function show(browser) {
   front.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
-  if (browser.skinkTask === viewing) {
+  const typing = typingIn(shown);
+  const here = browser.skinkTask === viewing;
+  if (here) {
     shown = browser;
     browser.focus();
   }
   render();
+  if (here && typing) browser.focus();
+}
+
+// Whether the keyboard is in this page or its find bar, so it goes on to the
+// page that takes its place: once that page is on show, as a hidden one can't
+// take it. Someone typing to Skink keeps it.
+function typingIn(page) {
+  return !!page && (page === document.activeElement || find.typing());
 }
 
 function lastOf(task) {
@@ -351,6 +365,7 @@ const host = {
       b.skinkChat.event("closed");
       b.skinkChat = null;
     }
+    const typing = shown === b && typingIn(b);
     discard(b);
     const wasFront = front.get(b.skinkTask) === b;
     if (wasFront) {
@@ -360,11 +375,9 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
-    if (shown === b) {
-      shown = front.get(viewing) ?? null;
-      shown?.focus();
-    }
+    if (shown === b) shown = front.get(viewing) ?? null;
     render();
+    if (typing) shown?.focus();
   },
 };
 window.skinkPaneHost = host;

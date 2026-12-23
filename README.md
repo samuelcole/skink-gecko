@@ -104,7 +104,7 @@ To check the new UI's shell on a packaged app (both pref states, and that its in
 scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_next.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
 ```
 
-Add `--model <the pinned Nemotron GGUF>` to also run both ways in with a real agent: a prompt that opens a page and uses its tool, and a link from the command line. Without it those two are skipped.
+Add `--model <the pinned Nemotron GGUF>` to also run both ways in with a real agent: a prompt that opens a page and uses its tool, and a link from the command line. Without it those two are skipped. Find in page has its own check, `scripts/test_ui_find.py`, run the same way without a model.
 
 What pages get from that window (what a form field offers, saved passwords, a download whose page closed) has its own file, run the same way and with no model:
 
