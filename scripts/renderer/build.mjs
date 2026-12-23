@@ -235,6 +235,12 @@ await build({
         return replace(code, place, `      ...(message.skinkSpeech ? { _meta: { skinkSpeech: message.skinkSpeech } } : {}),
 ` + place);
       }
+      if (id.endsWith("/src/components/settings/providers/ProviderGrid.tsx")) {
+        // goose saves this card's sign-in as a custom provider, which the agent
+        // can't do, so Otari's key would be made and then lost. Signing in is on
+        // the Welcome screen and in Web search.
+        return replace(code, "!isOnboarding && otariCardMatches(query, otari.saved)", "false");
+      }
       if (id.endsWith("/src/components/ToolCallWithResponse.tsx"))
         return replace(code, "onClick={toggleExpand}", 'data-testid="tool-disclosure" aria-expanded={isExpanded} onClick={toggleExpand}');
       if (id.endsWith("/src/components/ChatInput.tsx"))

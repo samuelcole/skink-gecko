@@ -326,7 +326,10 @@ export async function runOtariOAuth(options: OtariOAuthOptions): Promise<OtariOA
       verifier,
       redirectUri,
     });
-    return options.signal?.aborted ? { ok: false, reason: 'cancelled' } : exchanged;
+    if (!options.signal?.aborted) return exchanged;
+    // Otari had already made the key, and nobody will use it.
+    if (exchanged.ok) void dropOtariKey(options.endpoints, exchanged.key);
+    return { ok: false, reason: 'cancelled' };
   } catch {
     return { ok: false, reason: 'error' };
   } finally {
@@ -403,6 +406,18 @@ export async function revokeOtariKey(endpoints: OtariEndpoints, key: string): Pr
   }
 }
 
+/**
+ * For a key nothing will use again. Otari may be out of reach just then, so
+ * it's tried a few times more, for as long as Skink stays open.
+ */
+export async function dropOtariKey(endpoints: OtariEndpoints, key: string): Promise<void> {
+  for (const seconds of [5, 30, 120, 600]) {
+    if (await revokeOtariKey(endpoints, key)) return;
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  }
+  await revokeOtariKey(endpoints, key);
+}
+
 /** A manage page is opened only on the server that issued the key. */
 function sameOrigin(url: string | null, endpoints: OtariEndpoints): url is string {
   if (!url) return false;
@@ -415,7 +430,11 @@ function sameOrigin(url: string | null, endpoints: OtariEndpoints): url is strin
 
 /** `provider` is the provider Skink saved for this Otari, if any. */
 export type OtariKeyInfo = { provider: string | null; revocable: boolean; manageable: boolean };
-export type OtariDisconnect = 'revoked' | 'none' | 'failed';
+/**
+ * 'locked' and 'failed' leave the sign-in as it was. With 'unrevoked' it's
+ * gone from here, but its key couldn't be read, so it still works at Otari.
+ */
+export type OtariDisconnect = 'revoked' | 'none' | 'failed' | 'locked' | 'unrevoked';
 
 export type OtariServerCheck =
   | {
@@ -572,7 +591,7 @@ export function registerOtariIpc(
       // The replaced key is no longer used by anything Skink saved, unless the
       // new one couldn't be saved.
       if (previous?.key && previous.key !== savedKey && keys.get(endpoints.api)?.key !== previous.key)
-        await revokeOtariKey(endpoints, previous.key);
+        void dropOtariKey(endpoints, previous.key);
     }
   );
 
@@ -600,9 +619,11 @@ export function registerOtariIpc(
       const endpoints = await resolveEndpoints(String(address));
       const record = endpoints ? keys.get(endpoints.api) : undefined;
       if (!endpoints || !record) return 'none';
+      const { unreadable } = record as { unreadable?: 'locked' | 'damaged' };
+      if (unreadable === 'locked') return 'locked';
       if (record.key && !(await revokeOtariKey(endpoints, record.key))) return 'failed';
       keys.delete(endpoints.api);
-      return record.key ? 'revoked' : 'none';
+      return record.key ? 'revoked' : unreadable ? 'unrevoked' : 'none';
     }
   );
 }

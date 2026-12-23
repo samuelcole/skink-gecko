@@ -97,6 +97,8 @@ record every request, need no model either:
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
 - test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
   Skink's AI runs, never Firefox's settings, and closing it changes nothing.
+- test_a_key_that_comes_after_a_cancel_is_revoked, and two like it: no key
+  goes on working at Otari unless Skink has kept it.
 - test_choosing_an_online_model_is_the_yes: no other question after it, and
   still one when the sign-in or the server isn't what was chosen.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
@@ -732,8 +734,13 @@ class StandIn(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         self.keep(body)
         if self.path == "/v1/oauth/apps/token":
+            if hold := getattr(self.server, "hold_key", None):
+                hold.wait(30)
             return self.answer(json.dumps({"access_token": self.server.issues}))
         if self.path == "/v1/oauth/apps/revoke":
+            if getattr(self.server, "refuse_revokes", 0):
+                self.server.refuse_revokes -= 1
+                return self.send_error(503)
             return self.answer("{}")
         if hold := getattr(self.server, "hold_answer", None):
             hold.wait(60)
@@ -7905,6 +7912,65 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
+
+    def sign_in_watched(self):
+        """The app, a server that signs in with "late-key", what Skink has saved, and which keys it has revoked."""
+        server = self.stand_in()
+        server.issues = "late-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        saved = lambda: m.execute_script('return Services.prefs.getStringPref("skink.otari.providers", "[]")')
+        revoked = lambda: [parse_qs(r["body"])["token"][0] for r in server.requests if r["path"] == "/v1/oauth/apps/revoke"]
+        return m, server, saved, revoked
+
+    def test_a_key_that_comes_after_a_cancel_is_revoked(self):
+        """Otari makes the key at the last step, so it can come once the person has stopped. If Otari can't revoke it just then,
+        Skink tries again."""
+        m, server, saved, revoked = self.sign_in_watched()
+        server.refuse_revokes = 1
+        server.hold_key = threading.Event()
+        self.addCleanup(server.hold_key.set)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: [r for r in server.requests if r["path"] == "/v1/oauth/apps/token"], "Otari to be making the key")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.assertEqual(revoked(), [])
+        server.hold_key.set()
+        self.wait(lambda: revoked() == ["late-key"] * 2, "the key to be revoked, at the second try", 25)
+        self.assertEqual(saved(), "[]")
+        self.assertFalse([r for r in server.requests if r["path"] == "/v1/models"], "it's never used")
+
+    def test_a_cancel_as_the_sign_in_is_saved(self):
+        """Stopped once the key is saved, but before the choice has gone on: the sign-in goes, and its key with it."""
+        m, server, saved, revoked = self.sign_in_watched()
+        m.execute_script("""
+            const seen = () => {
+              if (Services.prefs.getStringPref("skink.otari.providers", "[]") == "[]") return;
+              Services.prefs.removeObserver("skink.otari.providers", seen);
+              document.querySelector("[data-testid=model-cancel]").click();
+            };
+            Services.prefs.addObserver("skink.otari.providers", seen);
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: revoked() == ["late-key"], "the key to be revoked", 15)
+        self.wait(lambda: saved() == "[]", "the sign-in to go")
+
+    def test_a_key_that_cannot_be_saved_is_revoked(self):
+        m, server, saved, revoked = self.sign_in_watched()
+        m.execute_script("""
+            const id = "@mozilla.org/security/sdr;1", reg = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+            const real = Cc[id].getService(Ci.nsISecretDecoderRing), cid = Services.uuid.generateUUID();
+            const broken = {QueryInterface: ChromeUtils.generateQI(["nsISecretDecoderRing"]),
+              encryptString() { throw new Error("locked"); }, decryptString: text => real.decryptString(text)};
+            reg.registerFactory(cid, "", id, {createInstance: iid => broken.QueryInterface(iid)});
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: revoked() == ["late-key"], "the key to be revoked", 15)
+        self.assertEqual(saved(), "[]")
+        self.wait(lambda: "Unlock credential storage" in m.execute_script(
+            "return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''"), "why it didn't work")
 
     def test_choosing_an_online_model_is_the_yes(self):
         """Connect on the screen that asks where Skink's AI runs records the yes, with no other question, and it lasts. Without
