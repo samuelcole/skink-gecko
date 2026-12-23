@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelChoice, type Place } from "./choice.ts";
+import { ModelChoice, offeredServer, type Place } from "./choice.ts";
 
 function setup() {
   const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
@@ -100,14 +100,14 @@ test("cancelling stops the work, and its late result changes nothing", async () 
 test("Otari's sign-in closes the question, and a failure brings it back", async () => {
   const { choice, calls } = setup();
   const task = choice.ask();
-  let chosen = choice.choose("otari", "https://otari.ai");
+  let chosen = choice.choose("otari", "https://api.otari.ai");
   assert.equal(choice.getSnapshot().asking, false);
   calls[0].end.reject(new Error("Could not connect."));
   await chosen;
   const { asking, error } = choice.getSnapshot();
   assert.deepEqual([asking, error], [true, "Could not connect."]);
   assert.equal(choice.forTasks, false);
-  chosen = choice.choose("otari", "https://otari.ai");
+  chosen = choice.choose("otari", "https://api.otari.ai");
   calls[1].end.resolve(true);
   await chosen;
   assert.equal(await task, true);
@@ -143,4 +143,12 @@ test("a download the person started and lost says why when they try again", asyn
   await chosen;
   choice.change();
   assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "The download stopped." });
+});
+
+test("the server offered is the last one, and Otari's own is at its new address", () => {
+  assert.equal(offeredServer([]), "https://api.otari.ai");
+  assert.equal(offeredServer(["https://otari.ai"]), "https://api.otari.ai");
+  for (const server of ["https://api.otari.ai", "https://eu.api.otari.ai", "http://localhost:8000", "https://otari.example"]) {
+    assert.equal(offeredServer(["https://otari.ai", server]), server);
+  }
 });
