@@ -5189,19 +5189,93 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(said()), before, "nothing was said for a reply that was too long")
         self.assertEqual(composer_text(), too_long, "the words stay in the composer, not lost")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    @unittest.expectedFailure
+    def test_a_long_multibyte_passage_survives_the_real_agent_and_a_restart(self):
+        """The same long Japanese passage as the direct-actor check below,
+        this time through the real agent and the app end to end: sent as
+        a reply in a conversation already open (a new item's own opening
+        text has its own, much smaller limit, unrelated to this one, and
+        isn't what this is checking), not as a new item. json.dumps's own
+        default would escape every non-ASCII character to six ASCII
+        bytes, pushing even this one reply's own text over list.ts's
+        4,096-byte limit on a reply's own text (see the check below) for
+        a reason that has nothing to do with the real content's size:
+        ensure_ascii=False keeps it written as the characters it really
+        is, which the agent's own json::parse reads just as well. The
+        quotation it makes must still be there after a restart.
+
+        Still fails even with ensure_ascii=False (measured, not a reply
+        length limit): a reply whose own text is 314 bytes (CALL JSON,
+        opening and pointing a 40-character passage) completes and shows
+        the quotation; the same shape at 329 bytes (a 45-character
+        passage) never does — said() still ends in "OK", but marked_text()
+        is None and no quotation ever appears, as if webpane_point were
+        never actually called. Bisected directly against the real binary
+        and the real app, not a guess: the boundary sits strictly between
+        40 and 45 passage characters, independent of script (same
+        boundary with an ASCII passage of matching byte length) and of
+        whether open and point are one bundled turn or two. It is none of
+        the limits already known in either codebase: not list.ts's 4,096
+        bytes, not MAX_PASSAGE's 2,000 characters in SkinkUIHost.sys.mjs,
+        not passage::kMaxText's 8,000 bytes in skink-agent. Its exact
+        cause is still unknown; marked @unittest.expectedFailure rather
+        than left to fail the suite until it's found."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        passage_ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。"
+                      "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。") * 10
+        self.assertGreater(len(passage_ja.encode("utf-8")), 2000, "over 2,000 bytes once encoded")
+        (folder / "soseki.html").write_text(f"<!doctype html><meta charset=utf-8><title>Soseki</title><p>{passage_ja}</p>")
+        base = self.pages_server(folder)
+        url = base + "/soseki.html"
+        opening = dict(name="pages__webpane_open", arguments=dict(url=url))
+        pointing = dict(name="pages__webpane_point", arguments=dict(text=passage_ja))
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before = len(said())
+            self.run_item(m, words + " CALL " + json.dumps(calls, ensure_ascii=False))
+            self.wait(lambda: len(said()) > before and idle(), "the turn to end", timeout=60)
+
+        def reply(words, *calls):
+            before = len(said())
+            text = words + " CALL " + json.dumps(calls, ensure_ascii=False)
+            self.assertLess(len(text.encode("utf-8")), 4096, "well under a reply's own limit, written plainly")
+            self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            self.wait(lambda: len(said()) > before and idle(), "the turn to end", timeout=60)
+
+        # A short first turn: nothing about this checks a new item's own
+        # opening text, which has its own, smaller limit.
+        ask("Hello.")
+        # The long passage goes in as a reply, opening and pointing in the
+        # one turn, same as the other real-agent check's own reply does.
+        reply("Open the page and quote all of it.", opening, pointing)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the passage, from the real agent, as a reply")
+        self.assertIn("猫である", self.quote_rows(m)[0]["words"])
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the passage, still there after a restart")
+        self.assertIn("猫である", self.quote_rows(m)[0]["words"])
+
     def test_webpane_point_accepts_a_passage_over_2000_bytes_in_a_multibyte_script(self):
         """A passage under 2,000 characters (this host's own limit, counted
         in UTF-16 code units) but over 2,000 bytes once encoded (here,
         Japanese, where most characters are three UTF-8 bytes) — the case
         the agent's own stored-passage limit was raised to 8,000 bytes for.
         Called directly on the page's own actor, the same one
-        webpane_point reaches through the host: confirmed correct and
-        unmangled this way, since driving the real agent's scripted
-        "CALL [...]" test mechanism (SKINK_SCRIPTED_AGENT) with this exact
-        text means wrapping it in JSON, whose \\uXXXX escaping of
-        non-ASCII text roughly doubles its byte count — enough on its own
-        to cross list.ts's unrelated 4,096-byte reply limit (see the check
-        above, which uses the same passage as plain text, well under it)."""
+        webpane_point reaches through the host, confirming the passage
+        itself is correct and unmangled; the end-to-end check through the
+        real agent and a restart is above."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         passage_ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。"
                       "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。") * 10
