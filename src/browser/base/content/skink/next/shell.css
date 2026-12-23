@@ -1084,8 +1084,16 @@
 .skink-permission-actions {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 14px 2px 2px;
+}
+
+/* With larger text they grow, and Deny goes under Allow before it would leave
+   the window. */
+.skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
+  height: auto;
+  min-height: 32px;
 }
 
 /* --- The reply --------------------------------------------------------- */
@@ -1118,8 +1126,8 @@
 /* As wide for "Complete" as for "Clear", so changing one for the other moves
    nothing. */
 .skink-pane-root [data-testid="composer-done"] {
-  width: 80px;
-  height: 26px;
+  min-width: 80px;
+  min-height: 26px;
   padding: 0 10px;
   font-weight: 500;
 }
@@ -1563,8 +1571,8 @@
     }
 
     & [data-testid="composer-done"] {
-      height: 44px;
-      width: 100px;
+      min-height: 44px;
+      min-width: 100px;
       font-size: 15px;
     }
 
@@ -1587,8 +1595,8 @@
       translate: -13px 0;
     }
 
-    & .skink-permission-actions :is(.skink-main, .skink-plain) {
-      height: 44px;
+    & .skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
+      min-height: 44px;
       padding: 0 20px;
       font-size: 15px;
     }
