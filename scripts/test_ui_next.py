@@ -667,24 +667,36 @@ class UINext(unittest.TestCase):
     def add_item(self, m: Marionette, text: str) -> None:
         """Shift-Enter, in the list's own box: starts Skink on it, and
         stays on the list (the list is always on screen, so this works
-        whether or not another item's conversation is currently open)."""
+        whether or not another item's conversation is currently open).
+        Waits for a new row by identity (new items are appended, so by
+        the row count growing and the newest one's own name), not just
+        for this text being somewhere on the list — an earlier item with
+        the same text would already satisfy that, before this one even
+        exists."""
+        before = len(self.rows(m))
         self.real_type(m, "[data-testid=add-input]", text)
         self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
-        self.wait(lambda: text in [row["name"] for row in self.rows(m)], f"{text!r} on the list")
+        self.wait(lambda: len(self.rows(m)) > before and self.rows(m)[-1]["name"] == text,
+                  f"{text!r} itself, not an earlier item with the same name, on the list")
 
     def run_item(self, m: Marionette, text: str) -> None:
         """Enter, in the list's own box: starts Skink on it and opens its
         conversation (there's no back button in the three-column shell;
         switching away is clicking a different item's own row). Waits for
-        this item itself to be the one marked open, not just for any
-        conversation to be showing: two items can share the same name (for
-        example the same URL with a different query string isn't the
-        concern, but a test that types the exact same text twice is), and
-        a conversation already open from an earlier item would otherwise
-        satisfy a weaker wait before the switch actually happens."""
+        this item itself to be the one marked open, by identity (the open
+        row's own position changing from whatever it was before), not
+        just for some row with this name being open — an earlier item
+        with the same name, already open, would satisfy that before this
+        one even exists."""
+        before_open = next((i for i, row in enumerate(self.rows(m)) if row["open"]), None)
+
+        def new_row_open():
+            rows = self.rows(m)
+            now_open = next((i for i, row in enumerate(rows) if row["open"]), None)
+            return now_open is not None and now_open != before_open and rows[now_open]["name"] == text
+
         self.real_type(m, "[data-testid=add-input]", text + Keys.ENTER)
-        self.wait(lambda: any(row["name"] == text and row["open"] for row in self.rows(m)),
-                  f"{text!r} itself to be the open item's conversation")
+        self.wait(new_row_open, f"{text!r} itself to be the open item's conversation")
 
     def tool_call_status(self, m: Marionette, title_contains: str):
         """The tool-call row (test-id contract) for a tool with a name ending in `title_contains` (e.g. "webpane_open" or
