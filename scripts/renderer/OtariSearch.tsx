@@ -31,9 +31,10 @@ export default function OtariSearch() {
     setError('');
     try {
       if (saved?.length) {
-        if (await api.disconnect(saved[0]) === 'failed') {
-          setError('Otari could not revoke the key. Try again when the server is available.');
-        }
+        const result = await api.disconnect(saved[0]);
+        if (result === 'failed') setError('Otari could not revoke the key. Try again when the server is available.');
+        if (result === 'locked') setError('Unlock credential storage and try again.');
+        if (result === 'unrevoked') setError("Otari is disconnected, but its key couldn't be revoked. You can revoke it in Otari.");
       } else {
         const result = reuse ? await api.useChatForSearch(chatServer) : await api.connectSearch(address.trim());
         if (result === 'connected') setChatServer('');
