@@ -5270,6 +5270,42 @@ class UINext(unittest.TestCase):
         self.assertIn("Quit Skink and open it again", said[0])
         self.assertEqual(said[1:], [True, ""])
 
+    def test_allow_waits_until_the_question_is_seen(self):
+        """In a narrow window a question can come while Skink is only a bar.
+        Allow's delay counts from when the question is on show, each time."""
+        url = self.pages_server(Path(self.enterContext(tempfile.TemporaryDirectory()))) + "/"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: bar() == "away", "the page, with Skink put away")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "Skink over the page")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn before to end")
+        self.real_type(m, "[data-testid=composer-input]", "ask to hold two places" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        for _ in range(2):
+            self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+            self.wait(lambda: bar() == "away", "Skink put away")
+            time.sleep(1.5)
+            # In one go: whether it works at once, and how long until it does.
+            took = m.execute_async_script("""
+                const done = arguments[0], allow = () => document.querySelector("[data-testid=permission-allow]");
+                document.querySelector("[data-testid=bar]").click();
+                const from = performance.now();
+                (function look() {
+                    if (!allow()) return done(null);
+                    const shown = document.querySelector("[data-testid=conversation]").dataset.bar === "up";
+                    if (shown && !allow().disabled) return done(performance.now() - from);
+                    requestAnimationFrame(look);
+                })();
+            """)
+            self.assertIsNotNone(took, "the question is still there")
+            self.assertGreaterEqual(took, 950, "Allow must not work before the question has been on show for a second")
+
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the
         agent's name for them."""

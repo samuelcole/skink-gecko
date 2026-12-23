@@ -297,16 +297,21 @@ interface PermissionToolCall {
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
- * question can appear under a click that was already on its way. */
+ * question can appear under a click that was already on its way. It counts
+ * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ onAllow }: { onAllow: () => void }) {
+function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
+    if (!shown) return;
     const timer = setTimeout(() => setArmed(true), ALLOW_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, []);
+    return () => {
+      clearTimeout(timer);
+      setArmed(false);
+    };
+  }, [shown]);
   // The question goes once it's answered. If it has the keyboard, that goes
   // back to the reply.
   useLayoutEffect(() => {
@@ -326,10 +331,13 @@ function PermissionPrompt({
   view,
   request,
   client,
+  shown,
 }: {
   view: TaskView;
   request: PermissionRequest | null;
   client: AcpClient;
+  /** Not behind the bar of a narrow window. */
+  shown: boolean;
 }) {
   const waiting = view.waiting;
   if (!waiting) return null;
@@ -361,7 +369,7 @@ function PermissionPrompt({
         {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
       </div>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
           Deny
         </button>
@@ -965,7 +973,7 @@ function Conversation({
             </p>
             {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
           </div>
-          {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} />}
+          {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} shown={!away} />}
         </div>
       </div>
       <Composer
