@@ -336,9 +336,9 @@ function Transcript({
         ))}
         {next && (
           <li data-testid="next" className="skink-next">
-            <p data-testid="next-words">{next.text}</p>
+            <p id="skink-next-words" data-testid="next-words">{next.text}</p>
             <span>{next.first ? "Skink answers this next" : "Waits for its turn"}</span>
-            <button type="button" data-testid="take-back" onClick={onTakeBack}>
+            <button type="button" data-testid="take-back" aria-describedby="skink-next-words" onClick={onTakeBack}>
               Take back
             </button>
           </li>
@@ -676,6 +676,7 @@ function rowStatus(item: Item, state: ListState, waiting: string): string {
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
+  if (state.next[id]) return "Waiting for its turn…";
   if (state.runErrors[id]) return state.runErrors[id];
   if (item.status === "failed") return "This didn't work.";
   if (item.status === "cancelled") return "Stopped.";
@@ -692,7 +693,7 @@ function itemName(item: Item): string {
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const id = item.identifier;
   const name = itemName(item);
-  if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id)) {
+  if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
     return (
       <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
         Stop
@@ -728,7 +729,7 @@ function Row({
   const name = itemName(item);
   const done = item.state === "done";
   // It can't leave the list until its work has stopped.
-  const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id);
+  const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
   const status = rowStatus(item, state, useContext(WaitingNote));
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.

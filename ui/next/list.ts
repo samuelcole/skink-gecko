@@ -99,7 +99,8 @@ export class TaskList {
   // for the same item.
   #tickets = new Map<string, { giveUp(): void }>();
   // The same for what's in `next`, with what was in the line before it.
-  #next = new Map<string, { text: string; choice: number; before: object[] }>();
+  // `answered`: the answer before it came while the item wasn't open.
+  #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean }>();
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
@@ -463,7 +464,8 @@ export class TaskList {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
-      this.#state.modelWaiting.includes(id)
+      this.#state.modelWaiting.includes(id) ||
+      this.#next.has(id)
     ) {
       return Promise.resolve(null);
     }
@@ -517,8 +519,13 @@ export class TaskList {
       // What they were a reply to went wrong: they may want to say something else.
       if (this.#state.runErrors[id]) return this.takeBack(id);
       this.#next.delete(id);
-      const sent = await this.#work(id, entry.text, entry.choice);
-      if (!sent) this.returned?.(id, entry.text, sent === false);
+      const back = (sent: Sent) => {
+        if (!sent) this.returned?.(id, entry.text, sent === false);
+      };
+      if (this.#modelReady) return back(await this.#work(id, entry.text, entry.choice));
+      // Not awaited: it waits for the model outside this line.
+      this.#set({ next: this.#line() });
+      void this.run(id, entry.text, entry.choice).then(back);
     });
   }
 
@@ -527,7 +534,8 @@ export class TaskList {
     const entry = this.#next.get(id);
     if (!entry) return;
     this.#next.delete(id);
-    this.#set({ next: this.#line() });
+    const unseen = entry.answered && this.#state.open !== id && !this.#state.unseen.includes(id);
+    this.#set({ next: this.#line(), unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     this.returned?.(id, entry.text, false);
   }
 
@@ -549,12 +557,15 @@ export class TaskList {
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
-      prompted = true;
+      prompted = !this.#client.closed;
       const typed = followUp !== undefined || this.#typed.get(id) === text;
       await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
     });
+    const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.
-    const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id) && !this.#next.has(id);
+    const more = this.#next.get(id);
+    if (more) more.answered = answered;
+    const unseen = answered && !more;
     this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     return prompted ? ran : null;
   }

@@ -1226,6 +1226,10 @@
   margin-block-end: 34px;
 }
 
+:root[open]:not([beside]) .skink-next {
+  max-width: 620px;
+}
+
 :root[open]:not([beside]) :is([data-testid="turn-question"], [data-testid="next-words"]) {
   font-size: 24px;
   line-height: 32px;

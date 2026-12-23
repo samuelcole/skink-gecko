@@ -16,6 +16,7 @@ type Message = { id?: number; method: string; params: Record<string, any> };
 function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
                    askForModel?: () => Promise<boolean | string>, choice?: number) {
   let deliver: (line: string) => void = () => {};
+  let closed: (...args: any[]) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
     identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", ...item,
@@ -109,12 +110,16 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       deliver = handler;
       return () => {};
     },
-    onClose: () => () => {},
+    onClose(handler) {
+      closed = handler;
+      return () => {};
+    },
     close() {},
   };
   const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
   return {
     list, items, suggestions, sent, finish, refused,
+    die: () => closed(),
     failNext(...errors: object[]) {
       failures = errors;
     },
@@ -830,6 +835,56 @@ test("a waiting reply the agent got, and failed, is in the conversation already,
   await settle();
   assert.deepEqual([prompts(), back], [["a", "second"], [["i1", "second", true]]]);
   assert.match(list.getSnapshot().runErrors.i1!, /didn't work/);
+});
+
+test("a reply waiting behind another task when the agent closes never reached it, so nothing newer replaces it", async () => {
+  const { list, back, prompts, die } = withBox([{ text: "a", sessionId: "s9" }, { text: "b" }]);
+  await list.start();
+  void list.run("i2");
+  await settle();
+  void list.show("i1");
+  list.sendNext("i1", "second");
+  die();
+  await settle();
+  assert.deepEqual([prompts(), back], [["b"], [["i1", "second", false]]]);
+});
+
+test("a reply in its own chat never reached an agent that had closed", async () => {
+  const { list, die } = withBox([{ text: "a", sessionId: "s9" }]);
+  await list.start();
+  await list.show("i1"); // the chat is the one the agent has
+  die();
+  assert.equal(await list.run("i1", "second"), null);
+});
+
+test("a waiting reply is held if the model is loading when its turn comes", async () => {
+  const { list, finish, back, prompts } = withBox([{ text: "a" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "second");
+  list.setModelState("loading");
+  finish("One.");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().modelWaiting, list.getSnapshot().next], [["a"], ["i1"], {}]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([prompts(), back], [["a", "second"], []]);
+});
+
+test("an answer that came while more was waiting is still news once that's stopped from the list", async () => {
+  const { list, finish } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  finish("A.");
+  await settle();
+  assert.equal(await list.run("i1"), null, "it has its place in the line already");
+  assert.deepEqual(list.getSnapshot().unseen, []);
+  list.stop("i1");
+  assert.deepEqual(list.getSnapshot().unseen, ["i1"]);
 });
 
 test("a waiting reply belongs to the model chosen when it was written", async () => {

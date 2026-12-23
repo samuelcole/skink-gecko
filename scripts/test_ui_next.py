@@ -2065,6 +2065,38 @@ class UINext(unittest.TestCase):
         go.touch()
         self.wait(lambda: look()["asked"][-1] == "say six" and not look()["working"], "it to be answered")
 
+    def test_a_reply_waiting_behind_another_task_shows_in_the_list(self):
+        """A reply sent while another task is before it: its row says it waits
+        and offers Stop, which puts the words back in that task's box and
+        marks the answer that came meanwhile."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        first = lambda: next(row for row in self.rows(m) if row["name"] == "say one")
+        self.run_item(m, "say one")
+        self.wait(lambda: first()["status"] == "Working…", "it to work")
+        self.run_item(m, "ask me")  # A question, which holds the line once its turn comes.
+        press = """
+            const row = [...document.querySelectorAll("[data-testid=item]")].find(r => r.querySelector("[data-testid=item-open]").textContent === "say one");
+            row.querySelector(`[data-testid=${arguments[0]}]`).click();
+        """
+        m.execute_script(press, ["item-open"])
+        self.wait(lambda: first()["open"], "the first task to open")
+        self.real_type(m, "[data-testid=composer-input]", "say more" + Keys.ENTER)
+        says = lambda: m.execute_script("return document.querySelector('[data-testid=next] span')?.textContent")
+        self.wait(lambda: says() == "Waits for its turn", "the words to say another task is first")
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === "ask me").click();
+        """)
+        self.wait(lambda: not first()["open"], "the other task to open")
+        (self.data_root / "go").touch()
+        self.wait(lambda: first()["status"] == "Waiting for its turn…", "its row to say the words wait")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        m.execute_script(press, ["item-stop"])
+        self.wait(lambda: first()["status"] == "Ready", "its first answer to be marked")
+        m.execute_script(press, ["item-open"])
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
+
     def test_one_button_sends_works_and_stops(self):
         """Send, Working and Stop are one button that never moves. Its line is
         drawn only while Skink works, and Stop ends the task, also while a
