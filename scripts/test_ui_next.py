@@ -95,6 +95,8 @@ record every request, need no model either:
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
 - test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
   Skink's AI runs, never Firefox's settings, and closing it changes nothing.
+- test_choosing_an_online_model_is_the_yes: no other question after it, and
+  still one when the sign-in or the server isn't what was chosen.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
 - test_sharing_names_where_otari_is_now: "Share this conversation?" names
@@ -6187,7 +6189,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
-        self.use_otari(m, server, asks=False)
+        self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
         self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
         self.assertEqual(len(facts()), 4)
@@ -6222,12 +6224,12 @@ class UINext(unittest.TestCase):
         self.sign_in(m, server, "first-key")
         return m
 
-    def use_otari(self, m, server, asks=True) -> None:
+    def use_otari(self, m, server) -> None:
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
-        if asks:
-            self.answer_question(m, True, "Use Otari?", server.api)
-        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari") and
+                  not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')"), "the online model")
+        self.assertIsNone(self.question(m))
 
     def use_local(self, m) -> None:
         self.real_click(m, "[data-testid=model-change]")
@@ -6954,9 +6956,9 @@ class UINext(unittest.TestCase):
         return m.execute_script("return window.skinkPaneHost.list().map(pane => pane.url)")
 
     def test_a_first_task_runs_on_otari(self):
-        """From nothing set up: a sign-in that fails, one that's stopped and a
-        no each leave the task to retry, and a yes runs it, untyped, with the
-        same agent. Then another server, from inside the conversation."""
+        """From nothing set up: a sign-in that fails and one that's stopped
+        each leave the task to retry, and one that works runs it, untyped,
+        with the same agent and no other question. Then another server, from inside the conversation."""
         first, second = self.stand_in(), self.stand_in()
         first.issues, second.issues = "first-key", "second-key"
         # Downloads and checks out, but no agent can load it.
@@ -6998,19 +7000,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.panes(m) == [], "the sign-in page to close")
         self.assertEqual(self.chats(first), [])
 
-        # Signed in, then no: nothing but the sign-in has reached the server.
+        # Signed in: choosing it was the yes.
         first.sign_in = "yes"
         self.real_click(m, "[data-testid=item-run]")
         self.pick_otari(m, first)
-        self.answer_question(m, False, "Use Otari?", first.api)
-        self.assertFalse([r for r in first.requests if r["path"] == "/v1/models"], "no request with the key before a yes")
-        # The sign-in is kept, so this time only the question is asked.
-        signed_in = len([r for r in first.requests if r["path"].endswith("/token")])
-        self.pick_otari(m, first)
-        self.answer_question(m, True, "Use Otari?", first.api)
-        self.wait(lambda: self.chats(first), "the task to start by itself")
+        self.wait(lambda: self.question(m) or self.chats(first), "the task to start by itself")
+        self.assertIsNone(self.question(m))
         self.wait(lambda: status() == "Ready", "it to finish")
-        self.assertEqual(len([r for r in first.requests if r["path"].endswith("/token")]), signed_in)
+        sign_ins = lambda: len([r for r in first.requests if r["path"].endswith("/token")])
+        signed_in = sign_ins()
         self.assertIn("Name a flower", self.chats(first)[0]["body"])
         self.assertEqual(self.chats(first)[0]["key"], "Bearer first-key")
         self.assertEqual(self.agents(), agents, "the agent isn't restarted")
@@ -7032,7 +7030,6 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-change")
         self.check_places(m)
         self.pick_otari(m, second)
-        self.answer_question(m, True, "Use Otari?", second.api)
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
         self.real_type(m, reply, "And a tree")
         self.press_soon(m, "[data-testid=composer-send]")
@@ -7052,9 +7049,9 @@ class UINext(unittest.TestCase):
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
-            self.answer_question(m, True, "Use Otari?", server.api)
         pick(first)
         self.wait(lambda: not choice_open() and not working(), "the first server again")
+        self.assertEqual(sign_ins(), signed_in, "the sign-in is kept")
         asked = len([r for r in second.requests if r["path"] == "/v1/models"])
         second.hold_models = threading.Event()
         self.addCleanup(second.hold_models.set)
@@ -7062,8 +7059,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        # The yes to the second server replaced the one to the first.
-        self.answer_question(m, True, "Use Otari?", first.api)
         self.wait(lambda: "Share this conversation?" in (self.question(m) or ""), "the question about the first server")
         second.hold_models.set()
         # The page can't be asked while the question holds it up.
@@ -7076,7 +7071,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not working(), "the choice to end")
         self.real_type(m, reply, "And a cow")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Use Otari?", second.api)
         self.answer_question(m, True, "Share this conversation?", second.api)
         self.wait(lambda: len(self.chats(second)) == 2, "it to go once that one is agreed to")
         self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
@@ -7124,7 +7118,6 @@ class UINext(unittest.TestCase):
         second.issues = "third-key"
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, second)
-        self.answer_question(m, True, "Use Otari?", second.api)
         self.wait(lambda: [r["key"] for r in second.requests if r["path"] == "/v1/models"][-1] == "Bearer third-key",
                   "the new sign-in to be used")
         # The agent held the old sign-in, so it's replaced as well.
@@ -7150,7 +7143,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.kill_agent()
         self.pick_otari(m, server)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: self.chats(server), "the task to run on a new agent")
         self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
         self.assertEqual(len(self.chats(server)), 1)
@@ -7170,7 +7162,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.kill_agent()
         self.pick_otari(m, server)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "ready",
                   "the next agent", 30)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
@@ -7200,7 +7191,6 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "Name a flower")
         self.pick_otari(m, server)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "a conversation to reply in")
         # Starts with no model chosen (user.js), but the conversation is there.
         self.quit_app(m)
@@ -7232,7 +7222,7 @@ while read -r line; do
 done
 """)
         agent.chmod(0o755)
-        self.pick_otari(m, server)  # already agreed to
+        self.pick_otari(m, server)
         # The window still says "closed" from the first one until this one starts.
         self.wait(agent.with_name("skink-agent.started").exists, "the next agent to start")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "closed",
@@ -7456,7 +7446,6 @@ done
         self.wait_agent_ready(m)
         self.run_item(m, "Name a flower")
         self.pick_otari(m, server)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready" or m.execute_script(
             "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
             and m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "an answer")
@@ -7483,8 +7472,7 @@ done
     def test_go_before_the_agent_connects_still_asks_where_to_run(self):
         """Nothing set up, and Go pressed before the packaged agent (held
         here) has started. The text waits, then the question comes before
-        anything runs, and no chat or page content goes to the server
-        without a yes."""
+        anything runs, and nothing goes to the server before it's chosen."""
         server = self.stand_in()
         server.issues = "a-key"
         real = next(self.app_src.resolve().rglob("bin/skink-agent"))
@@ -7506,14 +7494,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(asked, "the question, before the first task starts", timeout=60)
         self.assertEqual(server.requests, [])
 
-        # A no after signing in: only the sign-in has reached the server.
+        # Choosing it is the yes, and runs it once, untyped.
         self.pick_otari(m, server)
-        self.answer_question(m, False, "Use Otari?", server.api)
-        self.assertFalse([r for r in server.requests if r["path"] == "/v1/models"], "no request with the key before a yes")
-        self.assertEqual(self.chats(server), [])
-        # A yes runs it once, untyped.
-        self.pick_otari(m, server)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: self.chats(server), "the task to start by itself")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
                   and m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "it to finish")
@@ -7550,9 +7532,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         mode("ok")
         self.real_click(m, "[data-testid=item-run]")
         self.choose(m, "chatgpt")
-        self.answer_question(m, True, "Use ChatGPT?", "OpenAI")
         self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
         self.wait(lambda: self.model_named(m) == ["ChatGPT", "ChatGPT · GPT Test", "Skink’s AI: ChatGPT · GPT Test. Change", 1], "the line to name it")
+        self.assertIsNone(self.question(m))
+
+        # Signed in already: one click is the choice, and the yes.
+        yes = lambda: m.execute_script('return Services.prefs.getStringPref("skink.next.onlineYes", "")')
+        before = yes()
+        self.assertEqual(json.loads(before)["provider"], "ChatGPT")
+        m.execute_script('Services.prefs.clearUserPref("skink.next.onlineYes")')
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.question(m) or yes(), "the choice to count")
+        self.assertIsNone(self.question(m))
+        self.assertEqual(yes(), before)
 
     def test_an_otari_sign_in_from_before_its_move(self):
         """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""
@@ -7618,8 +7611,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_the_choice_offers_otaris_new_address(self):
         """Someone who signed in before Otari moved is offered where it is now. Their sign-in is used while Otari takes it. Once
-        it's refused, choosing Otari signs in again, and that replaces it under the address its chats are kept by. "Use Otari?" names
-        where messages go now. A no wherever a yes would start a chat: the agent would go past this stand-in, to the real server."""
+        it's refused, choosing Otari signs in again, and that replaces it under the address its chats are kept by. No task here:
+        the agent would go past this stand-in, to the real server."""
         there = self.enterContext(otari.StandIn())
         self.addCleanup(there.shutdown)
         m = self.run_app(ui_next=True)
@@ -7629,54 +7622,56 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         shown = lambda test_id: js("return document.querySelector(`[data-testid=${arguments[0]}]`)?.innerText ?? ''", test_id)
         address = lambda: js("return document.querySelector('[data-testid=choice-server]')?.value")
 
-        def not_now():
-            """The question comes back after a no."""
-            asking = lambda: js("return document.querySelector('[data-testid=choice]').open")
-            self.wait(asking, "the question again")
-            self.real_click(m, "[data-testid=choice-cancel]")
-            self.wait(lambda: not asking(), "the question to go")
-
         def choose_otari():
             self.real_click(m, "[data-testid=model-change]")
             self.choose(m, "otari")
             self.wait(address, "the address")
             self.assertEqual(address(), "https://api.otari.ai")
 
+        def connects():
+            self.press_soon(m, "[data-testid=choice-connect]")
+            self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari"), "Otari to be the choice")
+            self.assertIsNone(self.question(m))
+            self.assertEqual({host for host, _, _ in there.log}, {otari.NOW})
+
         def signs_in_again(before, before_key):
             """Connect, with the refused sign-in still saved: a new one, which then takes its place."""
             there.log.clear()
-            self.press_soon(m, "[data-testid=choice-connect]")
-            self.answer_question(m, False, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
-            self.assertEqual({host for host, _, _ in there.log}, {otari.NOW})
-            self.assertEqual((len(there.hosts("oauth/apps/token")), there.hosts("models")), (1, []))
+            connects()
+            self.assertEqual(len(there.hosts("oauth/apps/token")), 1)
             self.assertEqual([api for api, _ in saved()], [otari.SAVED])
             self.assertNotEqual(saved(), before)
             self.assertIn(before_key, [key for _, path, key in there.log if path.endswith("/revoke")])
-            not_now()
 
-        # One that may still work: used as it is, once the person agrees.
+        def again():
+            """The same profile, with no choice made (user.js)."""
+            self.quit_app(m)
+            return self.run_app(ui_next=True, again=True)
+
+        # One that still works: used as it is.
         there.sign_in(js, "old-key")
         self.wait_agent_ready(m)
         choose_otari()
         self.screenshot(m, f"{self._testMethodName}-server")
         self.assertIn("EU accounts: use https://eu.api.otari.ai", js("return document.querySelector('.skink-choice-server').innerText"))
-        self.press_soon(m, "[data-testid=choice-connect]")
-        self.answer_question(m, False, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
-        self.assertEqual(there.log, [], "no new sign-in, and nothing before a yes")
-        not_now()
+        self.assertEqual(there.log, [], "nothing before it's chosen")
+        connects()
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "old-key")], "no new sign-in")
 
         # Refused when it's chosen.
+        m = again()
+        self.wait_agent_ready(m)
         there.sign_in(js, "refused-key")
         before = saved()
         choose_otari()
         self.press_soon(m, "[data-testid=choice-connect]")
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
         self.wait(lambda: "didn’t accept your saved sign-in" in shown("choice-error"), "the refusal")
         self.screenshot(m, f"{self._testMethodName}-refused")
         self.assertEqual((address(), saved()), ("https://api.otari.ai", before))
         signs_in_again(before, "refused-key")
 
         # Refused as the window opens.
+        m = again()
         there.sign_in(js, "refused-again")
         before = saved()
         self.choose_in_old_ui(m, SimpleNamespace(api=otari.SAVED))
@@ -7686,6 +7681,63 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
+
+    def test_choosing_an_online_model_is_the_yes(self):
+        """Connect on the screen that asks where Skink's AI runs records the yes, with no other question, and it lasts. Without
+        that choice the question still comes: a sign-in that was replaced, or one for another address than the one on the screen."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        yes = lambda: m.execute_script('return Services.prefs.getStringPref("skink.next.onlineYes", "")')
+        models = lambda: len([r for r in server.requests if r["path"] == "/v1/models"])
+
+        # Stopped while signing in: not a yes.
+        server.sign_in = "wait"
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: any("/oauth/apps/authorize" in url for url in self.panes(m)), "the sign-in page")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: self.panes(m) == [], "the sign-in page to close")
+        self.assertEqual((yes(), models()), ("", 0))
+
+        # Stopped while the models load, after signing in: not one either.
+        server.sign_in = "yes"
+        server.hold_models = threading.Event()
+        self.addCleanup(server.hold_models.set)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.question(m) or models() == 1, "the choice to be under way")
+        self.assertIsNone(self.question(m))
+        self.real_click(m, "[data-testid=model-cancel]")
+        server.hold_models.set()
+        self.wait(lambda: "Set up" in self.model_line(m), "no choice made")
+        time.sleep(1)
+        self.assertEqual(yes(), "", "a choice that was stopped isn't a yes")
+
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari"), "Otari to be the choice")
+        self.assertIsNone(self.question(m), "choosing it was the yes")
+        self.assertEqual((json.loads(yes())["provider"], json.loads(yes())["destination"], models()), ("Otari", server.api, 2))
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertIsNone(self.question(m), "it's asked once")
+
+        # The saved sign-in is for http, and the screen said https.
+        m.execute_script('Services.prefs.clearUserPref("skink.next.onlineYes")')
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, SimpleNamespace(api=server.api.replace("http://", "https://")))
+        self.answer_question(m, False, "Use Otari?", f"send it to {server.api} using")
+        self.assertEqual((yes(), models()), ("", 2))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice again")
+        self.real_click(m, "[data-testid=choice-cancel]")
+
+        # Another sign-in, not chosen here.
+        self.sign_in(m, server, "another-key")
+        m = self.restart(m)
+        self.answer_question(m, False, "Use Otari?", server.api)
+        self.assertEqual((yes(), models(), self.chats(server)), ("", 2, []))
 
     def test_sharing_names_where_otari_is_now(self):
         """With a sign-in from before Otari moved. The yes is kept under the old address, so an earlier one still counts."""
@@ -7985,7 +8037,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_the_first_suggestions_run_online(self):
         """From nothing set up: starting a suggestion asks where Skink's AI
         should run, and after signing in to Otari all three search, open a
-        page and answer from it, with one question from Gecko in all. That
+        page and answer from it, with no question from Gecko. That
         sign-in is for chats, so searches go to the other service."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         site = self.pages_server(folder)
@@ -8012,7 +8064,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
             if n == 0:
                 self.pick_otari(m, server)
-                self.answer_question(m, True, "Use Otari?", server.api, "search words go to a separate web search service")
             self.wait(lambda: any(row["name"] == name and row["status"] == "Ready" for row in self.rows(m)) or
                       answer in m.execute_script("return document.getElementById('conversation-root').innerText"), f"{name} to finish", 60)
             at = [row["name"] for row in self.rows(m)].index(name)

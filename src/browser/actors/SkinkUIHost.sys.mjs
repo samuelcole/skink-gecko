@@ -41,7 +41,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
+  gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -1296,10 +1296,12 @@ export function connect(window) {
     return true;
   }
 
-  const hostOf = address => {
+  const urlOf = address => {
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : "https://" + address;
-    return URL.canParse(url) ? new URL(url).host : null;
+    return URL.canParse(url) ? new URL(url) : null;
   };
+  const hostOf = address => urlOf(address)?.host ?? null;
+  const originOf = address => urlOf(address)?.origin ?? null;
 
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
@@ -1335,9 +1337,12 @@ export function connect(window) {
         api = saved();
         check(result === "connected" && api);
       }
-      // Asked before the server hears from Skink about anything but signing in.
+      // Choosing the address on the screen is the yes, so that server may now be
+      // asked for its models. A sign-in is found by its host, so one saved as
+      // http, say, gets a question first.
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
-      if (job.cancelled || !agreeToUse(window, route) || job.cancelled) return false;
+      if (job.cancelled) return false;
+      if (new URL(otariRequestApi(api)).origin !== originOf(address) && (!agreeToUse(window, route) || job.cancelled)) return false;
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -1352,6 +1357,7 @@ export function connect(window) {
     const { id: model } = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
     route = await onlineRoute({ provider: "Otari", destination: api, model });
     if (job.cancelled) return false;
+    saveYes(route); // not before: a choice that was stopped isn't one
     saveGateway({ api, model });
     return useByDefault(route, "--gateway");
   }
@@ -1376,9 +1382,12 @@ export function connect(window) {
     }
     if (job.cancelled) return false;
     const route = await onlineRoute({ provider: "ChatGPT" });
-    if (job.cancelled || !agreeToUse(window, route) || job.cancelled) return false;
+    if (job.cancelled) return false;
     const liveProc = proc;
-    if (!liveProc) return useByDefault(route, "--chatgpt");
+    if (!liveProc) {
+      saveYes(route);
+      return useByDefault(route, "--chatgpt");
+    }
     if (!chatGPT.has(route.account)) {
       const service = await startChatGPT();
       closeWith(service, liveProc);
@@ -1387,6 +1396,7 @@ export function connect(window) {
     }
     const { gateway: { model }, modelName } = chatGPT.get(route.account);
     if (job.cancelled) return false;
+    saveYes(route);
     return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
   }
 
