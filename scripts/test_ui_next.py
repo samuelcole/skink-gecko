@@ -2041,6 +2041,11 @@ class UINext(unittest.TestCase):
             "the item's own conversation, already open from Enter, to say it's waiting for the model",
         )
         self.screenshot(m, f"{self._testMethodName}-waiting")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return window.innerWidth") == 390, "window narrowed to 390px")
+        self.screenshot(m, f"{self._testMethodName}-waiting-390")
+        m.set_window_rect(width=1280, height=800)
+        self.wait(lambda: m.execute_script("return window.innerWidth") == 1280, "window back to 1280px")
         # No back button: the list is already on screen beside the open
         # conversation.
         self.assertNotEqual(self.rows(m), [], "the item to be on the list")
@@ -2195,6 +2200,18 @@ class UINext(unittest.TestCase):
         """)
         self.assertTrue(fit["fits"], f"the row cuts the message off: {fit}")
         self.screenshot(m, f"{self._testMethodName}-row")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return window.innerWidth") == 390, "window narrowed to 390px")
+        fit_390 = m.execute_script("""
+            const el = document.querySelector('[data-testid=item-status]');
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            return {fits: text.bottom <= box.bottom + 1, textBottom: text.bottom, boxBottom: box.bottom};
+        """)
+        self.assertTrue(fit_390["fits"], f"at 390px, the row cuts the message off: {fit_390}")
+        self.screenshot(m, f"{self._testMethodName}-row-390")
 
     def test_the_agent_failing_to_start_says_what_to_do(self):
         """"Connecting to the agent…" is gone, and if the agent can't
@@ -2212,6 +2229,11 @@ class UINext(unittest.TestCase):
         self.assertTrue(info["text"], "an unavailable agent must still say something, not a blank window")
         self.assertNotIn("agent", info["text"].lower(), "wording for a non-developer never says \"agent\"")
         self.screenshot(m, f"{self._testMethodName}-unavailable")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return window.innerWidth") == 390, "window narrowed to 390px")
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=agent-status]')?.innerText"),
+                         "the message must still be there, readable, at a phone's own width")
+        self.screenshot(m, f"{self._testMethodName}-unavailable-390")
 
     def test_the_composer_works_before_the_agent_connects(self):
         """Before the agent has even connected (held here until a file
@@ -2230,6 +2252,28 @@ class UINext(unittest.TestCase):
                   "the box focused before the agent has connected at all")
         self.assertNotIn("Connecting to the agent", body_text())
         self.screenshot(m, f"{self._testMethodName}-held")
+
+        # Before the agent connects, the window is the list alone: no
+        # conversation column yet, the list has the whole width, and
+        # nothing about its own layout is broken at a phone's own width
+        # either.
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda width=width: m.execute_script("return window.innerWidth") == width,
+                      f"window at {width}px, before the agent has connected")
+            layout = m.execute_script("""
+                const list = document.getElementById("root").getBoundingClientRect();
+                const conv = document.getElementById("conversation-root").getBoundingClientRect();
+                return { listWidth: list.width, convWidth: conv.width };
+            """)
+            self.assertAlmostEqual(layout["listWidth"], width, delta=1,
+                                    msg=f"{width}px, before the agent connects: the list alone fills the window")
+            self.assertEqual(layout["convWidth"], 0,
+                              f"{width}px, before the agent connects: no conversation column yet")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+        m.set_window_rect(width=1280, height=800)
+        self.wait(lambda: m.execute_script("return window.innerWidth") == 1280, "window back to its own default")
+
         self.real_type(m, box, "say hello" + Keys.ENTER)
         self.wait(lambda: m.execute_script(value) == "say hello",
                   "Enter keeps the text on screen; nothing can send it yet")
@@ -4006,7 +4050,9 @@ class UINext(unittest.TestCase):
     def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
         """A scripted agent asks for permission. Enter sends the message, Deny
         answers "deny", and an agent that dies while asking takes its prompt
-        with it."""
+        with it. The connection closing, with a task open, leaves the list
+        and the conversation both still on screen, not blank, with a
+        readable message of its own."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -4037,6 +4083,26 @@ class UINext(unittest.TestCase):
             "return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed",
             "the shell to say the agent closed")
         self.assertFalse(shown(), "a prompt no one can answer must not stay")
+
+        # The connection closing while a task is open: the message is
+        # readable, and neither column it left behind goes blank or dead.
+        message = m.execute_script("return document.querySelector('[data-testid=agent-status]')?.innerText")
+        self.assertTrue(message, "the closed connection must say something, not a blank status line")
+        layout = lambda: m.execute_script("""
+            const list = document.getElementById("root").getBoundingClientRect();
+            const conv = document.getElementById("conversation-root").getBoundingClientRect();
+            return { listWidth: list.width, convWidth: conv.width,
+                     turns: document.querySelectorAll('[data-testid=turn]').length };
+        """)
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda width=width: m.execute_script("return window.innerWidth") == width,
+                      f"window at {width}px, connection closed")
+            state = layout()
+            self.assertGreater(state["listWidth"], 0, f"{width}px: the list column must not go blank once the connection closes")
+            self.assertGreater(state["convWidth"], 0, f"{width}px: the conversation column must not go blank once the connection closes")
+            self.assertGreater(state["turns"], 0, f"{width}px: the conversation's own turns must still be there, not wiped")
+            self.screenshot(m, f"{self._testMethodName}-closed-{width}")
 
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the
