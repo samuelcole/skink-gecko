@@ -2822,7 +2822,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: names() == before, "the same list, without the chore ticked off before")
-        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-open]")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: "pelican" in (m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") or "").lower(),
             "the item's conversation from before the restart", timeout=60)
