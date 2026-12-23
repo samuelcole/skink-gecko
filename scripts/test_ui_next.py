@@ -5739,6 +5739,10 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         found = lambda: m.execute_script(self.FOUND)
+        heading = lambda: m.execute_script("""
+            const look = el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontSize, s.color]; };
+            return [look(document.querySelector("[data-testid=found-heading]")), look(document.querySelector("[data-testid=found] [data-testid=item-status]"))];
+        """)
         names = lambda: [row["name"] for row in found()]
         box = "[data-testid=add-input]"
         walden, pottery = self.COMPLETED[2]["text"], self.COMPLETED[3]["text"]
@@ -5747,7 +5751,7 @@ class UINext(unittest.TestCase):
 
         def search(words):
             m.execute_script("document.querySelector('[data-testid=add-input]').select()")
-            self.real_type(m, box, words or Keys.BACKSPACE)
+            self.real_type(m, box, words or Keys.BACK_SPACE)
 
         problems = []
         for touch in (False, True):
@@ -5768,6 +5772,7 @@ class UINext(unittest.TestCase):
                     self.screenshot(m, f"{self._testMethodName}-{where}-rest")
                     note = r"^Completed .*2025 \u00b7 Skink said \u201c\u2026marrow of life\u2026\u201d$" if name == walden else r"^Completed .*2025$"
                     self.assertRegex(rest["note"], note)
+                    self.assertEqual(*heading(), "the heading is as quiet as a row's second line")
                     self.assertEqual((rest["line"], rest["fill"], rest["inView"]), ("none", "rgba(0, 0, 0, 0)", True), where)
                     self.assertEqual(rest["buttons"], ["Reopen", "Remove"] if touch else [], where)
                     self.assertEqual([r["name"] for r in self.rows(m)], openings, "the list stays as it was")
@@ -5791,6 +5796,12 @@ class UINext(unittest.TestCase):
                     if len(set(heights)) != 1:
                         problems.append((where, heights))
                     under = m.execute_script("return document.elementFromPoint(...arguments)?.closest('button')?.dataset.testid ?? null", script_args=at)
+                    top = m.execute_script("""
+                        const row = document.querySelector("[data-testid=found]");
+                        return row.querySelector("[data-testid=item-keep]").getBoundingClientRect().top - row.querySelector(".skink-item-second").getBoundingClientRect().top;
+                    """)
+                    if not touch and abs(top) > 1:
+                        problems.append((where, "not on the first line", top))
                     if under != "item-keep":
                         problems.append((where, "under the pointer", under))
                     self.real_click(m, "[data-testid=found] [data-testid=item-keep]")
@@ -5855,7 +5866,7 @@ class UINext(unittest.TestCase):
             {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}, self.COMPLETED[0]]})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.add_item(m, "ask something")  # held: there's no "go"
+        self.add_item(m, "say something")  # held: there's no "go"
         working = lambda: m.execute_script("return !!document.querySelector('[data-testid=item]:nth-child(3) [data-testid=item-stop]')")
         self.wait(working, "Skink to work on it")
         focus = "return document.activeElement?.dataset.testid ?? null"
@@ -5887,7 +5898,10 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(focus) == "item-remove", "Escape to keep it")
         self.assertTrue(working())
         self.remove_item(m, "[data-testid=item]:nth-child(3)")
-        self.wait(lambda: len(self.rows(m)) == 2 or not working(), "the yes to stop it")
+        # This agent is slow to stop, and the row says what it's waiting for.
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops working.", "the yes to count")
+        (self.data_root / "go").touch()
+        self.wait(lambda: len(self.rows(m)) == 2, "it to go")
 
     def test_undo_is_there_after_completing(self):
         """A completed task says so on the list with Undo beside it, in view and
@@ -5907,6 +5921,7 @@ class UINext(unittest.TestCase):
         for width in (1440, 1000, 390):
             m.set_window_rect(width=width, height=820)
             self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+            m.execute_script("document.querySelector(arguments[0]).scrollIntoView({block: 'end', behavior: 'instant'})", script_args=[last])
             self.real_click(m, f"{last} [data-testid=item-open]")
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "open")
             m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
@@ -5914,9 +5929,15 @@ class UINext(unittest.TestCase):
             self.point_away(m)
             self.wait(lambda: m.execute_script(undo) == "Completed|Undo", f"Undo in view at {width}px, not pointed at")
             self.screenshot(m, f"{self._testMethodName}-{width}")
+            # What's said under the list can grow meanwhile.
+            m.execute_script("document.querySelector('.skink-list').style.marginBlockEnd = '180px'")
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script(undo), "Completed|Undo", f"still in view in a shorter list at {width}px")
+            m.execute_script("document.querySelector('.skink-list').style.marginBlockEnd = ''")
             self.real_click(m, "[data-testid=item-undo]")
             self.wait(lambda: self.rows(m)[-1]["state"] == "open", "undone")
         m.set_window_rect(width=1440, height=820)
+        m.execute_script("document.querySelector(arguments[0]).scrollIntoView({block: 'end', behavior: 'instant'})", script_args=[last])
         self.real_click(m, f"{last} [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[-1]["state"] == "done", "completed, with the pointer on it")
         time.sleep(6.5)

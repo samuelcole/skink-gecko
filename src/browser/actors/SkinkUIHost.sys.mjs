@@ -969,7 +969,7 @@ export function connect(window) {
       return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true } };
     }
     if (method === "skink/items") {
-      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId"];
+      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     if (method === "skink/suggestions") {

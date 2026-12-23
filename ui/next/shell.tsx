@@ -797,11 +797,15 @@ function Row({
     return () => cancelAnimationFrame(raf);
   }, [open, narrow]);
 
-  // One that was just completed too, so its Undo is there to be seen.
+  // One that was just completed too, so its Undo is there to be seen, also
+  // when what's said under the list grows and takes some of its room.
   useEffect(() => {
-    if (!done || open) return;
-    const raf = requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
-    return () => cancelAnimationFrame(raf);
+    const row = rowRef.current;
+    const box = row?.closest(".skink-list");
+    if (!done || open || !row || !box) return;
+    const sized = new ResizeObserver(() => row.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    sized.observe(box);
+    return () => sized.disconnect();
   }, [done, open]);
 
   /** Swaps Remove for its question, or back. The keyboard goes with it, to

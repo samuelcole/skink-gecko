@@ -649,6 +649,8 @@
   --between: clamp(8px, 15vw - 204px, 12px);
   display: flex;
   flex-wrap: wrap;
+  align-items: start;
+  align-content: start;
   column-gap: var(--between);
   margin-inline: -24px -6px;
   opacity: 0;
@@ -701,11 +703,13 @@
   display: none;
 }
 
-.skink-found-heading {
+.skink-pane-root .skink-found-heading {
   margin: 12px 0 4px;
   padding-inline-start: 10px;
+  color: inherit;
   font: inherit;
   font-size: 12px;
+  letter-spacing: inherit;
 }
 
 /* Why something failed stays on show, so there they go under it. */
@@ -1684,7 +1688,7 @@
       height: 8px;
     }
 
-    & .skink-found-heading {
+    & .skink-pane-root .skink-found-heading {
       padding-inline-start: 17px;
       font-size: 13px;
     }
