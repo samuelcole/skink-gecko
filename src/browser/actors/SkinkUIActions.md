@@ -276,7 +276,7 @@ treated as `unknown`.
 | `memory.getState` | — | `{enabled, server, install, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
 | `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
 | `memory.retryInstall` | — | memory host's own | |
-| `memory.forget` | `query` (non-empty, ≤1000 chars) | memory host's own | Requires memory to be on. |
+| `memory.forget` | `query` (non-empty, ≤900 chars) | a sentence to show the user | Requires memory to be on. Saves the request as a memory; deletes nothing. |
 | `memory.adopt` | — | — | Copies an older profile's memory files in. |
 | `memory.recallForTurn` | memory host's own | memory host's own (off: `[]`) | |
 | `memory.retainUserTurn` | memory host's own | memory host's own (off: no-op) | |
