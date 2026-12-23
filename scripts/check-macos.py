@@ -35,9 +35,13 @@ def needs(data):
     elif data[:4] == FAT:
         starts = [struct.unpack_from(">5I", data, 8 + 20 * i)[2] for i in range(struct.unpack_from(">I", data, 4)[0])]
     for start in starts:
+        if data[start:start + 4] != THIN:
+            raise struct.error
         at = start + 32
         for _ in range(struct.unpack_from("<I", data, start + 16)[0]):
             command, size = struct.unpack_from("<II", data, at)
+            if size < 8:
+                raise struct.error
             if command == LC_BUILD_VERSION and struct.unpack_from("<I", data, at + 8)[0] == MACOS:
                 yield version(struct.unpack_from("<I", data, at + 12)[0])
             elif command == LC_VERSION_MIN_MACOSX:
