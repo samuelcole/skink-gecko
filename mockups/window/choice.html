@@ -34,6 +34,6 @@ document.querySelector(".opener").addEventListener("click", () => open("choice")
 const [start = "choice", dark] = (location.hash.slice(1) || "choice").split("-");
 if (dark) document.body.classList.add("dark");
 document.querySelector(".behind").src = "index.html#pots" + (dark ? "-dark" : "");
-open(start === "keys" ? "choice" : start);
+open(STEPS[start] ? start : "choice");
 if (start === "keys") d.querySelector(".place").classList.add("focused");
 </script></body></html>

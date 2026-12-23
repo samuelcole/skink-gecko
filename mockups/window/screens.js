@@ -35,7 +35,7 @@ const SCREENS = {
   permission: {...potsPage, said: first + entry("yes, that one", "Two places are left, at $48 each. Holding them needs a phone number. Which one should I give?") + entry("use 555 0142", "", "", "", true),
     permission: {tool: "book_class", site: pots, input: {date: "9 January", places: 2, phone: "555 0142"}}},
   notice: {...potsPage, notices: [["glaze-chart.pdf", "didn’t download.", true], ["class-notes.pdf", "downloaded to Downloads."]]},
-  states: {...potsPage, side: row("Plan a birthday walk", "Ready", {kind: "ready", dot: true}) + row("Find a pasta recipe", "", {actions: ["Stop", "Edit", "Remove"]}) + row(POTTERY, "Needs your answer", {...asks, on: true}) + row("Compare train times to the coast", "Waiting for its turn…") + row("Translate Oma’s letter", "This didn't work.") + row("Look up seed swaps", "Stopped.") + row("Renew passport") + row("Return library books", "", {done: true}) + offer(NEWS)},
+  states: {...potsPage, side: row("Plan a birthday walk", "Ready", {kind: "ready", dot: true}) + row("Find a pasta recipe", "", {actions: ["Stop", "Edit", "Remove"]}) + row(POTTERY, "Needs your answer", {...asks, on: true}) + row("Compare train times to the coast", "Waiting for its turn…") + row("Translate Oma’s letter", "This didn’t work.") + row("Look up seed swaps", "Stopped.") + row("Renew passport") + row("Return library books", "", {done: true}) + offer(NEWS)},
   // A page opened from its address, with nothing said yet. Its row says the address until the page's title arrives.
   page: {page: "pots", side: visited, address: pots, said: ""},
   // A conversation with no page, in the open space
@@ -47,12 +47,12 @@ const SCREENS = {
   mail: {page: "mail", ...one("What should I wear on Saturday?", "Something you don’t mind getting muddy, and an apron if you have one.", "bring an apron if you have one", "mail.example")},
 };
 
-const [name, ...flags] = (location.hash.slice(1) || "start").split("-"); const s = SCREENS[name], working = flags.includes("working") || !!s.busy, sheet = $(".sheet"), box = $(".box");
+const [name, ...flags] = (location.hash.slice(1) || "start").split("-"); const s = SCREENS[name] ?? SCREENS.start, working = flags.includes("working") || !!s.busy, sheet = $(".sheet"), box = $(".box");
 if (flags.includes("dark")) document.body.classList.add("dark");
 $(".side").innerHTML = working && !s.busy ? list(3, true) : (s.side ?? "");
 if (s.tall) document.querySelectorAll(".row .second").forEach(e => { if (e.textContent.length > 26) e.style.height = "auto"; });
 const [ai, change] = s.ai ?? ["On this Mac", "Change"];
-$(".ai").innerHTML = `${ai}<button class="strong">${change}</button>`;
+$(".ai").innerHTML = `${ai}<button class="strong" aria-label="${change}: where Skink’s AI runs">${change}</button>`;
 $(".under").innerHTML = s.under ?? "";
 
 function show(p) { // where the box is, and what is fading in or out around it
@@ -72,7 +72,7 @@ if (s.layout) document.body.classList.add(s.layout);
 if (s.glide) { show(0); box.style.setProperty("--h0", box.offsetHeight + "px"); }
 show(s.glide ?? (s.open ? 0 : 1));
 
-if (flags.includes("hover") || flags.includes("keys")) $(".under .pick:nth-child(2)").classList.add(flags.includes("keys") ? "keys" : "hover");
+if (flags.includes("hover") || flags.includes("keys")) $(".under .pick:nth-child(2)")?.classList.add(flags.includes("keys") ? "keys" : "hover");
 if (s.page || s.task) {
   $(".talk").hidden = false; sheet.hidden = !s.page;
   const text = s.reply ?? "", ask = s.permission;
@@ -84,7 +84,6 @@ if (s.page || s.task) {
 addEventListener("message", e => { sheet.classList.toggle("whole", !e.data.more); setTimeout(() => document.body.classList.add("ready"), 100); });
 addEventListener("hashchange", () => location.reload());
 
-if (s.glide) show(s.glide);
 // Live: open #chat and press Enter to see a page open beside the conversation. Instant under Reduce Motion.
 if (s.opens) addEventListener("keydown", function settle(e) {
   if (e.key !== "Enter") return;

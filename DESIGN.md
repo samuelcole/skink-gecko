@@ -11,7 +11,7 @@ colors:
     suggestion: "#dde2d8"
     ink: "#1d332b"
     quiet: "#53615a"
-    hint: "#66756d"
+    dismiss: "#66756d"
     needs-you: "#a33808"
     field-line: "#77847c"
     tick: "#66756d"
@@ -28,7 +28,7 @@ colors:
     suggestion: "#28322d"
     ink: "#e2e7df"
     quiet: "#a3afa7"
-    hint: "#8b988f"
+    dismiss: "#8b988f"
     needs-you: "#f39a63"
     field-line: "#84958b"
     tick: "#7f8f86"
@@ -91,6 +91,7 @@ spacing:
   small: 8px
   medium: 16px
   between-entries: 26px
+  between-entries-open-space: 34px
   above-page: 56px
   list-width: 216px
   conversation-width: 288px
@@ -180,12 +181,12 @@ From field notes, take the manner: what you wanted, what was found, and where. T
 
 Skink's site has [its own design](https://github.com/samuelcole/skink-web/blob/main/DESIGN.md), which looks different.
 
-The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're pictures of the design, not code to copy. Open `index.html#start`, or any name listed in `screens.js`, and `choice.html#choice`, `#otari`, `#signin`, `#waiting`, `#failed` or `#otarifailed`. Add `-dark` for dark. The people, shops and sites in them are made up, except the *Walden* text, which is in the public domain.
+The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're pictures of the design, not code to copy. Open `index.html#start`, or any name listed in `screens.js`, and `choice.html#choice`, `#otari`, `#signin`, `#waiting`, `#failed` or `#otarifailed`. Add `-dark` for dark. The people, shops and sites in them are made up, and the sign-in page is a stand-in, not Otari's own. The *Walden* text is in the public domain.
 
 ## Colors
 
 - **Mat:** the whole window. There is only one surface.
-- **Ink** for what matters now: the open task, the latest answer, anything you can press. **Quiet** for the rest.
+- **Ink** for what matters now: the open task, the latest answer, and buttons. **Quiet** for the rest, including tasks that aren't open.
 - **Places to type** are lighter than the mat, with a thin edge. "What's next?" is the brightest thing in the open space. The reply is softer, because it's always beside the page and would compete with it. The address box has no fill at all.
 - **Suggestions on the start screen** have a quiet fill that's always there, so they look pressable before you point at them. In light it's a shade darker than the mat; in dark, a shade lighter. Pointing at one makes the fill stronger.
 - **Orange** means one thing: a task needs you. Never use it for decoration, errors or emphasis. It always comes with words.
@@ -195,7 +196,7 @@ Dark is designed, not inverted: a green-black mat, soft off-white ink and a ligh
 
 **Skink never recolors a page.** It doesn't tint, dim or invert one, in light or in dark. In dark mode, sites are told so, and one that has its own dark version shows it. A site without one stays as bright as its maker drew it.
 
-Text has a contrast of at least 4.5:1, the hint included. The outlines of "What's next?" and the reply, the check circles and the x have at least 3:1. The line around the address box is deliberately fainter; its text identifies it.
+Text has a contrast of at least 4.5:1, including the hint in "What's next?", which is quiet. The outlines of "What's next?" and the reply, the check circles and the x have at least 3:1. The line around the address box is deliberately fainter; its text identifies it.
 
 ## Typography
 
@@ -241,7 +242,7 @@ The reply: when a page opens beside a conversation that had none, the reply ease
 
 **Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it.
 
-**The list.** Each task has a circle, its name, and a line for its status. A task that began as an address is named by the address until the page loads, then by the page's title. A dot marks a task that needs you or is ready to look at, and clears when you open it. While the open task still waits for you, "Needs your answer" stays in orange. Finished tasks are filled in and struck through.
+**The list.** Each task has a circle, its name, and a line for its status. A task that began as an address is named by the address until the page loads, then by the page's title. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. Finished tasks are filled in and struck through.
 
 **The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
 
