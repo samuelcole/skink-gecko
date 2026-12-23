@@ -18,11 +18,20 @@ textarea{display:block;width:calc(100% + 16px);resize:none;border:0;border-radiu
 @media (hover:none),(max-width:899px){.second .acts{opacity:1}}
 @media (max-width:899px){.lights{display:none}.col{width:auto;padding:64px 20px 72px}.back{top:12px;left:8px;height:44px}header{margin-bottom:28px}h1{font-size:32px;line-height:40px;white-space:nowrap}.pair{padding:8px 0}.finish,.pair .plain{height:44px}.finish{position:absolute;top:12px;right:8px;margin:0}
 .item{padding:10px 16px 0}.second{height:44px;align-items:center;justify-content:space-between}.second .acts{gap:0;margin-right:-12px}.second .acts button{height:44px;padding:0 12px}.find{font-size:16px}}
+/* The slider that Change opens in a site's row. */
+.tk{position:relative;height:26px;margin:4px 9px 0}.tk:before{content:"";position:absolute;left:0;right:0;top:12px;height:2px;border-radius:1px;background:var(--field)}.tk i{position:absolute;top:9px;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--field)}.tk .to{position:absolute;left:0;top:12px;height:2px;background:var(--ink)}.tk i.p{background:var(--ink)}
+.tk u{position:absolute;top:4px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 3px var(--mat)}
+.lb{display:flex;justify-content:space-between;font-weight:500}.lb span{width:34%}.lb span:nth-child(2){text-align:center}.lb span:last-child{text-align:right}.lb .is{color:var(--ink);font-weight:600}
+body{--field:var(--field-line);--tk:var(--mat)}.item .lim{margin:6px 0 4px;max-width:420px}.item .lim .ln{display:none}.item .lim p{font-size:12px;line-height:17px;color:var(--quiet);min-height:34px;margin:7px 0 0}.item.open{background:var(--press)}.item.open .tk u{box-shadow:0 0 0 3px var(--press)}.item.open .acts{opacity:1}.usual{margin-bottom:26px}.two .lb span{width:auto}
+@media (max-width:899px){.item .lim p{font-size:13px;line-height:19px;min-height:57px;padding-bottom:8px}.item .tk{height:34px;margin-inline:12px}.item .tk:before,.item .tk .to{top:16px}.item .tk i{top:13px}.item .tk u{width:24px;height:24px;margin-left:-12px;top:5px}.item .lb{font-size:14px}}
 </style><body>
 <div class="lights"><i></i><i></i><i></i></div><main></main>
 <script>
-const [where = "one", dark] = (location.hash.slice(1) || "one").split("-"), [option, state = ""] = where.split(".");
+const [where = "one", dark] = (location.hash.slice(1).split("+")[0] || "one").split("-"), [option, state = ""] = where.split(".");
 if (dark) document.body.classList.add("dark");
+const NAMES=["You drive","Ask me first","Do it for me"],SAY=["You click and type. Skink points things out, and never touches the page.","Skink shows you what it wants to do on the page, and waits for your OK.","Skink clicks and types without asking. It still asks before paying, posting, sending or deleting, when it can tell. It can miss one."];
+const slide=(n,k=3)=>`<div class="lim ${k==2?"two":""}"><div class="tk"><span class="to" style="width:${n*100/(k-1)}%"></span>${NAMES.slice(0,k).map((_,i)=>`<i class="${i<=n?"p":""}" style="left:${i*100/(k-1)}%"></i>`).join("")}<u style="left:${n*100/(k-1)}%"></u></div><div class="lb">${NAMES.slice(0,k).map((t,i)=>`<span class="${i==n?"is":""}">${t}</span>`).join("")}</div><p>${SAY[n]}</p></div>`;
+const opened=location.hash.split("+")[1];
 const memories = state === "empty" ? [] : [
   ["You’re allergic to walnuts, but almonds are fine.", "You said this on 21 December"],
   ["You like recipes in grams, not cups.", "You said this on 19 December"],
@@ -33,7 +42,7 @@ const memories = state === "empty" ? [] : [
   ["You do the big shop on a Sunday.", "You said this on 9 December"],
 ].map(([text, from]) => ({ text, from }));
 /* How far Skink may go on a site: You drive, Ask me first or Do it for me. Only sites that differ from the usual, Ask me first, are here. */
-const sites = state === "empty" ? [] : [["gutenberg.org", "Do it for me"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
+const sites = state === "empty" ? [] : [["fellside.example", "Do it for me"], ["oldriverpots.example", "Do it for me"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
 const accounts = { Otari: "Signed in at api.otari.ai. If you sign out, Skink asks where its AI should run.", ChatGPT: "Signed in" };
 let using = "Otari";
 let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten"].includes(state) ? "memories" : "top", isDefault = false;
@@ -42,9 +51,10 @@ if (state === "forgotten") memories[1].gone = true;
 if (state === "failed") using = "", accounts.Otari = "Signed out here, but its key still works. Turn it off on Otari’s own site.";
 const escape = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
 const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second"><span>${item.gone ? after : item.from}</span><div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;
-const MEMORY = "The same for every AI you use. You can edit any of it. What you tell Skink to forget isn’t used again, but its text stays on this Mac.", SITES = "The sites you’ve set yourself. Everywhere else, Skink asks before it acts.";
+const MEMORY = "The same for every AI you use. You can edit any of it. What you tell Skink to forget isn’t used again, but its text stays on this Mac.", SITES = "How far Skink may go on a site. You can also change it on the site itself.";
 const memoryList = () => memories.length ? `<input class="find" placeholder="Find a memory" aria-label="Find a memory">${memories.map((m, i) => row("memories", m, i, ["Edit", "Forget"], "Skink won’t use this again")).join("")}` : '<p class="about">Nothing yet. Tell Skink something in a task, and it’s kept here.</p>';
-const siteList = () => sites.length ? sites.map((s, i) => row("sites", s, i, ["Change", "Remove"], "Skink asks before it acts")).join("") : '<p class="about">You haven’t set any site yourself yet.</p>';
+const line=(name,step,i,acts,k)=>`<div class="item ${i===opened?"open":""} ${k==2?"usual":""}"><p>${name}</p><div class="second"><span>${step}</span><div class="acts"><button>${i===opened?"Close":"Change"}</button>${acts}</div></div>${i===opened?slide(NAMES.indexOf(step),k):""}</div>`;
+const siteList = () => line("Every site you haven’t set","Ask me first","usual","",2)+`<h2 style="margin-bottom:8px">Sites you’ve set</h2>`+(sites.length?sites.map((s,i)=>line(s.text,s.from,String(i),"<button>Remove</button>",3)).join(""):'<p class="about">None yet.</p>');
 const pair = (name, line, button, act, now) => `<div class="pair"><div><b>${name}</b><span${now ? ' class="now" role="alert"' : ""}>${line}</span></div>${button ? `<button class="plain" data-do="${act}" data-name="${name}">${button}</button>` : ""}</div>`;
 const account = name => pair(name, accounts[name], accounts[name].startsWith("Signed in") ? "Sign out" : "", "signout", accounts[name].startsWith("Signed out here"));
 const ai = () => pair("Where Skink’s AI runs", using || "Not chosen", "Change", "choice");
