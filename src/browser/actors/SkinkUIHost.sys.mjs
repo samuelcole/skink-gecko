@@ -667,6 +667,27 @@ export function connect(window) {
     }
   }
 
+  // The page open beside the chat, for the local model's tools/list _meta:
+  // host and title are the site's own words, so it knows to read the page
+  // instead of searching. Same scheme and document-match gate as
+  // computeTools() above; no separate consent, since the local model can
+  // already read this page in full with webpane_read.
+  function openPage(session) {
+    const browser = panes.get(session)?.browser;
+    if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) return null;
+    const uri = browser.currentURI;
+    if (!uri || !["http", "https"].includes(uri.scheme)) return null;
+    const global = browser.browsingContext?.currentWindowGlobal;
+    if (!global || global.documentPrincipal?.originNoSuffix !== uri.prePath) return null;
+    let hostPort;
+    try {
+      hostPort = uri.displayHostPort;
+    } catch {
+      return null;
+    }
+    return { host: hostPort, title: browser.contentTitle || "" };
+  }
+
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
   async function dispatchTool(session, name, args, binding, signal) {
@@ -693,7 +714,8 @@ export function connect(window) {
       registry = null;
     }
     const record = { sessionId: null };
-    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame);
+    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
+      () => openPage(record.sessionId));
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
