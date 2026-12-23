@@ -32,8 +32,8 @@ def needs(data):
     starts = []
     if data[:4] == THIN:
         starts = [0]
-    elif data[:4] == FAT and (count := struct.unpack_from(">I", data, 4)[0]) < 20:
-        starts = [struct.unpack_from(">5I", data, 8 + 20 * i)[2] for i in range(count)]
+    elif data[:4] == FAT:
+        starts = [struct.unpack_from(">5I", data, 8 + 20 * i)[2] for i in range(struct.unpack_from(">I", data, 4)[0])]
     for start in starts:
         at = start + 32
         for _ in range(struct.unpack_from("<I", data, start + 16)[0]):
@@ -68,11 +68,14 @@ def check(where, files, oldest):
         head = file.read(4)
         if head not in OTHER | {THIN, FAT}:
             continue
+        data = head + file.read()
+        if head == FAT and int.from_bytes(data[4:8], "big") >= 20:
+            continue  # a Java class
         try:
-            oldest_needed = list(needs(head + file.read()))
+            oldest_needed = list(needs(data))
         except struct.error:
             oldest_needed = []
-        if not oldest_needed and head != FAT:
+        if not oldest_needed:
             unread.append(name)
         for need in oldest_needed:
             found += 1
