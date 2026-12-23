@@ -661,6 +661,53 @@
   margin-inline-end: calc(-1 * var(--between));
 }
 
+/* Remove's question takes the place of what was there: each word is held to the
+   width of the one before it, so Keep is under a pointer that pressed Remove.
+   Delete is wider than Edit, and grows to the left. */
+.skink-in-place {
+  position: relative;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.skink-held {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-in-place button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  min-width: 100%;
+  text-align: start;
+}
+
+/* One that was just completed says so beside its Undo, with nothing to point
+   at first. */
+.skink-item[data-state="done"] .skink-item-second {
+  display: flex;
+  column-gap: 12px;
+}
+
+.skink-item[data-state="done"] .skink-item-note {
+  padding: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions {
+  margin: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions::before {
+  display: none;
+}
+
+.skink-found-heading {
+  margin: 12px 0 4px;
+  padding-inline-start: 10px;
+  font: inherit;
+  font-size: 12px;
+}
+
 /* Why something failed stays on show, so there they go under it. */
 .skink-item-second:has(.skink-item-note-full) .skink-item-actions {
   grid-row: 2;
@@ -681,15 +728,15 @@
   text-underline-offset: 2px;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions {
   opacity: 1;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions button {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions button {
   pointer-events: auto;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
   visibility: hidden;
 }
 
@@ -781,11 +828,13 @@
 
 /* First start: nothing on the list, so they're under the box, as wide as it
    is and readable from there. */
-:root:not([open], [pages]) .skink-list[data-first] ul {
+:root:not([open], [pages]) .skink-list[data-first] .skink-rows {
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
   top: calc(var(--open-line) + 12px);
+  max-height: calc(100vh - var(--open-line) - 12px);
+  overflow-y: auto;
 }
 
 :root:not([open], [pages]) .skink-list[data-first] .skink-suggestion {
@@ -1475,11 +1524,16 @@
     display: none;
   }
 
-  :is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+  :is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
     visibility: visible;
   }
 
-  .skink-pane-root .skink-item-actions button {
+  .skink-item[data-state="done"] .skink-item-actions {
+    margin-inline-start: auto;
+  }
+
+  .skink-pane-root .skink-item-actions button,
+  .skink-in-place {
     min-height: 24px;
     pointer-events: auto;
   }
@@ -1630,6 +1684,11 @@
       height: 8px;
     }
 
+    & .skink-found-heading {
+      padding-inline-start: 17px;
+      font-size: 13px;
+    }
+
     & .skink-item-mark {
       right: 18px;
       bottom: 14px;
@@ -1646,7 +1705,7 @@
       width: 48px;
     }
 
-    & .skink-list[data-first] ul {
+    & .skink-list[data-first] .skink-rows {
       position: static;
       width: auto;
       padding-inline: 16px;
