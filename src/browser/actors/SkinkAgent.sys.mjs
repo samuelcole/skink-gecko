@@ -66,6 +66,7 @@ export const SkinkAgent = {
   views: new Set(),
   pages: new WeakMap(),
   lastInput: 0,
+  usedAt: new WeakMap(), // the last input in each page
   agentActingUntil: 0,
   lastChoices: null,
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */
@@ -119,10 +120,11 @@ export const SkinkAgent = {
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
+      this.usedAt.set(browser, this.lastInput);
     }
   },
-  holds() {
-    return Date.now() - this.lastInput < HOLD_MS;
+  holds(usedAt = this.lastInput) {
+    return Date.now() - usedAt < HOLD_MS;
   },
 
   /**

@@ -415,6 +415,8 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
 
+In the new UI (`skink.ui.next`), the agent keeps off a page you're using. For 10 seconds after you click, type or scroll in it, the agent doesn't run the site's own tools, except ones the site marks as only reading. It doesn't open another page over it either, unless you ask for something after that.
+
 The default asks for approval of the whole batch. Guide mode blocks actions. If you allow autonomous actions, declared effects, uncertain effects, line breaks and structurally sensitive clicks or key presses still require approval. For example, pressing Enter to submit a POST form asks even when the agent reports no effect. Stop or take over in the pane to interrupt remaining actions. This cannot reverse a step that already ran.
 
 ## How it works
