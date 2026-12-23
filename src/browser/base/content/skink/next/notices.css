@@ -27,28 +27,40 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 0 16px 16px;
+  padding: 0 16px 22px;
   pointer-events: none;
 }
 .notice {
   box-sizing: border-box;
   max-width: min(100%, 36rem);
+  min-height: 36px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  color: var(--text-color, CanvasText);
-  background: var(--background-color-canvas, Canvas);
-  border: 1px solid var(--border-color-deemphasized, ThreeDShadow);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+  gap: 14px;
+  padding: 8px 16px;
+  font: 13px / 18px var(--sans);
+  color: var(--ink, CanvasText);
+  background: var(--mat, Canvas);
+  border: 1px solid var(--edge, CanvasText);
+  border-radius: 9px;
+  box-shadow: 0 6px 20px #0000003d;
   pointer-events: auto;
   opacity: 1;
   transition: opacity 0.4s;
 }
 /* A whole file name stays readable: its end says what kind of file it is. */
 .notice span { min-width: 0; overflow-wrap: anywhere; }
-.notice button { flex: none; }
+.notice button { flex: none; appearance: none; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-weight: 500; color: inherit; }
+.notice button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.notice button:focus-visible { outline: 2px solid var(--focus, Highlight); outline-offset: 2px; }
 .notice[leaving] { opacity: 0; pointer-events: none; }
 @starting-style { .notice { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .notice { transition: none; } }
+
+/* Narrow windows (shell.css): one thing at a time, so there are no columns to
+   stay inside. Over the page, the question, the reply or What's next? */
+@media (max-width: 899px) {
+  :root #notices { left: 0; right: 0; bottom: 94px; padding-bottom: 12px; }
+  :root[pages] #notices { bottom: anchor(--page bottom, 94px); }
+  :root[open]:not([pages]) #notices { bottom: anchor(--question top, anchor(--composer top, 94px)); }
+}

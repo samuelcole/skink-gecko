@@ -30,6 +30,32 @@ let shown = null;
 let viewing = null;
 const find = createFind();
 const front = new Map();
+// Tasks that have had a page: their conversation stays beside it, also after it closes.
+const paged = new Set();
+// The task the last render drew.
+let drawn = null;
+
+/* When a page opens beside a conversation that had the open space, its box to
+   type in eases to its place on the right, and the words and the page fade in.
+   Only drawing: everything is already where it belongs, so typing never waits.
+   Call it before the change, and what it returns after. */
+function replyTravels() {
+  const box = document.querySelector("[data-testid=composer]");
+  // In a narrow window it becomes the bar under the page, which moves by itself.
+  if (!box || matchMedia("(prefers-reduced-motion: reduce), (max-width: 899px)").matches) return null;
+  const from = box.getBoundingClientRect();
+  return () => {
+    const to = box.getBoundingClientRect();
+    const move = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
+    box.animate([
+      { width: `${from.width}px`, translate: `${from.left - to.left}px ${from.bottom - to.bottom}px` },
+      { width: `${to.width}px`, translate: "0 0" },
+    ], move);
+    for (const el of [document.querySelector("[data-testid=transcript]"), panes]) {
+      el?.animate([{ opacity: 0 }, { opacity: 1 }], move);
+    }
+  };
+}
 const closedPanes = new WeakMap(); // the pane each closed page was in
 const notices = createNotices({
   viewing: () => viewing,
@@ -90,6 +116,7 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
         if (!b.skinkHeld) landed(b, uri);
       }
+      if (webProgress.isTopLevel && b === shown) tellAddress();
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
@@ -192,12 +219,32 @@ window.addEventListener("DOMWindowClose", e => {
   }
 }, true);
 
+/* The address of the page on show, for the box above it. It comes from the
+   browser, never from the page: where the page really is, not where it's going,
+   without a user name or password. https:// goes without saying. */
+function address() {
+  const uri = shown?.currentURI;
+  if (!uri || uri.spec === "about:blank") return null;
+  const safe = Services.io.createExposableURI(uri);
+  let site = "";
+  try {
+    site = safe.displayHostPort;
+  } catch {
+    // No host: about:, data: and the like.
+  }
+  if (!site) return { before: "", site: "", path: safe.displaySpec.slice(0, 2000) };
+  return {
+    before: safe.scheme === "https" ? "" : `${safe.scheme}://`,
+    site,
+    path: safe.pathQueryRef === "/" ? "" : safe.pathQueryRef.slice(0, 2000),
+  };
+}
+const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
+
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
-// shell.xhtml's own stylesheet reads "pages" to split the list/page column
-// when no item is open at all; the open item's own conversation is a fixed
-// column regardless of "pages" (its own [open] rule). This attribute
-// doesn't flip again while the same page is loading.
+// "beside" puts the open task's conversation in its own column on the right;
+// without it, the conversation has the space where a page would be.
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
@@ -210,6 +257,16 @@ function render() {
   panes.hidden = !any;
   find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
+  if (any && viewing !== null) paged.add(viewing);
+  const root = document.documentElement;
+  const beside = any || paged.has(viewing);
+  // Only for the task on show: another one's conversation is new, not moved.
+  const moves = beside && !root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
+  const travelled = moves ? replyTravels() : null;
+  root.toggleAttribute("beside", beside);
+  travelled?.();
+  drawn = viewing;
+  tellAddress();
   if (prompting !== shown) {
     menu.close();
     prompting = shown;
@@ -297,6 +354,7 @@ const host = {
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
+  address,
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
@@ -321,6 +379,7 @@ const host = {
       host.close(String(b.browserId));
     }
     front.delete(task);
+    paged.delete(task);
     notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {

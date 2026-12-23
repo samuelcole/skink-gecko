@@ -26,6 +26,16 @@ function namesItself(text: string, url: URL): boolean {
   return !/\s/.test(text) && (webUrl(text) ?? webUrl(`https://${text}`))?.host === url.host;
 }
 
+/** The address, when that's all the words are: typed on its own, or after
+ * "open". Skink-agent opens both. A plain number ("3.5") is not one, though a
+ * browser would read it as 3.0.0.5. */
+export function onlyAddress(words: string): string | null {
+  const text = words.trim().replace(/^open\s+/i, "");
+  if (!text || /\s/.test(text)) return null;
+  const url = webUrl(text) ?? (/^[^/:@]+\.[^/:@.\d][^/:@.]*(\/|$)/.test(text) ? webUrl(`https://${text}`) : null);
+  return url?.href ?? null;
+}
+
 type OnLink = (url: string) => void;
 
 function children(tokens: Token[] | undefined, onLink: OnLink): ReactNode[] {
