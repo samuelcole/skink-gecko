@@ -16,6 +16,7 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
@@ -28,6 +29,7 @@ let shown = null;
 let viewing = null;
 const front = new Map();
 const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
+installMenu();
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
