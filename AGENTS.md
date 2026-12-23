@@ -4,6 +4,10 @@ Skink Gecko is Skink's own browser window, built from Firefox's source. Work her
 
 The workflow's skills (`start`, `start-session`, `orchestrate`, `finalize`, `approve`, `review-all`, `merge`, `merge-all`, `release`, `pre-close`) are in `.agents/skills/`, and its `skink-*` worker presets are in `.claude/agents/` and `.codex/agents/`, with their roles in [`.agents/roles/`](.agents/roles/README.md). `.mcp.json` defines `linear-server-mozilla`, the Linear connection for SKK work.
 
+## How the new UI looks
+
+[`DESIGN.md`](DESIGN.md) is the visual design for the new UI (`ui/next/` and `src/browser/base/content/skink/next/`): colors, type, layout, motion and each part of the window, in light and dark. Read it before changing anything people see there. The mockups it describes are in `mockups/window/` and open in any browser.
+
 ## Every change goes through a PR
 
 - Work on a `sam/skk-<n>-<slug>` branch off `main`, and open a PR to `main` with `gh pr create --repo samuelcole/skink-gecko --base main`. Never push to `main`.
