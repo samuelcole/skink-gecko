@@ -69,7 +69,7 @@ fi
 # build-agent.sh only re-execs through it on a Mac with /usr/bin/lockf,
 # same as the SKINK_SHARED_AGENT block above, so this needs it too.
 if [ "$(uname)" = Darwin ]; then
-  export SKINK_AGENT_COUNT=1 CPATH="$PWD/a" # explicit count, not the default: provisional until measured
+  export SKINK_AGENT_COUNT=1 CPATH="$PWD/a" # one place, whatever the default
   slot="$tmp/gecko/scripts/slot.sh"
   wait_for() { # wait_for <seconds> <command...>: poll until it succeeds
     local tries=$(($1 * 10)); shift

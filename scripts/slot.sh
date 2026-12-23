@@ -49,18 +49,23 @@
 # SKINK_SLOT_ROOT (default ~/Code/skink-gecko-builds) and SKINK_SLOT_COUNT
 # (default 2) choose where the slots live and how many there are.
 # SKINK_TOOL_COUNT (default 8) is how many tools may run at once.
-# SKINK_MODEL_COUNT (default 1) is how many real-model test runs may load a
-# model at once.
-# SKINK_AGENT_COUNT (default 1, provisional) is how many skink-agent
-# compiles may run at once.
+# SKINK_MODEL_COUNT (default 3) is how many real-model test runs may load a
+# model at once, and SKINK_AGENT_COUNT (default 2) how many skink-agent
+# compiles. Both were measured on an 18-core, 48 GB Mac busy with other builds.
+# Four real-model tests started together took 81, 55, 46 and 32 s with 1 to 4
+# places; none failed and replies took 5 s at most, but free memory fell to 41%
+# with 3 and 32% with 4. Three cold compiles finished after 278, 273 and 328 s
+# on average with 1 to 3 places. To measure again, start the same runs together
+# with the variable set to each count, and compare failures, times and
+# `memory_pressure`.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 self="$repo/scripts/slot.sh"
 root=${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}
 count=${SKINK_SLOT_COUNT:-2}
 tool_count=${SKINK_TOOL_COUNT:-8}
-model_count=${SKINK_MODEL_COUNT:-1}
-agent_count=${SKINK_AGENT_COUNT:-1}
+model_count=${SKINK_MODEL_COUNT:-3}
+agent_count=${SKINK_AGENT_COUNT:-2}
 for n in "$count" "$tool_count" "$model_count" "$agent_count"; do
   case "$n" in
     '' | *[!0-9]* | 0*) echo "slot.sh: a SKINK_*_COUNT must be a whole number, 1 or more, not '$n'" >&2; exit 2 ;;

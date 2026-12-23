@@ -47,9 +47,8 @@ for name in one two; do
 +sign: agent
 PATCH
 done
-# SKINK_MODEL_COUNT is explicit, not the default: that default is only
-# provisional until measured, and will change.
-export SKINK_SLOT_ROOT="$tmp/slots" SKINK_SLOT_COUNT=1 SKINK_TOOL_COUNT=2 SKINK_MODEL_COUNT=1
+# Every count is explicit: these checks are about queuing, not the defaults.
+export SKINK_SLOT_ROOT="$tmp/slots" SKINK_SLOT_COUNT=1 SKINK_TOOL_COUNT=2 SKINK_MODEL_COUNT=1 SKINK_AGENT_COUNT=1
 export PYTHONDONTWRITEBYTECODE=1 # no scripts/__pycache__ (it isn't gitignored)
 one="$tmp/one/scripts/slot.sh"
 two="$tmp/two/scripts/slot.sh"
