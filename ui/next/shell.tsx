@@ -439,10 +439,13 @@ function Row({
   const rowRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
-    if (!done || busy || disabled) return;
+    // Reopened to add something: not archived while open, and the five
+    // seconds start again once it's closed, not from whenever it first
+    // finished.
+    if (!done || busy || disabled || open) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, busy, disabled, id, list]);
+  }, [done, busy, disabled, open, id, list]);
 
   async function remove() {
     const row = rowRef.current;

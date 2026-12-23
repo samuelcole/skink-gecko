@@ -1482,6 +1482,46 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.proc.poll() is not None or len(m.chrome_window_handles) < windows, "Cmd-W to close the window")
         closed = True
 
+    def test_a_ticked_row_reopened_is_not_pulled_away(self):
+        """A task ticked off and closed, then reopened (without unticking)
+        to add something, must not be archived out from under whoever's
+        typing: Row's own fade timer (ui/next/shell.tsx) must not fire
+        while it's open, and the five seconds it waits before archiving a
+        still-done task must start again once it's closed, not run out
+        from whenever it first finished."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m) and self.rows(m)[0]["state"] == "done" and not m.execute_script(
+            "return !!document.querySelector('[data-testid=conversation]')"), "ticked, closed")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
+        self.real_type(m, "[data-testid=composer-input]", "one more thing: ")
+        time.sleep(6)
+        self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                         "reopened and typed in, it must still be open past the five seconds")
+        self.assertEqual(m.execute_script(
+            "return document.querySelector('[data-testid=composer-input]')?.value"), "one more thing: ",
+            "the reply being typed must not be pulled out from under it")
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=add-input]')?.value") or None,
+                           "nothing must have landed in the list's own add box")
+
+        # Closed again (Done, twice since there's text — Clear first, then
+        # Done): it does fade on its own, and the five seconds start over
+        # from here, not from whenever it first finished.
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "",
+                  "Clear first, since there was text")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
+                  "closed again")
+        self.wait(lambda: self.rows(m) == [], "it fades on its own, five seconds after this closing", timeout=8)
+
     def test_done_stops_the_work_first(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
