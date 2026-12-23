@@ -6906,6 +6906,16 @@ class UINext(unittest.TestCase):
         """)
         self.assertEqual(places, ["choice-otari", "choice-local", "choice-chatgpt"])
         self.assertEqual(focused, "choice-otari")
+        # The only place that says it, so it's whole, once, and on screen or a scroll away.
+        said = m.execute_script("""
+            const dialog = document.querySelector("[data-testid=choice]"), all = dialog.querySelectorAll("[data-testid=choice-search]");
+            const words = document.createRange(); words.selectNodeContents(all[0]);
+            const w = words.getBoundingClientRect(), d = dialog.getBoundingClientRect();
+            const last = [...dialog.querySelectorAll(".skink-choice-place")].at(-1).getBoundingClientRect();
+            return [all.length, all[0].innerText, w.top >= last.bottom && w.left >= d.left && w.right <= d.right &&
+                    w.bottom <= document.querySelector("[data-testid=choice-cancel]").getBoundingClientRect().top];
+        """)
+        self.assertEqual(said, [1, "When Skink searches the web, your search words go to a search service.", True])
 
     def pick_otari(self, m, server):
         """From the open question to pressing Connect. After a sign-in that

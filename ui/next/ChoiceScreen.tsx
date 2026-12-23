@@ -112,6 +112,11 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           <small>{needs}</small>
         </button>
       ))}
+      {server === null && (
+        <p className="skink-choice-note" data-testid="choice-search">
+          When Skink searches the web, your search words go to a search service.
+        </p>
+      )}
       {/* A download counts up here, a percent at a time: too much to read out. */}
       <p role="status" aria-live={state.progress ? "off" : "polite"} data-testid="choice-status">
         {state.working ? (state.progress ?? "Waiting for you to sign in…") : ""}
