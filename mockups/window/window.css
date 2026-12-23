@@ -1,8 +1,8 @@
 /* The page is the picture; everything here is the mat around it. One surface, four text sizes (12, 13, 14, 17), 16 and 24 for a conversation in the open space, and 32 and 36 for the
    questions in the open space. Serif is for the person's words and that question. Orange is only for what needs the person. */
-:root{color-scheme:light;--mat:#e8eae4;--press:#d8ddd4;--type:#fdfefb;--reply:#f1f4ee;--offer:#dde2d8;--ink:#1d332b;--quiet:#53615a;--hint:#66756d;--poppy:#a33808;--line:#1d332b2b;--field-line:#77847c;--tick:#66756d;--fill:#1d4a3a;--on-fill:#fbfcf8;--focus:#1d4a3a;--edge:#1d332b1f;--shadow:#1d332b24;--serif:Georgia,serif}
+:root{color-scheme:light;--mat:#e8eae4;--press:#d8ddd4;--type:#fdfefb;--reply:#f1f4ee;--offer:#dde2d8;--ink:#1d332b;--quiet:#53615a;--dismiss:#66756d;--poppy:#a33808;--line:#1d332b2b;--field-line:#77847c;--tick:#66756d;--fill:#1d4a3a;--on-fill:#fbfcf8;--focus:#1d4a3a;--edge:#1d332b1f;--shadow:#1d332b24;--serif:Georgia,serif}
 /* Dark is its own set, not an inversion: a green-black mat, soft ink, and pages left exactly as their makers drew them. */
-.dark{color-scheme:dark;--mat:#1f2724;--press:#303b36;--type:#35413b;--reply:#2b3631;--offer:#28322d;--ink:#e2e7df;--quiet:#a3afa7;--hint:#8b988f;--poppy:#f39a63;--line:#dfe8e02e;--field-line:#84958b;--tick:#7f8f86;--fill:#cfdcd0;--on-fill:#18211d;--focus:#a9cbb5;--edge:#ffffff26;--shadow:#00000066}
+.dark{color-scheme:dark;--mat:#1f2724;--press:#303b36;--type:#35413b;--reply:#2b3631;--offer:#28322d;--ink:#e2e7df;--quiet:#a3afa7;--dismiss:#8b988f;--poppy:#f39a63;--line:#dfe8e02e;--field-line:#84958b;--tick:#7f8f86;--fill:#cfdcd0;--on-fill:#18211d;--focus:#a9cbb5;--edge:#ffffff26;--shadow:#00000066}
 *{box-sizing:border-box;margin:0;padding:0}ul{list-style:none}button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;text-align:left}[hidden]{display:none!important}
 body{width:1440px;height:900px;overflow:hidden;position:relative;color:var(--quiet);background:var(--mat);font:13px/18px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
 .strong{color:var(--ink);font-weight:500}
@@ -23,7 +23,7 @@ body{width:1440px;height:900px;overflow:hidden;position:relative;color:var(--qui
 /* Something Skink offers: a click on the row starts it, and the x has its own target. No circle, because it isn't yours yet. */
 .under{position:absolute;left:340px;top:304px;width:760px}
 .pick{display:flex;margin-bottom:4px;border-radius:10px;background:var(--offer);color:var(--ink)}.pick button{border-radius:10px}
-.pick .start{flex:1;min-width:0;padding:13px 0 14px 24px;font:17px/23px var(--serif)}.pick .no{flex:none;width:50px;display:grid;place-items:center;color:var(--hint)}.pick svg{width:10px;height:10px;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;fill:none}
+.pick .start{flex:1;min-width:0;padding:13px 0 14px 24px;font:17px/23px var(--serif)}.pick .no{flex:none;width:50px;display:grid;place-items:center;color:var(--dismiss)}.pick svg{width:10px;height:10px;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;fill:none}
 .pick:hover,.pick.hover,.pick.keys,.pick:has(.start:focus-visible){background:var(--press)}.pick .no:hover{color:var(--ink)}.pick.keys,.pick:has(.start:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}.pick .start:focus-visible{outline:none}
 /* In the list a fill means one thing, this task is open, so a suggestion has none until you point at it. */
 .side .pick{background:none;color:var(--quiet)}.side .pick:hover,.side .pick.hover,.side .pick:has(.start:focus-visible){background:var(--press);color:var(--ink)}
