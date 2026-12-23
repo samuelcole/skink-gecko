@@ -24,7 +24,13 @@
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/shell.css"/>
   <html:link rel="stylesheet" href="chrome://browser/content/skink/next/notices.css"/>
   <html:style>
-    hbox#shell-body { flex: 1; min-height: 0; }
+    /* With a task open and no page, #panes collapses to nothing
+       (shell.mjs's own panes.hidden = !any): the gap it would have filled,
+       between #root and #conversation-root, is otherwise unpainted by any
+       element and falls through to the window's own default appearance,
+       not Canvas — visibly white regardless of dark mode. Same color as
+       #root/#panes below, so the gap reads as part of the same surface. */
+    hbox#shell-body { flex: 1; min-height: 0; background: Canvas; }
     /* div#root, stack#panes and div#conversation-root sit outside the
        .skink-pane-root subtree that resets box-sizing for what React draws
        (shell.css), so a border on a fixed-width one of them needs its own

@@ -2685,6 +2685,46 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
         self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once the page closes again")
 
+    def test_the_empty_middle_column_matches_the_window(self):
+        """With a task open and no page, #panes collapses to nothing
+        (shell.mjs's own panes.hidden = !any): the gap it would have filled
+        is otherwise unpainted by any element and fell through to the
+        window's own default appearance, not Canvas — a real pixel of
+        white there regardless of dark mode, even though #root and #panes
+        both already read Canvas in their own computed style."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+
+        gap = lambda: m.execute_script("""
+            const root = document.getElementById("root"), conv = document.getElementById("conversation-root");
+            const rr = root.getBoundingClientRect(), cr = conv.getBoundingClientRect();
+            return { left: rr.right, right: cr.left };
+        """)
+        inner_width = m.execute_script("return window.innerWidth")
+
+        def gap_pixel(name):
+            box = gap()
+            decoded = self.shot_pixels(m, f"{self._testMethodName}-{name}")
+            scale = decoded[0] / inner_width
+            return pixel_at(decoded, (box["left"] + box["right"]) / 2 * scale, decoded[1] / 2)
+
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+        self.wait(lambda: not m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches"), "light mode")
+        light_root_bg = m.execute_script("return getComputedStyle(document.getElementById('root')).backgroundColor")
+        self.assertEqual(gap_pixel("light-no-page"), tuple(int(c) for c in light_root_bg[4:-1].split(",")),
+                          "the empty middle column must paint the same as #root (Canvas) in light mode")
+
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches"), "dark mode")
+        dark_root_bg = m.execute_script("return getComputedStyle(document.getElementById('root')).backgroundColor")
+        self.assertEqual(gap_pixel("dark-no-page"), tuple(int(c) for c in dark_root_bg[4:-1].split(",")),
+                          "the empty middle column must paint the same as #root (Canvas) in dark mode, not white")
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)
