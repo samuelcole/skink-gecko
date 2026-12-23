@@ -2293,6 +2293,99 @@ class UINext(unittest.TestCase):
                 self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
             self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
 
+    def test_a_rows_actions_stay_in_it(self):
+        """Pointing at a task shows what can be done with it, in its own row:
+        no words over the next task, its name, its dot or why it failed, each
+        action on one line, all of them on one line at normal text size, and
+        no row changes height. With text at 200% they may take more lines."""
+        def measure(m, where, zoom):
+            problems = []
+            count = len(self.rows(m))
+            for n in range(count):
+                m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
+                before = m.execute_script("""
+                    const row = document.querySelectorAll("[data-testid=item]")[arguments[0]];
+                    // By its end: with large text a row can be taller than the list.
+                    row.scrollIntoView({block: "end", behavior: "instant"});
+                    const h = row.getBoundingClientRect(), at = row.querySelector("[data-testid=item-remove]").getBoundingClientRect();
+                    window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
+                    return h.height;
+                """, script_args=[n])
+                got = m.execute_script("""
+                    const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
+                    const words = el => { const g = document.createRange(); g.selectNodeContents(el); return [...g.getClientRects()].filter(b => b.width); };
+                    const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+                    const seen = el => el && getComputedStyle(el).visibility === "visible";
+                    const note = row.querySelector("[data-testid=item-status]"), dot = row.querySelector(".skink-item-mark > span");
+                    const others = [["name", ...words(row.querySelector("[data-testid=item-open]"))],
+                        ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
+                        ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
+                    const bad = [], lines = new Set(), names = [];
+                    for (const button of row.querySelectorAll(".skink-item-actions button")) {
+                        const boxes = words(button), label = button.innerText;
+                        names.push(label);
+                        if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) bad.push([label, "not shown"]);
+                        if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
+                        for (const b of boxes) {
+                            lines.add(Math.round(b.top));
+                            if (b.left < r.left || b.right > r.right || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) bad.push([label, "leaves its row", b.left - r.left, r.right - b.right, r.bottom - b.bottom]);
+                            for (const [what, ...rects] of others) if (rects.some(o => meet(b, o))) bad.push([label, "over its " + what]);
+                            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                            if (!button.contains(top)) bad.push([label, "can't be pressed", top?.className]);
+                        }
+                    }
+                    return {bad, lines: lines.size, names, height: r.height, status: note?.textContent ?? ""};
+                """, script_args=[n])
+                if zoom == 1 and got["lines"] != 1:
+                    got["bad"].append(f"{got['lines']} lines")
+                if abs(got["height"] - before) > 0.5:
+                    got["bad"].append(f"height {before} to {got['height']}")
+                seen.add((got["status"][:12], *got["names"]))
+                if got["bad"]:
+                    problems.append((where, zoom, got["status"][:20], got["bad"]))
+            return problems
+
+        def everywhere(m, kind):
+            problems = []
+            for dark in (0, 1):
+                m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+                for width in (1440, 1280, 1000, 900, 800, 390) if not dark else (1280, 390):
+                    m.set_window_rect(width=width, height=820)
+                    self.wait(lambda width=width: m.execute_script("return innerWidth") == width, f"{width}px")
+                    if width < 900 and m.execute_script("return !!document.querySelector('[data-testid=conversation]')"):
+                        self.real_click(m, "[data-testid=to-list]")
+                    for zoom in (1, 2):
+                        m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                        time.sleep(0.3)
+                        problems += measure(m, f"{kind} {width}", zoom)
+                        self.screenshot(m, f"{self._testMethodName}-{kind}-{width}-{'dark' if dark else 'light'}-{zoom}")
+                    m.execute_script("window.browsingContext.textZoom = 1")
+            return problems
+
+        seen = set()
+        items = [{"identifier": f"i9{n}", "created_at": "", "updated_at": "", "state": state, "text": text, **more} for n, (state, text, more) in enumerate([
+            ("open", "Stopped", {"status": "cancelled", "sessionId": "s91"}),
+            ("open", "Failed", {"status": "failed", "sessionId": "s92"}),
+            ("open", "Never started", {}),
+            ("open", "Answered", {"status": "idle", "sessionId": "s93", "result": "Yes."})])]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": items})
+        self.wait_agent_ready(m)
+        self.add_item(m, "ask whether two places are left")  # held: there's no "go", so it's still working
+        self.add_item(m, "say later")  # and this one waits for its turn
+        problems = everywhere(m, "states")
+        self.quit_app(m)
+
+        # A refusal, whose own words are long and stay on show.
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "model-state": {"state": "failed", "reason": "memory", "required": 6_871_947_674, "available": 1_073_741_824}})
+        self.wait_agent_ready(m)
+        self.add_item(m, "say This never runs.")
+        self.wait(lambda: "memory" in (self.rows(m)[0]["status"] or ""), "why it couldn't run")
+        self.add_item(m, "say Nor this.")
+        problems += everywhere(m, "refused")
+        self.assertEqual(problems, [], "\n".join(map(str, problems)))
+        for expected in (("Stopped.", "Try again", "Edit", "Remove"), ("This didn't ", "Try again", "Edit", "Remove"), ("Working…", "Stop", "Edit", "Remove")):
+            self.assertIn(expected, seen, f"never looked at: {seen}")
     def test_a_rows_fixed_status_is_never_cut(self):
         """A fixed status, one of a short, known set of sentences, must
         never be cut by the row's own two-line clamp (skink-item-note)
