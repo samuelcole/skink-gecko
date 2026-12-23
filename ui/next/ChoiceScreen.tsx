@@ -8,18 +8,19 @@ import type { ModelChoice, Place } from "./choice.ts";
 const MAC = navigator.platform.startsWith("Mac");
 
 // The website's own words (skink-web, app/page.tsx).
+// The dialog starts with the focus on the first.
 const PLACES: { place: Place; name: string; needs: string; detail: string }[] = [
-  {
-    place: "local",
-    name: MAC ? "On this Mac" : "On this computer",
-    needs: "5.1 GB download · Needs 16 GB of memory or more",
-    detail: `Your questions and the pages Skink reads stay on your ${MAC ? "Mac" : "computer"}.`,
-  },
   {
     place: "otari",
     name: "Otari",
     needs: "Choose a server and sign in · No model download",
     detail: "Your questions and page content go to the server you choose.",
+  },
+  {
+    place: "local",
+    name: MAC ? "On this Mac" : "On this computer",
+    needs: "5.1 GB download · Needs 16 GB of memory or more",
+    detail: `Your questions and the pages Skink reads stay on your ${MAC ? "Mac" : "computer"}.`,
   },
   {
     place: "chatgpt",

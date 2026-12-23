@@ -3755,6 +3755,16 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "needs your OK" in self.status(m), "the second no")
         self.assertEqual(len(server.requests), before)
 
+    def check_places(self, m):
+        """Otari comes first and starts with the focus, wherever the question is asked."""
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        places, focused = m.execute_script("""
+            return [[...document.querySelectorAll(".skink-choice-place")].map(place => place.dataset.testid),
+                    document.activeElement?.dataset.testid];
+        """)
+        self.assertEqual(places, ["choice-otari", "choice-local", "choice-chatgpt"])
+        self.assertEqual(focused, "choice-otari")
+
     def pick_otari(self, m, server):
         """From the open question to pressing Connect. After a sign-in that
         didn't work, the address is already on show."""
@@ -3800,6 +3810,7 @@ class UINext(unittest.TestCase):
         # The server won't sign Skink in.
         first.sign_in = "no"
         self.add_item(m, "Name a flower")
+        self.check_places(m)
         self.choose(m, "otari")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value") == "https://otari.ai",
                   "the usual server to be filled in")
@@ -3854,6 +3865,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the conversation")
         self.real_click(m, "[data-testid=model-change]")
         self.screenshot(m, f"{self._testMethodName}-change")
+        self.check_places(m)
         self.pick_otari(m, second)
         self.answer_question(m, True, "Use Otari?", second.api)
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
