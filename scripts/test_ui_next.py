@@ -2871,6 +2871,8 @@ class UINext(unittest.TestCase):
         ignores stdin and SIGTERM, whether it got stuck before or after
         saying it was ready, and must not block the next open."""
         m = self.run_app(ui_next=True)
+        # The window's own, which would count as one more if it started late.
+        self.wait_agent_ready(m)
         agent = next(Path(m.execute_script(
             'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
         self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
