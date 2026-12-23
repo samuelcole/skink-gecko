@@ -6935,6 +6935,15 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         m.execute_script("setTimeout(() => document.querySelector(arguments[0]).click(), 0)".replace("arguments[0]", json.dumps(selector)))
 
+    def model_named(self, m):
+        """The corner's words, on pointing, read out, and how many lines they take."""
+        return m.execute_script("""
+            const button = document.querySelector("[data-testid=model-change]"), words = document.createRange();
+            if (!button) return null;
+            words.selectNodeContents(button);
+            return [button.innerText, button.title, button.ariaLabel, new Set([...words.getClientRects()].map(r => Math.round(r.top))).size];
+        """)
+
     def model_line(self, m):
         return m.execute_script("return document.querySelector('.skink-model').innerText.replace(/\\s+/g, ' ')")
 
@@ -7005,7 +7014,7 @@ class UINext(unittest.TestCase):
         self.assertIn("Name a flower", self.chats(first)[0]["body"])
         self.assertEqual(self.chats(first)[0]["key"], "Bearer first-key")
         self.assertEqual(self.agents(), agents, "the agent isn't restarted")
-        self.assertIn("Otari · fixture", self.model_line(m))
+        self.assertEqual(self.model_named(m), ["Otari", "Otari · fixture", "Skink’s AI: Otari · fixture. Change", 1])
         page = m.execute_async_script("""
             const done = arguments[0];
             const file = PathUtils.join(Services.prefs.getStringPref("skink.goose.dataRoot"), "service", "native", "items", "items.json");
@@ -7236,6 +7245,62 @@ done
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "A yellow one",
                   "the reply to be back in its box")
         self.assertEqual(len(self.chats(server)), 1)
+
+    def test_what_can_be_clicked_has_a_pointer(self):
+        """Every button, link and checkbox in Skink's window that works has
+        the pointer cursor, and one that's disabled doesn't. Boxes to type in
+        keep the text cursor, and the page's own is left alone."""
+        url = self.serve_notice_pages()[0]
+        seen = set()
+
+        def look(m, where):
+            wrong = m.execute_script("""
+                const wrong = [], names = [];
+                for (const el of document.querySelectorAll("button, toolbarbutton, a[href], input, textarea, browser")) {
+                    const off = el.matches(":disabled, [disabled]"), name = el.dataset.testid || el.getAttribute("anonid") || el.className || el.id || el.localName;
+                    const typed = el.localName == "textarea" || (el.localName == "input" && el.type != "checkbox"), page = el.localName == "browser";
+                    const cursor = getComputedStyle(el).cursor;
+                    if (typed ? cursor != "text" && !off : (cursor == "pointer") != (!off && !page)) wrong.push([name, cursor, off]);
+                    names.push(name + (off ? " off" : ""));
+                }
+                return [wrong, names];
+            """)
+            seen.update(wrong[1])
+            self.assertEqual(wrong[0], [], where)
+
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=suggestion]').length") == 3, "suggestions")
+        look(m, "first start")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question")
+        look(m, "the question")
+        self.real_click(m, "[data-testid=choice-otari]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-connect]')"), "the address")
+        look(m, "the address")
+        self.quit_app(m)
+
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say [a link](https://example.com)")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-link')"), "a link in an answer")
+        look(m, "an answer")
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn to end")
+        self.real_type(m, "[data-testid=composer-input]", "two places" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled"), "the question, Allow not working yet")
+        look(m, "a new question")
+        self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to work")
+        m.execute_script("document.getElementById('find').onFindCommand()")
+        look(m, "a question and the find bar")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        look(m, "a narrow window")
+        for name in ("skink-link", "suggestion-accept", "choice-local", "choice-connect", "item-check", "item-open", "permission-allow off", "permission-allow", "bar", "to-list", "find-closebutton", "find-next off"):
+            self.assertIn(name, seen, sorted(seen))
 
     def test_nothing_moves_behind_the_question(self):
         """A first task asks where Skink's AI should run over the screen as it
@@ -7487,7 +7552,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose(m, "chatgpt")
         self.answer_question(m, True, "Use ChatGPT?", "OpenAI")
         self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
-        self.wait(lambda: "ChatGPT · GPT Test" in self.model_line(m), "the line to name it")
+        self.wait(lambda: self.model_named(m) == ["ChatGPT", "ChatGPT · GPT Test", "Skink’s AI: ChatGPT · GPT Test. Change", 1], "the line to name it")
 
     def test_an_otari_sign_in_from_before_its_move(self):
         """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""

@@ -1391,14 +1391,16 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             {choosing.error && !choosing.asking && (
               <span role="alert" data-testid="model-error">The download didn’t finish.</span>
             )}
-            {/* Where the AI runs, and the way to change it, in one. */}
+            {/* Where the AI runs, and the way to change it, in one. The
+                model's own name is a detail: read out, and on pointing. */}
             <button
               type="button"
               data-testid="model-change"
+              title={model.includes(" · ") && !(choosing.error && !choosing.asking) ? model : undefined}
               aria-label={model && !(choosing.error && !choosing.asking) ? `Skink’s AI: ${model}. Change` : undefined}
               onClick={() => choice.change()}
             >
-              {choosing.error && !choosing.asking ? "Try again" : model || "Set up Skink’s AI"}
+              {choosing.error && !choosing.asking ? "Try again" : model.split(" · ")[0] || "Set up Skink’s AI"}
             </button>
           </>
         )}
