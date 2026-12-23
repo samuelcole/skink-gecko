@@ -20,7 +20,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
   {
     place: "local",
     name: MAC ? "On this Mac" : "On this computer",
-    needs: "5.1 GB download · Needs 16 GB of memory or more",
+    needs: "5.4 GB download · Needs 16 GB of memory or more",
     detail: `Skink’s AI runs on your ${MAC ? "Mac" : "computer"}, not on a server.`,
   },
   {
@@ -61,8 +61,9 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       data-testid="choice"
       className="skink-choice"
       aria-labelledby="skink-choice-title"
-      onCancel={event => {
-        event.preventDefault();
+      // Escape. Never prevent this one: Firefox then crashes, as it looks for a
+      // process that only web pages have (WindowContext::ConsumeHistoryActivation).
+      onCancel={() => {
         setServer(null);
         choice.cancel();
       }}

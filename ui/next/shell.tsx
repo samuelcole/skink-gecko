@@ -78,12 +78,12 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: () => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
   return new ModelChoice({
-    async choose(place, onProgress, address) {
+    async choose(place, onProgress, address, number) {
       const stop = wire.providers.onModelProgress(onProgress);
       try {
-        const result = await wire.providers.chooseProvider(place, address);
+        const result = await wire.providers.chooseProvider(place, address, number);
         const error = (result as { error?: unknown } | null)?.error;
         if (typeof error === "string") throw new Error(error);
         return result === true;
@@ -117,23 +117,58 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
   // The task that was open when an agent closed. The next one opens it again.
   const openRef = useRef<string | null>(null);
+  const typedRef = useRef(new Map<string, string>());
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
   const [model, setModel] = useState("");
   const [missing, setMissing] = useState(false);
+  // An agent that started with an online model can't use memory, even after a
+  // change to the local one. Once nothing is running, a new one takes over.
+  const replaceAgent = async () => {
+    const list = listRef.current;
+    if (!list) return;
+    const busy = () => {
+      const { running, queued } = list.getSnapshot();
+      return running !== null || queued.length > 0;
+    };
+    do {
+      if (busy()) {
+        await new Promise<void>(resolve => {
+          const stop = list.subscribe(() => {
+            if (busy()) return;
+            stop();
+            resolve();
+          });
+        });
+      }
+      const { install } = (await wire.memory.getState()) as { install: { state: string } | null };
+      if (listRef.current !== list || install?.state !== "waiting") return;
+    } while (busy());
+    listRef.current = undefined;
+    openRef.current = list.getSnapshot().open;
+    heldRef.current.push(...list.release());
+    setBoots(count => count + 1);
+  };
   const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
-  const [choice] = useState(() => modelChoice(wire, () => {
+  const [choice] = useState(() => modelChoice(wire, number => {
     chosenRef.current = true;
+    listRef.current?.chose(number);
     setMissing(false);
     nameModel();
     if (listRef.current) listRef.current.setModelState("ready");
     else {
+      closedRef.current?.chose(number);
       heldRef.current.push(...(closedRef.current?.release() ?? []));
       closedRef.current = undefined;
       setBoots(count => count + 1);
     }
   }));
+  // The menu bar's Settings: where the AI runs is all there is to set. Before
+  // boot below, which asks for what a window was opened for.
+  useEffect(() => wire.app.onSetView(view => {
+    if (view === "settings") choice.change();
+  }), [wire, choice]);
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
   const [agent, setAgent] = useState<Agent | null>(null);
@@ -160,9 +195,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // The agent they were handed to is gone: their text goes back in the box.
         if (nextPhase === "closed" || nextPhase === "unavailable") for (const { resolve } of heldRef.current.splice(0)) resolve(null);
       },
-      onReady(client, model) {
+      onReady(client, model, channel) {
         list = new TaskList(client, cwd, model.state,
-          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false));
+          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), typedRef.current, -channel);
         listRef.current = list;
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);
@@ -191,7 +226,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
               show();
             }
           }
-          for (const { id, followUp, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp).then(resolve);
+          for (const { id, followUp, choice, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp, choice).then(resolve);
         });
       },
       onModelState(model) {
@@ -226,7 +261,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1211,8 +1246,67 @@ function ListScreen({
   );
 }
 
+const MEMORY_WORDS = {
+  installing: "Memory is downloading. Nothing is remembered yet.",
+  installed: "Memory is on.",
+  failed: "Memory didn’t download. Nothing is being remembered.",
+  waiting: "Memory starts when this task is done. Nothing is remembered yet.",
+  checking: "Memory is starting.",
+  start: "Memory couldn’t start. Nothing is being remembered.",
+  room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
+};
+
+/** Whether Skink can remember, or "" when the model is online or isn't there.
+ * `about` is whatever changes that. */
+function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
+  const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let over = false;
+    const look = async () => {
+      let next: typeof words = "";
+      try {
+        const { enabled, install } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null };
+        // Between two tries it's neither, for a moment.
+        if (enabled) next = install?.reason === "room" || install?.reason === "start" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
+      } catch {
+        next = "failed";
+      }
+      if (over) return;
+      setWords(next);
+      if (next === "installing" || next === "checking") timer = setTimeout(look, 1000);
+      if (next === "waiting") void replaceAgent().catch(() => {});
+    };
+    void look();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [wire, about, tries]);
+  const shown = hidden ? "" : words;
+  return (
+    <span role="status" data-testid="memory-state" data-state={shown} className={shown ? "skink-memory" : undefined}>
+      {shown && MEMORY_WORDS[shown]}
+      {(shown === "failed" || shown === "room" || shown === "start") && (
+        <>
+          {" "}
+          <button
+            type="button"
+            data-testid="memory-retry"
+            aria-label="Try downloading memory again"
+            onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
+          >
+            Try again
+          </button>
+        </>
+      )}
+    </span>
+  );
+}
+
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest } = useShell(wire, cwd);
+  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
   const ready = phase === "ready";
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
@@ -1282,6 +1376,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             </button>
           </>
         )}
+        <MemoryLine wire={wire} replaceAgent={replaceAgent} about={`${phase} ${model} ${choosing.working}`} hidden={!!choosing.working || (!!choosing.error && !choosing.asking)} />
       </p>
       <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>

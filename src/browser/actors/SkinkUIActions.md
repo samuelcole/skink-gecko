@@ -60,13 +60,23 @@ handles.
 
 `config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
-service, so it reports `localMemory: false`.
+settings, so it reports `localMemory: false`.
 
 `open`/`send`/`close` run the host's own, much smaller agent socket: one
 skink-agent process per shell window, started (and read) with
-`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
-`memory` both off, so the agent itself asks before every site-tool call and
-never touches local memory, and `backgroundLoad` on for a local model only
+`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals`
+off, so the agent itself asks before every site-tool call. The local model gets
+the memory service, and the host turns memory on before the agent starts; an online model starts with `memory` off. The bundle says
+which prompts were typed in this window (`typed` on `session/prompt`, passed on
+as `_meta.skinkTyped`), and only those are looked up and saved. The host answers
+the agent's `_skink/recalled` itself. `memory.getState` answers
+with `{enabled, install}`, and downloads this release's service if the local model
+is there and the service isn't; the shell asks every second during a download.
+`install.state` is `installing`, `checking` (the agent is starting the
+service, and the host holds chats, messages and removals until it has), `installed`, `failed` (with `reason: "room"` when
+the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
+which the shell replaces once no task is running.
+`memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
 at once instead of waiting for the local model to load, and reports the
@@ -186,7 +196,7 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. A third is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
@@ -323,7 +333,7 @@ is `{channel, type, text}`.
 | Pane | Args | Notes |
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
-| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. |
+| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI shows its question about where Skink's AI runs. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

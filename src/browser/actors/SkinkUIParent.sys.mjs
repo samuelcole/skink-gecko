@@ -166,7 +166,7 @@ export function modelMissingMessage() {
 }
 
 // Subprocess passes exactly these and nothing of the app's own environment.
-function agentEnvironment(testRoot, home) {
+export function agentEnvironment(testRoot, home) {
   if (!WINDOWS) return { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
   // Windows can't open a socket without SystemRoot, and finds the home folder by USERPROFILE, not HOME.
   const SystemRoot = Services.env.get("SystemRoot");
@@ -175,7 +175,7 @@ function agentEnvironment(testRoot, home) {
 }
 
 // The memory runtime's folder. Windows limits a whole path to 260 characters, and the runtime's are long.
-const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
+export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
   const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;

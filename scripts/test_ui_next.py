@@ -92,6 +92,9 @@ The to-do list, with a scripted agent, needs no model either:
 Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
 
+- test_escape_closes_the_choice: like Not now, however often, and the app stays open.
+- test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
+  Skink's AI runs, never Firefox's settings, and closing it changes nothing.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
 - test_sharing_names_where_otari_is_now: "Share this conversation?" names
@@ -114,7 +117,7 @@ record every request, need no model either:
   is said to be one, isn't left on show, and the next is opened and read.
 - test_the_first_suggestions_run_online: all three, from nothing set up.
 
-Two run the shipped agent's own rules, with a scripted model. They need
+These run the shipped agent's own code, with a scripted model. They need
 skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
@@ -124,6 +127,22 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   opens no other page over it, unless asked to after the click.
 - test_a_local_conversation_searches_where_otari_is_set_up: the local model's
   searches go to Otari once it's signed in for web search, not before.
+- test_a_second_chat_remembers_the_first: what's typed in one
+  item's chat is recalled in another's. A stand-in memory service (Mac only).
+- test_each_item_goes_to_the_model_it_was_sent_to,
+  test_an_item_whose_model_is_gone_stays: the model changes while items wait.
+- test_memory_that_never_answers: a stand-in service that says nothing.
+- test_nothing_is_refused_while_memory_starts, test_memory_for_a_new_person, test_memory_after_an_online_model,
+  test_memory_downloads_by_itself, test_memory_download_interrupted,
+  test_memory_after_an_update, test_memory_that_cannot_start,
+  test_memory_over_the_network,
+  test_no_room_for_memory: the real memory
+  service, from the archive at SKINK_MEMORY_ARCHIVE (skipped without it).
+  Only a release's notarized one will do: for any other, macOS puts a warning
+  on the screen. The update also needs a later version's,
+  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized.
+- test_moving_a_chat_that_remembered_online: an online server gets that chat's
+  messages, never the memories looked up for them (Mac only).
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -156,9 +175,11 @@ absolute paths:
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -609,10 +630,12 @@ class StandIn(BaseHTTPRequestHandler):
             return self.answer(json.dumps({"access_token": self.server.issues}))
         if self.path == "/v1/oauth/apps/revoke":
             return self.answer("{}")
+        if hold := getattr(self.server, "hold_answer", None):
+            hold.wait(60)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, reason in (({"role": "assistant", "content": "Noted."}, None), ({}, "stop")):
+        for delta, reason in (({"role": "assistant", "content": getattr(self.server, "says", "Noted.")}, None), ({}, "stop")):
             chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -680,10 +703,13 @@ class UINext(unittest.TestCase):
     model: "Path | None" = None
     extra_env: dict = {}
 
+    # Nothing listens there. Loopback addresses don't use it.
+    NO_DOWNLOADS = {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 1}
+
     def run_app(self, ui_next: bool | None, model: bool = False, url: str = None, agent: str = None,
                 again: bool = False, extra_env: dict = None, extra_prefs: dict = {},
                 files: dict = {}, data_root: Path = None,
-                scripted_model: bool = False) -> Marionette:
+                scripted_model: bool = False, memory: str | Path = None) -> Marionette:
         """ui_next: None leaves skink.ui.next at the app's own default.
 
         again: start the copy this test already ran, with the same profile
@@ -698,7 +724,12 @@ class UINext(unittest.TestCase):
         self.data_root) instead of a new one.
 
         scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
-        whose model makes exactly the calls a message asks for."""
+        whose model makes exactly the calls a message asks for.
+
+        memory: "stand-in" for a stand-in memory service, installed ("slow
+        stand-in" takes half a minute to start), or the
+        path of a real service's archive, which this release then names. The
+        app can't reach the archive's address: see serve_memory()."""
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
@@ -743,6 +774,19 @@ class UINext(unittest.TestCase):
             e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
+        if not memory and (resources(app) / "skink-memory.json").exists():
+            # A release's own archive: no check here should download it.
+            extra_prefs = {**self.NO_DOWNLOADS, **extra_prefs}
+        if memory:
+            if memory in ("stand-in", "slow stand-in"):
+                self.add_memory(app, data)
+                if memory.startswith("slow"):
+                    next(data.rglob("python3.12")).with_name("slow").touch()
+            else:
+                if memory == Path(os.environ.get("SKINK_MEMORY_ARCHIVE", "")).resolve():
+                    self.require_notarized(memory)
+                self.name_memory(app, memory)
+                extra_prefs = {**self.NO_DOWNLOADS, **extra_prefs}
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -1122,7 +1166,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(probe["unsupported"].startswith("rejected"), f"the host served an action it should refuse: {probe}")
         self.assertFalse(
             m.execute_script("return document.documentElement.dataset.localMemory === 'true'"),
-            "the shell has no memory service, so config must report localMemory off",
+            "the shell has no memory settings yet, so config must report localMemory off",
         )
         # The shell loaded in a frame isn't a top-level window: refused.
         m.execute_script("""
@@ -1815,6 +1859,10 @@ class UINext(unittest.TestCase):
         self.run_item(m, "say slow")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Working…",
                   "the work to start")
+        # "Working…" shows before the message is sent, and Done until then has
+        # nothing to stop. The agent repeats a message once it has it.
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].some(t => t.innerText === 'say slow')"),
+                  "the message to reach the agent")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["done"], "the task, ticked, on the list")
         # This agent is slow to stop: longer than a ticked-off task takes to fade.
@@ -5573,6 +5621,699 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
+    def add_memory(self, app: Path, data: Path) -> None:
+        """Installs a stand-in memory service the way a download leaves it.
+        Call before launch()."""
+        digest = hashlib.sha256(b"stand-in memory service").hexdigest()
+        (resources(app) / "skink-memory.json").write_text(json.dumps({"build": "1", "sha256": digest}))
+        root = data / "service/runtimes" / digest
+        python = root / "runtime/python/bin/python3.12"
+        python.parent.mkdir(parents=True)
+        python.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_fixture.py").read_text())
+        python.chmod(0o700)
+        (root / "installed").write_text(digest)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_second_chat_remembers_the_first(self):
+        """What you say in one item's chat is there in another's. The scripted
+        model can't repeat a memory, so the agent's own rule shows that it
+        has one: words it recalled don't go to a page. (It looks for 32
+        characters in a row, so the sentence has to be longer than that.) The
+        same address opens in a chat with nothing to recall."""
+        asked = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                body = b"<!doctype html><title>Shop</title><h1>Shop</h1>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        chats = self.data_root / "service/native/chats.json"
+
+        def turns():
+            return [turn for chat in json.loads(chats.read_text()).values() for turn in chat["turns"]] if chats.exists() else []
+
+        def ask(words, *urls):
+            before = len(turns())
+            script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + url)) for url in urls])
+            # Escaped, so that the person never typed what memory recalled.
+            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar"))
+            self.wait(lambda: len(turns()) > before, "the turn: " + words, timeout=45)
+            # Saving follows the turn, and the next one waits for it.
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the chat to be idle")
+
+        def facts():
+            path = self.data_root / "service/native/memory/fixture-facts.json"
+            return json.loads(path.read_text()) if path.exists() else []
+
+        ask("Open the shop.", "/before?q=I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue([path for path in asked if path.startswith("/before")], "with nothing recalled, the address opens")
+
+        ask("I prefer cedar bookshelves over walnut ones.")
+        self.wait(lambda: any("I prefer cedar" in fact["content"] for fact in facts()), "the first chat to be remembered")
+
+        ask("What wood do I like?", "/after?q=I prefer cedar bookshelves over walnut ones.")
+        self.assertEqual([path for path in asked if path.startswith("/after")], [],
+                         "nothing was recalled in the second chat, or it reached a page")
+        chat = lambda words: next(f["provenance"]["chat_id"] for f in facts() if words in f["content"])
+        self.wait(lambda: any("What wood" in fact["content"] for fact in facts()), "the second chat to be remembered")
+        self.assertNotEqual(chat("I prefer cedar"), chat("What wood"), "these were meant to be two chats")
+
+        # A reply in a conversation counts too, not only its first message.
+        self.run_item(m, "Plan a desk. CALL []")
+        self.wait(lambda: any("Plan a desk" in fact["content"] for fact in facts()), "the item to be remembered")
+        self.real_type(m, "[data-testid=composer-input]", "Make it from oak. CALL []" + Keys.ENTER)
+        self.wait(lambda: any("Make it from oak" in fact["content"] for fact in facts()), "the reply to be remembered")
+        self.assertEqual(chat("Plan a desk"), chat("Make it from oak"), "this was meant to be one chat")
+
+    def name_memory(self, app: Path, archive: Path) -> None:
+        """Makes `archive` the one this copy of the app downloads. The app may
+        only download and run a notarized one: for any other, macOS puts a
+        warning on the screen of whoever is using this Mac."""
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        (resources(app) / "skink-memory.json").write_text(json.dumps({"build": "1", "sha256": digest}))
+
+    checked = set()
+
+    def require_notarized(self, archive: Path) -> None:
+        if archive in self.checked:
+            return
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["ditto", "-x", "-k", archive, folder], check=True)
+            python = Path(folder) / "runtime/python/bin/python3.12"
+            said = subprocess.run(["codesign", "--verify", "--strict", "-R=notarized", "--check-notarization", python],
+                                  capture_output=True, text=True)
+        self.assertEqual(said.returncode, 0, f"SKINK_MEMORY_ARCHIVE must be a notarized one: {said.stderr}")
+        self.checked.add(archive)
+
+    def put_memory(self, archive: Path) -> None:
+        """Installs `archive` as a download would leave it, for checks that
+        aren't about downloading. It needn't be notarized."""
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        root = self.data_root / "service/runtimes" / digest
+        root.mkdir(parents=True)
+        subprocess.run(["ditto", "-x", "-k", archive, root], check=True)
+        (root / "installed").write_text(digest)
+
+    def serve_memory(self, m: Marionette, archive: Path) -> None:
+        """The next download copies `archive`, once let_memory_through() is
+        called. Everything after the download is the app's own."""
+        m.execute_script("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            const gate = window.memoryGate = Promise.withResolvers();
+            const archive = arguments[0];
+            const real = window.realDownload ??= Downloads.createDownload;
+            Downloads.createDownload = async options => options.source.url.includes("Skink-Memory") ? {
+              start: async () => {
+                await IOUtils.writeUTF8(options.target, "the first part of it");
+                await gate.promise;
+                await IOUtils.copy(archive, options.target);
+              },
+              cancel: async () => gate.reject(new Error("cancelled")),
+            } : real.call(Downloads, options);
+        """, script_args=[str(archive)])
+
+    def let_memory_through(self, m: Marionette) -> None:
+        m.execute_script("window.memoryGate.resolve()")
+
+    def memory_line(self, m: Marionette) -> list:
+        return m.execute_script("""
+            const line = document.querySelector("[data-testid=memory-state]");
+            return line && [line.dataset.state, line.textContent];
+        """)
+
+    def wait_memory(self, m: Marionette, state: str, timeout=15) -> None:
+        self.wait(lambda: (self.memory_line(m) or [None])[0] == state, f"memory to be {state!r}", timeout)
+
+    def typed_turns(self) -> list:
+        chats = self.data_root / "service/native/chats.json"
+        return [turn for chat in json.loads(chats.read_text()).values() for turn in chat["turns"]] if chats.exists() else []
+
+    def ask_scripted(self, m: Marionette, words: str, calls: list = ()) -> None:
+        before = len(self.typed_turns())
+        # Escaped, so that the person never typed what memory recalled.
+        self.run_item(m, words + " CALL " + json.dumps(list(calls)).replace("cedar", "\\u0063edar"))
+        self.wait(lambda: len(self.typed_turns()) > before, "the turn: " + words, timeout=60)
+        # Saving follows the turn, and the next one waits for it.
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the chat to be idle", timeout=60)
+
+    def kept(self, words: str) -> bool:
+        """Whether the real service has these words on disk."""
+        store = self.data_root / "service/native/memory"
+        return any(words.encode() in path.read_bytes() for path in store.rglob("*") if path.is_file())
+
+    def recalls(self, m: Marionette, name: str) -> bool:
+        """Asks in a new chat. Recalled words don't go to a page, so a page
+        that opens shows that nothing was recalled."""
+        page = f"/{name}?q=I prefer cedar bookshelves over walnut ones."
+        self.ask_scripted(m, f"What wood do I like for bookshelves? ({name})",
+                          [dict(name="pages__webpane_open", arguments=dict(url=self.shop + page))])
+        return not any(path.startswith("/" + name) for path in self.asked)
+
+    def open_shop(self) -> None:
+        asked = self.asked = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                body = b"<!doctype html><title>Shop</title><h1>Shop</h1>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.shop = f"http://127.0.0.1:{server.server_port}"
+
+    def leftovers(self) -> list:
+        """What's beside the finished services in their folder."""
+        return [path.name for path in (self.data_root / "service/runtimes").glob("*") if not (path / "installed").exists()]
+
+    def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
+        for width in (1440, 900, 800, 390):
+            m.set_window_rect(width=width, height=820)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
+            if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
+                self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=model-change]').getClientRects().length"), "the list")
+            seen = m.execute_script("""
+                const line = document.querySelector("[data-testid=memory-state]");
+                const change = document.querySelector("[data-testid=model-change]");
+                const at = () => { const {x, y} = change.getBoundingClientRect(); return [x, y]; };
+                const now = at(), box = line.getBoundingClientRect(), name = change.getBoundingClientRect();
+                const {className} = line, nodes = [...line.childNodes];
+                line.className = ""; line.replaceChildren();
+                const without = at();
+                line.className = className; line.replaceChildren(...nodes);
+                return {now, without, shown: box.height > 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+                        apart: box.top >= name.bottom || box.bottom <= name.top};
+            """)
+            self.assertEqual(seen["now"], seen["without"], f"the memory line moved the button at {width}px, {state}")
+            self.assertTrue(seen["shown"] and seen["apart"], f"{width}px, {state}: {seen}")
+            self.screenshot(m, f"{self._testMethodName}-{state}-{width}")
+        m.set_window_rect(width=1440, height=820)
+
+    REAL_MEMORY = unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT") and os.environ.get("SKINK_MEMORY_ARCHIVE"),
+                                      "needs a Mac, SKINK_SCRIPTED_AGENT and SKINK_MEMORY_ARCHIVE")
+
+    @REAL_MEMORY
+    def test_memory_downloads_by_itself(self):
+        """With the local model, memory's service downloads without a question.
+        Tasks work before, during and after, and the list says plainly while
+        nothing is being remembered."""
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        self.open_shop()
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.assertIn("Nothing is being remembered", self.memory_line(m)[1])
+        self.check_memory_line_moves_nothing(m, "failed")
+        self.ask_scripted(m, "I like birch spoons.")
+        self.assertFalse(self.kept("birch"))
+        self.assertEqual(self.leftovers(), [])
+
+        self.serve_memory(m, archive)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.check_memory_line_moves_nothing(m, "installing")
+        self.ask_scripted(m, "I like maple bowls.")
+        self.assertFalse(self.kept("maple"))
+        self.let_memory_through(m)
+        self.wait_memory(m, "installed", 180)
+        self.check_memory_line_moves_nothing(m, "installed")
+        self.assertEqual(self.leftovers(), [])
+
+        # The same agent, which started without it.
+        self.assertFalse(self.recalls(m, "before"), "there was nothing to recall yet")
+        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"), "the first chat wasn't remembered")
+        self.assertTrue(self.recalls(m, "after"), "nothing was recalled in another chat")
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # Sent while the service is still starting: it waits, and isn't refused.
+        self.wait_memory(m, "checking")
+        self.assertTrue(self.recalls(m, "restarted"), "nothing was recalled after a restart")
+        self.wait_memory(m, "installed")
+        # Forgetting is the newest memory about it. It deletes nothing.
+        self.ask_scripted(m, "Forget that I prefer cedar bookshelves.")
+        self.assertTrue(self.kept("Forget that I prefer"), "the request to forget wasn't saved")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
+    def test_memory_for_a_new_person(self):
+        """Nothing chosen, then the model on this computer: it downloads, then
+        memory does, and both work in the same window. The shipped agent, the
+        real model and the real memory service."""
+        self.require_model()
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        with self.model.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        model = self.model
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(model.stat().st_size))
+                self.end_headers()
+                with model.open("rb") as stream, contextlib.suppress(OSError):
+                    shutil.copyfileobj(stream, self.wfile, 1 << 20)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Model))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(model_place.take(self._testMethodName).release)
+        m = self.run_app(ui_next=True, memory=archive, extra_prefs={"skink.agent.model": ""}, extra_env={
+            "SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{server.server_port}/model",
+                                            "bytes": model.stat().st_size, "sha256": digest})})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.serve_memory(m, archive)
+        agents = self.agents()
+        runtimes = self.data_root / "service/runtimes"
+        self.assertEqual(self.memory_line(m)[0], "", "no word about memory before there's a model")
+
+        self.add_item(m, "My preferred wood for bookshelves is cedar. Reply only OK.")
+        self.choose(m, "local")
+        self.wait(lambda: "Downloading" in self.model_line(m), "the model's download", 30)
+        self.assertFalse(runtimes.exists(), "memory must wait for the model's own download")
+        self.wait_memory(m, "installing", 300)
+        self.wait(lambda: len(self.typed_turns()) == 1, "the first task to run while memory downloads", 240)
+        self.assertFalse(self.kept("cedar"))
+        self.let_memory_through(m)
+        self.wait_memory(m, "installed", 180)
+        self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
+
+        self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
+        self.wait(lambda: self.kept("walnut"), "what was typed next to be remembered", 240)
+        self.run_item(m, "Use your memory. What wood do I prefer for tables? Reply with the wood only.")
+        self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
+        self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
+
+    @REAL_MEMORY
+    def test_memory_after_an_online_model(self):
+        """Changing from Otari to the local model turns memory on in the same
+        window, once the running task is done, with the open item still open."""
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        self.open_shop()
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        self.assertEqual(self.memory_line(m)[0], "", "nothing about memory with an online model")
+        self.serve_memory(m, archive)
+        self.let_memory_through(m)
+        self.run_item(m, "I like birch spoons.")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to finish")
+        before = self.agents()
+        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+
+        # The model is there already: its download is another test's.
+        content = b"not a model"
+        path = Path(m.execute_script("""
+            Services.env.set("SKINK_TEST_MODEL", arguments[0]);
+            return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").modelPath();
+        """, script_args=[json.dumps({"url": self.shop, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})]))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait_memory(m, "installed", 180)
+        self.assertNotEqual(self.agents(), before, "an agent that can use memory takes over")
+        self.assertEqual(len(self.agents()), 1)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "birch" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the open item")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "half a thought")
+        self.assertFalse(self.kept("birch"), "words sent to an online model aren't remembered")
+        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"))
+        self.assertTrue(self.recalls(m, "switched"))
+
+    @REAL_MEMORY
+    def test_memory_that_cannot_start(self):
+        """A service that won't run is never "on": not one just downloaded,
+        nor one that ran the last time. The stand-in for it is a program of
+        the system's own that only fails."""
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        python = Path(root) / "runtime/python/bin/python3.12"
+        python.parent.mkdir(parents=True)
+        python.symlink_to("/usr/bin/false")
+        archive = Path(root) / "failing.zip"
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", Path(root) / "runtime", archive], check=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.serve_memory(m, archive)
+        self.let_memory_through(m)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "start", 60)
+        self.check_memory_line_moves_nothing(m, "start")
+        self.assertEqual(self.leftovers(), [])
+        self.ask_scripted(m, "I like birch spoons.")
+        self.quit_app(m)
+
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "start", 30)
+
+    @REAL_MEMORY
+    def test_nothing_is_refused_while_memory_starts(self):
+        """The agent can't take a message, open a chat or remove an item while
+        its memory service starts. Each waits, and says "Working"."""
+        self.open_shop()
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True) if "SKINK_MEMORY_ARCHIVE_NEXT" in os.environ else None
+        if not archive:
+            self.skipTest("needs SKINK_MEMORY_ARCHIVE_NEXT")
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.ask_scripted(m, "Plan a desk.")
+        self.ask_scripted(m, "Name a flower.")
+        self.quit_app(m)
+        self.put_memory(archive)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "checking")
+        self.wait(lambda: len(self.rows(m)) == 2, "the two items")
+        started = time.monotonic()
+        self.run_item(m, "I prefer cedar bookshelves over walnut ones. CALL []")
+        self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
+        self.wait(lambda: self.rows(m)[-1]["status"].startswith("Working"), "it to say it's working")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        self.real_click(m, "[data-testid=item]:nth-of-type(1) [data-testid=item-remove]")
+        self.assertEqual(self.memory_line(m)[0], "checking", "and this")
+        self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
+        print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)
+        self.wait_memory(m, "installed")
+        self.wait(lambda: len(self.rows(m)) == 2, "the first item to go")
+        self.assertNotIn("Plan a desk. CALL []", [row["name"] for row in self.rows(m)])
+
+    def start_silent_memory(self) -> Marionette:
+        """The app, with a memory service that starts and never says a word."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        python = root / "runtime/python/bin/python3.12"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexec sleep 600\n")
+        python.chmod(0o700)
+        archive = root / "silent.zip"
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", root / "runtime", archive], check=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.quit_app(m)
+        self.put_memory(archive)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "checking")
+        return m
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_each_item_goes_to_the_model_it_was_sent_to(self):
+        """Items wait while memory starts, and the model changes twice. Each
+        runs, in order, on the one that was chosen when it was sent. Memory
+        keeps what the model on this computer got, and nothing else."""
+        server = self.stand_in()
+        m = self.start_waiting(server)
+        agents = self.agents()
+        for wood in ("birch spoons", "maple bowls", "oak desks"):
+            self.run_item(m, f"I like {wood}. CALL []")
+        self.use_otari(m, server)
+        self.run_item(m, "Name a flower. CALL []")
+        self.use_local(m)
+        self.run_item(m, "I like pine shelves. CALL []")
+        self.assertEqual((self.typed_turns(), self.chats(server)), ([], []), "this has to happen while they wait")
+        names = [row["name"] for row in self.rows(m)]
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+
+        facts = lambda: [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
+        self.wait(lambda: len(facts()) == 4, "the four local ones to be done", 90)
+        self.assertEqual(facts(), [f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks", "pine shelves")])
+        self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
+        self.assertEqual(len(self.chats(server)), 1)
+        self.assertIn("Name a flower", self.chats(server)[0]["body"])
+        for wood in ("birch", "maple", "oak", "pine"):
+            self.assertNotIn(wood, self.chats(server)[0]["body"])
+        self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
+        self.assertEqual(self.agents(), agents)
+        self.assertIsNone(self.question(m))
+
+        self.use_otari(m, server, asks=False)
+        self.run_item(m, "Name a tree. CALL []")
+        self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
+        self.assertEqual(len(facts()), 4)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_an_item_whose_model_is_gone_stays(self):
+        """Sent to Otari, and signed out of before its turn: it isn't sent
+        anywhere, says so and keeps its words. The others go on."""
+        server = self.stand_in()
+        m = self.start_waiting(server)
+        self.run_item(m, "I like birch spoons. CALL []")
+        self.use_otari(m, server)
+        self.run_item(m, "Name a flower. CALL []")
+        self.use_local(m)
+        self.run_item(m, "I like pine shelves. CALL []")
+        m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
+        status = lambda: [row["status"] or "" for row in self.rows(m)]
+        self.wait(lambda: status()[1] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
+        self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
+        self.assertEqual(self.chats(server), [])
+        self.assertEqual([row["name"] for row in self.rows(m)],
+                         ["I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
+        self.screenshot(m, f"{self._testMethodName}-not-sent")
+
+    def start_waiting(self, server) -> Marionette:
+        """The app, signed in to `server`, with memory still starting."""
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "checking")
+        self.sign_in(m, server, "first-key")
+        return m
+
+    def use_otari(self, m, server, asks=True) -> None:
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        if asks:
+            self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+
+    def use_local(self, m) -> None:
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "Otari" not in self.model_line(m), "the local model")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_memory_that_never_answers(self):
+        """What's sent waits for memory only so long, then goes on without it,
+        and the line says so. Try again starts it anew."""
+        m = self.start_silent_memory()
+        agents = self.agents()
+        started = time.monotonic()
+        self.run_item(m, "I like birch spoons. CALL []")
+        self.assertEqual(self.typed_turns(), [])
+        self.wait(lambda: len(self.typed_turns()) == 1, "the message to go on without memory", 70)
+        self.assertGreater(time.monotonic() - started, 30, "it was meant to wait for memory first")
+        self.wait_memory(m, "start")
+        self.assertEqual(self.agents(), agents, "the same agent goes on")
+        self.ask_scripted(m, "I like maple bowls.")
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "checking", 30)
+        self.assertNotEqual(self.agents(), agents, "another agent, which can have memory")
+
+    @REAL_MEMORY
+    def test_memory_download_interrupted(self):
+        """Quitting during the download leaves nothing behind, and the next
+        start can finish it."""
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.serve_memory(m, archive)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.quit_app(m)
+        self.assertEqual(self.leftovers(), [])
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+
+        # Not the archive this release names.
+        damaged = self.root / "damaged.zip"
+        damaged.write_bytes(b"not the archive")
+        self.serve_memory(m, damaged)
+        self.let_memory_through(m)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.wait_memory(m, "failed")
+        self.assertEqual(self.leftovers(), [])
+
+        self.serve_memory(m, archive)
+        self.let_memory_through(m)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installed", 180)
+        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"))
+
+    @REAL_MEMORY
+    @unittest.skipUnless(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs SKINK_MEMORY_ARCHIVE_NEXT, a later version's archive")
+    def test_memory_after_an_update(self):
+        """What an earlier version's service remembered is there in a later one."""
+        before, now = (Path(os.environ[name]).resolve(strict=True) for name in ("SKINK_MEMORY_ARCHIVE", "SKINK_MEMORY_ARCHIVE_NEXT"))
+        self.open_shop()
+        m = self.run_app(ui_next=True, scripted_model=True, memory=before)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.serve_memory(m, before)
+        self.let_memory_through(m)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installed", 180)
+        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"))
+        self.quit_app(m)
+        self.name_memory(self.root / APP_NAME, now)
+        self.put_memory(now)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", 120)
+        self.assertTrue(self.recalls(m, "updated"), "nothing was recalled after the update")
+
+    @REAL_MEMORY
+    def test_memory_over_the_network(self):
+        """The whole download as a person gets it, but from this Mac's own
+        address: Firefox fetches it, macOS marks it, and it runs."""
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        self.open_shop()
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(archive.stat().st_size))
+                self.end_headers()
+                with archive.open("rb") as stream:
+                    shutil.copyfileobj(stream, self.wfile, 1 << 20)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Release))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        m.execute_script("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            const real = Downloads.createDownload, url = arguments[0];
+            Downloads.createDownload = options => real.call(Downloads, {...options, source: {...options.source, url}});
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/Skink-Memory.zip"])
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.wait_memory(m, "installed", 240)
+        python = next((self.data_root / "service/runtimes").glob("*/runtime/python/bin/python3.12"))
+        marks = subprocess.run(["xattr", "-p", "com.apple.quarantine", python], capture_output=True, text=True).stdout
+        self.assertIn("Skink", marks, "macOS marks what the app downloaded, as on anyone's Mac")
+        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"))
+        self.assertTrue(self.recalls(m, "downloaded"))
+
+    @REAL_MEMORY
+    def test_no_room_for_memory(self):
+        """On a disk with too little space, it says so and tasks still work."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        disk = folder / "small"
+        disk.mkdir()
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "300m", "-fs", "APFS", "-volname", "SkinkSmall", folder / "small.dmg"], check=True)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", disk, folder / "small.dmg"], check=True)
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-quiet", "-force", disk], check=True)
+        data = disk / "goose"
+        data.mkdir()
+        m = self.run_app(ui_next=True, scripted_model=True, data_root=data,
+                         memory=Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True))
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "room", 30)
+        self.assertIn("Free up 2 GB", self.memory_line(m)[1])
+        self.check_memory_line_moves_nothing(m, "room")
+        self.ask_scripted(m, "I like birch spoons.")
+        self.assertFalse(self.kept("birch"))
+
+    def test_the_local_model_answers_from_another_chat(self):
+        """The same with the real local model, which has to use the memory, and
+        the real service if SKINK_MEMORY_ARCHIVE_NEXT names this version's."""
+        self.require_model()
+        archive = os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT")
+        archive = archive and Path(archive).resolve(strict=True)
+        m = self.run_app(ui_next=True, model=True, memory=archive or "stand-in")
+        self.wait_agent_ready(m)
+        if archive:
+            self.quit_app(m)
+            self.put_memory(archive)
+            m = self.run_app(ui_next=True, model=True, again=True)
+            self.wait_agent_ready(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_memory(m, "installed", 180)
+
+        def answer(words):
+            before = len(self.typed_turns())
+            self.run_item(m, words)
+            self.wait(lambda: len(self.typed_turns()) > before, "the answer to: " + words, timeout=240)
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the chat to be idle", timeout=120)
+            return self.typed_turns()[-1]["assistant"].lower()
+
+        answer("My preferred wood for bookshelves is cedar. Reply only OK.")
+        self.assertTrue(self.kept("cedar"), "the first chat wasn't remembered")
+        self.assertIn("cedar", answer("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only."))
+        if archive:
+            # The small model doesn't keep every way of asking: "Forget what I
+            # said about cedar." and "Forget which wood I prefer for
+            # bookshelves." were lost when this was written.
+            answer("Forget that I prefer cedar for bookshelves.")
+            after = answer("Which wood do I prefer for bookshelves?")
+            print("After forgetting, the model said:", after, flush=True)
+            records = json.loads((self.data_root / "service/native/memory/canonical.json").read_text())["records"]
+            self.assertTrue([r for r in records if "forget" in r["content"].lower() and r["status"] == "active"],
+                            f"the request wasn't kept: {[r['content'] for r in records]}")
+            self.assertNotEqual(after.strip(" ."), "cedar")
+
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
         starting."""
@@ -6195,7 +6936,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
         # The model changes while the question about sharing is open: a yes to
-        # the server it named sends nothing to the other one.
+        # the server it named sends it there, and the next one to the other.
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -6216,13 +6957,17 @@ class UINext(unittest.TestCase):
         # The page can't be asked while the question holds it up.
         time.sleep(2)
         self.answer_question(m, True, "Share this conversation?", first.api)
-        self.wait(lambda: "changed while it was asking" in said(), "the message to be held back")
-        self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
+        self.wait(lambda: len(self.chats(first)) == 2, "it to go to the server that was asked about")
+        self.assertIn("And a cat", self.chats(first)[1]["body"])
+        self.wait(lambda: said().count("Noted.") == 3, "its answer")
+        self.assertEqual(len(self.chats(second)), 1)
+        self.wait(lambda: not working(), "the choice to end")
+        self.real_type(m, reply, "And a cow")
         self.press_soon(m, "[data-testid=composer-send]")
         self.answer_question(m, True, "Use Otari?", second.api)
         self.answer_question(m, True, "Share this conversation?", second.api)
-        self.wait(lambda: len(self.chats(second)) == 2, "it to go once the right one is agreed to")
-        self.wait(lambda: said().count("Noted.") == 3, "the third answer")
+        self.wait(lambda: len(self.chats(second)) == 2, "it to go once that one is agreed to")
+        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
 
         # To the local model without a question, since nothing leaves the
         # computer, and back online only with one.
@@ -6248,7 +6993,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.answer_question(m, True, "Share this conversation?", second.api)
         self.wait(lambda: len(self.chats(second)) == 3, "it to go back online")
-        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
+        self.wait(lambda: said().count("Noted.") == 5, "the fifth answer")
 
         # After a restart another process, started for that server, has the
         # list. It goes on with the conversation without asking again.
@@ -6297,6 +7042,33 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.chats(server), "the task to run on a new agent")
         self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
         self.assertEqual(len(self.chats(server)), 1)
+
+    def test_items_for_a_loading_model_never_move_to_another(self):
+        """Three wait for the model on this computer to load, and the agent
+        dies. Another model chosen then gets none of them."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        for wood in ("birch", "maple", "oak"):
+            self.add_item(m, f"say {wood}")
+        self.wait(lambda: all("model" in (row["status"] or "") for row in self.rows(m)), "all three to wait for the model")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.kill_agent()
+        self.pick_otari(m, server)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "ready",
+                  "the next agent", 30)
+        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        # This stand-in agent writes down everything it's asked, whatever the model.
+        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.add_item(m, "say tulip")
+        log = self.data_root / "prompts.log"
+        self.wait(lambda: log.exists() and "tulip" in log.read_text(), "the new item to run")
+        time.sleep(2)
+        self.assertEqual(log.read_text().split("\n"), ["say tulip", ""])
 
     def kill_agent(self):
         listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
@@ -6571,6 +7343,36 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait_agent_ready(m)
         self.assertIsNone(self.question(m))
 
+    def test_escape_closes_the_choice(self):
+        """It did crash the app, once the person had clicked or typed. From a
+        button, from the address, with nothing focused, and more than once."""
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        js = lambda code, *values: m.execute_script(code, script_args=list(values))
+        asking = lambda: js("return document.querySelector('[data-testid=choice]').open")
+        typed = "half a task"
+        self.real_type(m, "[data-testid=add-input]", typed)
+        for where in ("choice-otari", "choice-server", "nothing", "choice-otari"):
+            with self.subTest(where=where):
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(asking, "the question")
+                if where == "choice-server":
+                    self.real_click(m, "[data-testid=choice-otari]")
+                    self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+                if where == "nothing":
+                    js("document.activeElement.blur()")
+                    m.execute_script("""
+                        const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                        tip.beginInputTransactionForTests(window);
+                        const key = new KeyboardEvent("", {key: "Escape", code: "Escape", keyCode: 27});
+                        tip.keydown(key); tip.keyup(key);
+                    """)
+                else:
+                    self.real_type(m, f"[data-testid={where}]", Keys.ESCAPE)
+                self.wait(lambda: not asking(), "Escape to close it")
+                self.assertEqual(js("return document.querySelector('[data-testid=add-input]').value"), typed)
+        self.assertIsNone(self.proc.poll())
+
     def test_the_choice_offers_otaris_new_address(self):
         """Someone who signed in before Otari moved is offered where it is now. Their sign-in is used while Otari takes it. Once
         it's refused, choosing Otari signs in again, and that replaces it under the address its chats are kept by. "Use Otari?" names
@@ -6667,6 +7469,125 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(self.request(m, "selectChatModel", session, to)(), {"value": "Otari · mistralai/mistral-large-4"})
         self.assertIsNone(self.question(m))
         self.assertEqual(there.log, [], "nothing goes until the next message")
+
+    @unittest.skipUnless(MAC, "the application menu is macOS only")
+    def test_the_menus_settings_open_the_choice(self):
+        """Skink > Settings asks where Skink's AI runs: with a page on show, a
+        task running and a reply half typed, wide and narrow, with the question already up, and with no
+        window open. Closing it puts the person back where they were."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+
+        asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
+        firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
+
+        def settings():
+            # Skink's window has no menu bar, so macOS shows the hidden window's.
+            m.execute_script("""
+                const menu = Services.appShell.hiddenDOMWindow.document.getElementById("menu_settings");
+                Services.tm.dispatchToMainThread(() => menu.doCommand());
+            """)
+            self.wait(lambda: asking() or firefox(), "Settings to open something")
+            self.assertFalse(firefox(), "Settings opened Firefox's settings, in a Firefox window")
+            self.assertTrue(asking())
+
+        # A page is on show, a task is running and a reply is half typed.
+        server.says = f"Noted. See [the garden]({server.api.replace('/v1', '/garden')})."
+        self.run_item(m, "Name a flower")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        link = "[data-testid=turn-text] .skink-link"
+        self.wait(lambda: status() == "idle" and m.execute_script(f"return !!document.querySelector('{link}')"), "the answer", timeout=30)
+        self.real_click(m, link)
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") or ""
+        self.wait(lambda: shown().endswith("/garden"), "the page beside it")
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        reply = "[data-testid=composer-input]"
+        self.real_type(m, reply, "And another" + Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) == 2, "the reply to reach the server")
+        self.real_type(m, reply, "and a tree")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').setSelectionRange(4, 5)")
+        place = lambda: m.execute_script("""
+            const field = document.querySelector("[data-testid=composer-input]"), at = document.activeElement;
+            const page = window.skinkPaneHost.selected(), box = page?.getBoundingClientRect();
+            const talk = document.querySelector("[data-testid=conversation]")?.getBoundingClientRect();
+            return {text: field?.value, caret: field && [field.selectionStart, field.selectionEnd],
+                    focus: at.dataset.testid ?? at.localName, status: document.querySelector("[data-testid=task-status]")?.dataset.status,
+                    page: page && [page.currentURI.spec, box.x, box.y, box.width, box.height, page.checkVisibility({visibilityProperty: true})],
+                    talk: talk && [talk.x, talk.y, talk.width, talk.height],
+                    open: [...document.querySelectorAll("[data-testid=item-open][aria-current=true]")].map(row => row.textContent)};
+        """)
+        for width in (1280, 800):
+            m.set_window_rect(width=width, height=820)
+            self.settled(place, f"the window at {width}")
+            before = place()
+            self.assertEqual((before["text"], before["open"]), ("and a tree", ["Name a flower"]))
+            self.assertNotEqual(before["status"], "idle", "the task must still be running")
+            for close in ("Not now", "Escape"):
+                with self.subTest(width=width, close=close):
+                    settings()
+                    self.screenshot(m, f"{self._testMethodName}-{width}-{close.split()[0].lower()}")
+                    if close == "Escape":
+                        self.real_type(m, "[data-testid=choice-otari]", Keys.ESCAPE)
+                    else:
+                        self.real_click(m, "[data-testid=choice-cancel]")
+                    self.wait(lambda: not asking(), f"{close} to close it")
+                    self.settled(place, "the window")
+                    self.assertEqual(place(), before)
+            self.screenshot(m, f"{self._testMethodName}-{width}-back")
+        self.assertEqual(len(self.chats(server)), 2, "no task is started again")
+
+        # Already up, with an address half typed.
+        settings()
+        self.real_click(m, "[data-testid=choice-otari]")
+        address = lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value")
+        self.wait(address, "the address")
+        self.real_type(m, "[data-testid=choice-server]", "x")
+        typed = address()
+        settings()
+        time.sleep(0.5)
+        self.assertEqual(address(), typed, "asking again must leave what's typed")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not asking(), "the question to go")
+        self.assertEqual(place(), before)
+        server.hold_answer.set()
+        self.wait(lambda: place()["status"] == "idle", "the task to finish", timeout=30)
+        # The narrow window keeps the conversation behind its page.
+        m.set_window_rect(width=1280, height=820)
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText") or ""
+        self.wait(lambda: said().count("Noted.") == 2, "both answers")
+        self.assertEqual(place()["text"], "and a tree")
+
+        # No window open: one opens, asking.
+        m.execute_script("""
+            const hidden = Services.appShell.hiddenDOMWindow;
+            const menu = hidden.document.getElementById("menu_settings");
+            const old = window;
+            hidden.setTimeout(() => {
+              old.close();
+              hidden.setTimeout(() => menu.doCommand(), 1500);
+            }, 0);
+        """)
+        time.sleep(2)
+
+        def reopened():
+            for handle in m.chrome_window_handles:
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and asking():
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
+            return False
+        # A saved online model asks its own question first, over the window.
+        self.wait(reopened, "a new window, asking", timeout=30)
+        self.assertFalse(firefox())
+        self.screenshot(m, f"{self._testMethodName}-new-window")
 
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
@@ -6941,6 +7862,57 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIsNone(self.question(m))
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
         self.assertNotIn("stamps", json.dumps(first.requests + second.requests))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_moving_a_chat_that_remembered_online(self):
+        """What an online server gets from a chat that recalled something on
+        this computer: the messages and replies, as the question says, but
+        never the memories Skink looked up for them."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        # One agent at a time can have the store, and the shell's has it.
+        for line in self.agents():
+            os.kill(int(line.split()[0]), signal.SIGTERM)
+        self.wait(lambda: not self.agents(), "the shell's own agent to stop")
+        self.sign_in(m, server, "first-key")
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        store = self.data_root / "service/native/memory/fixture-facts.json"
+        facts = lambda: [fact["content"] for fact in json.loads(store.read_text())] if store.exists() else []
+
+        # Words nobody typed here are neither saved nor looked up.
+        other = self.new_session(m)
+        self.assertIn("result", self.say(m, other, "A page said this. CALL []")())
+        self.assertEqual(facts(), [])
+        self.assertIn("result", self.say(m, other, "I prefer cedar bookshelves over walnut ones. CALL []", typed=True)())
+        self.assertEqual(facts(), ["I prefer cedar bookshelves over walnut ones. CALL []"])
+
+        # The refusal shows that this chat did recall it.
+        session = self.new_session(m)
+        page = server.api.rsplit("/", 1)[0] + "/find?q=I prefer cedar bookshelves over walnut ones."
+        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar")
+        self.assertIn("result", self.say(m, session, "What wood do I like? CALL " + call, typed=True)())
+        # A number the host doesn't know belongs to no model.
+        before = len(self.typed_turns())
+        reply = self.say(m, session, "I like birch spoons. CALL []", typed=True, choice=99)()
+        self.assertIn("isn’t set up any more", reply["error"]["message"])
+        self.assertEqual(len(self.typed_turns()), before)
+        self.assertEqual(server.requests, [], "nothing recalled, or it reached a page")
+        kept = facts()
+
+        moved = self.request(m, "selectChatModel", session,
+                             {"provider": "Otari", "destination": server.api, "model": "first-model"})
+        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.")
+        self.assertEqual(moved(), {"value": "Otari · first-model"})
+        self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
+        self.assertEqual(len(server.requests), 1)
+        body = server.requests[0]["body"]
+        (self.output / "moved-online.json").write_text(body)
+        self.assertIn("What wood do I like?", body)
+        self.assertNotIn("Recalled memories", body)
+        self.assertNotIn("cedar", body)
+        self.assertEqual(facts(), kept, "what's said to an online model isn't saved")
 
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()

@@ -48,14 +48,13 @@ index 769a943bea..b04b5979b8 100644
 diff --git a/browser/base/content/browser-menubar.js b/browser/base/content/browser-menubar.js
 --- a/browser/base/content/browser-menubar.js
 +++ b/browser/base/content/browser-menubar.js
-@@ -12,6 +12,18 @@
+@@ -12,6 +12,17 @@
          // == edit-menu ==
          case "menu_preferences":
          case "menu_settings":
 +          // Skink's window has no menu bar, so macOS shows the hidden window's.
 +          if (
 +            Services.prefs.getBoolPref("skink.app.enabled", false) &&
-+            !Services.prefs.getBoolPref("skink.ui.next", false) &&
 +            document.documentElement.getAttribute("windowtype") !=
 +              "navigator:browser"
 +          ) {
