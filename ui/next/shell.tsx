@@ -601,6 +601,12 @@ function Composer({
     <form
       data-testid={testId}
       className="skink-composer"
+      onMouseDown={event => {
+        // The box's own edge, and the place kept for its button.
+        if (event.target !== event.currentTarget || event.button !== 0) return;
+        event.preventDefault();
+        inputRef.current?.focus();
+      }}
       onSubmit={event => {
         event.preventDefault();
         void submit();
