@@ -33,6 +33,11 @@ export class PageActionsChild extends JSWindowActorChild {
   #acting = false;
   #queued = false;
   #revision = 0;
+  #gone = false;
+
+  didDestroy() {
+    this.#gone = true;
+  }
 
   handleEvent(event) {
     if (event.type === "DOMWindowCreated") {
@@ -48,41 +53,43 @@ export class PageActionsChild extends JSWindowActorChild {
     }
     const win = this.contentWindow;
     const host = Cu.createObjectIn(win);
-    Cu.exportFunction(
-      (tool, options) => this.#register(tool, options),
-      host,
-      { defineAs: "registerTool" }
+    const expose = (name, run) => Cu.exportFunction(run, host, { defineAs: name });
+    // Never throws at the page: a tool it can't offer is a rejected promise.
+    // https://webmachinelearning.github.io/webmcp/
+    expose(
+      "registerTool",
+      (tool, options) =>
+        new win.Promise((resolve, reject) => {
+          try {
+            const signal = this.#register(win, tool, options);
+            signal?.addEventListener("abort", () => signal.aborted && reject(signal.reason));
+            Promise.resolve().then(() => resolve());
+          } catch (e) {
+            reject(this.#forPage(win, e));
+          }
+        })
     );
-    Cu.exportFunction(name => this.#drop(String(name)), host, {
-      defineAs: "unregisterTool",
+    // Older sites use these two. They answer nothing.
+    expose("unregisterTool", name => {
+      try {
+        this.#drop(String(name));
+      } catch {}
     });
-    Cu.exportFunction(
-      tool => {
-        const t = Cu.waiveXrays(tool);
-        this.#register(
-          Cu.cloneInto(
-            {
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema,
-            },
-            win
-          ),
-          null,
-          t.handler
-        );
-      },
-      host,
-      { defineAs: "addTool" }
-    );
-    Object.defineProperty(Cu.waiveXrays(win.document), "modelContext", {
-      value: host,
-      configurable: true,
+    expose("addTool", tool => {
+      try {
+        this.#register(win, tool, null, true);
+      } catch {
+        win.console.error("addTool: this tool can't be offered");
+      }
     });
-    Object.defineProperty(Cu.waiveXrays(win.navigator), "modelContext", {
-      value: host,
-      configurable: true,
-    });
+    // Writable, so that a page can put its own there.
+    for (const owner of [win.document, win.navigator]) {
+      Object.defineProperty(Cu.waiveXrays(owner), "modelContext", {
+        value: host,
+        configurable: true,
+        writable: true,
+      });
+    }
     win.addEventListener(
       "DOMContentLoaded",
       () => win.dispatchEvent(new win.Event("agent-ready")),
@@ -90,16 +97,57 @@ export class PageActionsChild extends JSWindowActorChild {
     );
   }
 
-  #register(tool, options, legacyHandler) {
-    const t = Cu.waiveXrays(tool);
-    const name = String(t.name);
-    const execute = legacyHandler ?? t.execute;
-    if (
-      !NAME.test(name) ||
-      typeof execute !== "function" ||
-      (!this.#tools.has(name) && this.#tools.size >= MAX_TOOLS)
-    ) {
-      throw new this.contentWindow.TypeError("invalid tool");
+  // What the page gets for an error: its own thrown value as it is, and never
+  // one of ours, which it couldn't even read.
+  #forPage(win, error) {
+    try {
+      if (!Cu.getObjectPrincipal(error).isSystemPrincipal) {
+        return error;
+      }
+    } catch {
+      return error; // not an object
+    }
+    return new win.TypeError("this tool can't be offered");
+  }
+
+  /** Throws the page's kind of error. Returns the signal that takes the tool back, if there is one. */
+  #register(win, tool, options, legacy = false) {
+    const refuse = (message, name = "InvalidStateError") => {
+      throw new win.DOMException(message, name);
+    };
+    const waived = (value, what) => {
+      if (value === null || !["object", "function"].includes(typeof value)) {
+        throw new win.TypeError(`${what} must be an object`);
+      }
+      return Cu.waiveXrays(value);
+    };
+    // Reading the tool can run the page's code, which can do anything.
+    const check = name => {
+      let current = false;
+      try {
+        current = this.manager.isCurrentGlobal;
+      } catch {} // the page has gone
+      if (!current) {
+        refuse("this document isn't active");
+      }
+      if (!legacy && this.#tools.has(name)) {
+        refuse(`a tool named "${name}" is already registered`);
+      }
+      if (!this.#tools.has(name) && this.#tools.size >= MAX_TOOLS) {
+        refuse("too many tools", "QuotaExceededError");
+      }
+    };
+
+    const t = waived(tool, "a tool");
+    const execute = legacy ? t.handler : t.execute;
+    const given = t.name;
+    if (given === undefined || typeof execute !== "function") {
+      throw new win.TypeError("a tool needs a name and a function to run");
+    }
+    const name = String(given);
+    check(name);
+    if (!NAME.test(name)) {
+      refuse("a tool's name is 1 to 128 ASCII letters, digits, _, - or .");
     }
     const plain = v =>
       v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : undefined;
@@ -107,26 +155,33 @@ export class PageActionsChild extends JSWindowActorChild {
       name,
       description: String(t.description ?? "").slice(0, 4096),
       inputSchema: plain(t.inputSchema) ?? { type: "object" },
-      annotations: plain(t.annotations),
+      annotations: legacy ? undefined : plain(t.annotations),
     };
-    const entry = { desc, execute, self: t, legacy: Boolean(legacyHandler) };
+    const wanted = options === undefined || options === null ? undefined : waived(options, "options").signal;
+    const signal = wanted === undefined || wanted === null ? null : Cu.unwaiveXrays(wanted);
+    if (signal && !win.AbortSignal.isInstance(signal)) {
+      throw new win.TypeError("signal must be an AbortSignal");
+    }
+    check(name);
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
+    const entry = { desc, execute, self: t, legacy };
     this.#tools.set(name, entry);
     this.#sync();
-    const signal = options && Cu.waiveXrays(options).signal;
-    signal?.addEventListener(
-      "abort",
-      Cu.exportFunction(() => {
-        if (this.#tools.get(name) === entry) {
-          this.#drop(name);
-        }
-      }, this.contentWindow),
-      { once: true }
-    );
+    // The page can send an "abort" event of its own; only a real one counts.
+    signal?.addEventListener("abort", () => {
+      if (signal.aborted && this.#tools.get(name) === entry) {
+        this.#drop(name);
+      }
+    });
+    return signal;
   }
 
   #drop(name) {
-    this.#tools.delete(name);
-    this.#sync();
+    if (this.#tools.delete(name)) {
+      this.#sync();
+    }
   }
 
   #sync() {
@@ -137,6 +192,9 @@ export class PageActionsChild extends JSWindowActorChild {
     this.#queued = true;
     Promise.resolve().then(() => {
       this.#queued = false;
+      if (this.#gone) {
+        return;
+      }
       this.sendAsyncMessage("PageActions:Tools", {
         revision: this.#revision,
         tools: [...this.#tools.values()].map(e => e.desc),
