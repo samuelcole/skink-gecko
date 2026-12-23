@@ -2907,9 +2907,21 @@ class UINext(unittest.TestCase):
         # nothing has come back for it to go on yet, not even headers; the
         # server having the request at all, before it blocks, is this
         # test's own real signal that the load has genuinely started) or
-        # again once it's finished loading (document.readyState, a real
-        # completion signal distinct from currentURI, which a plain reload
-        # leaves already true before the new load even starts).
+        # again once it's finished loading. readyState alone can already
+        # read "complete" from the page before it, so "after load" also
+        # waits for currentURI and the title to be the slow page's own.
+        def slow_page_loaded():
+            # Same tolerance as ready_state above: a navigation that's
+            # still starting can tear this pane's WindowGlobal down and
+            # rebuild it between one poll and the next.
+            try:
+                title = self.ui_in_pane(m, tab, "return document.title")
+            except AssertionError:
+                return False
+            current = m.execute_script("return window.skinkPaneHost.find(arguments[0])?.currentURI?.spec",
+                                        script_args=[tab])
+            return ready_state(tab) == "complete" and current == slow_url and title == "slow"
+
         m.execute_script("""
             window.skinkPaneHost.find(arguments[0]).fixupAndLoadURIString(arguments[1],
                 { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
@@ -2924,7 +2936,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change while the page is loading")
 
         self.slow.set()
-        self.wait(lambda: ready_state(tab) == "complete", "the slow page to finish loading")
+        self.wait(slow_page_loaded, "the slow page to finish loading")
         after_loaded = rects()
         unmoved(after_loaded, "the same page finishes loading")
         identity_kept("once the same page finishes loading")
@@ -2983,6 +2995,31 @@ class UINext(unittest.TestCase):
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
         self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once the page closes again")
+
+    def test_a_task_whose_first_page_is_the_slow_one(self):
+        """C12 of the review list. The slow-load coverage above only ever
+        exercises a page navigating away from one that already loaded; a
+        task's very first page can itself be the slow one."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "slow.html").write_text("<!doctype html><title>slow</title><h1>Page slow</h1>")
+        base = self.pages_server(folder)
+        slow_url = base + "/slow.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + slow_url)
+        self.wait(lambda: len(self.slow_requests) > 0, "the server to receive the slow page's own request")
+        tab = lambda: m.execute_script("return String(window.skinkPaneHost.selected()?.browserId ?? '')")
+        self.assertEqual(
+            m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") or "about:blank",
+            "about:blank", "a page still loading for the first time has no address of its own yet")
+        self.slow.set()
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") == slow_url,
+                  "the slow page, as the task's own first page, to finish loading")
+        self.wait(lambda: self.ui_in_pane(m, tab(), "return document.title") == "slow",
+                  "its title, not only readyState")
+        self.wait(lambda: self.ui_in_pane(m, tab(), "return document.readyState") == "complete", "readyState too")
 
     def test_the_empty_middle_column_matches_the_window(self):
         """With a task open and no page, #panes collapses to nothing
