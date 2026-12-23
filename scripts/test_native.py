@@ -2396,6 +2396,14 @@ class Native(e2e.Skink):
         self.wait(lambda: there.log, "the check at start", 20)
         self.wait(lambda: "didn’t accept your saved sign-in" in self.text(), "refusal at start", 20)
         self.assertEqual(self.otari_records(), before)
+        # A new key that can't be saved leaves the old one alone, and nothing is revoked.
+        self.js("""
+            const { otariKeys } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            for (const provider of ["chat", "search"])
+              otariKeys(() => { throw new Error("locked"); }).set(arguments[0], {provider, key: "lost", manageUrl: null});
+        """, otari.SAVED)
+        self.assertEqual(self.otari_records(), before)
+        self.assertEqual(there.hosts("oauth/apps/revoke"), [])
         self.click_ui("Sign in to Otari again")
         self.wait(lambda: self.otari_key(otari.SAVED) == "new-key-api.otari.ai", "new sign-in", 20)
         self.wait(lambda: "again" not in self.text(), "the offer to go")
@@ -2413,6 +2421,7 @@ class Native(e2e.Skink):
         self.assertEqual(self.otari_key(otari.SAVED), "eu-key")
         self.click_ui("Disconnect " + otari.SAVED)
         self.wait(lambda: self.otari_records() == "[]", "sign-out", 20)
+        self.wait(lambda: self.ui("return document.querySelector('#otari-chat-address')?.value") == "https://api.otari.ai", "the default address")
         # Gecko itself repeats a request answered 421.
         self.assertEqual(there.hosts("oauth/apps/revoke")[-1], otari.EU)
         self.assertEqual(set(there.hosts("oauth/apps/revoke")), {otari.NOW, otari.EU})

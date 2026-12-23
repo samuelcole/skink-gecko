@@ -569,8 +569,10 @@ export function registerOtariIpc(
         key: fresh?.key === savedKey ? fresh.key : null,
         manageUrl: fresh?.key === savedKey ? fresh.manageUrl : null,
       });
-      // The replaced key is no longer used by anything Skink saved.
-      if (previous?.key && previous.key !== savedKey) await revokeOtariKey(endpoints, previous.key);
+      // The replaced key is no longer used by anything Skink saved, unless the
+      // new one couldn't be saved.
+      if (previous?.key && previous.key !== savedKey && keys.get(endpoints.api)?.key !== previous.key)
+        await revokeOtariKey(endpoints, previous.key);
     }
   );
 

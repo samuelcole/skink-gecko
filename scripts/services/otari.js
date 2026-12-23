@@ -35,7 +35,8 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
           // Cancelling the primary password prompt must not reroute searches.
         }
       }
-      if (provider === "chat" && !secret) return;
+      // A new key that can't be saved never replaces one that is.
+      if (!secret && (provider === "chat" || (key && data.get(api)?.secret))) return;
       data.delete(api);
       data.set(api, {provider, secret});
       Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
@@ -89,8 +90,7 @@ export function otariServices(open) {
     if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
     if (!old && records().has(result.api)) return "failed";
     await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, old?.provider ?? provider);
-    const info = await handlers.get(OTARI_IPC.keyInfo)(null, result.api);
-    return info.revocable ? "connected" : "locked";
+    return keys.get(result.api)?.key === result.key ? "connected" : "locked";
   }
   return (action, args) => {
     if (action === "otari.searchServers") return keys.saved();

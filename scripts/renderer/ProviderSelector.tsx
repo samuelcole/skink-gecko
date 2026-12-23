@@ -86,6 +86,10 @@ export default function ProviderSelector() {
     try {
       if (disconnect) {
         if (await api.disconnect(disconnect) === 'failed') setError('Could not disconnect Otari. Try again later.');
+        else {
+          setSignInAgain(false);
+          setAddress(HOSTED_OTARI_ADDRESS);
+        }
       } else {
         const result = await api.connectChat(address.trim());
         if (result === 'failed') setError('Could not sign in. Check the Otari server address and try again.');
@@ -125,7 +129,7 @@ export default function ProviderSelector() {
           <Globe size={24} aria-hidden />
           <h2 className="text-lg font-medium">Otari</h2>
           <p className="text-sm text-text-muted flex-1" id="otari-info">
-            {chatServers.length ? 'Signed in to Otari. Your web search settings are unchanged.' :
+            {signInAgain ? 'Your saved sign-in wasn’t accepted.' : chatServers.length ? 'Signed in to Otari. Your web search settings are unchanged.' :
               hasOtari ? 'Web search sign-in doesn’t switch your chat provider.' :
               'Sign in without a download. Web search stays the same.'}
             {' '}Confirm the server before Skink requests models or sends messages, tool definitions or page content.
