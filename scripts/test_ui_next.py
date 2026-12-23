@@ -44,6 +44,9 @@ The to-do list, with a scripted agent, needs no model either:
   on show, not to another that starts first.
 - test_an_opening_page_does_not_interrupt_typing: a page the agent opens
   leaves the keyboard in the reply box.
+- test_an_items_page_comes_back: after a quit and after a crash, an item opens
+  on the page it was last on. Only the opened item's page loads, a closed one
+  stays closed, and one that can't load leaves the conversation usable.
 - test_page_permission_prompts: a page's request for the location,
   notifications, camera or microphone asks first and gets the answer given.
 - test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
@@ -67,6 +70,12 @@ record every request, need no model either:
 - test_a_yes_counts_only_for_what_was_asked: a yes given after the window
   closed, after the sign-in changed, or to another server starts nothing.
 - test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
+
+One runs the shipped agent's own rules, with a scripted model. It needs
+skink-agent's test build (SKINK_SCRIPTED_AGENT) and skips without it:
+
+- test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
+  page's own tool is neither asked about nor run until the person is through.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -112,6 +121,8 @@ from pathlib import Path
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
+
+import e2e
 
 MAC = sys.platform == "darwin"
 APP_NAME = "Skink Gecko.app" if MAC else "skink"
@@ -220,10 +231,10 @@ MODEL_BYTES = 5_060_482_240
 MODEL_STEP = 120
 
 
-# Keeps a list in memory. Asks for permission on every prompt except one that
+# Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, urllib.request
+import json, os, select, sys, threading, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -234,7 +245,7 @@ def task(**t):
         if i.get("sessionId") == sid: i["status"] = t["status"]
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
-items = []
+items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
 said = {}
 pages = {}
 def use(name, args):
@@ -242,7 +253,17 @@ def use(name, args):
     headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
     for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args})):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
-        reply = urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
+        ask = lambda call: urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
+        got = []
+        asking = threading.Thread(target=lambda: got.append(ask(call)), daemon=True)
+        asking.start()
+        while asking.is_alive():
+            asking.join(0.05)
+            if os.path.exists(data + "/stop"):
+                # Called off, as the real agent does when the person presses Stop.
+                ask({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": method}})
+                return {"failed": True, "text": "stopped"}
+        reply = got[0]
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
     return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
 def open_page(url): use("webpane_open", {"url": url})
@@ -259,7 +280,7 @@ def use_tools(calls):
 sid = held = None
 # Unbuffered: select() can't see a second message that a buffer already took.
 stdin = open(0, "rb", 0)
-n = sessions = 0
+n = 0; sessions = sum("sessionId" in i for i in items)
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
     # A held turn goes on once "go" exists; the list still answers meanwhile.
@@ -286,6 +307,9 @@ while True:
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        if "action" in p:
+            with open(data + "/items.new", "w") as f: json.dump(items, f)
+            os.replace(data + "/items.new", data + "/items.json")
         out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
     elif method == "session/prompt":
         sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
@@ -352,13 +376,16 @@ class UINext(unittest.TestCase):
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
                 again: bool = False, extra_prefs: dict = {},
-                data_root: Path = None) -> Marionette:
+                data_root: Path = None, scripted_model: bool = False) -> Marionette:
         """again: start the copy this test already ran, with the same profile
         and data, after quit_app().
 
         data_root: a fresh app copy and a fresh profile, but pointed at an
         already-written skink.goose.dataRoot (an earlier run_app()'s
-        self.data_root) instead of a new one."""
+        self.data_root) instead of a new one.
+
+        scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
+        whose model makes exactly the calls a message asks for."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -391,6 +418,10 @@ class UINext(unittest.TestCase):
             binary.unlink()  # never write through to the original
             binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
             binary.chmod(0o755)
+            model_path = str(data / "model.gguf")
+            Path(model_path).write_bytes(b"not a model")
+        if scripted_model:
+            e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
         prefs = {
@@ -469,6 +500,12 @@ class UINext(unittest.TestCase):
         """Quit as a person would, and wait until it's gone."""
         m.execute_script("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit))")
         self.proc.wait(timeout=30)
+        (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
+
+    def crash_app(self) -> None:
+        """Kill the app and its agent at once, as a crash or a power cut would."""
+        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
         (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
 
     def stop(self, proc: subprocess.Popen) -> None:
@@ -1303,6 +1340,213 @@ class UINext(unittest.TestCase):
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
 
+    def test_an_items_page_comes_back(self):
+        asked = []
+        finish = threading.Event()  # until then, /missing answers 404 but never ends
+        self.addCleanup(finish.set)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(404 if self.path.startswith("/missing") else 200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
+                if self.path == "/missing":
+                    self.wfile.write(b"<p>Not here.</p>" * 500)
+                    self.wfile.flush()
+                    finish.wait(60)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        site = f"http://127.0.0.1:{server.server_port}"
+        loads = lambda: [path for path in asked if path != "/favicon.ico"]
+        file = lambda: json.loads((self.data_root / "items.json").read_text())
+        saved = lambda: [item.get("page", "never") for item in file()]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+
+        def restarted():
+            asked.clear()
+            m = self.run_app(ui_next=True, again=True)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 4, "the list")
+            return m
+
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation], [data-testid=back]')")
+
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: showing() is None, "the list alone")
+
+        self.wait_agent_ready(m)
+        for name in ("one", "two", "three"):
+            self.add_item(m, f"open {site}/{name}")
+        self.add_item(m, "say nothing to see")
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready"] * 4, "every item to finish")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/one", "the first item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('a').click()")
+        self.wait(lambda: showing() == f"{site}/next", "the link clicked in it")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: saved() == [f"{site}/next", f"{site}/two", None, "never"], f"each page to be saved, not {saved()}")
+        self.quit_app(m)
+        self.assertEqual(saved(), [f"{site}/next", f"{site}/two", None, "never"], "quitting must not count as closing")
+
+        m = restarted()
+        self.assertEqual((loads(), m.execute_script("return window.skinkPaneHost.list().length")), ([], 0),
+                         "the list must not load any page")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the page the first item was last on")
+        self.wait(lambda: loads() == ["/next"], f"only that page to load, not {loads()}")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "a page coming back must not take the keyboard from the box")
+        self.screenshot(m, f"{self._testMethodName}-quit")
+        back()
+        for n in (3, 4):
+            go(n)
+            self.wait(opened, f"item {n}'s conversation")
+            time.sleep(0.5)
+            self.assertIsNone(showing(), f"item {n} has no page to bring back")
+            self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the same page")
+        self.assertEqual(loads(), ["/next"], "coming back to an item must not load its page again")
+        # A move within the page, as many sites make, then a crash.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '/within#part')")
+        self.wait(lambda: saved()[0] == f"{site}/within#part", "the new address to be saved", timeout=3)
+        self.crash_app()
+
+        m = restarted()
+        go(1)
+        self.wait(lambda: showing() == f"{site}/within#part", "the last page from before the crash")
+        self.screenshot(m, f"{self._testMethodName}-crash")
+        back()
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's own page")
+        self.assertEqual(loads(), ["/within", "/two"])
+        # A page of its own that hasn't loaded yet comes to the front, and the
+        # one behind it is closed: that one doesn't come back.
+        m.execute_script("""
+            const host = window.skinkPaneHost, [task, chat] = [host.selected().skinkTask, host.selected()];
+            host.reveal(host.createPane({ task, event() {}, report() {}, stop() {} }));
+            host.close(String(chat.browserId));
+        """)
+        self.wait(lambda: saved()[1] is None, "the closed page to be forgotten")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.quit_app(m)
+
+        # Skink is stopped before it knows that a page isn't there.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        del items[1]["result"]
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(page => page.url)") == [f"{site}/missing"],
+                  "the missing page to arrive")
+        (self.data_root / "stop").touch()
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "Skink to be stopped")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
+        # It tries another, then goes back to the first.
+        (self.data_root / "stop").unlink()
+        finish.set()
+        go(2)
+        self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing-too" + Keys.ENTER)
+        self.wait(lambda: "/missing-too" in loads(), "Skink to try another page")
+        self.wait(lambda: self.turn_text(m) == f"{site}/missing-too", "the turn to end")
+        self.wait(lambda: showing() == f"{site}/missing", "the page before it")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "going back to a page that isn't there must not keep it")
+        self.quit_app(m)
+
+        # Skink tries a page that isn't there, for an item nobody has opened
+        # since the restart. An item with two pages leaves the list.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        items[1].pop("result", None)
+        items[2]["page"] = f"{site}/three"
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as closed:
+            down = f"http://127.0.0.1:{closed.server_port}/"
+        items[0]["page"] = down
+        # Firefox refuses this one, and leaves it out of the pane's history.
+        items[3]["page"] = refused = "http://127.0.0.1:1/"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the second item to finish")
+        self.assertIn("/missing", loads())
+        self.wait(lambda: saved()[1] == f"{site}/two", f"a missing page to change nothing, not {saved()}")
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's page, still")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "window.open('/popup')")
+        self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
+        back()
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
+        time.sleep(0.5)
+        self.assertEqual(saved()[2], f"{site}/popup", "leaving the list is not closing the page")
+        # Skink tries it beside a page that couldn't come back.
+        failed = lambda: m.execute_script(
+            "return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror")
+        for row, item, address in ((1, 0, down), (3, 3, refused)):
+            go(row)
+            self.wait(failed, "the page that can't load")
+            asked.clear()
+            self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
+            self.wait(lambda: "/missing" in loads(), "Skink to try the page")
+            self.wait(lambda: self.turn_text(m) == f"{site}/missing", "the turn to end")
+            time.sleep(0.5)
+            self.assertEqual(saved()[item], address, "still the page from before")
+            self.real_click(m, "[data-testid=back]")
+        self.quit_app(m)
+        items = file()
+        items[0]["page"] = f"{site}/within#part"
+        items[2]["state"] = "open"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+
+        # The site is gone, and the file holds an address no page may have.
+        server.shutdown()
+        server.server_close()
+        items = file()
+        items[1]["page"] = "file:///etc/hosts"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        go(2)
+        self.wait(opened, "the second item's conversation")
+        time.sleep(0.5)
+        self.assertIsNone(showing(), "only a web page may come back")
+        self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
+                  "the page to say it can't load")
+        self.real_type(m, "[data-testid=composer-input]", "say still here" + Keys.ENTER)
+        self.wait(lambda: self.turn_text(m) == "still here", "an answer beside it")
+        self.assertEqual(saved()[0], f"{site}/within#part", "a page that didn't load is tried again next time")
+
+    def turn_text(self, m: Marionette) -> str:
+        """The newest answer in the conversation on show."""
+        return (m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip()
+
     def pages_server(self, folder: Path) -> str:
         """Serves `folder`, with a check-you're-human page at /check."""
         class Handler(SimpleHTTPRequestHandler):
@@ -2051,6 +2295,77 @@ class UINext(unittest.TestCase):
         self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
             "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
             "the prompt to name the page")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_bot_check_goes_to_the_person(self):
+        used = []
+        solved = threading.Event()
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/used":
+                    used.append(self.path)
+                title = "Shoes" if solved.is_set() else "Just a moment..."
+                body = (f"<!doctype html><title>{title}</title><h1>{title}</h1><script>document.modelContext.registerTool({{name: 'go_on',"
+                        "description: 'Continue', inputSchema: {type: 'object', properties: {}},"
+                        "async execute() { await fetch('/used'); return 'ok'; }})</script>").encode()
+                self.send_response(200 if solved.is_set() else 403)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        opening = dict(name="pages__webpane_open", arguments=dict(url=url))
+        reading = dict(name="pages__webpane_read", arguments={})
+        tool = dict(name=f"pages__127_0_0_1_{server.server_port}_page__go_on", arguments={})
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before = len(said())
+            self.run_item(m, words + " CALL " + json.dumps(calls))
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return !!SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
+        """)
+
+        ask("Find me shoes.", opening, tool)
+        self.wait(offered, "the check page to offer its tool")
+        self.screenshot(m, f"{self._testMethodName}-check")
+        self.assertFalse(asks(), "asked to use a tool on a bot check")
+        self.assertIn("person", said()[-1])
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), url,
+                         "the check stays on show, for the person")
+        ask("Try again.", tool)
+        self.assertFalse(asks(), "asked to use a tool on a bot check in the next turn")
+        self.assertEqual(used, [])
+
+        # The person is through, and the page says so.
+        solved.set()
+        m.execute_script("window.skinkPaneHost.selected().reload()")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Shoes", "the page behind it")
+        self.wait(offered, "the page to offer its tool")
+        ask("Done.", reading, tool)
+        self.assertTrue(asks(), said())
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
+                  "Allow to be ready")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes

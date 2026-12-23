@@ -145,6 +145,20 @@ def resources(app):
     return app / "Contents/Resources" if MAC else app
 
 
+def use_scripted_agent(app):
+    """Run skink-agent's own test build, whose model makes exactly the calls a
+    message asks for, in a temporary copy of the app. Its code is the shipped
+    agent's; only the model's choices are scripted. The app's own agent still
+    answers the settings requests (--setup), which the test build doesn't."""
+    agent = resources(app) / "bin/skink-agent"
+    agent.rename(agent.with_name("skink-agent-shipped"))
+    shutil.copy2(os.environ["SKINK_SCRIPTED_AGENT"], agent.with_name("skink-agent-scripted"))
+    agent.write_text("""#!/bin/sh
+case "$2" in --setup) exec "$0-shipped" "$@" ;; *) exec "$0-scripted" "$@" ;; esac
+""")
+    agent.chmod(0o755)
+
+
 def executable(app):
     return app / "Contents/MacOS/skink" if MAC else app / ("skink.exe" if WINDOWS else "skink")
 
@@ -469,12 +483,14 @@ class Skink(unittest.TestCase):
         app = self.root / APP
         if not app.exists():
             copy_app(args.app.resolve(), app)
+            if self._testMethodName == "test_page_rules":
+                use_scripted_agent(app)
         if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, resources(app) / 'bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
@@ -483,6 +499,8 @@ class Skink(unittest.TestCase):
             binary.chmod(0o700)
             if self._testMethodName == "test_native_recall":
                 binary.with_name("sample").touch()
+            if self._testMethodName == "test_page_rules":
+                binary.with_name("maps").touch()
             if MAC:
                 self.archive = self.root / "fixture.zip"
                 subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
@@ -1611,7 +1629,7 @@ class Skink(unittest.TestCase):
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
