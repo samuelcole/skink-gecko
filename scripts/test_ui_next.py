@@ -107,8 +107,14 @@ record every request, need no model either:
 - test_a_yes_counts_only_for_what_was_asked: a yes given after the window
   closed, after the sign-in changed, or to another server starts nothing.
 - test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
+- test_an_online_model_looks_things_up: a fact is searched for, answered from
+  an open page and pointed out. The search goes to the Otari server set up for
+  searches, or to the other service (a stand-in too) once there is none.
+- test_a_result_that_is_gone_is_passed_over: a first result that doesn't exist
+  is said to be one, isn't left on show, and the next is opened and read.
+- test_the_first_suggestions_run_online: all three, from nothing set up.
 
-Two run the shipped agent's own code, with a scripted model. They need
+Two run the shipped agent's own rules, with a scripted model. They need
 skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
@@ -116,6 +122,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
+- test_a_local_conversation_searches_where_otari_is_set_up: the local model's
+  searches go to Otari once it's signed in for web search, not before.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -600,6 +608,61 @@ class StandIn(BaseHTTPRequestHandler):
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
+
+
+class LooksUp(StandIn):
+    """An Otari server whose model looks up a closing time, one step for each
+    tool result it has, and which can search the web too. `topics` gives it
+    more to look up: words in the task, then the query, the passage and the
+    answer. With `dead` set, the first result doesn't open and it takes the
+    second."""
+
+    def do_POST(self):
+        if "/oauth/" in self.path:
+            return super().do_POST()
+        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        body = json.loads(self.server.requests[-1]["body"])
+        if self.path.endswith("/search"):
+            results = self.server.results
+            data = json.dumps({"results": results.get(body["query"], []) if isinstance(results, dict) else results}).encode()
+            self.send_response(self.server.search_status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        asked = max(i for i, message in enumerate(body["messages"]) if message["role"] == "user")
+        done = [message["content"] for message in body["messages"][asked:] if message["role"] == "tool"]
+        offered = [tool["function"]["name"] for tool in body.get("tools", [])]
+        task = json.dumps(body["messages"][asked]["content"])
+        query, passage, answer = next((topic[1:] for topic in getattr(self.server, "topics", []) if topic[0] in task),
+                                      ("Marlow Street Library opening hours", "Tuesday", "It closes at 9 p.m."))
+        if getattr(self.server, "dead", False) and len(done) > 1:
+            del done[1]
+            opening = 1
+        else:
+            opening = 0
+        if not done:
+            step = ("web_search", {"query": query})
+        elif len(done) == 1:
+            found = json.loads(done[0]) if done[0].startswith("{") else {}
+            step = ("webpane_open", {"url": found["results"][opening]["url"]}) if found else None
+        elif len(done) == 2:
+            step = ("webpane_read", {})
+        elif len(done) == 3:
+            step = ("webpane_point", {"text": next(line for line in done[2].splitlines() if passage in line).strip()})
+        else:
+            step = None
+        if step and "pages__" + step[0] in offered:
+            delta = {"tool_calls": [{"index": 0, "id": f"call-{len(done)}-{opening}", "type": "function",
+                                     "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
+        else:
+            delta = {"content": answer if len(done) == 4 else "I don't know."}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+        self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
 
 class UINext(unittest.TestCase):
@@ -5275,24 +5338,25 @@ class UINext(unittest.TestCase):
             "incoming-link to name the URL opened from the command line",
         )
 
-    def stand_in(self):
-        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), StandIn))
+    def stand_in(self, handler=StandIn):
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         server.requests = []
         server.api = f"http://127.0.0.1:{server.server_port}/v1"
         return server
 
-    def sign_in(self, m, server, key):
-        """Save an Otari sign-in, or replace it, as the old UI's sign-in does."""
+    def sign_in(self, m, server, key, use="Otari"):
+        """Save an Otari sign-in, or replace it, as the old UI's sign-in does.
+        One with use="chat" isn't set up for web search."""
         m.execute_script("""
-            const [api, key] = arguments;
+            const [api, key, provider] = arguments;
             const pref = "skink.otari.providers";
             const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
             const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
-            entries.set(api, {provider: "Otari", secret: cipher.encryptString(JSON.stringify({api, key, manageUrl: null}))});
+            entries.set(api, {provider, secret: cipher.encryptString(JSON.stringify({api, key, manageUrl: null}))});
             Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
-        """, script_args=[server.api, key])
+        """, script_args=[server.api, key, use])
 
     def choose_in_old_ui(self, m, server):
         """What the old UI saves after a yes to its own question."""
@@ -5301,14 +5365,14 @@ class UINext(unittest.TestCase):
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
         """, script_args=[server.api])
 
-    def restart(self, m):
+    def restart(self, m, extra_env=None):
         """Quit and start again with the old UI's choice in place. Marionette
         dismisses a prompt that is open when it attaches, so the app starts
         with no choice (user.js); the list is there at once regardless (no
         local model is ever a reason to wait), and the shell reloads once
         it is attached."""
         self.quit_app(m)
-        m = self.run_app(ui_next=True, again=True)
+        m = self.run_app(ui_next=True, again=True, extra_env=extra_env)
         composer = "[data-testid=add-input]"
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                   "the shell without a choice")
@@ -5442,7 +5506,9 @@ class UINext(unittest.TestCase):
             const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
             const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
             const [width, height] = [win.innerWidth, win.innerHeight];
-            win.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, width, height), 2, "white").then(image => {
+            win.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, width, height), 2,
+                // Its text is white in dark mode.
+                win.matchMedia("(prefers-color-scheme: dark)").matches ? "rgb(45,45,45)" : "white").then(image => {
               [canvas.width, canvas.height] = [image.width, image.height];
               canvas.getContext("2d").drawImage(image, 0, 0);
               done(canvas.toDataURL().split(",")[1]);
@@ -5960,7 +6026,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m = self.restart(m)
         self.wait(lambda: self.question(m), "Gecko's question")
         self.assertEqual(there.log, [], "nothing goes out before the yes")
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
+        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using",
+                             f"the search words go to https://{otari.NOW}/api/v1,")
         self.wait(lambda: "didn’t accept your saved sign-in" in self.status(m), "the refusal")
         self.screenshot(m, "otari-refused")
         self.assertEqual((self.agents(), saved()), ([], before))
@@ -6106,6 +6173,169 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(self.chats(first)), before)
         self.screenshot(m, self._testMethodName)
 
+    def test_an_online_model_looks_things_up(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = "".join(f"<tr{' id=tuesday' if day == 'Tuesday' else ''}><td>{day}</td><td>10 a.m. - {close} p.m.</td></tr>"
+                       for day, close in (("Monday", 6), ("Tuesday", 9), ("Wednesday", 7)))
+        (folder / "hours.html").write_text(
+            "<!doctype html><title>Marlow Street Library</title><style>p{height:1500px}td{padding:4px 12px}</style>"
+            f"<h1>Marlow Street Library</h1><p>Welcome.</p><h2>Opening hours</h2><table>{rows}</table><p>Find us.</p>")
+        page = self.pages_server(folder) + "/hours.html"
+        # The conversation is with one server and searches are set up on
+        # another. The third is the service used when none is.
+        chat, otari, other = (self.stand_in(LooksUp) for _ in range(3))
+        for server in (otari, other):
+            server.search_status = 200
+            server.results = [{"title": "Marlow Street Library", "url": page, "snippet": "Opening hours, day by day."}]
+        searches = lambda server: [r for r in server.requests if r["path"].endswith("/search")]
+        env = {"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"}
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, chat, "chat-key", use="chat")
+        self.sign_in(m, otari, "search-key")
+        self.choose_in_old_ui(m, chat)
+        m = self.restart(m, extra_env=env)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        question = self.question(m)
+        self.answer_question(m, True, "Use Otari?", chat.api)
+        self.wait_agent_ready(m)
+
+        def ask(words):
+            self.run_item(m, words)
+            said = lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''")
+            self.wait(lambda: said().strip() and m.execute_script(
+                "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer", 60)
+            return said()
+
+        def look_up(words):
+            self.assertIn("closes at 9 p.m.", ask(words), "the model had no way to look it up")
+            steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+            self.assertEqual(steps[0], "Searched the web")
+            self.assertNotIn("pages__", " ".join(steps))
+            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+            self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), page)
+            self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
+
+        look_up("when does the marlow street library close on tuesdays?")
+        self.screenshot(m, f"{self._testMethodName}-otari")
+        # Only the query and the number of results, to the server set up for it.
+        self.assertEqual([(r["key"], json.loads(r["body"])) for r in searches(otari)],
+                         [("Bearer search-key", {"query": "Marlow Street Library opening hours", "max_results": 5})])
+        self.assertEqual((searches(chat), other.requests), ([], []))
+        self.assertIn("search words go to " + otari.api, question)
+
+        # One it turns down isn't tried anywhere else.
+        otari.search_status = 402
+        self.assertIn("I don't know.", ask("is the marlow street library open late on tuesday?"))
+        self.assertEqual((len(searches(otari)), other.requests), (2, []))
+
+        # Without a search sign-in the next one goes to the other service.
+        m.execute_script("""
+            const pref = "skink.otari.providers";
+            const left = JSON.parse(Services.prefs.getStringPref(pref)).filter(([api]) => api !== arguments[0]);
+            Services.prefs.setStringPref(pref, JSON.stringify(left));
+        """, script_args=[otari.api])
+        look_up("how late is the marlow street library open on tuesday?")
+        self.assertEqual((len(searches(otari)), len(searches(chat)), len(searches(other))), (2, 0, 1))
+        self.assertNotIn("Authorization", json.dumps(other.requests))
+        self.assertIsNone(other.requests[0]["key"], "no sign-in goes with it")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_local_conversation_searches_where_otari_is_set_up(self):
+        """The local model's searches follow the same rule: to the other
+        service until Otari is signed in for web search, then to Otari."""
+        otari, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
+        for server in (otari, other):
+            server.search_status, server.results = 200, []
+        m = self.run_app(ui_next=True, scripted_model=True,
+                         extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        counts = lambda: (len(other.requests), len(otari.requests))
+
+        def search(words, then):
+            call = json.dumps([dict(name="pages__web_search", arguments=dict(query=words))])
+            self.run_item(m, f"Look up {words}. CALL {call}")
+            self.wait(lambda: counts() == then, f"the search for {words}, got {counts()}")
+            self.assertIsNone(self.question(m), "the conversation stays on this computer, so nothing is asked")
+
+        search("tide tables", (1, 0))
+        self.sign_in(m, otari, "chat-key", use="chat")
+        search("ferry times", (2, 0))
+        self.sign_in(m, otari, "search-key")
+        search("moon phases", (2, 1))
+        self.assertEqual((otari.requests[0]["key"], json.loads(otari.requests[0]["body"])["query"]), ("Bearer search-key", "moon phases"))
+
+    def test_a_result_that_is_gone_is_passed_over(self):
+        """The first result doesn't exist: the row says it couldn't be opened,
+        nothing of it stays on show, and the next one is opened and read."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "hours.html").write_text("<!doctype html><title>Library</title><h1>Welcome</h1><p id=tuesday>Tuesday: 10 a.m. - 9 p.m.</p>")
+        site = self.pages_server(folder)
+        server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
+        server.dead, other.search_status = True, 200
+        other.results = [{"title": "Library hours", "url": f"{site}/{page}.html", "snippet": "Day by day."} for page in ("gone", "hours")]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+        self.run_item(m, "when does the marlow street library close on tuesdays?")
+        self.wait(lambda: "closes at 9 p.m." in m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer", 60)
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)"),
+                         ["Searched the web", "Couldn't open that page", "Opened 127.0.0.1", "Read the page", "Pointed out the passage"])
+        self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
+        self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
+
+    def test_the_first_suggestions_run_online(self):
+        """From nothing set up: starting a suggestion asks where Skink's AI
+        should run, and after signing in to Otari all three search, open a
+        page and answer from it, with one question from Gecko in all. That
+        sign-in is for chats, so searches go to the other service."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site = self.pages_server(folder)
+        server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
+        server.issues, other.search_status = "first-key", 200
+        server.topics = [
+            ("pasta recipe", "simple weeknight pasta recipe", "Lemon pasta", "Lemon pasta takes 20 minutes."),
+            ("news story", "top news story today", "The old bridge", "The old bridge has reopened."),
+            ("book to read", "well-reviewed novels", "The Quiet Harbor", "Try The Quiet Harbor."),
+        ]
+        other.results, pages = {}, {}
+        for n, (words, query, passage, _) in enumerate(server.topics):
+            (folder / f"{n}.html").write_text(f"<!doctype html><title>Page {n}</title><h1>Welcome</h1><p id=tuesday>{passage} is here.</p>")
+            pages[words] = f"{site}/{n}.html"
+            other.results[query] = [{"title": passage, "url": pages[words], "snippet": "A page about it."}]
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        offered = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=suggestion-name]')].map(el => el.innerText)")
+        self.wait(lambda: len(offered()) == 3, "the three suggestions")
+        for n, name in enumerate(offered()):
+            words, query, passage, answer = next(topic for topic in server.topics if topic[0] in name)
+            self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
+            if n == 0:
+                self.pick_otari(m, server)
+                self.answer_question(m, True, "Use Otari?", server.api, "search words go to a separate web search service")
+            self.wait(lambda: any(row["name"] == name and row["status"] == "Ready" for row in self.rows(m)) or
+                      answer in m.execute_script("return document.getElementById('conversation-root').innerText"), f"{name} to finish", 60)
+            at = [row["name"] for row in self.rows(m)].index(name)
+            if not self.rows(m)[at]["open"]:
+                self.real_click(m, f"[data-testid=item]:nth-child({at + 1}) [data-testid=item-open]")
+            self.wait(lambda: answer in m.execute_script(
+                "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer")
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == pages[words], "its page")
+            self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
+            self.assertIsNone(self.question(m))
+            self.screenshot(m, f"{self._testMethodName}-{n + 1}")
+        self.assertEqual(sorted(json.loads(r["body"])["query"] for r in other.requests), sorted(other.results))
+        self.assertFalse([r for r in server.requests if r["path"].endswith("/search")])
+        self.assertEqual({r["key"] for r in other.requests}, {None}, "no sign-in goes with a search")
+
     def test_moving_a_conversation_online_asks_first(self):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
@@ -6125,7 +6355,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # No: the next message still goes to the first server only.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages")
+        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages", "search words go to")
         self.assertEqual(moved(), {"value": None})
         # A prompt that names a route of its own doesn't get it.
         self.assertIn("result", self.say(m, session, "Still here",

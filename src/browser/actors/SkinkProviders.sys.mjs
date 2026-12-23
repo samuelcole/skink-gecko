@@ -27,6 +27,37 @@ export function savedGateways() {
   }
 }
 
+// The Otari servers signed in for web search, the latest first. One used only
+// for chats doesn't count. With any here, searches go to Otari and nowhere
+// else, even when they fail: the same rule as the old UI's.
+export function searchServers() {
+  try {
+    return JSON.parse(Services.prefs.getStringPref(OTARI_PREF, "[]"))
+      .filter(entry => entry?.[1] && entry[1].provider !== "chat").map(([api]) => api).reverse();
+  } catch {
+    return [];
+  }
+}
+
+// Whichever model a conversation uses, its searches go to one place. Said so
+// that it stays true if the person changes that later. The server named is the
+// one the search service uses: the latest whose key can be read.
+function whereSearchesGo() {
+  const servers = searchServers();
+  const readable = servers.find(api => {
+    try {
+      return gatewayCredentials(api).key;
+    } catch {
+      return false;
+    }
+  });
+  return servers.length
+    ? " When Skink looks something up, the search words go to " + requestApi(readable ?? servers[0]) +
+      ", or to another search service if you sign out there."
+    : " When Skink looks something up, the search words go to a separate web search service, " +
+      "or to Otari if you sign in to it for web search.";
+}
+
 // A replacement sign-in at the same URL needs its own sharing decision.
 export function gatewayIdentity(api) {
   const secret = savedGateways().get(api)?.secret;
@@ -141,13 +172,13 @@ export function confirmChatGPT(win) {
 // sign-in has, which chats and a yes are kept under.
 const serverFor = ({ provider, destination }) => provider === "Otari" ? requestApi(destination) : destination;
 
-export function confirmShare(win, route) {
+export function confirmShare(win, route, searches = "") {
   return Services.prompt.confirm(win, "Share this conversation?",
     "Switch this chat to " + route.name + " at " + serverFor(route) + "? " +
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
     "including any page content or tool results in them. Replies may include things Skink remembered. " +
     "The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private.");
+    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private." + searches);
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
@@ -221,7 +252,8 @@ export function agreeToUse(win, route) {
     const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
     if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
       "When you run a to-do item or send a message, Skink will send it to " + serverFor(route) + using +
-      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
+      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads." +
+      whereSearchesGo() + " " +
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;
     // The sign-in can be replaced while the question is open.
@@ -261,7 +293,7 @@ export function saveChatRoute(session, route, byDefault = false) {
 // Asks before this conversation's earlier messages go to `route`. The local
 // model needs no yes: they stay on this computer.
 export function agreeToShare(win, session, route, byDefault = false) {
-  if (route.provider !== "Local" && !confirmShare(win, route)) return false;
+  if (route.provider !== "Local" && !confirmShare(win, route, whereSearchesGo())) return false;
   stillSignedIn(route);
   saveChatRoute(session, route, byDefault);
   return true;
