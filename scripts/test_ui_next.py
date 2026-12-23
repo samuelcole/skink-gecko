@@ -2644,7 +2644,7 @@ class UINext(unittest.TestCase):
                 const marks = docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
                   .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
                 const row = document.getElementById("tuesday"), line = row.getBoundingClientRect();
-                const plain = text => String(text).replace(/\\s+/g, "");
+                const plain = text => String(text).replace(/\\\\s+/g, "");
                 return {
                   marked: marks.rangeCount === 1 && plain(marks.getRangeAt(0)) === plain(row.textContent),
                   inView: line.top >= 0 && line.bottom <= innerHeight && line.width > 0,
@@ -2668,7 +2668,7 @@ class UINext(unittest.TestCase):
             global.getActor("MarionetteCommands").executeScript(`
                 const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
                   .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
-                return marks.rangeCount === 1 ? marks.getRangeAt(0).toString().replace(/\\s+/g, " ").trim() : null;
+                return marks.rangeCount === 1 ? marks.getRangeAt(0).toString().replace(/\\\\s+/g, " ").trim() : null;
             `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
               .then(value => done({value}), e => done({error: String(e)}));
         """)
@@ -3042,8 +3042,8 @@ class UINext(unittest.TestCase):
         self.assertFalse(results[0]["failed"], results)
         self.wait(lambda: len(self.quote_rows(m)) == before_count + 1, "the new quotation to appear")
         self.click_quote(m, before_count)
-        print("DEBUG marked_text=", repr(self.marked_text(m)), "quote_rows=", self.quote_rows(m), flush=True)
-        self.wait(lambda: self.marked_text(m) == "Nothing like the first one", "a host match, with no url, still marks the page on show")
+        self.wait(lambda: self.marked_text(m) == "Nothing like the first one",
+                  "a host match, with no url, still marks the page on show")
 
         before_count = len(self.quote_rows(m))
         results = reply([["webpane_point", {"text": "Nothing like the first one", "_omitUrl": True, "_site": "example.invalid"}]])
@@ -3115,7 +3115,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
         self.click_quote(m)
         self.click_quote(m)
-        self.wait(lambda: self.marked_text(m) == "Find the cat here.", "the later click's own answer")
+        # The quote itself ("find the cat here") never included the page's
+        # own trailing period, so neither does the match.
+        self.wait(lambda: self.marked_text(m) == "Find the cat here", "the later click's own answer")
         self.assertEqual(self.quote_rows(m)[0]["site"], "127.0.0.1", "no stale failure from the superseded click")
 
         # A task switched away while a click is still reopening its own
