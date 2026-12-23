@@ -3103,12 +3103,10 @@ class UINext(unittest.TestCase):
         self.assertNotIn("First Page", prompt, prompt)
 
     def test_an_online_turn_never_receives_the_open_page(self):
-        """Whatever the local model is told about an open page, an online
-        turn's whole request must never carry it: neither the host nor the
-        title, anywhere in the body sent to the provider. This is the
-        promise the maintainer relies on for an online model, and today's
-        change doesn't touch the online path at all, so this should hold
-        before and after it."""
+        """The browser offers the open page to every agent turn; the agent must
+        never pass it on to an online model. So this checks both halves for
+        the same message: this chat's own tools/list named the page, and
+        nothing sent to the provider has its address or title."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "page.html").write_text("<!doctype html><title>Secret Page Title</title><p>hello")
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
@@ -3127,6 +3125,21 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
+        # Keep what each tools/list says about the open page.
+        m.execute_script("""
+            const { SkinkPagesServer } = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.skinkTestOffered = [];
+            SkinkPagesServer.bindRegistry = function(registry, frame, openPage) {
+                return bind.call(this, registry, frame, () => {
+                    const page = openPage();
+                    SkinkPagesServer.skinkTestOffered.push(page);
+                    return page;
+                });
+            };
+        """)
+        offered = lambda: m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.skinkTestOffered;""")
         # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
         # saved yes for this exact account skips the dialog, which nothing
         # here could otherwise click.
@@ -3144,14 +3157,26 @@ class UINext(unittest.TestCase):
             f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
             "the shell to reload with the Otari choice")
         self.wait_agent_ready(m)
-        m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[url])
+        # Arrives as a link from outside does, so the chat started next takes
+        # it. A page from skinkPaneHost.open() belongs to no chat.
+        m.execute_script("""
+            const { skinkLinks } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.pending.push(arguments[0]);
+            links.ready();
+        """, script_args=[url])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Secret Page Title",
-                   "the page beside the chat")
+                   "the page beside the list")
+        self.assertEqual(gateway.requests, [], "nothing should have been asked yet")
         self.run_item(m, "What does this page say?")
-        self.wait(lambda: len(gateway.requests) > 0, "the online request")
-        body = gateway.requests[-1]["body"]
-        self.assertNotIn(host, body, body)
-        self.assertNotIn("Secret Page Title", body, body)
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length") == 1, "the answer")
+
+        self.assertIn({"host": host, "title": "Secret Page Title"}, offered(),
+                      "the page was never offered to this chat, so the check below would prove nothing")
+        self.assertTrue(any("What does this page say?" in r["body"] for r in gateway.requests), "the message went elsewhere")
+        for request in gateway.requests:
+            for private in (host, "Secret Page Title", "page.html"):
+                self.assertNotIn(private, request["body"], request["body"])
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
