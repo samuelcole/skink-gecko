@@ -74,7 +74,8 @@ class Journeys(UINext):
 
     def test_walden(self):
         """With a chapter of Walden open, a question about it and a follow-up
-        are answered from that page, with the passage highlighted."""
+        are answered from that page, with the passage highlighted. Each step
+        reports its own failure, so a wrong highlight doesn't hide the rest."""
         self.require_model()
         url = self.pages_server(FIXTURES) + "/walden.html"
         search, searches = self.search_server()
@@ -90,14 +91,17 @@ class Journeys(UINext):
 
         answer, steps = self.ask(m, "What does Thoreau mean by sucking out all the marrow of life?")
         self.screenshot(m, f"{self._testMethodName}-passage")
-        still_reading(steps)
-        self.assertTrue([s for s in steps if s.endswith("webpane_read")], f"{answer!r} after {steps}")
-        self.wait(lambda: self.highlight(m, "#woods") == {"around": True, "inView": True},
-                  "the passage, highlighted and in view")
+        with self.subTest("answered from the open page"):
+            still_reading(steps)
+            self.assertTrue([s for s in steps if s.endswith("webpane_read")], f"{answer!r} after {steps}")
+        with self.subTest("passage highlighted"):
+            self.wait(lambda: self.highlight(m, "#woods") == {"around": True, "inView": True},
+                      f"the passage, highlighted and in view, after {answer!r}")
 
         answer, steps = self.ask(m, "Is he saying we should do more things, or fewer?")
-        still_reading(steps)
-        self.assertRegex(answer, r"(?i)\bfewer\b", steps)
+        with self.subTest("follow-up"):
+            still_reading(steps)
+            self.assertRegex(answer, r"(?i)\bfewer\b", steps)
 
     def page(self, m):
         return m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec")
