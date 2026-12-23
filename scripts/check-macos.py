@@ -8,6 +8,10 @@ import sys
 import zipfile
 from collections import defaultdict
 
+# 64-bit programs, and universal ones. Java classes share the second number, with a version where the count is.
+THIN, FAT = b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"
+# Kinds of program nothing here should be: 32-bit, the other byte order, and universal ones over 4 GB.
+OTHER = {b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca", b"\xbe\xba\xfe\xca"}
 LC_VERSION_MIN_MACOSX, LC_BUILD_VERSION, MACOS = 0x24, 0x32, 1
 
 
@@ -26,10 +30,9 @@ def show(value):
 def needs(data):
     """The oldest macOS for each architecture in a Mach-O file; nothing for any other file."""
     starts = []
-    if data[:4] == b"\xcf\xfa\xed\xfe":
+    if data[:4] == THIN:
         starts = [0]
-    # Java classes share this magic number, with a version where the count is.
-    elif data[:4] == b"\xca\xfe\xba\xbe" and (count := struct.unpack_from(">I", data, 4)[0]) < 20:
+    elif data[:4] == FAT and (count := struct.unpack_from(">I", data, 4)[0]) < 20:
         starts = [struct.unpack_from(">5I", data, 8 + 20 * i)[2] for i in range(count)]
     for start in starts:
         at = start + 32
@@ -60,12 +63,18 @@ def in_zip(path):
 
 
 def check(where, files, oldest):
-    found, late = 0, defaultdict(list)
+    found, late, unread = 0, defaultdict(list), []
     for name, file in files:
         head = file.read(4)
-        if head not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+        if head not in OTHER | {THIN, FAT}:
             continue
-        for need in needs(head + file.read()):
+        try:
+            oldest_needed = list(needs(head + file.read()))
+        except struct.error:
+            oldest_needed = []
+        if not oldest_needed and head != FAT:
+            unread.append(name)
+        for need in oldest_needed:
             found += 1
             if need > oldest:
                 late[need].append(name)
@@ -75,9 +84,11 @@ def check(where, files, oldest):
     for need, names in sorted(late.items(), reverse=True):
         more = f" and {len(names) - 3} more" if len(names) > 3 else ""
         print(f"FAIL {where}: {len(names)} need macOS {show(need)}, but Info.plist says {show(oldest)}: {', '.join(names[:3])}{more}")
-    if not late:
+    if unread:
+        print(f"FAIL {where}: can't tell which macOS {len(unread)} need: {', '.join(unread[:3])}")
+    if not late and not unread:
         print(f"ok   all {found} programs in {where} run on macOS {show(oldest)}")
-    return not late
+    return not late and not unread
 
 
 app, *archives = sys.argv[1:]

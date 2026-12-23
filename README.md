@@ -482,7 +482,7 @@ For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute p
 
 ### Meeting notes on macOS
 
-The optional Parakeet build adds Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio (macOS 13 or later), or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
+The optional Parakeet build adds Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
 
 Parakeet transcribes short chunks separately for each source. The local model summarizes the text without browser tools. Check the notes against the transcript, especially around overlapping speech and chunk boundaries. Skink keeps the meeting in the window only. Clear meeting, starting again, switching providers or closing the window discards it. No Electron settings are imported.
 

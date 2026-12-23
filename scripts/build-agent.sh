@@ -14,12 +14,16 @@ git -C "$source_dir" cat-file -e "$revision^{commit}"
 if [[ $(uname) == Darwin ]]; then
   MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
   export MACOSX_DEPLOYMENT_TARGET
+  # Using anything newer without asking first stops the build. The program would not start there.
+  for flags in CFLAGS CXXFLAGS OBJCFLAGS OBJCXXFLAGS; do
+    case " ${!flags-} " in *" -Werror=unguarded-availability-new "*) ;; *) export "$flags=${!flags:+${!flags} }-Werror=unguarded-availability-new" ;; esac
+  done
 fi
 
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({
-  printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" \
+  printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
     "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \

@@ -63,6 +63,15 @@ if [ "$(uname)" = Darwin ]; then
   test "$(oldest)" = 15.0
   mv macos.kept ../gecko/macos.txt
   build second-2b
+  # Something newer, used without asking whether it's there, doesn't build.
+  cp main.cpp main.kept
+  sed 's/^#include <iostream>/&\n#include <spawn.h>\nvoid *newer = (void *)posix_spawn_file_actions_addchdir;/' main.kept > main.cpp
+  pin
+  if ../gecko/scripts/build-agent.sh "test bin" > "$tmp/newer.log" 2>&1; then exit 1; fi
+  grep -F 'is only available on macOS 26.0 or newer' "$tmp/newer.log"
+  mv main.kept main.cpp
+  pin
+  build second-2b
 fi
 
 # With SKINK_SHARED_AGENT, another worktree takes the finished agent, and only

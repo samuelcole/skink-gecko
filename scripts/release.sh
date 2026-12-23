@@ -75,6 +75,8 @@ scripts/check.sh "dist/Skink Gecko.app"
 # The app records the memory archive's digest, so the archive comes before signing.
 scripts/prepare-memory.sh
 scripts/memory-archive.sh
+# Before notarizing: Python's packages set their own oldest macOS, and a new version can raise it.
+python3 scripts/check-macos.py "dist/Skink Gecko.app" dist/Skink-Memory.zip
 scripts/sign.sh
 
 # Check what a downloader gets: a fresh extraction of the zip, with the memory archive beside it.
