@@ -140,9 +140,12 @@ function QuoteButton({ passage, wire, session }: { passage: Passage; wire: Skink
   const [outcome, setOutcome] = useState<QuoteOutcome>("marked");
   // A newer click, elsewhere or here, must win over a reply still in flight.
   const tokenRef = useRef(0);
-  // Set only for a reply worth announcing, never a stale one; its key
-  // remounts the live region so the same words announce again next time.
-  const [announce, setAnnounce] = useState<{ text: string; key: number } | null>(null);
+  // Present from the first render, so a screen reader treats a later
+  // change to its text as a change at all, rather than a region
+  // appearing already full. Emptied at the click, filled only once a
+  // non-stale result lands, so the same words twice in a row still count
+  // as a change.
+  const [announce, setAnnounce] = useState("");
 
   const site = passage.site ?? "";
   function lineFor(o: QuoteOutcome) {
@@ -151,13 +154,14 @@ function QuoteButton({ passage, wire, session }: { passage: Passage; wire: Skink
 
   function click() {
     const token = ++tokenRef.current;
+    setAnnounce("");
     const land = (next: QuoteOutcome | "stale") => {
       if (tokenRef.current !== token) return;
       // A second quotation, a task switch or moving on, not a failure: the
       // site's own line back, with nothing announced.
       if (next === "stale") { setOutcome("marked"); return; }
       setOutcome(next);
-      setAnnounce(prev => ({ text: lineFor(next), key: (prev?.key ?? 0) + 1 }));
+      setAnnounce(lineFor(next));
     };
     wire.panes
       .point(session, { text: passage.text, url: passage.url, site: passage.site }, "")
@@ -182,11 +186,7 @@ function QuoteButton({ passage, wire, session }: { passage: Passage; wire: Skink
         <span className="skink-quote-words">“{passage.text}”</span>
         <span className="skink-quote-site">{siteLine}</span>
       </button>
-      {announce && (
-        <span className="skink-visually-hidden" aria-live="polite" key={announce.key}>
-          {announce.text}
-        </span>
-      )}
+      <span className="skink-visually-hidden" aria-live="polite">{announce}</span>
     </>
   );
 }

@@ -3413,35 +3413,173 @@ class UINext(unittest.TestCase):
         def live_region():
             """The quotation's own live region, its sibling in .skink-quotes
             (not some other aria-live region, like the task status line):
-            its text, and whether it's a descendant of the button itself
-            (which it must not be)."""
+            its text, a marker proving it's the same node across a click,
+            and whether it's a descendant of the button itself (which it
+            must not be)."""
             return m.execute_script("""
                 const button = document.querySelector('[data-testid=quote]');
                 const region = button.parentElement.querySelector(':scope > [aria-live="polite"]');
                 if (!region) return null;
-                return {text: region.textContent, insideButton: button.contains(region),
+                if (!region.dataset.probe) region.dataset.probe = String(Math.random());
+                return {text: region.textContent, probe: region.dataset.probe, insideButton: button.contains(region),
                         area: region.getBoundingClientRect().width * region.getBoundingClientRect().height};
             """)
 
         results = ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
         self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
         self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
-        self.assertIsNone(live_region(), "nothing to announce before any click")
+        # Present and empty from the start: a region added together with
+        # its own text, rather than kept and only changed, is what a
+        # screen reader can fail to announce at all.
+        before = live_region()
+        self.assertIsNotNone(before, "the live region exists before any click, not only once there's something to say")
+        self.assertEqual(before["text"], "", "empty until a result lands")
+        self.assertFalse(before["insideButton"], "a live region inside a button isn't reliably announced")
 
         # The words are gone: the label itself says so, with the site
-        # still in it, and a live region outside the button announces it,
-        # taking no visible space.
+        # still in it. The live region is emptied at the click itself
+        # (paused here, with the host's own reply already in hand, before
+        # anything releases it) and only filled once the result lands —
+        # the same node throughout, by its own marker.
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.ui_in_pane(m, tab, "document.querySelector('p').textContent = 'removed'")
+        m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", true)')
+        self.addCleanup(lambda: m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", false)'))
+        paused = lambda: m.execute_script('return Services.prefs.getBoolPref("skink.test.pointPaused", false)')
+        release = lambda: m.execute_script('Services.prefs.setBoolPref("skink.test.pointPaused", false)')
         self.click_quote(m)
+        self.wait(paused, "paused with the actor's own reply already in hand")
+        mid = live_region()
+        self.assertEqual(mid["probe"], before["probe"], "the same element, emptied, not a new one added with its text")
+        self.assertEqual(mid["text"], "", "emptied at the click, before the result is even in")
+        release()
         self.wait(lambda: self.quote_rows(m)[0]["gone"], "the quotation to say the words are gone")
         label = self.quote_rows(m)[0]["label"]
         self.assertIn("No longer on the page", label, "the outcome belongs in the label itself")
-        region = live_region()
-        self.assertIsNotNone(region, "an outcome worth announcing needs a live region")
-        self.assertFalse(region["insideButton"], "a live region inside a button isn't reliably announced")
-        self.assertLessEqual(region["area"], 1, "the announcement must take no visible space")
-        self.assertIn("No longer on the page", region["text"])
+        after = live_region()
+        self.assertEqual(after["probe"], before["probe"], "still the same element once filled")
+        self.assertLessEqual(after["area"], 1, "the announcement must take no visible space")
+        self.assertIn("No longer on the page", after["text"])
+
+    def test_a_redirected_quotation_checks_the_final_host(self):
+        """A click reopens the saved address, but the saved site is what
+        the button names: a redirect landing on another host entirely
+        must mark nothing and say the page can't be opened, while a
+        redirect that stays on the same host still works."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "words.html").write_text("<!doctype html><title>Words</title><p>Find the cat here.</p>")
+        (folder / "elsewhere.html").write_text("<!doctype html><title>Elsewhere</title><p>Find the cat here.</p>")
+        (folder / "other.html").write_text("<!doctype html><title>Other</title><h1>Nothing like the first one</h1>")
+        other_base = self.pages_server(folder)
+
+        redirect_to = {"value": None}
+
+        class RedirectHandler(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            # Never cached: the same address must hit this handler again,
+            # live, once redirect_to changes, not an earlier response.
+            def end_headers(self):
+                self.send_header("Cache-Control", "no-store")
+                super().end_headers()
+
+            def do_GET(self):
+                if self.path == "/page.html" and redirect_to["value"]:
+                    self.send_response(302)
+                    self.send_header("Location", redirect_to["value"])
+                    self.end_headers()
+                    return
+                return super().do_GET()
+
+        (folder / "page.html").write_text("<!doctype html><title>Page</title><p>Find the cat here.</p>")
+        (folder / "same-host.html").write_text("<!doctype html><title>Same host</title><p>Find the cat here.</p>")
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(RedirectHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        own_base = f"http://127.0.0.1:{server.server_port}"
+        page_url = own_base + "/page.html"
+        other_url = other_base + "/other.html"
+
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def calls(calls_, send):
+            used.unlink(missing_ok=True)
+            send("use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        ask = lambda calls_: calls(calls_, lambda text: self.run_item(m, text))
+        reply = lambda calls_: calls(calls_, lambda text: self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER))
+
+        # Saved with no redirect in the way at all.
+        results = ask([["webpane_open", {"url": page_url}], ["webpane_point", {"text": "Find the cat here"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
+
+        # Moved on, so a click must reopen by address, not find it already here.
+        results = reply([["webpane_open", {"url": other_url}]])
+        self.assertFalse(results[0]["failed"], results)
+
+        # The address now redirects to another host entirely (127.0.0.1 to
+        # localhost, two names for the same loopback address but not the
+        # same string sameHost compares), with the same words waiting
+        # there: still marks nothing.
+        redirect_to["value"] = other_base.replace("127.0.0.1", "localhost") + "/elsewhere.html"
+        self.click_quote(m)
+        self.wait(lambda: self.quote_rows(m)[0]["site"] == "Couldn’t open the page",
+                  "a redirect to another host must not be followed into a mark")
+        self.assertIsNone(self.marked_text(m), "nothing is marked when the final host doesn't match the saved one")
+
+        # The address instead redirects within the same host: a click
+        # still finds and marks the words.
+        redirect_to["value"] = own_base + "/same-host.html"
+        self.click_quote(m)
+        self.wait(lambda: not self.quote_rows(m)[0]["gone"] and self.quote_rows(m)[0]["site"] == "127.0.0.1",
+                  "a redirect that stays on the same host still works")
+        self.wait(lambda: self.marked_text(m) == "Find the cat here", "the words are marked on the redirected page")
+
+    def test_a_click_requires_the_saved_words_whole_again(self):
+        """Every saved passage was whole when it was saved: a click that
+        can only find part of it, the page having changed since, must
+        report the words as gone and mark nothing, the same as any other
+        failed point. A quote with its own "..." is where this matters:
+        the mark can still find the part before it even once the rest is
+        gone from the page."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text(
+            "<!doctype html><title>A</title><p id=full>Find the cat here. ... And the dog too.</p>")
+        base = self.pages_server(folder)
+        url = base + "/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def calls(calls_, send):
+            used.unlink(missing_ok=True)
+            send("use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        ask = lambda calls_: calls(calls_, lambda text: self.run_item(m, text))
+
+        quote = "Find the cat here. ... And the dog too."
+        results = ask([["webpane_open", {"url": url}], ["webpane_point", {"text": quote}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the whole quote to show, saved as whole")
+
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.getElementById('full').textContent = 'Find the cat here.'")
+        self.click_quote(m)
+        self.wait(lambda: self.quote_rows(m)[0]["gone"],
+                  "only the part before the quote's own \"...\" is still on the page; a click must say so, not mark that part")
+        self.assertIsNone(self.marked_text(m), "nothing is marked for a part-only match on a click")
 
     def test_a_passage_names_the_page_it_was_really_found_on(self):
         """webpane_point's own address comes from the page's actor, read in
@@ -5008,6 +5146,49 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.quote_rows(m)) == 2, "both passages, still there after a second restart")
         self.assertEqual(turn_counts(), [1, 1], "still each under its own answer, after a second restart")
 
+    def test_a_long_multibyte_reply_goes_through_below_the_items_own_limit(self):
+        """The same long Japanese passage as the direct-actor check below
+        (over 2,000 raw bytes, the case the agent's own stored-passage
+        limit was raised to 8,000 bytes for), sent as a plain reply in a
+        conversation already open: well under list.ts's own 4,096-byte
+        limit on any one message (new item or reply alike), so it goes
+        through normally. Twice that much, still one reply, is over that
+        limit and must say so on the item itself, its own words kept
+        in the composer, not lost."""
+        passage_ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。"
+                      "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。") * 10
+        self.assertGreater(len(passage_ja.encode("utf-8")), 2000, "over 2,000 bytes once encoded")
+        self.assertLess(len(("say " + passage_ja).encode("utf-8")), 4096, "still under a reply's own limit")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        row_status = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=item-open]')?.closest('li')?.querySelector('[data-testid=item-status]')?.textContent")
+        composer_text = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=composer-input]')?.value")
+
+        self.run_item(m, "say hi")
+        self.wait(lambda: len(said()) == 1 and idle(), "the first turn to end")
+
+        # Over 2,000 raw bytes, Japanese: still well under a reply's own
+        # limit, so it's just another reply.
+        self.real_type(m, "[data-testid=composer-input]", "say " + passage_ja + Keys.ENTER)
+        self.wait(lambda: len(said()) == 2 and idle(), "the long reply's own turn to end")
+        self.assertEqual(composer_text(), "", "a reply that goes through empties the composer")
+
+        # Twice as much is over that limit: said nothing, nothing lost.
+        before = len(said())
+        too_long = "say " + passage_ja * 2
+        self.real_type(m, "[data-testid=composer-input]", too_long + Keys.ENTER)
+        self.wait(lambda: row_status() and "too long" in row_status(), "the item to say its reply was too long")
+        self.assertEqual(len(said()), before, "nothing was said for a reply that was too long")
+        self.assertEqual(composer_text(), too_long, "the words stay in the composer, not lost")
+
     def test_webpane_point_accepts_a_passage_over_2000_bytes_in_a_multibyte_script(self):
         """A passage under 2,000 characters (this host's own limit, counted
         in UTF-16 code units) but over 2,000 bytes once encoded (here,
@@ -5015,11 +5196,12 @@ class UINext(unittest.TestCase):
         the agent's own stored-passage limit was raised to 8,000 bytes for.
         Called directly on the page's own actor, the same one
         webpane_point reaches through the host: confirmed correct and
-        unmangled this way, since the real agent's scripted "CALL [...]"
-        test mechanism (SKINK_SCRIPTED_AGENT) does not complete a turn
-        carrying this text within this suite's own timeout, a limit in
-        that test-only call-parsing with multi-byte text, not in anything
-        this change touches."""
+        unmangled this way, since driving the real agent's scripted
+        "CALL [...]" test mechanism (SKINK_SCRIPTED_AGENT) with this exact
+        text means wrapping it in JSON, whose \\uXXXX escaping of
+        non-ASCII text roughly doubles its byte count — enough on its own
+        to cross list.ts's unrelated 4,096-byte reply limit (see the check
+        above, which uses the same passage as plain text, well under it)."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         passage_ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。"
                       "何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。") * 10

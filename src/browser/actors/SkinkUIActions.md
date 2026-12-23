@@ -55,10 +55,16 @@ query and fragment), or whose host matches `site` when there's no `url`; otherwi
 a `url`, it opens that address in the session's own pane first, through the same path
 and safety rules as `webpane_open`, then marks it, never into another session's pane.
 Without a `url`, a host that doesn't match leaves it unmarked (`{ok:false,
-reason:"cantOpen"}`), same as an address that doesn't open. It runs with no agent
-connection and asks for no permission; a later call for the same session, that
-session's own "pane.place" going false, or "pane.close", cancels one still loading
-(`{ok:false, reason:"stale"}`), so nothing is marked late on a page nobody asked about.
+reason:"cantOpen"}`), same as an address that doesn't open, as does a redirect that
+lands the opened address on another host than the one the quotation was saved on.
+Unlike `webpane_point`, a click requires the saved words to still be whole on the
+page, not only found in part: `{ok:false, reason:"notFound"}` otherwise, with nothing
+marked. It runs with no agent connection and asks for no permission; a later call for
+the same session, that session's own "pane.place" going false, or "pane.close",
+cancels one still loading (`{ok:false, reason:"stale"}`), so nothing is marked late on
+a page nobody asked about. The agent's own `webpane_open`/`webpane_point` for the same
+session's page are told the same way (`"The page changed..."`) when a click's own open
+or mark lands first and moves the page out from under them.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
 short-lived `--setup` process — never through this host's own, much smaller

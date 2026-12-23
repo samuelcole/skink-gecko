@@ -592,8 +592,8 @@ export function connect(window) {
   // Marks a quotation's own words on the page already loaded in `pane`, the
   // shared tail of pointAt (the agent's own webpane_point) and
   // pointPassage (a click on a quotation button) once each has its page.
-  async function markQuoted(pane, quote, global, signal) {
-    const found = await askPage(global, "Skink:Point", { quote }, signal);
+  async function markQuoted(pane, quote, global, signal, { requireWhole = false } = {}) {
+    const found = await askPage(global, "Skink:Point", { quote, requireWhole }, signal);
     // Test only (skink.spike.testHooks): held open here, with the actor's
     // own reply already in hand, so a check can force a navigation or a
     // task switch into this exact gap, never a sleep standing in for order.
@@ -618,7 +618,7 @@ export function connect(window) {
       const pane = panes.get(session);
       const current = pane && webDocument(pane.browser);
       const here = current && (url ? sameAddress(current.uri, url) : site && sameHost(current.uri.host, site));
-      if (here) return await markQuoted(pane, text, current.global, signal);
+      if (here) return await markQuoted(pane, text, current.global, signal, { requireWhole: true });
       if (!url) return { ok: false, reason: "cantOpen" };
       // openPane already knows what a 4xx/5xx, a net error or a losing
       // load means for this pane; no second copy of that logic here.
@@ -628,7 +628,11 @@ export function connect(window) {
       const afterOpen = panes.get(session);
       const loaded = afterOpen && webDocument(afterOpen.browser);
       if (!loaded) return { ok: false, reason: "cantOpen" };
-      return await markQuoted(afterOpen, text, loaded.global, signal);
+      // A redirect can land the saved address on another site entirely:
+      // the button still names the one it was saved on, so a mismatch
+      // here marks nothing, same as any other page that can't be opened.
+      if (!sameHost(loaded.uri.host, url.hostname)) return { ok: false, reason: "cantOpen" };
+      return await markQuoted(afterOpen, text, loaded.global, signal, { requireWhole: true });
     } finally {
       if (pointAbort.get(session) === controller) pointAbort.delete(session);
     }

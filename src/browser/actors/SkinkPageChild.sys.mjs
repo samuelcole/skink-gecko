@@ -259,7 +259,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
-        return this.#point(data.quote);
+        return this.#point(data.quote, { requireWhole: data.requireWhole });
       case "Skink:Candidates":
         return this.#candidates(data.target);
       case "Skink:SimUser": {
@@ -416,7 +416,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  #point(quote) {
+  #point(quote, { requireWhole = false } = {}) {
     const doc = this.document;
     // Firefox's own find-in-page mark: it moves with the text, sits under
     // whatever covers the text, and a page can't see or change it. Looked
@@ -425,19 +425,33 @@ export class SkinkPageChild extends JSWindowActorChild {
       .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
-    if (!q || !doc.body || !has(doc.body)) {
+    const fail = error => {
       // An earlier mark, on different words, must not stay (nor keep
       // scrolling back to itself): this failure is its own, not a reason
       // to leave the last successful point showing.
       controller.getSelection(Ci.nsISelectionController.SELECTION_FIND).removeAllRanges();
       this.contentWindow.clearInterval(this.#watch);
-      return { ok: false, error: "That passage is not on this page. Quote a shorter exact run of words." };
+      return { ok: false, error };
+    };
+    if (!q || !doc.body || !has(doc.body)) {
+      return fail("That passage is not on this page. Quote a shorter exact run of words.");
     }
     let el = doc.body;
     for (let next; (next = [...el.children].find(has)); ) {
       el = next;
     }
     const { range, exact } = this.#words(el, q);
+    // Whether `quote` whole, "…"/"..." included, is one continuous run on
+    // the page: a heading and the paragraph after it still count, but
+    // words a model added past a real break don't, even when the words
+    // found above are still a shorter part of the page on their own.
+    const whole = exact && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
+    // A click retracing a saved passage needs it whole again, exactly as
+    // it was when saved; the agent's own webpane_point still marks what it
+    // can and leaves wholeness to its own caller.
+    if (requireWhole && !whole) {
+      return fail("That passage is not on this page. Quote a shorter exact run of words.");
+    }
     const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
     mark.removeAllRanges();
     mark.addRange(range);
@@ -447,10 +461,6 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    // Whether `quote` whole, "…"/"..." included, is one continuous run on
-    // the page: words a model added past a real break fail this even when
-    // the mark above still found its own, shorter part.
-    const whole = exact && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
     // Read here and now, not by the host re-reading the pane afterward:
     // the person may have moved on by the time a reply gets there.
     return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec, whole };
