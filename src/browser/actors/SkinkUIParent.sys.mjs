@@ -76,35 +76,43 @@ export function modelPath() {
   return PathUtils.join(paths().dir, "models", MODEL);
 }
 
+// The pinned download, or a check's own small stand-in, which is read only
+// with a test data root.
+function modelFile() {
+  const test = paths().testRoot && Services.env.get("SKINK_TEST_MODEL");
+  return test ? JSON.parse(test) : { url: URL_BASE + MODEL, bytes: BYTES, sha256: SHA256 };
+}
+
 async function cachedModel() {
   const path = modelPath();
-  return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === BYTES;
+  return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === modelFile().bytes;
 }
 
 // Throws unless the installed model is there and is the one Skink ships for.
 export async function verifyLocalModel() {
-  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
+  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === modelFile().sha256);
 }
 
-async function installModel(job, replace) {
+export async function installModel(job, replace) {
+  const { url, bytes, sha256 } = modelFile();
   const path = modelPath();
   const folder = PathUtils.parent(path);
   if (!replace && await cachedModel()) {
     job.progress("Checking Nemotron…");
-    if (await IOUtils.computeHexDigest(path, "sha256") === SHA256) return path;
+    if (await IOUtils.computeHexDigest(path, "sha256") === sha256) return path;
     return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
   }
   await IOUtils.makeDirectory(folder, { permissions: 0o700 });
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
   directory.initWithPath(folder);
-  if (directory.diskSpaceAvailable < BYTES) {
+  if (directory.diskSpaceAvailable < bytes) {
     return { error: `Free up 5.1 GB on ${DEVICE} and try again.` };
   }
   const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
   const temp = await IOUtils.createUniqueFile(folder, MODEL + ".part", 0o600);
   try {
     const source = {
-      url: URL_BASE + MODEL,
+      url,
       isPrivate: true,
       adjustChannel(channel) {
         channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS;
@@ -115,13 +123,16 @@ async function installModel(job, replace) {
     if (job.cancelled) return false;
     let last = -1;
     download.onchange = () => {
-      const percent = Math.floor(100 * download.currentBytes / BYTES);
+      const percent = Math.floor(100 * download.currentBytes / bytes);
       if (percent !== last && !job.cancelled) job.progress("Downloading " + percent + "%");
       last = percent;
     };
     await download.start();
     if (job.cancelled) return false;
-    if ((await IOUtils.stat(temp)).size !== BYTES || download.saver.getSha256HashHex() !== SHA256) {
+    const { size } = await IOUtils.stat(temp);
+    // Firefox counts a connection that closes early as a finished download.
+    if (size < bytes) throw new Error("The model download ended early");
+    if (size !== bytes || download.saver.getSha256HashHex() !== sha256) {
       return { error: "Nemotron failed verification. Please download it again." };
     }
     if (job.cancelled) return false;

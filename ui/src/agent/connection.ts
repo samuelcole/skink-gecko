@@ -193,6 +193,17 @@ export interface Item {
 
 export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
 
+/** Something Skink offers that isn't on the list (`skink/suggestions`).
+ * Only the agent makes one; a client can accept or dismiss it. */
+export interface Suggestion {
+  identifier: string;
+  source: string;
+  created_at: string;
+  text?: string;
+  url?: string;
+  reason?: string;
+}
+
 export class AcpError extends Error {
   /** The agent's own machine-readable `error.data.reason`, if it gave one. */
   reason: string | undefined;
@@ -525,6 +536,21 @@ export class AcpClient {
 
   replacePreferences(revision: number, values: unknown): Promise<PreferencesSnapshot> {
     return this.#request("skink/preferences", { revision, values });
+  }
+
+  /** What Skink offers that isn't on the list yet, newest first. */
+  async listSuggestions(): Promise<Suggestion[]> {
+    return (await this.#request<{ suggestions: Suggestion[] }>("skink/suggestions", {})).suggestions;
+  }
+
+  /** Puts a suggestion on the list, as an ordinary item. */
+  async acceptSuggestion(id: string): Promise<Item> {
+    return (await this.#request<{ item: Item }>("skink/suggestions", { action: "accept", id })).item;
+  }
+
+  /** Removes a suggestion; the agent never offers it again. */
+  async dismissSuggestion(id: string): Promise<void> {
+    await this.#request("skink/suggestions", { action: "dismiss", id });
   }
 
   /** Everything on the list, ticked-off items included; archived ones are

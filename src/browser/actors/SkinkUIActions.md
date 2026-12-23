@@ -46,7 +46,8 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `permissions.load` and `permissions.save`; every other action
+`pane.place`, `pane.close`, `chooseProvider`, `cancelModel`, `chatModel`,
+`otari.chatServers`, `permissions.load` and `permissions.save`; every other action
 still rejects with `"<action>" is not available in the new UI yet`.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
@@ -94,7 +95,7 @@ questions (see the module's own comment at the top of this file); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel` and `skink/items` (the to-do list) reach the agent, each
+`session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
@@ -185,7 +186,7 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |

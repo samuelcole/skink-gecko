@@ -8,16 +8,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AcpClient, type Item, type LineTransport } from "../src/agent/connection.ts";
+import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
 import { needsYou, TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
-function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready") {
+function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "failed" = "ready", offers: string[] = [],
+                   askForModel?: () => Promise<boolean | string>) {
   let deliver: (line: string) => void = () => {};
   let count = 0;
   const items: Item[] = seed.map(item => ({
     identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", ...item,
+  }));
+  const suggestions: Suggestion[] = offers.map((text, i) => ({
+    identifier: `g${i + 1}`, source: "first_day", created_at: "", text,
   }));
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
@@ -48,6 +52,11 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       say(params.sessionId, "agent_message_chunk", "earlier answer");
       task(params.sessionId, "idle");
       return {};
+    }
+    if (method === "skink/suggestions") {
+      if (params.action === undefined) return { suggestions: suggestions.slice(0, 3) };
+      const [taken] = suggestions.splice(suggestions.findIndex(other => other.identifier === params.id), 1);
+      return params.action === "accept" ? answer({ method: "skink/items", params: { action: "add", text: taken!.text } }) : {};
     }
     assert.equal(method, "skink/items");
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
@@ -97,13 +106,13 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", model);
+  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel);
   return {
-    list, items, sent, finish,
+    list, items, suggestions, sent, finish,
     failNext(...errors: object[]) {
       failures = errors;
     },
-    methods: () => sent.filter(m => m.method !== "skink/items").map(m => m.method),
+    methods: () => sent.filter(m => !["skink/items", "skink/suggestions"].includes(m.method)).map(m => m.method),
     prompts: () => sent.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text),
   };
 }
@@ -490,7 +499,8 @@ test("run() goes straight to the agent once the model is already ready or alread
 test("the agent's reasons become messages a person can read, and a failed run frees the queue", async () => {
   const agent = fakeAgent([{ text: "a" }]);
   const { list, failNext, finish } = agent;
-  failNext({ code: -32603, message: "x", data: { reason: "items_unreadable" } });
+  const unreadable = { code: -32603, message: "x", data: { reason: "items_unreadable" } };
+  failNext(unreadable, unreadable); // the suggestions, then the list
   await list.start();
   assert.match(list.getSnapshot().error!, /can't read your list/);
   assert.equal(list.getSnapshot().items, null, "never shown as an empty list");
@@ -546,6 +556,175 @@ test("an item waiting for the model isn't marked, but one whose run failed is", 
   assert.equal(marked("i1"), true, "a failed run needs the person's attention");
 });
 
+const offered = (list: TaskList) => list.getSnapshot().suggestions.map(suggestion => suggestion.text);
+
+test("suggestions are asked for before anything can be added, and aren't items until accepted", async () => {
+  const { list, sent } = fakeAgent([], "ready", ["pasta", "news", "book"]);
+  void list.start();
+  await list.ask("my own");
+  await settle();
+  assert.deepEqual([sent[0]!.method, sent[0]!.params], ["skink/suggestions", {}]);
+  assert.deepEqual(offered(list), ["pasta", "news", "book"]);
+  assert.deepEqual(list.getSnapshot().items!.map(item => item.text), ["my own"]);
+});
+
+test("starting a suggestion works like starting an item you typed", async () => {
+  const { list, items, prompts, finish } = fakeAgent([], "ready", ["pasta", "news"]);
+  await list.start();
+  await settle();
+  void list.accept("g1");
+  assert.deepEqual(offered(list), ["news"], "gone at once, so a second click can't start it twice");
+  assert.equal(await list.accept("g1"), false);
+  await settle();
+  assert.deepEqual(items.map(item => item.text), ["pasta"]);
+  assert.equal(list.getSnapshot().open, items[0]!.identifier);
+  assert.deepEqual(prompts(), ["pasta"]);
+  finish("Here's one.");
+  await settle();
+  assert.equal(list.getSnapshot().running, null);
+});
+
+test("dismissing a suggestion removes it, starts nothing, and lets the next one in", async () => {
+  const { list, items, suggestions, methods } = fakeAgent([], "ready", ["a", "b", "c", "d"]);
+  await list.start();
+  await settle();
+  assert.equal(await list.dismiss("g2"), true);
+  await settle();
+  assert.deepEqual(offered(list), ["a", "c", "d"]);
+  assert.equal(suggestions.length, 3);
+  assert.deepEqual([items, methods()], [[], []]);
+});
+
+test("a suggestion that couldn't be started or dismissed comes back, with the reason", async () => {
+  const { list, failNext, methods } = fakeAgent([], "ready", ["pasta"]);
+  await list.start();
+  await settle();
+  for (const change of [() => list.accept("g1"), () => list.dismiss("g1")]) {
+    failNext({ code: -32603, message: "x", data: { reason: "items_unreadable" } });
+    assert.equal(await change(), false);
+    await settle();
+    assert.deepEqual(offered(list), ["pasta"]);
+    assert.match(list.getSnapshot().error!, /can't read your list/);
+  }
+  assert.deepEqual(methods(), []);
+});
+
+test("an agent that can't give suggestions still gives the list, with no error", async () => {
+  const { list, failNext } = fakeAgent([{ text: "mine" }]);
+  failNext({ code: -32601, message: "Unsupported" });
+  await list.start();
+  await settle();
+  assert.equal(list.getSnapshot().error, null);
+  assert.equal(list.getSnapshot().items!.length, 1);
+  assert.deepEqual(offered(list), []);
+});
+
+/** An agent with no model, and the question of where to get one. */
+function withoutModel(seed: Partial<Item>[]) {
+  const answers: ((ready: boolean | string) => void)[] = [];
+  const agent = fakeAgent(seed, "loading", [], () => new Promise(resolve => answers.push(resolve)));
+  return { ...agent, answers };
+}
+
+test("with no model, starting tasks asks once, and they run in order once there is one", async () => {
+  const { list, answers, prompts, finish } = withoutModel([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  assert.equal(answers.length, 0, "nothing is asked before a task is started");
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  assert.equal(answers.length, 1);
+  assert.deepEqual([list.getSnapshot().modelWaiting, prompts()], [["i1", "i2"], []]);
+  answers[0]!(true);
+  await settle();
+  assert.deepEqual(prompts(), ["a"]);
+  finish("ok");
+  await settle();
+  assert.deepEqual(prompts(), ["a", "b"]);
+  finish("ok");
+  await settle();
+  void list.run("i1", "more");
+  await settle();
+  assert.equal(answers.length, 1, "it isn't asked again");
+});
+
+test("a task started while the model loads is held, and asked about, if there turns out to be none", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  void list.run("i1");
+  list.setModelState("failed", "model_missing");
+  await settle();
+  assert.deepEqual([answers.length, prompts()], [1, []]);
+});
+
+test("no answer leaves the task in the list with a way to retry, which asks again", async () => {
+  const { list, answers, items, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  const ran = list.run("i1");
+  await settle();
+  answers[0]!(false);
+  assert.equal(await ran, null, "never sent, so a reply goes back in the box");
+  const { modelWaiting, runErrors } = list.getSnapshot();
+  assert.deepEqual([modelWaiting, items.length, prompts()], [[], 1, []]);
+  assert.match(runErrors.i1!, /hasn't started/);
+  void list.run("i1");
+  await settle();
+  assert.equal(answers.length, 2);
+  assert.deepEqual(list.getSnapshot().runErrors, {});
+  answers[1]!(true);
+  await settle();
+  assert.deepEqual(prompts(), ["a"]);
+});
+
+test("a task stopped during the question doesn't run or complain after it", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  list.stop("i1");
+  answers[0]!(false);
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().runErrors], [[], {}]);
+});
+
+test("what a closed agent's list was holding can go to the next one", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  const held = list.run("i1", "and more");
+  await settle();
+  const [entry] = list.release();
+  assert.deepEqual([entry!.id, entry!.followUp], ["i1", "and more"]);
+  entry!.resolve(null);
+  assert.equal(await held, null, "whoever took it says what became of it");
+  answers[0]!(true);
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().modelWaiting], [[], []]);
+});
+
+test("too little memory isn't a missing model, so nothing is asked", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "memory");
+  void list.run("i1");
+  await settle();
+  assert.deepEqual([answers.length, prompts()], [0, ["a"]]);
+});
+
+test("a setup that failed says why on the task", async () => {
+  const { list, answers } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  answers[0]!("The download stopped.");
+  await settle();
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "The download stopped." });
+});
+
 test("a run says whether its text ever reached the agent, so text that didn't can go back in the box", async () => {
   const { list, prompts, failNext } = fakeAgent([{ text: "a", sessionId: "old" }], "loading");
   await list.start();
@@ -571,7 +750,7 @@ test("a closed connection stops items saying they'll start, and gives their text
 });
 
 test("only words typed in this window count as typed", async () => {
-  const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }]);
+  const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }], "ready", ["Skink's idea"]);
   const typed = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.typed]);
   const run = async (id: string, reply?: string) => {
     void list.run(id, reply);
@@ -593,9 +772,13 @@ test("only words typed in this window count as typed", async () => {
   await settle();
   await list.edit("i3", "typed again");
   await run("i3");
+  await list.accept(list.getSnapshot().suggestions[0]!.identifier);
+  await settle();
+  finish("ok");
+  await settle();
   assert.deepEqual(typed(), [
     ["from before", false], ["a reply", true], ["from before, edited", false],
     ["https://example.org/", false], ["https://example.org/ please", false],
-    ["typed here", true], ["typed again", true],
+    ["typed here", true], ["typed again", true], ["Skink's idea", false],
   ]);
 });

@@ -71,6 +71,7 @@ export async function gatewayModels(win, api) {
       headers: { Authorization: "Bearer " + key }, credentials: "omit",
       redirect: "error", signal: controller.signal,
     });
+    if ([401, 403].includes(response.status)) throw new DOMException("The sign-in was refused", "NotAllowedError");
     check(response.ok);
     const { data } = await response.json();
     const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
@@ -199,19 +200,26 @@ export function chatRoute(session) {
   const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
   const record = JSON.parse(cipher.decryptString(saved));
   check(record.session === session && record.route?.provider);
-  return { route: record.route, agreed: record.agreed === true };
+  return { route: record.route, agreed: record.agreed === true, byDefault: record.byDefault === true };
 }
 
-export function saveChatRoute(session, route) {
+export function forgetChatRoute(session) {
+  Services.prefs.clearUserPref(CHAT_ROUTE_PREF + session);
+}
+
+// `byDefault`: the conversation wasn't switched. It went to `route` because
+// that was the model for everything, so a change of that one moves it too.
+export function saveChatRoute(session, route, byDefault = false) {
   const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
   Services.prefs.setStringPref(CHAT_ROUTE_PREF + session,
-    cipher.encryptString(JSON.stringify({ session, route, agreed: true })));
+    cipher.encryptString(JSON.stringify({ session, route, agreed: true, byDefault })));
 }
 
-// Asks before this conversation's earlier messages go to `route`.
-export function agreeToShare(win, session, route) {
-  if (!confirmShare(win, route)) return false;
+// Asks before this conversation's earlier messages go to `route`. The local
+// model needs no yes: they stay on this computer.
+export function agreeToShare(win, session, route, byDefault = false) {
+  if (route.provider !== "Local" && !confirmShare(win, route)) return false;
   stillSignedIn(route);
-  saveChatRoute(session, route);
+  saveChatRoute(session, route, byDefault);
   return true;
 }
