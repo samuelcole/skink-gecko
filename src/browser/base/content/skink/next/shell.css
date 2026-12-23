@@ -567,14 +567,20 @@
   flex: 1;
   min-width: 0;
   font-size: 1.25rem;
-  /* The same rules .skink-pane-root h1 gave this heading before it became
-     an h2 (860c0b9): margin and the heading's own typeface are an h1's
+  /* The same rules .skink-pane-root h1 gave this heading before it
+     became an h2: margin and the heading's own typeface are an h1's
      doing, not .skink-pane-root's selector, so becoming an h2 silently
      dropped them to the browser's own h2 defaults. */
   margin: 0;
   font-family: Georgia, serif;
   font-weight: normal;
   overflow-wrap: anywhere;
+  /* A name has no length limit elsewhere (the add box, an edit): bound
+     the height on screen, not the name itself, so the reply box, Done
+     and a question below it never go off the bottom of the window. The
+     rest of a long name is still there, reachable by scrolling. */
+  max-height: 4.5em;
+  overflow-y: auto;
 }
 
 .skink-asking-area {

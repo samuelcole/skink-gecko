@@ -1522,6 +1522,90 @@ class UINext(unittest.TestCase):
                   "closed again")
         self.wait(lambda: self.rows(m) == [], "it fades on its own, five seconds after this closing", timeout=8)
 
+    def test_a_long_name_keeps_every_control_in_the_window(self):
+        """A task's own name has no length limit on the way in (the add
+        box, an edit) — so the conversation's own heading must not simply
+        grow with it and push the reply box, Done and a pending
+        question's own Allow/Deny off the bottom of the window. Its own
+        height is bounded (shell.css's .skink-item-head h2 scrolls inside
+        itself, reachable there by keyboard, rather than the name itself
+        being shortened), at every size this checks, with or without a
+        question showing too."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+
+        def inside(*sels):
+            return m.execute_script("""
+                const out = {};
+                for (const sel of arguments[0]) {
+                    const e = document.querySelector(sel);
+                    out[sel] = !!e && e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().bottom <= innerHeight
+                        && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth;
+                }
+                return out;
+            """, script_args=[list(sels)])
+
+        for length in (1000, 4000):
+            name = "x" * length
+            m.execute_script("""
+                const field = document.querySelector('[data-testid=add-input]');
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "say " + arguments[0]);
+                field.dispatchEvent(new Event("input", {bubbles: true}));
+            """, script_args=[name])
+            self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('.skink-conversation .skink-item-head h2')?.innerText") == "say " + name,
+                f"the conversation of a {length}-char name")
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=turn-text]')?.innerText") == name, f"its answer, {length} chars")
+            for w, h in ((1280, 820), (800, 800), (800, 600), (390, 800)):
+                m.set_window_rect(width=w, height=h)
+                self.wait(lambda w=w: m.execute_script("return window.innerWidth") == w, f"{w}px")
+                self.screenshot(m, f"{self._testMethodName}-{length}-{w}x{h}-noq")
+                got = inside("[data-testid=composer-input]", "[data-testid=composer-done]")
+                self.assertTrue(all(got.values()), f"{length} chars at {w}x{h}, no question: {got}")
+
+            # The same, with a pending question too.
+            m.set_window_rect(width=1280, height=820)
+            self.real_type(m, "[data-testid=composer-input]", "search" + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+            for w, h in ((1280, 820), (800, 800), (800, 600), (390, 800)):
+                m.set_window_rect(width=w, height=h)
+                self.wait(lambda w=w: m.execute_script("return window.innerWidth") == w, f"{w}px")
+                self.screenshot(m, f"{self._testMethodName}-{length}-{w}x{h}-q")
+                got = inside("[data-testid=permission-allow]", "[data-testid=permission-deny]",
+                             "[data-testid=composer-input]", "[data-testid=composer-done]")
+                self.assertTrue(all(got.values()), f"{length} chars at {w}x{h}, with a question: {got}")
+            m.set_window_rect(width=1280, height=820)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == 1280, "1280px")
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-deny]').disabled"), "deny enabled")
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "answered")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+
+        # The whole name is still reachable: scrolled inside the heading,
+        # by keyboard, not shortened. Reopening the second (4000-char) item
+        # (scrolled into view first: this check is about the heading, not
+        # the list's own scrolling, which item 3's check covers).
+        m.execute_script("document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')"
+                          ".scrollIntoView({block: 'center'})")
+        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
+        full_height = m.execute_script("return document.querySelector('.skink-conversation .skink-item-head h2').scrollHeight")
+        heading_box = m.execute_script("return document.querySelector('.skink-conversation .skink-item-head h2').getBoundingClientRect().height")
+        self.assertGreater(full_height, heading_box + 1, "a 4000-char name must actually overflow its own heading")
+        m.execute_script("document.querySelector('.skink-conversation .skink-item-head h2').focus()")
+        m.execute_script("document.querySelector('.skink-conversation .skink-item-head h2').scrollTop = 0")
+        before = m.execute_script("return document.querySelector('.skink-conversation .skink-item-head h2').scrollTop")
+        active = m.execute_script("return document.activeElement")
+        active.send_keys(Keys.END)
+        time.sleep(0.3)
+        after = m.execute_script("return document.querySelector('.skink-conversation .skink-item-head h2').scrollTop")
+        self.assertGreater(after, before, "the keyboard must be able to scroll the heading to reach the rest of the name")
+
     def test_done_stops_the_work_first(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)

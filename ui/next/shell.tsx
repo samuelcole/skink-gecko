@@ -579,7 +579,10 @@ function Conversation({
     // page h1 (the list's own), not a second top-level heading.
     <section className="skink-conversation" data-testid="conversation" aria-labelledby={headingId}>
       <div className="skink-item-head">
-        <h2 id={headingId}>{itemName(item)}</h2>
+        {/* tabIndex: shell.css bounds this heading's own height for a
+            long name, scrolling inside it — reachable from the keyboard,
+            since a heading isn't in the tab order on its own. */}
+        <h2 id={headingId} tabIndex={0}>{itemName(item)}</h2>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
       <Transcript view={view} onLink={openLink} />
