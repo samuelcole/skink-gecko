@@ -7387,7 +7387,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         def connects():
             self.press_soon(m, "[data-testid=choice-connect]")
-            self.wait(lambda: self.question(m) or "Otari ·" in self.model_line(m), "Otari to be the choice")
+            self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari"), "Otari to be the choice")
             self.assertIsNone(self.question(m))
             self.assertEqual({host for host, _, _ in there.log}, {otari.NOW})
 
@@ -7474,7 +7474,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
-        self.wait(lambda: self.question(m) or "Otari ·" in self.model_line(m), "Otari to be the choice")
+        self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari"), "Otari to be the choice")
         self.assertIsNone(self.question(m), "choosing it was the yes")
         self.assertEqual((json.loads(yes())["provider"], json.loads(yes())["destination"], models()), ("Otari", server.api, 2))
         m = self.restart(m)
