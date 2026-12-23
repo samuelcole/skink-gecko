@@ -21,10 +21,10 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { needsYou, TaskList, type ListState, type Sent } from "./list.ts";
 import { Markdown } from "./markdown.ts";
-import type { AcpClient, Item, PermissionRequest } from "../src/agent/connection.ts";
+import type { AcpClient, Item, Passage, PermissionRequest } from "../src/agent/connection.ts";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
-import { initialTaskView } from "../src/agent/task.ts";
+import { initialTaskView, turnPassages } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
@@ -132,13 +132,70 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
+/** What a click on a quotation found: marked (the site's own line shows
+ * again), the words are no longer on the page, or the page couldn't be
+ * opened at all. Shown only in this button's own line — never anywhere
+ * that would move anything else, and the button is never disabled, so a
+ * later click always tries again. */
+type QuoteOutcome = "marked" | "gone" | "cantOpen";
+
+function QuoteButton({ passage, wire, session }: { passage: Passage; wire: SkinkWireClient; session: string }) {
+  const [outcome, setOutcome] = useState<QuoteOutcome>("marked");
+  // A later click on this same button must be the one whose answer counts;
+  // this button's own state, not a shared one, so a click elsewhere in the
+  // turn never changes what another button says. The host itself cancels
+  // an older request's actual work (see pane.point's own doc).
+  const tokenRef = useRef(0);
+
+  function click() {
+    const token = ++tokenRef.current;
+    const land = (next: QuoteOutcome) => {
+      if (tokenRef.current === token) setOutcome(next);
+    };
+    wire.panes
+      .point(session, { text: passage.text, url: passage.url, site: passage.site }, "")
+      .then(result => land(result.ok ? "marked" : result.reason === "notFound" ? "gone" : "cantOpen"))
+      .catch(() => land("cantOpen"));
+  }
+
+  const site = passage.site ?? "";
+  // The words and the site, whatever this click answered: a screen reader
+  // always has both, even while the line beneath reads "No longer on the
+  // page" or stays silent about which site that was.
+  const label = site ? `“${passage.text}” — ${site}` : `“${passage.text}”`;
+  const siteLine = outcome === "gone" ? "No longer on the page" : outcome === "cantOpen" ? "Couldn’t open the page" : site;
+  return (
+    <button
+      type="button"
+      data-testid="quote"
+      className="skink-quote"
+      data-gone={outcome === "gone" || undefined}
+      aria-label={label}
+      onClick={click}
+    >
+      <span className="skink-quote-words">“{passage.text}”</span>
+      <span className="skink-quote-site" aria-live="polite">
+        {siteLine}
+      </span>
+    </button>
+  );
+}
+
+function Turn({ turn, onLink, wire, session }: { turn: TurnView; onLink: (url: string) => void; wire: SkinkWireClient; session: string }) {
+  const passages = turnPassages(turn);
   return (
     <li data-testid="turn">
       {turn.question && <p data-testid="turn-question">{turn.question}</p>}
       {turn.text && (
         <div data-testid="turn-text" className="skink-answer">
           <Markdown text={turn.text} onLink={onLink} />
+        </div>
+      )}
+      {passages.length > 0 && (
+        <div className="skink-quotes">
+          {passages.map((passage, index) => (
+            <QuoteButton key={index} passage={passage} wire={wire} session={session} />
+          ))}
         </div>
       )}
       {turn.toolCalls.length > 0 && (
@@ -154,7 +211,7 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
   );
 }
 
-function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) => void }) {
+function Transcript({ view, onLink, wire, session }: { view: TaskView; onLink: (url: string) => void; wire: SkinkWireClient; session: string }) {
   const ref = useRef<HTMLOListElement | null>(null);
   // Whether to keep following new turns as they arrive.
   const stickToBottomRef = useRef(true);
@@ -205,7 +262,7 @@ function Transcript({ view, onLink }: { view: TaskView; onLink: (url: string) =>
       {view.turns.map((turn, index) => (
         // Turns have no id of their own on the wire; position is stable
         // for a view that only ever appends or edits its own last turn.
-        <Turn key={index} turn={turn} onLink={onLink} />
+        <Turn key={index} turn={turn} onLink={onLink} wire={wire} session={session} />
       ))}
     </ol>
   );
@@ -617,7 +674,9 @@ function Conversation({
         <h2 id={headingId}>{itemName(item)}</h2>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
-      <Transcript view={view} onLink={openLink} />
+      {/* The chat's own session, same as pane.place's: the item's own
+          identifier (id) names its conversation, not its page's pane. */}
+      <Transcript view={view} onLink={openLink} wire={wire} session={item.sessionId ?? ""} />
       <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live="polite">
         {disabled ? "" : rowStatus(item, state) || taskStatusMessage(view.status)}
       </p>

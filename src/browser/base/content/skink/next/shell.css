@@ -184,6 +184,44 @@
   content: " (" attr(data-permission) ")";
 }
 
+/* Minimal styling only: readable and usable now, with the real look coming
+ * on another branch. A flex column so the site's own line can keep
+ * `flex: none` and stay on one line (see AGENTS.md's overflow pitfall)
+ * while the words above it wrap inside their own column. */
+.skink-quotes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxsmall, 0.125rem);
+}
+
+.skink-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--space-xxsmall, 0.125rem);
+  max-width: 220px;
+  padding: var(--space-xxsmall, 0.125rem) var(--space-small, 0.5rem);
+  border: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
+  border-radius: var(--border-radius-small, 4px);
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.skink-quote-words {
+  overflow-wrap: anywhere;
+}
+
+.skink-quote-site {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-color-deemphasized, GrayText);
+}
+
 .skink-task-status {
   flex: none;
   margin: 0;

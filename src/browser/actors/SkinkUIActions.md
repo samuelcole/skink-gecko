@@ -46,8 +46,19 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `permissions.load` and `permissions.save`; every other action
-still rejects with `"<action>" is not available in the new UI yet`.
+`pane.place`, `pane.close`, `pane.point`, `permissions.load` and `permissions.save`; every
+other action still rejects with `"<action>" is not available in the new UI yet`.
+Here, `pane.point` is a click on a quotation the shell shows under an answer, not the
+old UI's own click-to-point-by-ref: `target` is `{text, url?, site?}` (`ref` is never
+sent). It marks the page already on show if its address matches `url` (ignoring the
+query and fragment), or whose host matches `site` when there's no `url`; otherwise, with
+a `url`, it opens that address in the session's own pane first, through the same path
+and safety rules as `webpane_open`, then marks it, never into another session's pane.
+Without a `url`, a host that doesn't match leaves it unmarked (`{ok:false,
+reason:"cantOpen"}`), same as an address that doesn't open. It runs with no agent
+connection and asks for no permission; a later call for the same session, that
+session's own "pane.place" going false, or "pane.close", cancels one still loading
+(`{ok:false, reason:"stale"}`), so nothing is marked late on a page nobody asked about.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
 short-lived `--setup` process — never through this host's own, much smaller
@@ -241,7 +252,7 @@ All but `relay.active` (see below) take `session` as their first argument.
 | `pane.prepare` | `origin`, `ref`, `batchId` | `boolean` | Highlights the next queued action's target. |
 | `pane.act` | `origin`, `step`, `batchId` | `{ok:true} \| {ok:false, reason}` | `step` must match the prepared action exactly. |
 | `pane.navigation` | — | `{url, text}` | |
-| `pane.point` | `target` (`{ref} \| {text}`), `origin` | `{ok:true} \| {ok:false, reason}` | |
+| `pane.point` | `target` (`{ref} \| {text}` for the old UI; `{text, url?, site?}` for the new UI's own host, above), `origin` | `{ok:true} \| {ok:false, reason}` | |
 | `pane.callTool` | `binding`, `id`, `name`, `input` | `{text, isError?}` | Requires a current permissions check; `binding` must match the page's current tool binding. |
 
 `PageInfo` is `{url, title, canGoBack, status?, shown?}`.

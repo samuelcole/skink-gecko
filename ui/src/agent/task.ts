@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, Passage, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -23,6 +23,10 @@ export interface ToolCallView {
   permission?: PermissionOutcome;
   /** What the call does, in the agent's words. Absent for a tool it has none for. */
   step?: string;
+  /** A quotation this call (webpane_point) marked on the page, read from
+   * the live document by the agent — never typed by the model. Shown as a
+   * button under the turn's own answer; see turnPassages below. */
+  passage?: Passage;
 }
 
 export interface TurnView {
@@ -207,12 +211,30 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  { permission, step }: { permission?: PermissionOutcome; step?: string } = {},
+  { permission, step, passage }: { permission?: PermissionOutcome; step?: string; passage?: Passage } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
     ...(status !== undefined ? { status } : {}),
     ...(permission !== undefined ? { permission } : {}),
     ...(step !== undefined ? { step } : {}),
+    ...(passage !== undefined ? { passage } : {}),
   }));
+}
+
+/** Every passage a turn's own tool calls marked, in the order their calls
+ * completed, with an exact repeat (the same text, site and url) shown only
+ * once — a retried call can mark the same quotation again. What Turn (in
+ * shell.tsx) renders a button for, under the turn's own answer. */
+export function turnPassages(turn: TurnView): Passage[] {
+  const seen = new Set<string>();
+  const out: Passage[] = [];
+  for (const call of turn.toolCalls) {
+    if (!call.passage) continue;
+    const key = JSON.stringify([call.passage.text, call.passage.site ?? "", call.passage.url ?? ""]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(call.passage);
+  }
+  return out;
 }

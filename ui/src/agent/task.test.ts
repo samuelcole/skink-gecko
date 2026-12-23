@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initialTaskView, reduceTask, type AgentEvent, type TaskView } from "./task.ts";
+import { initialTaskView, reduceTask, turnPassages, type AgentEvent, type TaskView, type TurnView } from "./task.ts";
 import type { SessionUpdate, TaskNotification } from "./connection.ts";
 import { splitLiveAndReplay, splitTranscript } from "./fixtures.ts";
 
@@ -214,6 +214,45 @@ test("a _skink/task push carries the dropped count forward, not just the update 
   });
   const afterTask = reduceTask(afterDrop, { kind: "task", task: { identifier: "t1", status: "running" } });
   assert.equal(afterTask.dropped, 1);
+});
+
+test("a tool call's own passage carries through a tool_call_update, under its own turn", () => {
+  const open = {
+    kind: "update" as const,
+    update: { sessionUpdate: "tool_call" as const, toolCallId: "c1", title: "pages__webpane_point", kind: "other", status: "pending" },
+  };
+  let view = reduceTask(initialTaskView(), open);
+  assert.equal(view.turns[0]!.toolCalls[0]!.passage, undefined);
+  view = reduceTask(view, {
+    kind: "update",
+    update: {
+      sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed",
+      _meta: { skink: { passage: { text: "eight on Tuesdays", site: "example.org", url: "https://example.org/hours" } } },
+    },
+  });
+  assert.deepEqual(view.turns[0]!.toolCalls[0]!.passage, { text: "eight on Tuesdays", site: "example.org", url: "https://example.org/hours" });
+});
+
+test("turnPassages lists each tool call's passage in order, an exact repeat shown once, calls with none skipped", () => {
+  const turn: TurnView = {
+    question: "", text: "", toolCalls: [
+      { id: "1", title: "a", kind: "other", status: "completed", passage: { text: "first" } },
+      { id: "2", title: "b", kind: "other", status: "completed" }, // no passage: not a mark
+      { id: "3", title: "c", kind: "other", status: "completed", passage: { text: "first" } }, // exact repeat
+      { id: "4", title: "d", kind: "other", status: "completed", passage: { text: "first", site: "example.org" } }, // same text, different site: not a repeat
+      { id: "5", title: "e", kind: "other", status: "completed", passage: { text: "second" } },
+    ],
+  };
+  assert.deepEqual(turnPassages(turn), [
+    { text: "first" },
+    { text: "first", site: "example.org" },
+    { text: "second" },
+  ]);
+});
+
+test("turnPassages on a turn with no passages at all is empty", () => {
+  const turn: TurnView = { question: "", text: "", toolCalls: [{ id: "1", title: "a", kind: "other", status: "completed" }] };
+  assert.deepEqual(turnPassages(turn), []);
 });
 
 test("a _skink/task push with no waiting field leaves the view with no waiting key at all", () => {

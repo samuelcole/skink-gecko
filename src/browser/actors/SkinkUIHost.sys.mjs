@@ -29,11 +29,22 @@
 // it, so a navigation or a tool change while the user answers a permission
 // prompt can't reach the page. No other page tool exists here: when to look
 // something up, the search itself and the words for each step are the
-// agent's.
+// agent's. A successful webpane_point also carries structuredContent (read
+// by skink-agent, see its own Task records doc): the quotation's own text
+// and the live document's exposable address, never the model's or the
+// page's — the one thing Gecko alone can vouch for.
 //
 // An online model starts, and a conversation moves to one, only after a yes
 // to one of SkinkProviders' questions. Which model gets a message is decided
 // here for every prompt; the bundle can't name one in a prompt.
+//
+// "pane.point" marks a quotation the shell shows under an answer (a click,
+// not the agent's own webpane_point, which is pointAt above): the page on
+// show if its address already matches, otherwise that address opened first
+// in the session's own pane, the same safety rules as "webpane_open". It
+// runs with no agent connection at all and asks for no permission; a later
+// click, or the session leaving view ("pane.place" going false) or closing,
+// cancels an older one still loading.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths,
@@ -261,6 +272,10 @@ export function connect(window) {
   // turn; the null one holds links opened from outside.
   const panes = new Map();
   let viewing = null; // the session on show; "" for an item with no session yet, null for the list
+  // The in-flight "pane.point" (click-a-quotation) request for a session, if
+  // any: a newer one for the same session aborts it, and so does the session
+  // leaving view (pane.place's own "place" going false) or closing.
+  const pointAbort = new Map();
 
   // The page each session's item is on, for after a restart: `saved` is what
   // the agent has, `want` what it should have (null once closed, undefined
@@ -515,14 +530,20 @@ export function connect(window) {
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const found = await askPage(global, "Skink:Point", { quote }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (webDocument(pane.browser)?.global !== global) {
+    const shown = webDocument(pane.browser);
+    if (shown?.global !== global) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
     if (!found) return { text: "The page isn't answering.", isError: true };
     if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
     // A page out of sight may be laid out at another size once it shows.
     pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
-    return { text: "Highlighted." };
+    // The agent keeps this for later (a quotation button under its own
+    // answer), so it must be the live document's own address, never the
+    // model's or the page's own text — the same exposable address (no
+    // user name or password) webpane_read gives for the same reason.
+    return { text: "Highlighted.",
+      structuredContent: { passage: { text: quote, url: Services.io.createExposableURI(shown.uri).spec } } };
   }
 
   function pointAgain(pane) {
@@ -535,6 +556,74 @@ export function connect(window) {
       if (webDocument(browser)?.global !== pointed.global) return;
       pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
     }));
+  }
+
+  // Without the query and the fragment: what a page's own address and a
+  // quotation's saved one are compared by, so a URL that only differs in
+  // those still counts as the page already on show. Accepts an nsIURI, a
+  // URL, or a href string.
+  function addressKey(address) {
+    try {
+      const href = typeof address === "string" ? address : address.spec ?? address.href;
+      const url = new URL(href);
+      return url.protocol + "//" + url.host + url.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  function sameAddress(a, b) {
+    const key = addressKey(a);
+    return key !== null && key === addressKey(b);
+  }
+
+  // Marks a quotation's own words on the page already loaded in `pane`, the
+  // shared tail of pointAt (the agent's own webpane_point) and
+  // pointPassage (a click on a quotation button) once each has its page.
+  async function markQuoted(pane, quote, global, signal) {
+    const found = await askPage(global, "Skink:Point", { quote }, signal);
+    if (signal.aborted) return { ok: false, reason: "stale" };
+    if (webDocument(pane.browser)?.global !== global) return { ok: false, reason: "stale" };
+    if (!found) return { ok: false, reason: "cantOpen" };
+    if (!found.ok) return { ok: false, reason: "notFound" };
+    // A page out of sight may be laid out at another size once it shows.
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
+    return { ok: true };
+  }
+
+  // A click on a quotation button, under a session's own conversation:
+  // mark it if the page on show is already the one it's from, otherwise
+  // open that page first (never into another session's pane), then mark.
+  // Cancelled by a newer click for the same session, by that session
+  // leaving view, or by it closing (see pane.place/pane.close below).
+  async function pointPassage(session, text, url, site) {
+    pointAbort.get(session)?.abort();
+    const controller = new AbortController();
+    pointAbort.set(session, controller);
+    const { signal } = controller;
+    try {
+      const pane = panes.get(session);
+      if (!pane) return { ok: false, reason: "cantOpen" };
+      const current = webDocument(pane.browser);
+      const here = current && (url ? sameAddress(current.uri, url) : site && current.uri.host === site);
+      if (here) return await markQuoted(pane, text, current.global, signal);
+      if (!url) return { ok: false, reason: "cantOpen" };
+      let browser;
+      try {
+        browser = await ensurePaneLoaded(pane, url.href, signal);
+      } catch {
+        return { ok: false, reason: signal.aborted ? "stale" : "cantOpen" };
+      }
+      if (signal.aborted) return { ok: false, reason: "stale" };
+      if (!browser.isConnected || pane.browser !== browser) return { ok: false, reason: "cantOpen" };
+      const loaded = webDocument(browser);
+      // The person may have navigated elsewhere while this was loading: only
+      // the address asked for is ever marked.
+      if (!loaded || !sameAddress(loaded.uri, url)) return { ok: false, reason: "cantOpen" };
+      return await markQuoted(pane, text, loaded.global, signal);
+    } finally {
+      if (pointAbort.get(session) === controller) pointAbort.delete(session);
+    }
   }
 
   // Whether the page on show is one to come back to, when the agent was stopped
@@ -1161,14 +1250,20 @@ export function connect(window) {
           // show also takes the keyboard.
           bringBack(session);
           view(session);
+        } else {
+          // This session's conversation is no longer the one shown: a
+          // quotation's click-to-point request for it, still loading, is
+          // asking about a page nobody's looking at anymore.
+          pointAbort.get(session)?.abort();
+          if (viewing === session) view(null);
         }
-        else if (viewing === session) view(null);
         return;
       }
 
       if (action === "pane.close") {
         const [session] = args;
         check(typeof session === "string" && session);
+        pointAbort.get(session)?.abort();
         // Gone from the list, not closed: an item put back has its page.
         leaving = session;
         try {
@@ -1178,6 +1273,23 @@ export function connect(window) {
           addresses.delete(session);
         }
         return;
+      }
+
+      // A click on a quotation button under a session's own conversation:
+      // not the agent's own webpane_point (pointAt, above, bound through
+      // the MCP pages registry), but the same marking, reached directly by
+      // the shell and re-checked here the way a page-open action is.
+      if (action === "pane.point") {
+        const [session, target, origin] = args;
+        check(typeof session === "string" && session);
+        check(target && typeof target === "object" && typeof target.text === "string" &&
+          target.text.trim() && target.text.length <= MAX_PASSAGE);
+        check(target.url === undefined || typeof target.url === "string");
+        check(target.site === undefined || typeof target.site === "string");
+        check(origin === undefined || typeof origin === "string");
+        const url = target.url !== undefined ? parseWebUrl(target.url) : null;
+        check(target.url === undefined || url);
+        return pointPassage(session, target.text, url, target.site);
       }
 
       // A link the person clicked in an answer opens in that item's page.

@@ -83,6 +83,18 @@ export interface PromptResult {
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
 export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
 
+/** A `tool_call_update`'s `_meta.skink.passage`: a quotation a page tool
+ * (webpane_point) marked, read from the live document — never from the
+ * model or page text — so the shell can offer it again later. `site` and
+ * `url` can each be absent (an address the agent couldn't read a clean
+ * host or exposable address from); a button with neither can only say it
+ * can't be shown. */
+export interface Passage {
+  text: string;
+  site?: string;
+  url?: string;
+}
+
 /** One `session/update` push's `update` field. Fields this client doesn't
  * use (a `tool_call_update`'s `content`, anything else the agent adds) are
  * still accepted here — unused, never invented — so an unrecognized extra
@@ -106,7 +118,7 @@ export type SessionUpdate =
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; passage?: Passage } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -247,9 +259,20 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
   return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
 }
 
+/** `text` is the one field a passage must have; `site`/`url` may each be
+ * missing, but if present must be text too — never trusted as a real
+ * address or host here, only shaped like one (Gecko's own host re-checks
+ * `url` before it ever opens or navigates anything). */
+function isPassage(value: unknown): value is Passage {
+  if (!isRecord(value) || typeof value.text !== "string") return false;
+  return (value.site === undefined || typeof value.site === "string") &&
+    (value.url === undefined || typeof value.url === "string");
+}
+
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
- * the outcomes the wire defines, and `step` (what the call does, in plain
- * words) must be text. Either may be absent. */
+ * the outcomes the wire defines, `step` (what the call does, in plain
+ * words) must be text, and `passage` (a quotation the call marked) must be
+ * shaped like one. Any may be absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -258,7 +281,8 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   if (!isRecord(skink)) return false;
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
-    (skink.step === undefined || typeof skink.step === "string")
+    (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.passage === undefined || isPassage(skink.passage))
   );
 }
 

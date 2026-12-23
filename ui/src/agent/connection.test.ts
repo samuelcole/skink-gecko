@@ -531,6 +531,69 @@ test("a tool call whose _meta.skink.step isn't text is dropped, not dispatched",
   assert.equal(client.droppedMessageCount, 2);
 });
 
+test("a tool_call_update's own _meta.skink.passage reaches the handler when it's shaped like one", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  const passage = { text: "eight on Tuesdays", site: "example.org", url: "https://example.org/hours" };
+  fake.deliverRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", _meta: { skink: { passage } } },
+      },
+    }),
+  );
+  assert.equal(updates.length, 1);
+  assert.equal(client.droppedMessageCount, 0);
+  assert.deepEqual((updates[0] as [string, { _meta?: { skink?: { passage?: unknown } } }])[1]._meta?.skink?.passage, passage);
+});
+
+test("a passage with no text, or a site/url that isn't text, is dropped, not dispatched", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  for (const passage of [{ site: "example.org" }, { text: 1 }, { text: "ok", site: 1 }, { text: "ok", url: 1 }, "eight on Tuesdays"]) {
+    fake.deliverRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "sess-1",
+          update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", _meta: { skink: { passage } } },
+        },
+      }),
+    );
+  }
+  assert.equal(updates.length, 0);
+  assert.equal(client.droppedMessageCount, 5);
+});
+
+test("a passage with just text, or with text and only one of site/url, is still valid", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  for (const passage of [{ text: "ok" }, { text: "ok", site: "example.org" }, { text: "ok", url: "https://example.org/" }]) {
+    fake.deliverRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "sess-1",
+          update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", _meta: { skink: { passage } } },
+        },
+      }),
+    );
+  }
+  assert.equal(updates.length, 3);
+  assert.equal(client.droppedMessageCount, 0);
+});
+
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);

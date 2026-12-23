@@ -418,9 +418,19 @@ export class SkinkPageChild extends JSWindowActorChild {
 
   #point(quote) {
     const doc = this.document;
+    // Firefox's own find-in-page mark: it moves with the text, sits under
+    // whatever covers the text, and a page can't see or change it. Looked
+    // up before the passage is even found, so a failed point can clear it.
+    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
+      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
     if (!q || !doc.body || !has(doc.body)) {
+      // An earlier mark, on different words, must not stay (nor keep
+      // scrolling back to itself): this failure is its own, not a reason
+      // to leave the last successful point showing.
+      controller.getSelection(Ci.nsISelectionController.SELECTION_FIND).removeAllRanges();
+      this.contentWindow.clearInterval(this.#watch);
       return { ok: false, error: "That passage is not on this page. Quote a shorter exact run of words." };
     }
     let el = doc.body;
@@ -428,10 +438,6 @@ export class SkinkPageChild extends JSWindowActorChild {
       el = next;
     }
     const range = this.#words(el, q);
-    // Firefox's own find-in-page mark: it moves with the text, sits under
-    // whatever covers the text, and a page can't see or change it.
-    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
-      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
     const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
     mark.removeAllRanges();
     mark.addRange(range);

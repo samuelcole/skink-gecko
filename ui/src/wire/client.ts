@@ -194,8 +194,11 @@ export type ActOutcome =
   | { ok: true }
   | { ok: false; reason: "stale" | "changed" | "disabled" | "not_text" | "covered" | "unfocused" | "unfocusable" | "now_asks" | "failed" };
 
-export type PointTarget = { ref: string } | { text: string };
-export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" };
+// The old UI only ever sends {ref} or {text}; the new UI's own host also
+// takes a quotation's own site and/or address (a click on the quotation
+// button the shell shows under an answer, never the old UI's click-to-point).
+export type PointTarget = { ref: string } | { text: string; url?: string; site?: string };
+export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" | "cantOpen" };
 
 /** A pushed `pane.event` payload. `type` selects which optional fields are
  * present; unknown fields on a new type are still delivered. */

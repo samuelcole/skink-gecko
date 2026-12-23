@@ -267,6 +267,7 @@ MODEL_STEP = 120
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
 import json, os, select, sys, threading, urllib.request
+from urllib.parse import urlsplit, urlunsplit
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -298,8 +299,21 @@ def use(name, args):
                 return {"failed": True, "text": "stopped"}
         reply = got[0]
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
-    return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
+    return {"failed": result.get("isError", False), "text": result["content"][0]["text"],
+            "structuredContent": result.get("structuredContent")}
 def open_page(url): use("webpane_open", {"url": url})
+def passage_meta(got):
+    # Same trimming the real agent does on webpane_point's own
+    # structuredContent: the text and url are Gecko's own (read from the
+    # live document, never the model's), this script only derives "site"
+    # and drops the query and fragment, same as the real agent's README
+    # says it must.
+    passage = (got.get("structuredContent") or {}).get("passage")
+    if not passage: return {}
+    url = passage.get("url")
+    if not url: return {"passage": {"text": passage["text"]}}
+    parts = urlsplit(url)
+    return {"passage": {"text": passage["text"], "site": parts.hostname, "url": urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))}}
 def use_tools(calls):
     # Each call is announced as the real agent does, with its own words for it.
     for i, (name, args) in enumerate(calls):
@@ -308,8 +322,10 @@ def use_tools(calls):
                 "toolCallId": call, "rawInput": args, "_meta": {"skink": {"step": f"Doing step {i}"}}})
         got = use(name, args)
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
+        meta = {"step": f"Did step {i}"}
+        if not got["failed"]: meta.update(passage_meta(got))
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
-                "_meta": {"skink": {"step": f"Did step {i}"}}})
+                "_meta": {"skink": meta}})
 sid = held = None
 # Unbuffered: select() can't see a second message that a buffer already took.
 stdin = open(0, "rb", 0)
@@ -2841,7 +2857,9 @@ class UINext(unittest.TestCase):
         self.assertTrue(point(quote)["ok"])
 
         self.assertFalse(point("the library is closed")["ok"])
-        seen["kept when other words aren't there"] = right("missing")
+        # A failed point must not leave the earlier mark showing, or keep
+        # scrolling back to it.
+        seen["kept when other words aren't there"] = comes(lambda: colors(words, "missing") is None)
         self.assertTrue(point("Doors close quietly.")["ok"])
         seen["readable on dark"] = comes(lambda: shows("Doors close quietly", "dark", on_dark))
         seen["one mark at a time"] = comes(lambda: shows(words, "moved", white))
