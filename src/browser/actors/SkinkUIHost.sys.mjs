@@ -1414,7 +1414,7 @@ export function connect(window) {
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
   async function choose(place, address, number) {
     // A cancelled one may still be closing its file or its sign-in.
-    while (modelJob?.cancelled) await modelJob.ended.promise;
+    while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
     check(!modelJob);
     const job = modelJob = {
       number,
@@ -1460,16 +1460,41 @@ export function connect(window) {
     ];
   }
 
+  // Until it ends, choosing an AI waits: this would undo the choice.
+  let signingOut = null;
   async function signOut(provider, id) {
-    check(!modelJob);
-    const account = (await signedIn()).find(a => a.provider === provider && a.id === id);
-    check(account);
+    check(!modelJob && !signingOut);
+    const ended = signingOut = Promise.withResolvers();
+    try {
+      return await endSignIn(provider, id);
+    } finally {
+      signingOut = null;
+      ended.resolve();
+    }
+  }
+
+  // Signed out already, as in another window. The choice may still name it.
+  function choiceNames(provider, id) {
+    const choice = Services.prefs.getStringPref("skink.agent.model", "");
+    try {
+      return provider === "Otari" ? choice === "--gateway" && savedGateway().api === id : choice === "--chatgpt";
+    } catch {
+      return false;
+    }
+  }
+
+  async function endSignIn(provider, id) {
+    const accounts = await signedIn();
+    const account = accounts.find(a => a.provider === provider && a.id === id);
+    const inUse = account ? account.inUse : !accounts.some(a => a.inUse) && choiceNames(provider, id);
     const { ChatGPT, otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    const outcome = provider === "Otari"
-      ? await otariServices(() => {})("otari.disconnect", [id])
-      : await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
-    check(["revoked", "unrevoked", "failed", "locked"].includes(outcome));
-    const lost = account.inUse && (outcome === "revoked" || outcome === "unrevoked");
+    let outcome = "gone";
+    if (account && provider === "Otari") {
+      outcome = await otariServices(() => {})("otari.disconnect", [id]);
+      if (outcome === "none") outcome = "gone";
+    } else if (account) outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
+    const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {
       // Or the next agent would only say that it can't open it.
       Services.prefs.clearUserPref("skink.agent.model");
@@ -1674,7 +1699,7 @@ export function connect(window) {
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
 
-      if (action === "settings.makeDefaultBrowser") return void ShellService.setDefaultBrowser(false);
+      if (action === "settings.makeDefaultBrowser") return void await ShellService.setDefaultBrowser(false);
 
       if (action === "otari.chatServers") return [...savedGateways().keys()].map(api => new URL(api).origin);
 

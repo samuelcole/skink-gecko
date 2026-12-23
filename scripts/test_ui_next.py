@@ -7873,8 +7873,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.open_settings(m)
         self.wait(lambda: self.setting(m, "chatgpt") == [
             "Signed in as test@example.org. If you sign out, Skink asks where its AI should run.", "", "Sign out"], "who is signed in")
+        # OpenAI refuses to end it, which has to be read before the question.
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            ChatGPT.fetch = (url, options) => String(url).endsWith("/revoke") ? Promise.resolve(new Response("", {status: 400})) : real(url, options);
+        """)
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
         self.real_click(m, "[data-testid=settings-chatgpt] button")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", timeout=30)
+        self.wait(lambda: self.setting(m, "chatgpt") == ["", "Signed out here, but OpenAI didn’t confirm it.", None], "what's left to know", timeout=30)
+        self.assertEqual((self.setting(m, "ai")[0], asking()), ("Not chosen", False))
+        self.screenshot(m, f"{self._testMethodName}-unconfirmed")
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(asking, "the question about the AI", timeout=30)
         self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
         self.real_click(m, "[data-testid=choice-cancel]")
         self.open_settings(m)
@@ -8548,6 +8558,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertTrue(m.execute_script("return document.querySelector('[data-testid=settings]').open"), "the page stays")
         self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model")'), "--gateway")
 
+        # Another window signed out of the last one, and this page still shows it.
+        m.execute_script('Services.prefs.setStringPref("skink.otari.providers", "[]")')
+        self.assertEqual(len(lines()), 1)
+        self.assertIn(at(one), lines()[0][0])
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", timeout=30)
+        self.assertEqual(self.setting(m, "otari"), ["Not signed in", "", None], "and nothing untrue about Otari")
+        self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
+
     def test_settings_default_browser(self):
         """What the system says, asked again when the window gets the keyboard back. The system's own setting is never touched here."""
         m = self.run_app(ui_next=True)
@@ -8565,23 +8584,28 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(self.setting(m, "browser")[2], "Use Skink", "it isn't so until the person says yes to the system")
         m.execute_script("window.system.isDefault = true; window.dispatchEvent(new FocusEvent('focus'));")
         self.wait(lambda: self.setting(m, "browser") == ["Links open in Skink.", "", None], "the change")
+        cut_off = lambda: m.execute_script("""
+            const page = document.querySelector("[data-testid=settings]"), out = [];
+            if (page.scrollWidth > page.clientWidth) out.push("the page scrolls sideways");
+            for (const part of page.querySelectorAll("h2, h3, p, button")) {
+              const words = document.createRange();
+              words.selectNodeContents(part);
+              const {left, right} = words.getBoundingClientRect();
+              if (left < 0 || right > innerWidth) out.push(part.textContent);
+            }
+            return out;""")
         for dark in (0, 1):
             m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
             self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the colors")
             for width in (1280, 390):
                 m.set_window_rect(width=width, height=820)
                 self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
-                self.assertEqual(m.execute_script("""
-                    const page = document.querySelector("[data-testid=settings]"), out = [];
-                    if (page.scrollWidth > page.clientWidth) out.push("the page scrolls sideways");
-                    for (const part of page.querySelectorAll("h2, h3, p, button")) {
-                      const words = document.createRange();
-                      words.selectNodeContents(part);
-                      const {left, right} = words.getBoundingClientRect();
-                      if (left < 0 || right > innerWidth) out.push(part.textContent);
-                    }
-                    return out;"""), [], f"nothing is cut off at {width}px")
+                self.assertEqual(cut_off(), [], f"nothing is cut off at {width}px")
                 self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        # A name with nowhere to break, on a line with a button.
+        m.execute_script("document.querySelector('[data-testid=settings-ai] p').firstChild.data = 'a.very.long.name.'.repeat(5) + '@example.org'")
+        self.assertEqual(cut_off(), [], "a long name")
+        self.screenshot(m, f"{self._testMethodName}-390-long")
 
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""

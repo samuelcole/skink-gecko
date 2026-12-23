@@ -175,8 +175,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       // The list still works without an AI, so an agent starts for it.
       setModel("");
       setBoots(count => count + 1);
-      if (!settings.getSnapshot().open) choice.change();
     },
+    ask: () => choice.change(),
   }));
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a

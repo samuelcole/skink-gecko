@@ -142,10 +142,11 @@ export interface SignedInAccount {
   /** Skink's web searches go to it. */
   search: boolean;
 }
-/** "unrevoked": signed out here, though its key may still work. "locked" and
- * "failed": still signed in. */
+/** "unrevoked": signed out here, though its key may still work. "gone": it was
+ * signed out already, as in another window. "locked" and "failed": still
+ * signed in. */
 export interface SignOutResult {
-  outcome: "revoked" | "unrevoked" | "failed" | "locked";
+  outcome: "revoked" | "unrevoked" | "gone" | "failed" | "locked";
   /** Skink's AI ran with it, so there's none now. */
   lost: boolean;
 }

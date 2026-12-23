@@ -1480,10 +1480,12 @@
   padding-block: 9px;
 }
 
-/* The words and the note take turns in one place, with room for the longer, so
-   that a note moves nothing. */
+/* The words and the note take turns in one place, so a note that's no longer
+   than the words moves nothing. */
 .skink-setting > div {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .skink-setting p {

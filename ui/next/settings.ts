@@ -17,12 +17,16 @@ export interface SettingsHost {
   makeDefaultBrowser(): Promise<void>;
   /** The AI in use has been signed out of. */
   lost(): void;
+  /** Ask where Skink's AI should run. */
+  ask(): void;
 }
 
 export interface SettingsState {
   open: boolean;
   /** null until it's known. */
   accounts: SignedInAccount[] | null;
+  /** The last reading of them failed. */
+  unread: boolean;
   /** The account being signed out of. */
   leaving: string | null;
   /** What signing out left to know, by provider. */
@@ -34,6 +38,7 @@ export interface SettingsState {
 export function signOutNote(provider: SignedInAccount["provider"], outcome: SignOutResult["outcome"]): string {
   switch (outcome) {
     case "revoked":
+    case "gone":
       return "";
     case "locked":
       return "You’re still signed in. Your saved sign-ins are locked: enter your primary password, then try again.";
@@ -56,10 +61,12 @@ export function accountLine({ provider, name, inUse, search }: SignedInAccount):
 
 export class Settings {
   #host: SettingsHost;
-  #state: SettingsState = { open: false, accounts: null, leaving: null, notes: {}, isDefault: null };
+  #state: SettingsState = { open: false, accounts: null, unread: false, leaving: null, notes: {}, isDefault: null };
   #listeners = new Set<() => void>();
   // Changes with each reading, so an older one can't answer over a newer.
   #reading = 0;
+  // Where Skink's AI should run has to be asked, once the page is closed.
+  #asks = false;
 
   constructor(host: SettingsHost) {
     this.#host = host;
@@ -80,42 +87,53 @@ export class Settings {
   }
 
   open(): void {
-    if (!this.#state.open) this.#set({ open: true, notes: {} });
+    if (!this.#state.open) this.#set({ open: true });
     void this.refresh();
   }
 
+  /** The notes go now, not when it opens: one that comes after is still to be
+   * read the next time. */
   close(): void {
-    this.#set({ open: false });
+    this.#set({ open: false, notes: {} });
+    this.#askNow();
+  }
+
+  #askNow(): void {
+    if (!this.#asks) return;
+    this.#asks = false;
+    this.#host.ask();
   }
 
   /** Also when the window gets the keyboard back: the system asks its own
    * question about the default browser, and says nothing when it's answered. */
   async refresh(): Promise<void> {
     const reading = ++this.#reading;
+    let unread = false;
     const [accounts, isDefault] = await Promise.all([
-      this.#host.accounts().catch(() => this.#state.accounts),
+      this.#host.accounts().catch(() => {
+        unread = true;
+        return this.#state.accounts;
+      }),
       this.#host.isDefaultBrowser().catch(() => null),
     ]);
-    if (reading === this.#reading) this.#set({ accounts, isDefault });
+    if (reading === this.#reading) this.#set({ accounts, unread, isDefault });
   }
 
   async signOut(account: SignedInAccount): Promise<void> {
     if (this.#state.leaving !== null) return;
     const { provider } = account;
     this.#set({ leaving: account.id, notes: { ...this.#state.notes, [provider]: undefined } });
-    let result: SignOutResult = { outcome: "failed", lost: false };
-    try {
-      result = await this.#host.signOut(account);
-    } catch {
-      // Whatever went wrong, the list below says who is still signed in.
-    }
+    // Nothing came back, so nothing is known about the provider.
+    const result = await this.#host.signOut(account).catch(() => null);
     await this.refresh();
-    const note = signOutNote(provider, result.outcome);
+    const note = result ? signOutNote(provider, result.outcome) : "Skink couldn’t sign you out. Try again later.";
     this.#set({ leaving: null, notes: { ...this.#state.notes, [provider]: note || undefined } });
-    if (!result.lost) return;
-    // What's left to know has to be read before the next question covers it.
-    if (!note) this.close();
+    if (!result?.lost) return;
     this.#host.lost();
+    this.#asks = true;
+    // What's left to know has to be read before the question covers it.
+    if (!this.#state.open) this.#askNow();
+    else if (!note) this.close();
   }
 
   async makeDefault(): Promise<void> {
