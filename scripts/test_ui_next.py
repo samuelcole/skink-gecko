@@ -1294,6 +1294,123 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: marks() == [False, True], "a ticked-off task to lose its mark")
 
+    def test_the_open_row_is_marked(self):
+        """Exactly one row, or none, carries the open mark (a filled
+        background plus a solid inline-start bar, aria-current="true" on
+        its own name button and data-open on the row) as the open item
+        changes: showing a row, starting a new one (which opens it too),
+        switching to a different row, finishing with Done (which closes
+        the conversation, since there's nothing left to type), undoing
+        that, and removing the open row. The mark never moves a row's own
+        box, name, checkbox or actions — compared only between alike run
+        states, with nothing mid-run and the list at the same width in
+        both (narrow, since something stays open throughout but the one
+        row)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+        (self.data_root / "go").touch()
+
+        def marked():
+            return m.execute_script("""
+                return [...document.querySelectorAll('[data-testid=item]')].map(li => {
+                    const btn = li.querySelector('[data-testid=item-open]');
+                    const dataOpen = li.dataset.open === "true";
+                    const current = btn.getAttribute("aria-current") === "true";
+                    if (dataOpen !== current) throw new Error(`data-open ${dataOpen} but aria-current ${current}`);
+                    return dataOpen;
+                });
+            """)
+
+        def geometry(i):
+            # The row's own height is left out: a status line's height is
+            # its own, separate, already out-of-scope source of movement
+            # (Stop appearing while working, the status text's own length),
+            # unrelated to the mark. x and width still catch the mark
+            # taking any layout space of its own.
+            return m.execute_script("""
+                const li = document.querySelectorAll('[data-testid=item]')[arguments[0]];
+                const rect = e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+                const row = rect(li);
+                return {
+                    row: [row[0], row[2]],
+                    name: rect(li.querySelector('[data-testid=item-open]')),
+                    check: rect(li.querySelector('[data-testid=item-check]')),
+                    edit: rect(li.querySelector('[data-testid=item-edit]')),
+                    remove: rect(li.querySelector('[data-testid=item-remove]')),
+                };
+            """, script_args=[i])
+
+        self.add_item(m, "say first")
+        self.add_item(m, "say second")
+        self.add_item(m, "say third")
+        self.assertEqual(marked(), [False, False, False], "nothing open yet")
+
+        # Show: opening a row marks only it.
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
+        self.wait(lambda: marked() == [True, False, False], "only the opened row is marked")
+        unmarked_second = geometry(1)
+        self.screenshot(m, f"{self._testMethodName}-first-open")
+
+        # Switch: opening a different row moves the mark, it doesn't also
+        # leave it behind on the one before.
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: marked() == [False, True, False], "the mark follows, not stays on the row before")
+        self.assertEqual(geometry(1), unmarked_second, "becoming marked must not move the row's own parts")
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: marked() == [True, False, False], "and back again")
+        self.assertEqual(geometry(1), unmarked_second, "losing the mark must not move the row's own parts either")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: marked() == [False, True, False], "switched again, for what follows")
+
+        # Start: running a new item both starts and opens it, marking only it.
+        self.run_item(m, "say fourth")
+        self.wait(lambda: marked() == [False, False, False, True], "a newly started item is the one marked")
+        self.screenshot(m, f"{self._testMethodName}-fourth-started")
+
+        # Done, with an empty reply box: closes the conversation outright
+        # (there's nothing left to look at), so nothing is marked.
+        self.wait(lambda: self.rows(m)[3]["status"] != "Working…", "the fourth to settle", 30)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: marked() == [False, False, False, False], "Done closes the conversation; nothing stays marked")
+
+        # Undo (the row's own checkbox, not the composer): the task
+        # becomes open again, but nothing reopens its conversation by
+        # itself, so still nothing is marked.
+        self.real_click(m, "[data-testid=item]:nth-child(4) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[3]["state"] == "open", "undone")
+        time.sleep(1)
+        self.assertEqual(marked(), [False, False, False, False], "undoing doesn't reopen anything, so nothing is marked")
+
+        # Remove: taking away the open row leaves nothing marked, not a
+        # stray mark on whichever row now sits where it did.
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-open]")
+        self.wait(lambda: marked() == [False, False, True, False], "the third, open")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-remove]")
+        self.wait(lambda: len(self.rows(m)) == 3, "the row removed")
+        self.assertEqual(marked(), [False, False, False], "removing the open row leaves nothing marked behind")
+
+        # A row with the needs-you dot too, alongside the open mark on a
+        # different row: the two must read as separate things.
+        self.add_item(m, "ask something")
+        self.wait(lambda: m.execute_script(
+            "return !!document.querySelector('[data-testid=item]:last-child [role=img][aria-label=\"Needs you\"]')"),
+            "its dot")
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: marked()[0], "the first row, open and marked, beside the dot on the last")
+        self.screenshot(m, f"{self._testMethodName}-marked-row-and-a-dot-on-another-row")
+
+        m.execute_script("""
+            document.querySelector('[data-testid=item]:nth-child(2) [data-testid=item-open]').focus();
+        """)
+        self.screenshot(m, f"{self._testMethodName}-keyboard-focus-on-a-different-row")
+
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches"), "dark mode")
+        self.screenshot(m, f"{self._testMethodName}-dark-mode")
+
     def test_done_finishes_a_task_that_never_started(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -2100,7 +2217,18 @@ class UINext(unittest.TestCase):
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
         time.sleep(0.6)
-        self.screenshot(m, f"{self._testMethodName}-no-page")
+        self.screenshot(m, f"{self._testMethodName}-with-a-task-open-and-no-page-the-notice-still-sits-in-the-middle-column")
+        # The container itself, not a short line centered inside it: a line
+        # narrow enough can land inside the middle column by coincidence
+        # even when its container reaches past both ends, so this must
+        # check the extent #notices itself was actually given.
+        columns = lambda: m.execute_script("""
+            const list = document.getElementById("root").getBoundingClientRect();
+            const conv = document.getElementById("conversation-root").getBoundingClientRect();
+            const box = document.getElementById("notices").getBoundingClientRect();
+            return box.width > 0 && box.left >= list.right && box.right <= conv.left;
+        """)
+        self.assertTrue(columns(), "with no page, the line's own box must stay between the list and the conversation, not spill under either")
         above = lambda name: m.execute_script("""
             const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
             const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
@@ -2120,13 +2248,14 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         on_page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files"
-        def back():
-            self.real_click(m, "[data-testid=back]")
-            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
+        # No back button in the three-column shell, and so no state that
+        # means "nothing open": the list, whichever item is open and that
+        # item's own page or conversation all show together. Switching away
+        # from an item is opening a different one; run_item's own add box
+        # doesn't need anything closed first.
         self.run_item(m, f"open {url}")
         self.wait(on_page, "the first item's page")
         self.download(m, "later")
-        back()
         self.run_item(m, f"open {url}?second")
         self.wait(on_page, "the second item's page")
         go.set()
@@ -2137,8 +2266,6 @@ class UINext(unittest.TestCase):
         while time.monotonic() < deadline:
             self.assertEqual(self.notices(m), [], "not over another task's page")
             time.sleep(0.2)
-        back()
-        self.assertEqual(self.notices(m), [], "not over the list")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: self.notices(m) == ["later.txt downloaded to Saved here."], "the line, on its own task")
         time.sleep(5)
@@ -2149,7 +2276,7 @@ class UINext(unittest.TestCase):
         self.download(m, "now")
         self.wait(lambda: self.notices(m), "the line")
         time.sleep(4)
-        back()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")  # leaving: a different item
         time.sleep(6)
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: self.notices(m), "the line again")
