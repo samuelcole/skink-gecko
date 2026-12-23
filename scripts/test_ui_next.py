@@ -92,6 +92,8 @@ The to-do list, with a scripted agent, needs no model either:
 Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
 
+- test_offering_tools_never_breaks_a_page: registerTool answers with a promise
+  whatever a page hands it, and the page's tools still run.
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
 - test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
   Skink's AI runs, never Firefox's settings, and closing it changes nothing.
@@ -580,6 +582,86 @@ while True:
         out(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}})
         out(id=m["id"], result={"stopReason": "end_turn"})
 """
+
+
+# Everything a page can hand registerTool, each answer noted in the page's title.
+WEBMCP_PAGE = r"""<!doctype html><title>working</title><body>loading<script>
+const errors = [];
+addEventListener("error", e => errors.push(e.message));
+const got = {}, mc = document.modelContext;
+const tool = (name, more) => ({name, description: name, inputSchema: {type: "object", properties: {}},
+                               execute: async input => ({name, input}), ...more});
+// What a call gives back. `own`: the very thing a rejection must carry.
+async function answer(run, own) {
+  let promise;
+  try { promise = run(); } catch (e) { return "threw " + e; }
+  if (!(promise instanceof Promise)) return "not a promise: " + promise;
+  try {
+    const value = await promise;
+    return value === undefined ? "resolved" : "resolved with " + value;
+  } catch (e) {
+    if (own) return e === own ? "the same" : "another error: " + e;
+    return [e.name, e instanceof Error || e instanceof DOMException];
+  }
+}
+const plain = run => { try { return String(run()); } catch (e) { return "threw " + e; } };
+(async () => {
+  // As a site does it, before it draws anything.
+  mc.registerTool(tool("site")).catch(() => {});
+  document.body.innerHTML = "<article>The article</article>";
+  got.article = document.querySelector("article").textContent;
+})().catch(e => { got.article = String(e); }).then(async () => {
+  got.good = await answer(() => mc.registerTool(tool("good")));
+  got.twice = await answer(() => mc.registerTool(tool("good", {execute: async () => "the second"})));
+  got.nothing = await answer(() => mc.registerTool());
+  got.null = await answer(() => mc.registerTool(null));
+  got.number = await answer(() => mc.registerTool(5));
+  got.empty = await answer(() => mc.registerTool({}));
+  got["no execute"] = await answer(() => mc.registerTool({name: "x", description: "x"}));
+  got["no name"] = await answer(() => mc.registerTool(tool("")));
+  got["bad name"] = await answer(() => mc.registerTool(tool("not a name")));
+  got["long name"] = await answer(() => mc.registerTool(tool("x".repeat(129))));
+  const own = new RangeError("the page's own");
+  got["own error"] = await answer(() => mc.registerTool({get name() { throw own; }}), own);
+  got["own schema error"] = await answer(() => mc.registerTool(tool("s1", {inputSchema: {toJSON() { throw own; }}})), own);
+  const cyclic = {}; cyclic.self = cyclic;
+  got["cyclic schema"] = await answer(() => mc.registerTool(tool("s2", {inputSchema: cyclic})));
+  got["bigint schema"] = await answer(() => mc.registerTool(tool("s3", {inputSchema: {n: 1n}})));
+  got["schema says undefined"] = await answer(() => mc.registerTool(tool("s4", {inputSchema: {toJSON() {}}})));
+  const reason = {why: "the page's own"};
+  got.aborted = await answer(() => mc.registerTool(tool("a1"), {signal: AbortSignal.abort(reason)}), reason);
+  const now = new AbortController();
+  got["aborted at once"] = await answer(() => { const p = mc.registerTool(tool("a2"), {signal: now.signal}); now.abort(reason); return p; }, reason);
+  const later = new AbortController();
+  got["aborted later"] = await answer(() => mc.registerTool(tool("a3"), {signal: later.signal}));
+  later.abort();
+  const pretend = new AbortController();
+  got["pretend abort"] = await answer(() => mc.registerTool(tool("pretend"), {signal: pretend.signal}));
+  pretend.signal.dispatchEvent(new Event("abort"));
+  got["pretend signal"] = await answer(() => mc.registerTool(tool("a4"), {signal: {}}));
+  got["bad options"] = await answer(() => mc.registerTool(tool("a5"), 5));
+  got["registered while read"] = await answer(() => mc.registerTool(tool("nested", {inputSchema: {toJSON() {
+    mc.registerTool(tool("nested")).catch(() => {}); return {type: "object"}; }}})));
+  const forty = await Promise.all(Array.from({length: 40}, (_, n) => answer(() => mc.registerTool(tool("tool-" + n)))));
+  got.forty = forty.filter(a => a === "resolved").length;
+  got.addTool = plain(() => navigator.modelContext.addTool({name: "old", description: "old", inputSchema: {type: "object"}, handler: input => ({name: "old", input})}));
+  got["bad addTool"] = plain(() => navigator.modelContext.addTool(null));
+  const fill = Array.from({length: 64}, (_, n) => "fill-" + n), full = [];
+  for (const name of fill) full.push(await answer(() => mc.registerTool(tool(name))));
+  got["too many"] = full.at(-1);
+  got.unregisterTool = plain(() => mc.unregisterTool("never there"));
+  got["bad unregisterTool"] = plain(() => mc.unregisterTool({toString() { throw own; }}));
+  for (const name of fill) mc.unregisterTool(name);
+  const frame = document.createElement("iframe");
+  frame.src = "frame.html";
+  await new Promise(done => { frame.onload = done; document.body.append(frame); });
+  got.frame = typeof frame.contentDocument.modelContext;
+  got.assigned = (() => { "use strict"; const mine = {}; try { navigator.modelContext = mine; return navigator.modelContext === mine; } catch (e) { return String(e); } })();
+  got["newer parts"] = [typeof window.toolManager, typeof mc.getTools, typeof mc.waitForToolsUntil];
+  got.errors = errors;
+  document.title = JSON.stringify(got);
+}).catch(e => { document.title = JSON.stringify({...got, failed: String(e)}); });
+</script>"""
 
 
 class StandIn(BaseHTTPRequestHandler):
@@ -8382,6 +8464,102 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertIn("result", reply(), label)
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
+
+    def test_offering_tools_never_breaks_a_page(self):
+        """registerTool answers with a promise, as WebMCP's draft says, and
+        nothing a page hands it comes back as an exception. One real site shows
+        only an error page when it does."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "frame.html").write_text("<!doctype html><title>frame</title>")
+        (folder / "tools.html").write_text(WEBMCP_PAGE)
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{server.server_port}/tools.html")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        title = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") or ""
+        self.wait(lambda: title().startswith("{"), "the page to finish", timeout=30)
+        got = json.loads(title())
+        invalid = ["InvalidStateError", True]
+        for case, want in {
+            "article": "The article", "good": "resolved", "twice": invalid,
+            "nothing": ["TypeError", True], "null": ["TypeError", True], "number": ["TypeError", True],
+            "empty": ["TypeError", True], "no execute": ["TypeError", True], "no name": invalid, "bad name": invalid,
+            "long name": invalid, "own error": "the same", "own schema error": "the same",
+            "cyclic schema": ["TypeError", True], "bigint schema": ["TypeError", True], "schema says undefined": ["TypeError", True],
+            "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
+            "pretend signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
+            "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
+            "bad unregisterTool": "undefined", "assigned": True, "newer parts": ["undefined"] * 3, "errors": [],
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(got.get(case), want)
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.map(tool => tool.name) ?? [];
+        """)
+        want = sorted(["site", "good", "nested", "pretend", "old"] + [f"tool-{n}" for n in range(40)])
+        self.wait(lambda: sorted(offered()) == want, f"the page's tools to reach the browser: {offered()}")
+        for name in ("site", "good", "old", "tool-39"):
+            with self.subTest(runs=name):
+                self.assertEqual(m.execute_async_script("""
+                    const [name, done] = arguments;
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("PageActions")
+                      .sendQuery("PageActions:Call", {id: name, tool: name, input: {n: 1}}).then(done, e => done(String(e)));
+                """, script_args=[name]), {"ok": True, "result": {"name": name, "input": {"n": 1}}})
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_agent_runs_a_tool_offered_with_a_promise(self):
+        """The page draws itself only after registerTool().catch(), as a real site does."""
+        used = []
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/used":
+                    used.append(self.path)
+                body = b"""<!doctype html><title>Site</title><script>
+                    addEventListener("DOMContentLoaded", async () => {
+                      const tool = {name: "look", description: "Look", inputSchema: {type: "object", properties: {}},
+                                    async execute() { await fetch("/used"); return "ok"; }};
+                      document.modelContext.registerTool(tool).catch(() => {});
+                      await document.modelContext.registerTool({...tool, name: "second"});
+                      document.body.innerHTML = "<h1>The article</h1>";
+                      document.title = "Drawn";
+                    });</script>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        opening = dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))
+        self.run_item(m, "Open the site. CALL " + json.dumps([opening]))
+        self.wait(lambda: turns() and idle(), "the site", timeout=30)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Drawn", "the page to draw itself")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length === 2;
+        """), "its tools")
+        tool = dict(name=f"pages__127_0_0_1_{server.server_port}_page__look", arguments={})
+        self.real_type(m, "[data-testid=composer-input]", "Look. CALL " + json.dumps([tool]) + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')"),
+                  "the question about the tool", timeout=30)
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: used, "the tool to run", timeout=30)
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
