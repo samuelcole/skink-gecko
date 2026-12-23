@@ -6322,7 +6322,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.pick_otari(m, server)
                 self.answer_question(m, True, "Use Otari?", server.api, "search words go to a separate web search service")
             self.wait(lambda: any(row["name"] == name and row["status"] == "Ready" for row in self.rows(m)) or
-                      answer in m.execute_script("return document.getElementById('root').innerText"), f"{name} to finish", 60)
+                      answer in m.execute_script("return document.getElementById('conversation-root').innerText"), f"{name} to finish", 60)
             at = [row["name"] for row in self.rows(m)].index(name)
             if not self.rows(m)[at]["open"]:
                 self.real_click(m, f"[data-testid=item]:nth-child({at + 1}) [data-testid=item-open]")
