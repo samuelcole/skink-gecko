@@ -61,8 +61,9 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       data-testid="choice"
       className="skink-choice"
       aria-labelledby="skink-choice-title"
-      onCancel={event => {
-        event.preventDefault();
+      // Escape. Never prevent this one: Firefox then crashes, as it looks for a
+      // process that only web pages have (WindowContext::ConsumeHistoryActivation).
+      onCancel={() => {
         setServer(null);
         choice.cancel();
       }}
