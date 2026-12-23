@@ -36,6 +36,15 @@ export function onlyAddress(words: string): string | null {
   return url?.href ?? null;
 }
 
+/** The same for an address typed on its own, which may name a port. "open"
+ * before it is a request, for Skink. */
+export function typedAddress(words: string): string | null {
+  const text = words.trim();
+  if (!text || /\s/.test(text)) return null;
+  const bare = /^[^/:@?#]+\.[^/:@.?#\d][^/:@.?#]*(:\d+)?([/?#]|$)/.test(text);
+  return (webUrl(text) ?? (bare ? webUrl(`https://${text}`) : null))?.href ?? null;
+}
+
 type OnLink = (url: string) => void;
 
 function children(tokens: Token[] | undefined, onLink: OnLink): ReactNode[] {
