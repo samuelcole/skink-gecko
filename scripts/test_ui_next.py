@@ -3146,6 +3146,211 @@ class UINext(unittest.TestCase):
         self.wait(lambda: showing() == before_switch, "the task's own page, unchanged by the cancelled click")
         self.assertIsNone(self.marked_text(m), "nor once that task is shown again")
 
+    def test_a_quotation_never_shows_invented_or_untold_words(self):
+        """The mark can still find its own, real, shorter part, but a
+        passage shows only when the whole quote — not just what's before
+        an ellipsis, and not a #words fallback to a whole element — is
+        really there."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "woods.html").write_text(
+            "<!doctype html><meta charset=utf-8><title>Woods</title>"
+            "<p>I went to the woods because I wished to live deliberately.</p>"
+            "<p>finds \u0391\u03a3 now</p>")
+        base = self.pages_server(folder)
+        url = base + "/woods.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def calls(calls_, send):
+            used.unlink(missing_ok=True)
+            send("use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        ask = lambda calls_: calls(calls_, lambda text: self.run_item(m, text))
+        reply = lambda calls_: calls(calls_, lambda text: self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER))
+
+        def point(quote):
+            return m.execute_async_script("""
+                const [quote, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+                  .sendQuery("Skink:Point", {quote}).then(done, e => done({error: String(e)}));
+            """, script_args=[quote])
+
+        # A continuation past "..." that was never there: the mark still
+        # finds its own, shorter, real part, but no quotation shows words
+        # the page never had.
+        results = ask([["webpane_open", {"url": url}],
+                       ["webpane_point", {"text": "I went to the woods... and hated it"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.assertEqual(self.marked_text(m), "I went to the woods", "the mark still finds its own, real part")
+        self.assertEqual(len(self.quote_rows(m)), 0, "no quotation for words the page never had")
+
+        # The exact, whole quote really is there: a quotation shows normally.
+        results = reply([["webpane_point", {"text": "I went to the woods because I wished to live deliberately."}]])
+        self.assertFalse(results[0]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "a genuine whole quote still shows")
+
+        # Greek final sigma is context-dependent (word-final "\u03c2" vs plain
+        # "\u03c3"): folding the whole page agrees with the quote, but #words'
+        # own per-character fold doesn't see that context and falls back to
+        # the whole element, which must not pass as found either.
+        found = point("finds \u03b1\u03c2 now")
+        self.assertTrue(found["ok"], found)
+        self.assertFalse(found["whole"], "a fallback match to a whole element is not a real passage")
+
+    def test_a_site_only_quotation_matches_www_and_ipv6_hosts(self):
+        """The page's own host can have "www." where the agent's saved
+        site never does, and loses the brackets an IPv6 site keeps:
+        neither must stop a no-url quotation from matching the page
+        already on show."""
+        import socket
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>A</title><p>Find the cat here.</p>")
+        www_base = self.pages_server(folder)
+        www_port = www_base.rsplit(":", 1)[1]
+
+        class IPv6Server(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        v6 = self.enterContext(IPv6Server(("::1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=v6.serve_forever, daemon=True).start()
+        self.addCleanup(v6.shutdown)
+
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def calls(calls_, send):
+            used.unlink(missing_ok=True)
+            send("use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        ask = lambda calls_: calls(calls_, lambda text: self.run_item(m, text))
+        reply = lambda calls_: calls(calls_, lambda text: self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER))
+
+        # A page shown under "www.localhost" (RFC 6761: resolves to loopback
+        # locally, no network or hosts-file edit needed) against a site the
+        # agent would have already stripped "www." from.
+        www_url = f"http://www.localhost:{www_port}/a.html"
+        results = ask([["webpane_open", {"url": www_url}],
+                       ["webpane_point", {"text": "find the cat here", "_omitUrl": True, "_site": "localhost"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
+        self.click_quote(m)
+        self.wait(lambda: self.marked_text(m) == "Find the cat here", "www. on the page must not block a www.-less site")
+
+        # A page shown under its own IPv6 loopback address, which uri.host
+        # gives with no brackets, against a site that keeps them as the
+        # agent does.
+        v6_url = f"http://[::1]:{v6.server_port}/a.html"
+        results = reply([["webpane_open", {"url": v6_url}],
+                         ["webpane_point", {"text": "find the cat here", "_omitUrl": True, "_site": "[::1]"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 2, "the second quotation to appear")
+        self.click_quote(m, 1)
+        self.wait(lambda: self.marked_text(m) == "Find the cat here", "bracketed site must still match uri.host's own [::1]")
+
+    def test_a_cancelled_quotation_click_says_nothing(self):
+        """A click superseded by a newer one puts the site's own line
+        back, with nothing announced — not "Couldn't open the page": a
+        second quotation, a task switch or moving on isn't a failure."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>A</title><p>Find the cat here.</p>")
+        base = self.pages_server(folder)
+        a_url = base + "/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def ask(calls_):
+            used.unlink(missing_ok=True)
+            self.run_item(m, "use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        results = ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
+
+        # Only turned on now: the setup call above must run unpaused.
+        m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", true)')
+        self.addCleanup(lambda: m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", false)'))
+        paused = lambda: m.execute_script('return Services.prefs.getBoolPref("skink.test.pointPaused", false)')
+        release = lambda: m.execute_script('Services.prefs.setBoolPref("skink.test.pointPaused", false)')
+
+        # The first click is held, with the actor's own reply already in
+        # hand, so the second can genuinely supersede it before it settles.
+        self.click_quote(m)
+        self.wait(paused, "the first click paused with its reply already in hand")
+        self.click_quote(m)
+        release()
+        self.wait(lambda: self.marked_text(m) == "Find the cat here", "the later click's own answer")
+        self.assertEqual(self.quote_rows(m)[0]["site"], "127.0.0.1", "the superseded click said nothing wrong")
+        self.assertNotEqual(self.quote_rows(m)[0]["site"], "Couldn’t open the page")
+
+    def test_a_quotation_outcome_reaches_the_accessibility_tree(self):
+        """The outcome belongs in the label a screen reader already reads,
+        and is announced once from a live region outside the button —
+        never only from a live region nested inside it."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>A</title><p>Find the cat here.</p>")
+        base = self.pages_server(folder)
+        a_url = base + "/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def ask(calls_):
+            used.unlink(missing_ok=True)
+            self.run_item(m, "use " + json.dumps(calls_))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls_), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        def live_region():
+            """The quotation's own live region, its sibling in .skink-quotes
+            (not some other aria-live region, like the task status line):
+            its text, and whether it's a descendant of the button itself
+            (which it must not be)."""
+            return m.execute_script("""
+                const button = document.querySelector('[data-testid=quote]');
+                const region = button.parentElement.querySelector(':scope > [aria-live="polite"]');
+                if (!region) return null;
+                return {text: region.textContent, insideButton: button.contains(region),
+                        area: region.getBoundingClientRect().width * region.getBoundingClientRect().height};
+            """)
+
+        results = ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
+        self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
+        self.assertIsNone(live_region(), "nothing to announce before any click")
+
+        # The words are gone: the label itself says so, with the site
+        # still in it, and a live region outside the button announces it,
+        # taking no visible space.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('p').textContent = 'removed'")
+        self.click_quote(m)
+        self.wait(lambda: self.quote_rows(m)[0]["gone"], "the quotation to say the words are gone")
+        label = self.quote_rows(m)[0]["label"]
+        self.assertIn("No longer on the page", label, "the outcome belongs in the label itself")
+        region = live_region()
+        self.assertIsNotNone(region, "an outcome worth announcing needs a live region")
+        self.assertFalse(region["insideButton"], "a live region inside a button isn't reliably announced")
+        self.assertLessEqual(region["area"], 1, "the announcement must take no visible space")
+        self.assertIn("No longer on the page", region["text"])
+
     def test_a_passage_names_the_page_it_was_really_found_on(self):
         """webpane_point's own address comes from the page's actor, read in
         the same step as the find itself: moved on by the time the host

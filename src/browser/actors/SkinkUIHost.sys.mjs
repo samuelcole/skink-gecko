@@ -29,22 +29,19 @@
 // it, so a navigation or a tool change while the user answers a permission
 // prompt can't reach the page. No other page tool exists here: when to look
 // something up, the search itself and the words for each step are the
-// agent's. A successful webpane_point also carries structuredContent (read
-// by skink-agent, see its own Task records doc): the quotation's own text
-// and the live document's exposable address, never the model's or the
-// page's — the one thing Gecko alone can vouch for.
+// agent's. A successful webpane_point also carries structuredContent (see
+// skink-agent's own Task records doc): the quotation's text and the live
+// page's exposable address, the one thing Gecko alone can vouch for.
 //
 // An online model starts, and a conversation moves to one, only after a yes
 // to one of SkinkProviders' questions. Which model gets a message is decided
 // here for every prompt; the bundle can't name one in a prompt.
 //
-// "pane.point" marks a quotation the shell shows under an answer (a click,
-// not the agent's own webpane_point, which is pointAt above): the page on
-// show if its address already matches, otherwise that address opened first
-// in the session's own pane, the same safety rules as "webpane_open". It
-// runs with no agent connection at all and asks for no permission; a later
-// click, or the session leaving view ("pane.place" going false) or closing,
-// cancels an older one still loading.
+// "pane.point" marks a quotation the shell shows under an answer, by a
+// click rather than webpane_point's own agent call: it opens the right
+// page first under webpane_open's own rules, with no agent connection or
+// permission needed. A later click, or the session leaving view or
+// closing, cancels an older one still loading.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths,
@@ -520,10 +517,8 @@ export function connect(window) {
     ].join("\n\n") };
   }
 
-  // Test only, reached solely through the hook above: resolves once a
-  // check clears "skink.test.pointPaused", polling rather than one timer
-  // so a check can set it again before the point call that notices it
-  // ever reads it, with no race of its own either way.
+  // Test only: polls until a check clears "skink.test.pointPaused", so it
+  // can set the pref again before this is next read, with no race either way.
   function testPointPause() {
     Services.prefs.setBoolPref("skink.test.pointPaused", true);
     return new Promise(resolve => {
@@ -543,32 +538,18 @@ export function connect(window) {
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
-    const found = await askPage(global, "Skink:Point", { quote }, signal);
-    // Test only (skink.spike.testHooks): held open here, with the actor's
-    // own reply already in hand, so a check can force a navigation or a
-    // task switch into this exact gap before anything below reads the
-    // pane again — never a sleep standing in for that order.
-    if (Services.prefs.getBoolPref("skink.spike.testHooks", false)) await testPointPause();
-    if (signal.aborted) return { text: "Stopped", isError: true };
-    const shown = webDocument(pane.browser);
-    if (shown?.global !== global) {
-      return { text: "The page changed before the passage was marked. Read it again.", isError: true };
+    const found = await markQuoted(pane, quote, global, signal);
+    if (!found.ok) {
+      if (found.reason === "stale") {
+        return { text: signal.aborted ? "Stopped" : "The page changed before the passage was marked. Read it again.", isError: true };
+      }
+      return { text: found.reason === "cantOpen" ? "The page isn't answering." : found.error || "That passage is not on this page.", isError: true };
     }
-    if (!found) return { text: "The page isn't answering.", isError: true };
-    if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
-    // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
-    // The agent keeps this for later (a quotation button under its own
-    // answer), so it must be the live document's own address, never the
-    // model's or the page's own text. The page's own actor reads its
-    // address in the same step as the find itself (never re-read here,
-    // from the pane, once the reply has arrived: the person may already
-    // be looking at another page by then) — the same exposable address
-    // (no user name or password) webpane_read gives for the same reason.
-    // Its own document could in principle have been replaced in the
-    // instant between that read and this reply reaching here; without a
-    // url there's nothing to show safely, so the passage is left out.
-    return typeof found.url === "string"
+    // The address is the actor's own, read with the find itself, never
+    // re-read from the pane here. No passage without it, or without the
+    // actor's own word that the whole quote, not just what got marked, is
+    // really a continuous run on the page.
+    return found.whole && typeof found.url === "string"
       ? { text: "Highlighted.", structuredContent: { passage: { text: quote, url: found.url } } }
       : { text: "Highlighted." };
   }
@@ -585,10 +566,8 @@ export function connect(window) {
     }));
   }
 
-  // Without the query and the fragment: what a page's own address and a
-  // quotation's saved one are compared by, so a URL that only differs in
-  // those still counts as the page already on show. Accepts an nsIURI, a
-  // URL, or a href string.
+  // A page's own address and a quotation's saved one, without the query or
+  // fragment, so only those still count as the page already on show.
   function addressKey(address) {
     try {
       const href = typeof address === "string" ? address : address.spec ?? address.href;
@@ -604,25 +583,32 @@ export function connect(window) {
     return key !== null && key === addressKey(b);
   }
 
+  // uri.host may have "www." where the agent's site never does, and never
+  // has the brackets an IPv6 site keeps: strip both before comparing.
+  function sameHost(uriHost, site) {
+    return uriHost.replace(/^www\./i, "") === site.replace(/^\[|\]$/g, "");
+  }
+
   // Marks a quotation's own words on the page already loaded in `pane`, the
   // shared tail of pointAt (the agent's own webpane_point) and
   // pointPassage (a click on a quotation button) once each has its page.
   async function markQuoted(pane, quote, global, signal) {
     const found = await askPage(global, "Skink:Point", { quote }, signal);
-    if (signal.aborted) return { ok: false, reason: "stale" };
-    if (webDocument(pane.browser)?.global !== global) return { ok: false, reason: "stale" };
+    // Test only (skink.spike.testHooks): held open here, with the actor's
+    // own reply already in hand, so a check can force a navigation or a
+    // task switch into this exact gap, never a sleep standing in for order.
+    if (Services.prefs.getBoolPref("skink.spike.testHooks", false)) await testPointPause();
+    if (signal.aborted || webDocument(pane.browser)?.global !== global) return { ok: false, reason: "stale" };
     if (!found) return { ok: false, reason: "cantOpen" };
-    if (!found.ok) return { ok: false, reason: "notFound" };
+    if (!found.ok) return { ok: false, reason: "notFound", error: found.error };
     // A page out of sight may be laid out at another size once it shows.
     pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
-    return { ok: true };
+    return { ok: true, whole: found.whole, url: found.url };
   }
 
-  // A click on a quotation button, under a session's own conversation:
-  // mark it if the page on show is already the one it's from, otherwise
-  // open that page first (never into another session's pane), then mark.
-  // Cancelled by a newer click for the same session, by that session
-  // leaving view, or by it closing (see pane.place/pane.close below).
+  // Marks the page already on show if it's the quotation's own, else opens
+  // it first in this session's own pane. Cancelled by a newer click, or the
+  // session leaving view or closing (pane.place/pane.close below).
   async function pointPassage(session, text, url, site) {
     pointAbort.get(session)?.abort();
     const controller = new AbortController();
@@ -631,13 +617,11 @@ export function connect(window) {
     try {
       const pane = panes.get(session);
       const current = pane && webDocument(pane.browser);
-      const here = current && (url ? sameAddress(current.uri, url) : site && current.uri.host === site);
+      const here = current && (url ? sameAddress(current.uri, url) : site && sameHost(current.uri.host, site));
       if (here) return await markQuoted(pane, text, current.global, signal);
       if (!url) return { ok: false, reason: "cantOpen" };
-      // The same path and the same safety rules as webpane_open itself
-      // (a 4xx/5xx response, a net error, a stuck load that loses to a
-      // newer one — openPane already knows what each of those means for
-      // this pane), rather than a second copy of that logic here.
+      // openPane already knows what a 4xx/5xx, a net error or a losing
+      // load means for this pane; no second copy of that logic here.
       const opened = await openPane(session, { url: url.href }, signal);
       if (signal.aborted) return { ok: false, reason: "stale" };
       if (opened.isError) return { ok: false, reason: "cantOpen" };
@@ -1299,10 +1283,8 @@ export function connect(window) {
         return;
       }
 
-      // A click on a quotation button under a session's own conversation:
-      // not the agent's own webpane_point (pointAt, above, bound through
-      // the MCP pages registry), but the same marking, reached directly by
-      // the shell and re-checked here the way a page-open action is.
+      // A click on a quotation, reached directly from the shell and
+      // re-checked here, rather than through the agent's own webpane_point.
       if (action === "pane.point") {
         const [session, target, origin] = args;
         check(typeof session === "string" && session);

@@ -437,7 +437,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     for (let next; (next = [...el.children].find(has)); ) {
       el = next;
     }
-    const range = this.#words(el, q);
+    const { range, exact } = this.#words(el, q);
     const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
     mark.removeAllRanges();
     mark.addRange(range);
@@ -447,15 +447,16 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    // This document's own address, read here and now (never afterward, by
-    // the host re-reading the pane's currentURI once the reply arrives: by
-    // then the person may already be looking at another page) — the one
-    // place that can say, in the same step as the find itself, which page
-    // these words were really found on.
-    return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec };
+    // Whether `quote` whole, "…"/"..." included, is one continuous run on
+    // the page: words a model added past a real break fail this even when
+    // the mark above still found its own, shorter part.
+    const whole = exact && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
+    // Read here and now, not by the host re-reading the pane afterward:
+    // the person may have moved on by the time a reply gets there.
+    return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec, whole };
   }
 
-  /** The folded words `q` in `el`, whatever elements and spaces they run across; all of `el` if they can't be told apart. */
+  /** The folded words `q` in `el`, whatever elements and spaces they run across; `exact: false` and all of `el` if they can't be told apart. */
   #words(el, q) {
     const doc = this.document;
     const { NodeFilter } = this.contentWindow;
@@ -475,12 +476,12 @@ export class SkinkPageChild extends JSWindowActorChild {
     const at = text.indexOf(letters);
     if (at < 0) {
       range.selectNodeContents(el);
-      return range;
+      return { range, exact: false };
     }
     const [last, end] = from[at + letters.length - 1];
     range.setStart(...from[at]);
     range.setEnd(last, end + 1);
-    return range;
+    return { range, exact: true };
   }
 
   #watch = 0;

@@ -199,7 +199,7 @@
   flex-direction: column;
   align-items: start;
   gap: var(--space-xxsmall, 0.125rem);
-  max-width: 220px;
+  max-width: 100%;
   padding: var(--space-xxsmall, 0.125rem) var(--space-small, 0.5rem);
   border: var(--border-width, 1px) solid var(--border-color-deemphasized, ThreeDShadow);
   border-radius: var(--border-radius-small, 4px);

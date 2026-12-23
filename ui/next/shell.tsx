@@ -132,52 +132,62 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-/** What a click on a quotation found: marked (the site's own line shows
- * again), the words are no longer on the page, or the page couldn't be
- * opened at all. Shown only in this button's own line — never anywhere
- * that would move anything else, and the button is never disabled, so a
- * later click always tries again. */
+/** Nothing moves except this button's own line; never disabled, so a
+ * later click always retries. */
 type QuoteOutcome = "marked" | "gone" | "cantOpen";
 
 function QuoteButton({ passage, wire, session }: { passage: Passage; wire: SkinkWireClient; session: string }) {
   const [outcome, setOutcome] = useState<QuoteOutcome>("marked");
-  // A later click on this same button must be the one whose answer counts;
-  // this button's own state, not a shared one, so a click elsewhere in the
-  // turn never changes what another button says. The host itself cancels
-  // an older request's actual work (see pane.point's own doc).
+  // A newer click, elsewhere or here, must win over a reply still in flight.
   const tokenRef = useRef(0);
+  // Set only for a reply worth announcing, never a stale one; its key
+  // remounts the live region so the same words announce again next time.
+  const [announce, setAnnounce] = useState<{ text: string; key: number } | null>(null);
+
+  const site = passage.site ?? "";
+  function lineFor(o: QuoteOutcome) {
+    return o === "gone" ? "No longer on the page" : o === "cantOpen" ? "Couldn’t open the page" : site;
+  }
 
   function click() {
     const token = ++tokenRef.current;
-    const land = (next: QuoteOutcome) => {
-      if (tokenRef.current === token) setOutcome(next);
+    const land = (next: QuoteOutcome | "stale") => {
+      if (tokenRef.current !== token) return;
+      // A second quotation, a task switch or moving on, not a failure: the
+      // site's own line back, with nothing announced.
+      if (next === "stale") { setOutcome("marked"); return; }
+      setOutcome(next);
+      setAnnounce(prev => ({ text: lineFor(next), key: (prev?.key ?? 0) + 1 }));
     };
     wire.panes
       .point(session, { text: passage.text, url: passage.url, site: passage.site }, "")
-      .then(result => land(result.ok ? "marked" : result.reason === "notFound" ? "gone" : "cantOpen"))
+      .then(result => land(result.ok ? "marked" : result.reason === "stale" ? "stale" : result.reason === "notFound" ? "gone" : "cantOpen"))
       .catch(() => land("cantOpen"));
   }
 
-  const site = passage.site ?? "";
-  // The words and the site, whatever this click answered: a screen reader
-  // always has both, even while the line beneath reads "No longer on the
-  // page" or stays silent about which site that was.
-  const label = site ? `“${passage.text}” — ${site}` : `“${passage.text}”`;
-  const siteLine = outcome === "gone" ? "No longer on the page" : outcome === "cantOpen" ? "Couldn’t open the page" : site;
+  const siteLine = lineFor(outcome);
+  // The outcome too, so a screen reader has it without the separate
+  // announcement below; empty only when there's neither a site nor one yet.
+  const label = siteLine ? `“${passage.text}” — ${siteLine}` : `“${passage.text}”`;
   return (
-    <button
-      type="button"
-      data-testid="quote"
-      className="skink-quote"
-      data-gone={outcome === "gone" || undefined}
-      aria-label={label}
-      onClick={click}
-    >
-      <span className="skink-quote-words">“{passage.text}”</span>
-      <span className="skink-quote-site" aria-live="polite">
-        {siteLine}
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid="quote"
+        className="skink-quote"
+        data-gone={outcome === "gone" || undefined}
+        aria-label={label}
+        onClick={click}
+      >
+        <span className="skink-quote-words">“{passage.text}”</span>
+        <span className="skink-quote-site">{siteLine}</span>
+      </button>
+      {announce && (
+        <span className="skink-visually-hidden" aria-live="polite" key={announce.key}>
+          {announce.text}
+        </span>
+      )}
+    </>
   );
 }
 
