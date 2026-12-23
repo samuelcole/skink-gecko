@@ -16,6 +16,8 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
+
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
 const panes = document.getElementById("panes");
@@ -25,6 +27,7 @@ let shown = null;
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
 const front = new Map();
+const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
@@ -263,6 +266,7 @@ const host = {
     viewing = task;
     shown = front.get(task) ?? null;
     render();
+    notices.open(task);
   },
   // The pages opened beside the list become the task's own.
   adopt(task) {
@@ -274,12 +278,14 @@ const host = {
       frontChanged(task);
     }
     front.delete(null);
+    notices.adopt(task);
   },
   closeTask(task) {
     for (const b of [...panes.children].filter(b => b.skinkTask === task)) {
       host.close(String(b.browserId));
     }
     front.delete(task);
+    notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {
     const b = create();
@@ -369,7 +375,14 @@ window.addEventListener("oop-browser-crashed", e => {
     fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
   }
   wasShown ? show(fresh) : render();
-  SkinkAgent.emit({ type: "error", text: `The page ${url} stopped working${fresh.skinkReloadedAfterCrash ? ", so Skink reloaded it" : ""}.` });
+  const reloaded = !!fresh.skinkReloadedAfterCrash;
+  let name = "This page";
+  try {
+    name = Services.io.newURI(url).displayHost || name;
+  } catch (e) {
+    // An address with no host, such as about:blank.
+  }
+  notices.add({ task: fresh.skinkTask, name, text: reloaded ? "stopped working, so Skink reloaded it." : "stopped working.", failed: !reloaded });
 }, true);
 
 // --- The overlay-stacking demonstration ---------------------------------

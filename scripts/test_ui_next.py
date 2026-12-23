@@ -1938,6 +1938,262 @@ class UINext(unittest.TestCase):
         self.assertEqual(left(), 0, "a closed page's request must be withdrawn")
         self.wait(lambda: self.prompt(m) is None, "the closed page's prompt to go")
 
+    def serve_notice_pages(self):
+        """A page of downloads. Returns its address, and the event that lets /later.txt start and cuts /broken.txt off."""
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # Firefox lets an HTTP/1.0 body end early
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.endswith(".txt"):
+                    if self.path == "/later.txt":
+                        go.wait(60)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    # broken.txt promises more than it sends.
+                    self.send_header("Content-Length", "90000" if self.path == "/broken.txt" else "5")
+                    self.end_headers()
+                    self.wfile.write(b"hello")
+                    if self.path == "/broken.txt":
+                        self.wfile.write(b"hello" * 2000)
+                        go.wait(60)
+                    self.close_connection = True
+                    return
+                body = b"<!doctype html><title>files</title><style>body{background:#c8e6ff}</style><h1>Files</h1>" + b"".join(
+                    b"<p><a download href=/%s.txt id=%s>%s</a>" % (n, n, n) for n in (b"now", b"later", b"broken"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.saved = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "Saved here"
+        self.saved.mkdir()
+        self.notice_prefs = {
+            "browser.download.folderList": 2,
+            "browser.download.dir": str(self.saved),
+        }
+        return f"http://127.0.0.1:{server.server_port}/files", go
+
+    def notices(self, m: Marionette) -> list:
+        return m.execute_script("return [...document.querySelectorAll('.notice:not([leaving])')].map(n => n.querySelector('span').textContent)")
+
+    def download(self, m: Marionette, name: str) -> None:
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.getElementById(arguments[0]).click()", name)
+
+    def kill_page(self, m: Marionette) -> None:
+        m.execute_script("""
+            window.gone = window.skinkPaneHost.selected();
+            Cc["@mozilla.org/processtools-service;1"].getService(Ci.nsIProcessToolsService)
+              .kill(window.gone.browsingContext.currentWindowGlobal.osPid);
+        """)
+        self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
+
+    def test_a_notice_over_the_page(self):
+        """The task on show: a line over the bottom of its page, which moves nothing and goes by itself."""
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        ready = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files"
+        self.wait(ready, "the page")
+        places = lambda: m.execute_script("""
+            return [...document.querySelectorAll("#root, #panes, #panes > *, button, input, textarea")]
+              .filter(e => !e.closest(".notice")).map(e => {
+                const {x, y, width, height} = e.getBoundingClientRect();
+                return [e.localName, e.id || e.dataset.testid || "", x, y, width, height].join(" ");
+              });
+        """)
+        # The turn's end takes Stop away and adds the answer's link: measure after that.
+        self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item-stop]')"), "the turn to end")
+        self.wait(lambda: len({tuple(places()) for _ in range(5) if not time.sleep(0.2)}) == 1, "a still window")
+        before, focus = places(), m.execute_script("return document.activeElement?.dataset.testid ?? document.activeElement?.localName")
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        came = time.monotonic()
+        self.assertEqual(self.notices(m), ["now.txt downloaded to Saved here."])
+        self.assertEqual((self.saved / "now.txt").read_text(), "hello")
+        time.sleep(0.6)
+        self.assertEqual(places(), before, "a notice must not move anything")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid ?? document.activeElement?.localName"), focus)
+        inside = m.execute_script("""
+            const page = window.skinkPaneHost.selected().getBoundingClientRect();
+            const line = document.querySelector(".notice").getBoundingClientRect();
+            return line.width > 100 && line.left >= page.left && line.right <= page.right
+              && line.bottom <= page.bottom && page.bottom - line.bottom < 40;
+        """)
+        self.screenshot(m, self._testMethodName)
+        self.assertTrue(inside, "the line sits over the bottom of the page")
+        time.sleep(max(0, came + 6 - time.monotonic()))
+        self.assertTrue(self.notices(m), "too soon to go")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 5)
+        self.wait(lambda: not m.execute_script("return document.querySelector('.notice')"), "nothing left behind")
+
+        # One about a failure stays until it's dismissed.
+        self.download(m, "broken")
+        # Cut off once it's under way: before that, Firefox shows its own alert.
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.some(d => d.target.path.endsWith("broken.txt"))));
+        """), "the download to be under way")
+        go.set()
+        self.wait(lambda: self.notices(m), "the failure")
+        self.assertEqual(self.notices(m), ["broken.txt didn’t download."])
+        time.sleep(10)
+        self.assertTrue(self.notices(m), "a failure stays")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+        self.real_click(m, ".notice button")
+        self.wait(lambda: not self.notices(m), "Dismiss to work")
+
+        # A crash: reloaded once, then not again.
+        self.kill_page(m)
+        self.wait(lambda: self.notices(m), "the crash notice")
+        self.assertEqual(self.notices(m), ["127.0.0.1 stopped working, so Skink reloaded it."])
+        self.assertFalse(m.execute_script("return !!document.querySelector('.notice:not([leaving]) button')"), "it recovered, so it goes by itself")
+        self.wait(ready, "the reloaded page")
+        self.kill_page(m)
+        self.wait(lambda: len(self.notices(m)) == 2, "the second crash")
+        self.assertEqual(self.notices(m)[1], "127.0.0.1 stopped working.")
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.notice:not([leaving]) button').length"), 1)
+
+        # A page can't fill the window with lines, or push out one about a failure with ones that aren't.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+        """, script_args=[url])
+        self.wait(ready, "the page again")
+        for _ in range(5):
+            self.download(m, "now")
+        self.wait(lambda: len(list(self.saved.glob("now*.txt"))) == 6, "the downloads")
+        time.sleep(1)
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("127.0.0.1 stopped working.", lines)
+        time.sleep(9)
+        self.assertEqual(self.notices(m), ["127.0.0.1 stopped working."], "none were waiting behind those")
+
+        # Nor with failures, but none of those goes before it's dismissed: the last line counts the rest.
+        go.clear()
+        for _ in range(5):
+            self.download(m, "broken")
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """) == 5, "the downloads to be under way")
+        go.set()
+        self.wait(lambda: self.notices(m)[-1].endswith(" didn’t download. Then 3 more failed."), "the count")
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[0], "127.0.0.1 stopped working.")
+
+        # With no page to sit over, a line stays off the buttons.
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-no-page")
+        above = lambda name: m.execute_script("""
+            const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
+            const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
+            return lines.length > 0 && lines.every(r => r.height > 0 && r.top >= 0 && r.bottom <= box.top);
+        """, script_args=[name])
+        self.assertTrue(above("composer"), "the lines sit above the composer")
+        m.find_element("css selector", "[data-testid=composer-input]").send_keys("search")
+        self.real_click(m, "[data-testid=composer-send]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-question")
+        self.assertTrue(above("permission-prompt"), "the lines sit above the question")
+
+    def test_a_notice_waits_for_its_task(self):
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        on_page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files"
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
+        self.run_item(m, f"open {url}")
+        self.wait(on_page, "the first item's page")
+        self.download(m, "later")
+        back()
+        self.run_item(m, f"open {url}?second")
+        self.wait(on_page, "the second item's page")
+        go.set()
+        saved = self.saved / "later.txt"
+        self.wait(lambda: saved.exists() and saved.read_text() == "hello", "the download")
+        # Longer than a line lasts, so its time can't have started yet.
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            self.assertEqual(self.notices(m), [], "not over another task's page")
+            time.sleep(0.2)
+        back()
+        self.assertEqual(self.notices(m), [], "not over the list")
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: self.notices(m) == ["later.txt downloaded to Saved here."], "the line, on its own task")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts when the task is opened")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Leaving before its time is up starts it again.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        back()
+        time.sleep(6)
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: self.notices(m), "the line again")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Another window in front: the line is there, but its time waits.
+        m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
+        self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(9)
+        self.assertTrue(self.notices(m), "nobody has seen it yet")
+        m.execute_script("window.other.close(); window.focus()")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts when the window comes back")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Another window partway through starts its time again too.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
+        self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
+        time.sleep(6)
+        m.execute_script("window.other.close(); window.focus()")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # With Reduce Motion, nothing fades.
+        reduced = lambda on: m.execute_script("""
+            Services.prefs[arguments[0] ? "setIntPref" : "clearUserPref"]("ui.prefersReducedMotion", 1);
+        """, script_args=[on])
+        for on in (False, True):
+            reduced(on)
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches") == on, "the setting")
+            self.download(m, "now")
+            self.wait(lambda: self.notices(m), "the line")
+            length = m.execute_script("return getComputedStyle(document.querySelector('.notice')).transitionDuration")
+            self.assertEqual(length, "0s" if on else "0.4s")
+            self.wait(lambda: not self.notices(m), "the line to go", 12)
+
     def test_asking_to_notify_without_a_click(self):
         port = self.serve_permission_pages()
         m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/nag.html", extra_prefs=self.permission_prefs)
