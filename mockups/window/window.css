@@ -1,0 +1,64 @@
+/* The page is the picture; everything here is the mat around it. One surface, four text sizes (12, 13, 14, 17), and 32 and 36 for the
+   questions in the open space. Serif is for the person's words and that question. Orange is only for what needs the person. */
+:root{color-scheme:light;--mat:#e8eae4;--press:#d8ddd4;--type:#fdfefb;--reply:#f1f4ee;--offer:#dde2d8;--ink:#1d332b;--quiet:#53615a;--hint:#66756d;--poppy:#a33808;--line:#1d332b2b;--field-line:#77847c;--tick:#66756d;--fill:#1d4a3a;--on-fill:#fbfcf8;--focus:#1d4a3a;--edge:#1d332b1f;--shadow:#1d332b24;--serif:Georgia,serif}
+/* Dark is its own set, not an inversion: a green-black mat, soft ink, and pages left exactly as their makers drew them. */
+.dark{color-scheme:dark;--mat:#1f2724;--press:#303b36;--type:#35413b;--reply:#2b3631;--offer:#28322d;--ink:#e2e7df;--quiet:#a3afa7;--hint:#8b988f;--poppy:#f39a63;--line:#dfe8e02e;--field-line:#84958b;--tick:#7f8f86;--fill:#cfdcd0;--on-fill:#18211d;--focus:#a9cbb5;--edge:#ffffff26;--shadow:#00000066}
+*{box-sizing:border-box;margin:0;padding:0}ul{list-style:none}button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;text-align:left}[hidden]{display:none!important}
+body{width:1440px;height:900px;overflow:hidden;position:relative;color:var(--quiet);background:var(--mat);font:13px/18px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.strong{color:var(--ink);font-weight:500}
+.main{height:32px;padding:0 16px;border-radius:8px;background:var(--fill);color:var(--on-fill);font-size:13px;font-weight:600}.plain{height:32px;padding:0 12px;border-radius:8px;color:var(--ink);font-weight:500}
+:focus-visible,.focused{outline:2px solid var(--focus);outline-offset:2px}
+.lights{position:absolute;left:20px;top:18px;display:flex;gap:8px}.lights i{width:12px;height:12px;border-radius:50%;background:#fe6058}.lights i:nth-child(2){background:#ffbd41}.lights i:nth-child(3){background:#2ac641}
+
+/* The box. --p is 0 in the open space and 1 at the top; everything about it follows from that. Its last line never moves: long text grows upward.
+   The place to type is the brightest thing in the open space. At the top it's only an outline, so the page stays the picture. */
+.box{--p:1;position:absolute;z-index:2;left:calc(340px - 124px*var(--p));width:calc(760px + 176px*var(--p));bottom:calc(608px + 252px*var(--p));min-height:calc(80px - 48px*var(--p));display:flex;align-items:flex-end;padding:calc(20px*(1 - var(--p))) 0 calc(20px*(1 - var(--p))) calc(24px - 12px*var(--p));border-radius:calc(12px - 4px*var(--p));color:var(--ink)}
+.box:before,.box:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none}.box:before{z-index:-1;background:var(--type);box-shadow:inset 0 0 0 1px var(--field-line);opacity:calc(1 - var(--p))}.box:after{box-shadow:inset 0 0 0 1px var(--line);opacity:var(--p)}
+.words{flex:none;width:646px;font:32px/40px var(--serif);letter-spacing:-.025em;overflow-wrap:anywhere}
+.box.address .words{width:auto;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;letter-spacing:0;color:var(--quiet)}
+.box.empty .words{color:var(--quiet)}.caret{display:inline-block;width:2px;height:.98em;vertical-align:-.13em;background:var(--ink);margin:0 2px 0 1px}.box.empty .caret{margin:0 4px 0 -3px}
+.go{position:absolute;right:14px;bottom:18px;width:64px;height:44px;padding:0;text-align:center;font-size:15px}.box:not(.typed) .go{visibility:hidden}.at-top .go,.gliding .go{display:none}
+/* On the way up the box and its words shrink as one piece, so nothing rewraps mid-move. The words fade as they go: the conversation has them now. */
+.box.gliding{min-height:0;height:calc(var(--h0) + (32px - var(--h0))*var(--p))}.gliding .words{transform-origin:0 100%;transform:scale(calc(1 - .594*var(--p)))}
+/* Something Skink offers: a click on the row starts it, and the x has its own target. No circle, because it isn't yours yet. */
+.under{position:absolute;left:340px;top:304px;width:760px}
+.pick{display:flex;margin-bottom:4px;border-radius:10px;background:var(--offer);color:var(--ink)}.pick button{border-radius:10px}
+.pick .start{flex:1;min-width:0;padding:13px 0 13px 24px;font:17px/24px var(--serif)}.pick .no{flex:none;width:50px;display:grid;place-items:center;color:var(--hint)}.pick svg{width:10px;height:10px;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;fill:none}
+.pick:hover,.pick.hover,.pick.keys,.pick:has(.start:focus-visible){background:var(--press)}.pick .no:hover{color:var(--ink)}.pick.keys,.pick:has(.start:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}.pick .start:focus-visible{outline:none}
+/* In the list a fill means one thing, this task is open, so a suggestion has none until you point at it. */
+.side .pick{background:none;color:var(--quiet)}.side .pick:hover,.side .pick.hover,.side .pick:has(.start:focus-visible){background:var(--press);color:var(--ink)}
+.side .pick,.side .pick button{border-radius:7px}.side .pick .start{padding:8px 0 8px 32px;font:inherit}.side .pick .no{width:32px}.row+.pick{margin-top:14px}
+.acts{display:flex;gap:16px}
+
+.side{position:absolute;left:0;top:56px;bottom:52px;width:216px;padding:0 10px}
+/* Every row keeps a second line, so a status or its actions never push the list. */
+.row{position:relative;padding:5px 8px 5px 32px;border-radius:7px;margin-bottom:2px}.row:has(.dot) p{padding-right:4px}.row .second{height:18px;font-size:12px}.row.on{background:var(--press)}.row.on p{color:var(--ink);-webkit-text-stroke:.45px}
+.tick{position:absolute;left:10px;top:7px;width:14px;height:14px;border:1.3px solid var(--tick);border-radius:50%}.row.done .tick{background:var(--tick)}.row.done .tick:after{content:"";position:absolute;left:3.2px;top:.8px;width:3px;height:6px;border:solid var(--mat);border-width:0 1.6px 1.6px 0;transform:rotate(42deg)}.row.done p{text-decoration:line-through}
+.dot{position:absolute;right:8px;bottom:11px;width:7px;height:7px;border-radius:50%;background:var(--poppy)}.row .second.ask{color:var(--poppy);font-weight:600}.row .second.ready{color:var(--ink)}
+.row .acts{gap:12px;color:var(--ink);font-weight:500}
+.ai{position:absolute;left:42px;bottom:16px;font-size:12px;white-space:nowrap}.ai button{margin-left:6px}
+
+.sheet{position:absolute;left:216px;top:56px;width:936px;height:844px;border-radius:10px 10px 0 0;overflow:hidden;background:#fff;box-shadow:0 0 0 1px var(--edge),0 4px 16px var(--shadow)}
+/* At the page's end, or when it all fits, the whole sheet rises to show its corners. It never changes size. */
+.sheet.whole{transform:translateY(-10px);border-radius:10px}.ready .sheet{transition:transform .3s cubic-bezier(.3,.7,.2,1),border-radius .3s}
+iframe{display:block;width:100%;height:100%;border:0}
+.notices{position:absolute;z-index:1;left:216px;width:936px;bottom:22px;display:flex;flex-direction:column;align-items:center;gap:8px}.notice{display:flex;align-items:center;gap:14px;min-height:36px;padding:0 16px;border-radius:9px;background:var(--mat);color:var(--ink);box-shadow:0 0 0 1px var(--edge),0 6px 20px #0000003d}
+
+.talk{position:absolute;left:1152px;right:0;top:56px;bottom:0;display:flex;flex-direction:column;padding:6px 16px 12px 24px}.said{flex:1}
+.entry{margin-bottom:26px}.q{font:17px/23px var(--serif);letter-spacing:-.01em;margin-bottom:6px}.a{font-size:14px;line-height:21px}.a+.a{margin-top:8px}.entry.new,.ask-first{color:var(--ink)}.note{display:block;margin-top:7px;font-size:12px;line-height:17px;color:var(--quiet)}.note span{display:block}
+.ask-first{margin-bottom:22px;font-size:14px;line-height:21px}.ask-first dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:10px 0 14px;font-size:13px;line-height:18px}.ask-first dt{color:var(--quiet)}.ask-first div{display:flex;gap:4px}
+.status{height:24px;font-size:12px}
+/* Lighter than the mat, like every place to type, but softer than "What's next?": this one is always beside the page. */
+.composer{margin-left:-6px;border-radius:10px;background:var(--reply);box-shadow:inset 0 0 0 1px var(--field-line)}.field{min-height:44px;padding:11px 12px 6px;font:17px/22px var(--serif);color:var(--ink)}.field .caret{width:1.5px;height:17px;vertical-align:-3px;margin:0}
+/* Done, Stop and Send each have their own place, so Stop can never turn into Send under a click. */
+.btns{display:grid;grid-template-columns:1fr auto 58px;padding:0 6px 6px;color:var(--ink);font-weight:500}.btns button{justify-self:start;height:26px;padding:0 10px;border-radius:6px}.btns .send{justify-self:end;background:var(--fill);color:var(--on-fill);font-weight:600}.off{visibility:hidden}
+
+/* A conversation with no page uses the open space, at a size for reading. The reply is as wide as "What's next?" and lined up with it. */
+.openchat .talk{left:340px;right:auto;width:760px;padding:14px 0 20px}.openchat .said{padding:0 24px;overflow:hidden;display:flex;flex-direction:column}.openchat .entry{max-width:620px;margin-bottom:34px}
+.openchat .q{font-size:24px;line-height:32px;letter-spacing:-.02em;margin-bottom:10px}.openchat .a{font-size:16px;line-height:26px}.openchat .a+.a{margin-top:12px}.openchat .status{padding-left:24px}
+.openchat .composer{margin:0}.openchat .field{padding:14px 24px 6px}.openchat .btns{padding:0 14px 10px}
+/* A question that has to be settled first takes the whole window. Its heading stays put from step to step. */
+.question{position:absolute;left:430px;width:580px;top:240px}.question h2{font:400 36px/44px var(--serif);letter-spacing:-.03em;color:var(--ink);margin-bottom:28px}
+.place{display:block;width:calc(100% + 32px);margin:0 -16px 6px;padding:14px 16px;border-radius:10px;outline-offset:-2px!important}.place b{display:block;font:17px/24px var(--serif);color:var(--ink)}.place span{display:block;font-size:14px;line-height:21px;color:var(--ink)}.place small{display:block;font-size:12px;line-height:18px;margin-top:2px}.place.chosen,.place:hover{background:var(--press)}
+.question .later{margin:20px 0 0 -12px}.question label{display:block;font-size:14px;line-height:21px;color:var(--ink)}.question input{display:block;width:100%;height:52px;margin:8px 0 10px;padding:0 16px;border:0;border-radius:10px;background:var(--type);box-shadow:inset 0 0 0 1px var(--field-line);color:var(--ink);font:17px/24px var(--serif)}.question .do{display:flex;gap:4px;margin-top:20px}
+@media (prefers-reduced-motion:reduce){.ready .sheet{transition:none}}
