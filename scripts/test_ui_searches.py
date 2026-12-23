@@ -48,6 +48,8 @@ SITES = {
     "script": (form() + """<script>document.forms[0].onsubmit = e => { e.preventDefault();
         history.pushState(null, "", "/find?q=" + encodeURIComponent(document.forms[0].q.value)); document.title = "answer"; }</script>""",
         "/find?q={words}"),
+    # A shop that sells cards isn't asking for one.
+    "cards": (form("cards", "/search"), "/search?cards={words}"),
     "account": (form("q", "/ana-lee/search"), None),
     "words-in-path": (form("q", "/tag"), None),
     "sign-in": (form("q", "/search", more="<input type=password name=p>"), None),

@@ -5,12 +5,6 @@
 // The page side of learning where a site's search is (SkinkSearchParent). It's
 // registered only while skink.ui.siteGuides is on.
 
-const lazy = {};
-ChromeUtils.defineESModuleGetters(lazy, {
-  fieldFromElement: "resource:///actors/SkinkObserve.sys.mjs",
-  isSecretField: "resource:///actors/SkinkObserve.sys.mjs",
-});
-
 const WRITTEN = new Set(["text", "search", "textarea"]);
 const PERSONAL = new Set(["password", "email", "tel", "file"]);
 
@@ -23,15 +17,13 @@ export function searchWords(form) {
     if (PERSONAL.has(field.type)) return null;
     // Firefox's own reading of autocomplete: a name, an address, a card.
     if (!["", "on", "off"].includes(field.getAutocompleteInfo?.()?.fieldName ?? "")) return null;
-    const read = lazy.fieldFromElement(field);
-    if (read && lazy.isSecretField(read)) return null;
     if (!WRITTEN.has(field.type)) continue;
     const value = field.value.replace(/\s+/g, " ").trim();
     if (!value) continue;
     if (words !== null) return null;
     words = value;
   }
-  // An address, or a number alone (an order, a phone, a postcode).
+  // An address, or a number alone (an order, a phone, a card).
   if (!words || words.length > 200 || words.includes("@") || !/\p{L}/u.test(words)) return null;
   return words;
 }
