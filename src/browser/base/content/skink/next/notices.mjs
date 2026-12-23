@@ -4,14 +4,16 @@
 
 // The new UI's notices: a short line over the bottom of the page, for the
 // result of something the person did there (a download, a page that crashed).
-// A line belongs to a task and waits until that task is on show. It goes 8
-// seconds after it was first there to see; one about a failure stays until
+// A line belongs to a task and waits until that task is on show. It goes
+// after 8 seconds in sight without a break; one about a failure stays until
 // it's dismissed.
 
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 
 const SECONDS = 8;
-const MOST = 3; // More wait their turn, so a page can't cover itself in lines.
+// Lines at once, and lines a task can have: a newer one pushes an old one out,
+// so a page that downloads without end can't cover the window or fill a queue.
+const MOST = 3;
 
 function html(name, text = "") {
   const element = document.createElementNS("http://www.w3.org/1999/xhtml", name);
@@ -44,6 +46,7 @@ export function createNotices({ viewing, focusPage }) {
     line.append(words);
     if (n.failed) {
       const button = html("button", "Dismiss");
+      button.setAttribute("aria-label", `Dismiss: ${n.name}`);
       button.addEventListener("mousedown", e => e.preventDefault()); // a click leaves the keyboard where it was
       button.addEventListener("click", () => leave(n));
       line.append(button);
@@ -53,6 +56,7 @@ export function createNotices({ viewing, focusPage }) {
 
   function leave(n) {
     notices = notices.filter(other => other !== n);
+    clearTimeout(n.timer);
     const { line } = n;
     if (line) {
       if (line.contains(document.activeElement)) {
@@ -64,9 +68,14 @@ export function createNotices({ viewing, focusPage }) {
     update();
   }
 
-  function update() {
+  function update(inFront = Services.focus.activeWindow === window) {
     const showing = notices.filter(here).slice(0, MOST);
     for (const n of notices) {
+      // Out of sight, its time stops, and starts again in full.
+      if (!inFront || !showing.includes(n)) {
+        clearTimeout(n.timer);
+        n.timer = null;
+      }
       if (n.line && !showing.includes(n)) {
         n.line.remove();
         n.line = null;
@@ -77,14 +86,19 @@ export function createNotices({ viewing, focusPage }) {
         n.line = lineFor(n);
         area.append(n.line);
       }
-      if (!n.failed && !n.timer && Services.focus.activeWindow === window) {
+      if (!n.failed && !n.timer && inFront) {
         n.timer = setTimeout(() => leave(n), SECONDS * 1000);
       }
     }
   }
-  window.addEventListener("activate", update);
+  window.addEventListener("activate", () => update(true));
+  window.addEventListener("deactivate", () => update(false));
 
   function add({ task, name, text, failed = false }) {
+    const own = notices.filter(n => n.task === task);
+    if (own.length >= MOST) {
+      leave(own.find(n => !n.failed) ?? own[0]);
+    }
     notices.push({ task, name, text, failed });
     update();
   }
@@ -124,7 +138,6 @@ export function createNotices({ viewing, focusPage }) {
 
   return {
     add,
-    update,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
     adopt(task) {
       for (const n of notices) {

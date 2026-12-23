@@ -2037,6 +2037,26 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.notices(m)[1], "127.0.0.1 stopped working.")
         self.assertEqual(m.execute_script("return document.querySelectorAll('.notice button').length"), 1)
 
+        # A page can't fill the window with lines, or push out one about a failure with ones that aren't.
+        for _ in range(5):
+            self.download(m, "now")
+        self.wait(lambda: len(list(self.saved.glob("now*.txt"))) == 6, "the downloads")
+        time.sleep(1)
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("127.0.0.1 stopped working.", lines)
+
+        # With no page to sit over, a line stays off the buttons.
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-no-page")
+        self.assertTrue(m.execute_script("""
+            const composer = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+            const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
+            return lines.length > 0 && lines.every(r => r.height > 0 && r.top >= 0 && r.bottom <= composer.top);
+        """), "the line sits above the composer")
+
     def test_a_notice_waits_for_its_task(self):
         url, go = self.serve_notice_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
@@ -2068,6 +2088,18 @@ class UINext(unittest.TestCase):
         self.assertTrue(self.notices(m), "its time starts when the task is opened")
         self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
 
+        # Leaving before its time is up starts it again.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        back()
+        time.sleep(6)
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: self.notices(m), "the line again")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
         # Another window in front: the line is there, but its time waits.
         m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
         self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
@@ -2090,7 +2122,7 @@ class UINext(unittest.TestCase):
             self.download(m, "now")
             self.wait(lambda: self.notices(m), "the line")
             length = m.execute_script("return getComputedStyle(document.querySelector('.notice')).transitionDuration")
-            self.assertEqual(length, "0s" if on else "0.3s")
+            self.assertEqual(length, "0s" if on else "0.4s")
             self.wait(lambda: not self.notices(m), "the line to go", 12)
 
     def test_asking_to_notify_without_a_click(self):

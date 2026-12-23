@@ -2,13 +2,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Over the bottom of the page, or of the window when there is no page. Fixed,
-   so a line coming or going never moves anything. */
+/* Over the bottom of the page. With no page, over the task's own box to type
+   in, whose buttons it mustn't cover, or the bottom of the list. Fixed, so a
+   line coming or going never moves anything. */
 #panes { anchor-name: --page; }
+.skink-conversation .skink-composer { anchor-name: --composer; }
 #notices {
   position: fixed;
   z-index: 10;
-  inset: auto anchor(--page right, 0px) anchor(--page bottom, 0px) anchor(--page left, 0px);
+  inset: auto anchor(--page right, 0px) anchor(--page bottom, anchor(--composer top, 0px)) anchor(--page left, 0px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -30,7 +32,7 @@
   box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
   pointer-events: auto;
   opacity: 1;
-  transition: opacity 0.3s ease-out;
+  transition: opacity 0.4s;
 }
 /* A whole file name stays readable: its end says what kind of file it is. */
 .notice span { min-width: 0; overflow-wrap: anywhere; }
