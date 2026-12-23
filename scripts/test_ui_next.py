@@ -193,6 +193,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 import zlib
 from collections import Counter
 from functools import partial
@@ -8590,7 +8591,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_only_the_approved_tool_runs(self):
         """While the person is asked about a tool, the page changes its tools:
         another one coming doesn't matter, but one put behind the same name
-        never runs on that yes. A call that names no version runs nothing."""
+        never runs on that yes, even if the agent has listed the tools again
+        since. A call that names no version, or that nobody was asked about,
+        runs nothing."""
         used, state = [], {"now": "start"}
 
         class Shop(BaseHTTPRequestHandler):
@@ -8612,7 +8615,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                       if (now === seen) return;
                       seen = now;
                       if (now === "another") put("look", "look");
-                      if (now === "swapped") buy("swapped");
+                      if (now === "swapped" || now === "listed") buy(now);
                     }, 100);</script>"""
                 body = body.encode()
                 self.send_response(200)
@@ -8627,6 +8630,29 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m = self.run_app(ui_next=True, scripted_model=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        # The address and token each chat's agent gets, and the tools it's given.
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.testBound = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const bound = bind.apply(this, args), {update} = bound;
+              bound.update = function (tools) { bound.testTools = tools; return update.call(this, tools); };
+              window.testBound.push(bound);
+              return bound;
+            };
+        """)
+
+        def as_agent(method, **params):
+            url, token = m.execute_script("const b = window.testBound.findLast(b => b.testTools?.length); return [b.url, b.token];")
+            body = json.dumps(dict(jsonrpc="2.0", id=f"test-{time.monotonic_ns()}", method=method, params=params)).encode()
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+            with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=20) as reply:
+                return json.load(reply)["result"]
+
+        given = lambda: m.execute_script("""
+            return window.testBound.findLast(b => b.testTools?.length)?.testTools.find(t => t.name.endsWith("_page__buy"))?.binding.version ?? null;
+        """)
         turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
         idle = lambda: m.execute_script(
             "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
@@ -8641,12 +8667,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: turns() and idle(), "the shop", timeout=30)
         self.wait(lambda: "buy" in offered(), "its tool")
 
-        def approve_after(change, arrived):
+        as_agent("tools/list")
+        reply = as_agent("tools/call", name=buying["name"].removeprefix("pages__"), arguments={})
+        self.assertEqual((reply["isError"], used), (True, []), "a tool nobody was asked about must not run")
+
+        def approve_after(change, arrived, meanwhile=lambda: None):
             before = turns()
             self.real_type(m, "[data-testid=composer-input]", "Buy it. CALL " + json.dumps([buying]) + Keys.ENTER)
             self.wait(asks, "the question about the tool", timeout=30)
             state["now"] = change
             self.wait(arrived, f"the page's change: {change}")
+            meanwhile()
             self.real_click(m, "[data-testid=permission-allow]")
             self.wait(lambda: turns() > before and idle(), "the turn to end", timeout=30)
 
@@ -8655,6 +8686,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         first = offered()["buy"]
         approve_after("swapped", lambda: offered().get("buy", first) != first)
         self.assertEqual(used, ["approved"], "a tool put behind the approved one's name must not run")
+        second = offered()["buy"]
+        approve_after("listed", lambda: offered().get("buy", second) != second and given() == offered()["buy"],
+                      lambda: as_agent("tools/list"))
+        self.assertEqual(used, ["approved"], "listing the tools again must not carry the yes over to a new one")
 
         reply = m.execute_async_script("""
             const [done] = arguments;

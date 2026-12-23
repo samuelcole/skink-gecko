@@ -270,7 +270,8 @@ export function connect(window) {
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
   // so a permission request also carries the page's real address. An answer
   // counts only for the document and the offer the page had then:
-  // callPageTool() refuses any other that shares the name.
+  // callPageTool() refuses any other that shares the name, and any call
+  // nobody was asked about.
   const pageTools = new Map();
   const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
 
@@ -713,14 +714,15 @@ export function connect(window) {
       return { text: "The page changed before this tool ran.", isError: true };
     }
     const asked = "pages__" + name;
-    if (askedFor.has(asked)) {
-      const approved = askedFor.get(asked);
-      if (approved?.documentId !== documentId) {
-        return { text: "The permission was for a different page.", isError: true };
-      }
-      if (approved.version !== version) {
-        return { text: "The page changed this tool. Ask again.", isError: true };
-      }
+    const approved = askedFor.get(asked);
+    if (!approved) {
+      return { text: "Nobody was asked about this tool.", isError: true };
+    }
+    if (approved.documentId !== documentId) {
+      return { text: "The permission was for a different page.", isError: true };
+    }
+    if (approved.version !== version) {
+      return { text: "The page changed this tool. Ask again.", isError: true };
     }
     const record = SkinkAgent.page(browser);
     const tool = record?.actor.manager === global && record.tools.find(t => t.name === rawName);

@@ -187,7 +187,8 @@ re-checks, immediately before running it, that the pane is connected and
 shown, that the document is the one the tool was listed from, and that the
 tool is still offered. The page's side then runs it only if it's the same
 offer (`version`), so a navigation, or another tool put behind the same name
-while a permission prompt is open, can't use the approval. A change to the
+while a permission prompt is open, can't use the approval. Nor can a call
+nobody was asked about. A change to the
 page's other tools doesn't matter. No other page tool exists here: no
 reads, no snapshots, no clicks, no linked sites.
 
