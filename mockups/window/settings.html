@@ -1,0 +1,76 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Settings, over the whole window</title><link rel="stylesheet" href="window.css">
+<style>
+/* Two options. settings.html#one is a single page with everything on it. #short says how things stand, and the two lists open from it: #short.memories, #short.sites.
+   States, for either: .editing, .forgotten, .empty, .failed. Then -dark. Narrow the window for a phone. Everything can be pressed. */
+body{width:100vw;height:100vh}
+main{position:absolute;inset:0;overflow:auto;scrollbar-gutter:stable both-edges}.col{position:relative;width:580px;margin:0 auto;padding:88px 0 96px}
+header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:36px}h1{font:400 36px/44px var(--serif);letter-spacing:-.03em;color:var(--ink)}
+.back{position:absolute;top:48px;left:-12px}.finish{margin-right:-12px}
+section{margin-bottom:48px}h2{font:17px/24px var(--serif);color:var(--ink)}.about{margin:2px 0 14px;font-size:14px;line-height:21px}
+.item{position:relative;margin:0 -16px 2px;padding:9px 16px;border-radius:7px}.item p{font-size:14px;line-height:21px;color:var(--ink);overflow-wrap:anywhere}
+.second{display:flex;gap:16px;height:18px;font-size:12px;line-height:18px;white-space:nowrap}.second>span{overflow:hidden;text-overflow:ellipsis}.second .acts{flex:none;opacity:0;color:var(--ink);font-weight:500}
+.item:hover,.item:focus-within{background:var(--press)}.item:hover .acts,.item:focus-within .acts,.item.gone .acts{opacity:1}.item.gone p{color:var(--quiet)}
+.find{display:block;width:100%;height:44px;margin:0 0 10px;padding:0 16px;border:0;border-radius:10px;background:var(--type);box-shadow:inset 0 0 0 1px var(--field-line);color:var(--ink);font:14px/21px inherit;font-family:inherit}
+.find::placeholder{color:var(--quiet);opacity:1}
+textarea{display:block;width:calc(100% + 16px);resize:none;border:0;border-radius:4px;margin:0 0 0 -8px;padding:0 8px;background:var(--type);box-shadow:0 0 0 1px var(--field-line);color:var(--ink);font:14px/21px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.pair{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:60px;margin:0 -12px 0 0}.pair b{display:block;font-size:14px;line-height:21px;font-weight:500;color:var(--ink)}.pair span{display:block;font-size:14px;line-height:21px}.pair .plain{flex:none}
+.pair .now{color:var(--ink)}
+@media (hover:none),(max-width:899px){.second .acts{opacity:1}}
+@media (max-width:899px){.lights{display:none}.col{width:auto;padding:64px 20px 72px}.back{top:12px;left:8px;height:44px}header{margin-bottom:28px}h1{font-size:32px;line-height:40px;white-space:nowrap}.pair{padding:8px 0}.finish,.pair .plain{height:44px}.finish{position:absolute;top:12px;right:8px;margin:0}
+.item{padding:10px 16px 0}.second{height:44px;align-items:center;justify-content:space-between}.second .acts{gap:0;margin-right:-12px}.second .acts button{height:44px;padding:0 12px}.find{font-size:16px}}
+</style><body>
+<div class="lights"><i></i><i></i><i></i></div><main></main>
+<script>
+const [where = "one", dark] = (location.hash.slice(1) || "one").split("-"), [option, state = ""] = where.split(".");
+if (dark) document.body.classList.add("dark");
+const memories = state === "empty" ? [] : [
+  ["You’re allergic to walnuts, but almonds are fine.", "You said this on 21 December"],
+  ["You like recipes in grams, not cups.", "You said this on 19 December"],
+  ["You like your shoes wide.", "You said this on 18 December"],
+  ["You’d like short answers first, with the details after.", "You said this on 15 December"],
+  ["You’d rather take the train than fly when it’s under six hours.", "You said this on 12 December"],
+  ["You’re reading Walden, and you stopped at “The Ponds”.", "From gutenberg.org, 11 December"],
+  ["You do the big shop on a Sunday.", "You said this on 9 December"],
+].map(([text, from]) => ({ text, from }));
+/* The words for a site's limit are stand-ins. They come from the drawing of the control that Change opens. Only sites that differ from the usual are here. */
+const sites = state === "empty" ? [] : [["gutenberg.org", "Does it for you"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
+const accounts = { Otari: "Signed in at api.otari.ai. If you sign out, Skink asks where its AI should run.", ChatGPT: "Signed in" };
+let using = "Otari";
+let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten"].includes(state) ? "memories" : "top", isDefault = false;
+if (state === "editing") memories[1].editing = true;
+if (state === "forgotten") memories[1].gone = true;
+if (state === "failed") using = "", accounts.Otari = "Signed out here, but its key still works. Turn it off on Otari’s own site.";
+const escape = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
+const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second"><span>${item.gone ? after : item.from}</span><div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;
+const MEMORY = "The same for every AI you use. You can edit any of it. What you tell Skink to forget isn’t used again, but its text stays on this Mac.", SITES = "The sites you’ve set yourself. Everywhere else, Skink asks before it acts.";
+const memoryList = () => memories.length ? `<input class="find" placeholder="Find a memory" aria-label="Find a memory">${memories.map((m, i) => row("memories", m, i, ["Edit", "Forget"], "Skink won’t use this again")).join("")}` : '<p class="about">Nothing yet. Tell Skink something in a task, and it’s kept here.</p>';
+const siteList = () => sites.length ? sites.map((s, i) => row("sites", s, i, ["Change", "Remove"], "Skink asks before it acts")).join("") : '<p class="about">You haven’t set any site yourself yet.</p>';
+const pair = (name, line, button, act, now) => `<div class="pair"><div><b>${name}</b><span${now ? ' class="now" role="alert"' : ""}>${line}</span></div>${button ? `<button class="plain" data-do="${act}" data-name="${name}">${button}</button>` : ""}</div>`;
+const account = name => pair(name, accounts[name], accounts[name].startsWith("Signed in") ? "Sign out" : "", "signout", accounts[name].startsWith("Signed out here"));
+const ai = () => pair("Where Skink’s AI runs", using || "Not chosen", "Change", "choice");
+const browser = () => pair("Default browser", isDefault ? "Links open in Skink." : "Links open in another browser.", isDefault ? "" : "Use Skink", "default");
+const head = title => `<header><h1>${title}</h1><button class="plain finish">Done</button></header>`, section = (title, about, body) => `<section><h2>${title}</h2>${about ? `<p class="about">${about}</p>` : ""}${body}</section>`;
+const live = list => list.filter(x => !x.gone).length, count = (n, one, many) => n ? `${n} ${n === 1 ? one : many}` : "Nothing yet";
+function draw() {
+  const one = () => head("Settings") + `<section>${ai()}${account("Otari")}${account("ChatGPT")}${browser()}</section>` + section("What Skink may do", SITES, siteList()) + section("What Skink remembers", MEMORY, memoryList());
+  const short = { top: () => head("Settings") + `<section>${ai()}${account("Otari")}${account("ChatGPT")}${pair("What Skink remembers", count(live(memories), "thing", "things") + ", the same for every AI you use", "Show", "memories")}${pair("What Skink may do", live(sites) ? `You’ve set ${count(live(sites), "site", "sites")} yourself` : "You haven’t set any site yourself yet", "Show", "sites")}${browser()}</section>`,
+    memories: () => '<button class="plain back" data-do="top">‹ Settings</button>' + head("What Skink remembers") + `<p class="about">${MEMORY}</p>` + memoryList(), sites: () => '<button class="plain back" data-do="top">‹ Settings</button>' + head("What Skink may do") + `<p class="about">${SITES}</p>` + siteList() };
+  document.querySelector("main").innerHTML = `<div class="col">${option === "short" ? short[view]() : one()}</div>`;
+}
+addEventListener("click", e => {
+  const button = e.target.closest("[data-do]"); if (!button) return;
+  const act = button.dataset.do, at = button.closest(".item"), item = at && { memories, sites }[at.dataset.list][at.dataset.i];
+  if (["top", "memories", "sites"].includes(act)) { view = act; document.querySelector("main").scrollTop = 0; }
+  if (act === "edit" && at.dataset.list === "memories") item.editing = true;
+  if (act === "save") { item.text = at.querySelector("textarea").value.trim() || item.text; item.editing = false; }
+  if (act === "cancel") item.editing = false;
+  if (act === "remove") item.gone = true;
+  if (act === "undo") item.gone = false;
+  if (act === "signout") { accounts[button.dataset.name] = "Not signed in"; if (using === button.dataset.name) location.href = "choice.html#choice" + (dark ? "-dark" : ""); }
+  if (act === "choice") location.href = "choice.html#choice" + (dark ? "-dark" : "");
+  if (act === "default") isDefault = true;
+  draw(); document.querySelector("textarea")?.focus();
+});
+addEventListener("input", e => { if (e.target.matches(".find")) for (const at of document.querySelectorAll('[data-list="memories"]')) at.hidden = !at.textContent.toLowerCase().includes(e.target.value.toLowerCase()); });
+draw();
+</script></body></html>
