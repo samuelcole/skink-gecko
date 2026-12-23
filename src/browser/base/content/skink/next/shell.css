@@ -272,6 +272,7 @@
 [data-testid="permission-allow"]:focus-visible,
 [data-testid="permission-deny"]:focus-visible,
 [data-testid="composer-send"]:focus-visible,
+[data-testid="add-send"]:focus-visible,
 [data-testid="composer-done"]:focus-visible {
   outline: var(--focus-outline, 2px solid Highlight);
   outline-offset: var(--focus-outline-offset, 2px);
@@ -284,6 +285,7 @@
    page's own text already does; an accent-colored border still marks
    Send and Allow as the primary action. */
 [data-testid="composer-send"],
+[data-testid="add-send"],
 [data-testid="composer-done"],
 [data-testid="permission-allow"],
 [data-testid="permission-deny"] {
@@ -297,16 +299,19 @@
 }
 
 [data-testid="composer-send"],
+[data-testid="add-send"],
 [data-testid="permission-allow"] {
   border-color: var(--color-accent-primary, AccentColor);
 }
 
 [data-testid="composer-send"]:hover:not(:disabled),
+[data-testid="add-send"]:hover:not(:disabled),
 [data-testid="permission-allow"]:hover:not(:disabled) {
   background-color: var(--button-background-color-hover, color-mix(in srgb, currentColor 17%, transparent));
 }
 
 [data-testid="composer-send"]:active:not(:disabled),
+[data-testid="add-send"]:active:not(:disabled),
 [data-testid="permission-allow"]:active {
   background-color: var(--button-background-color-active, color-mix(in srgb, currentColor 30%, transparent));
 }
@@ -315,6 +320,7 @@
    different color pairing — matching that here keeps this button
    legible as a button, in both themes, the same way. */
 [data-testid="composer-send"]:disabled,
+[data-testid="add-send"]:disabled,
 [data-testid="composer-done"]:disabled,
 [data-testid="permission-allow"]:disabled {
   opacity: var(--button-opacity-disabled, 0.5);

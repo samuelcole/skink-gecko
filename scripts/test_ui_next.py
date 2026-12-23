@@ -2053,6 +2053,91 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(look[0]["fill"], look[1]["fill"], "only the open row gets the fill")
         self.assertNotEqual(look[0]["bar"], look[1]["bar"], "only the open row gets the bar")
 
+    def test_go_looks_like_send(self):
+        """The list's own Go button (add-send) is the very same kind of
+        control as a conversation's own Send (composer-send) — same
+        rules must reach it, normal, on hover, held down, focused by
+        the keyboard, and disabled, not just at rest."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "say hi")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+
+        props = ["backgroundColor", "color", "borderTopColor", "borderTopWidth", "borderRadius", "fontWeight", "opacity"]
+        style_of = lambda sel: m.execute_script("""
+            const s = getComputedStyle(document.querySelector(arguments[0]));
+            const out = {};
+            for (const p of arguments[1]) out[p] = s[p];
+            return out;
+        """, script_args=[sel, props])
+
+        def both(label):
+            self.assertEqual(style_of("[data-testid=add-send]"), style_of("[data-testid=composer-send]"),
+                              f"Go must look like Send, {label}")
+
+        # At rest, with something in each box so neither is disabled.
+        self.real_type(m, "[data-testid=add-input]", "x")
+        self.real_type(m, "[data-testid=composer-input]", "x")
+        both("at rest")
+
+        # On hover: move the pointer onto each in turn, away in between.
+        def hover(sel):
+            m.execute_script("""
+                const {left, top, width, height} = document.querySelector(arguments[0]).getBoundingClientRect();
+                window.synthesizeMouseEvent("mousemove", 2, 2, {}, {});
+                window.synthesizeMouseEvent("mousemove", left + width / 2, top + height / 2, {}, {});
+            """, script_args=[sel])
+        hover("[data-testid=add-send]")
+        add_hover = style_of("[data-testid=add-send]")
+        hover("[data-testid=composer-send]")
+        composer_hover = style_of("[data-testid=composer-send]")
+        self.assertEqual(add_hover, composer_hover, "Go must look like Send, on hover")
+        m.execute_script('window.synthesizeMouseEvent("mousemove", 2, 2, {}, {});')
+
+        # Held down: mouse down on the button, up away from it, so this
+        # never actually submits either box.
+        def held(sel):
+            out = m.execute_script("""
+                const {left, top, width, height} = document.querySelector(arguments[0]).getBoundingClientRect();
+                window.synthesizeMouseEvent("mousedown", left + width / 2, top + height / 2, {button: 0}, {});
+                const s = getComputedStyle(document.querySelector(arguments[0]));
+                const out = {};
+                for (const p of arguments[1]) out[p] = s[p];
+                window.synthesizeMouseEvent("mouseup", 2, 2, {button: 0}, {});
+                return out;
+            """, script_args=[sel, props])
+            return out
+        self.assertEqual(held("[data-testid=add-send]"), held("[data-testid=composer-send]"),
+                          "Go must look like Send, held down")
+
+        # Focused by the keyboard: Tab from each box's own input lands
+        # on its send button.
+        self.real_click(m, "[data-testid=add-input]")
+        active = m.execute_script("return document.activeElement")
+        active.send_keys(Keys.TAB)
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-send", "tabbed to Go")
+        add_focus = style_of("[data-testid=add-send]")
+        self.real_click(m, "[data-testid=composer-input]")
+        active = m.execute_script("return document.activeElement")
+        active.send_keys(Keys.TAB)
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-send", "tabbed to Send")
+        composer_focus = style_of("[data-testid=composer-send]")
+        self.assertEqual(add_focus, composer_focus, "Go must look like Send, focused by the keyboard")
+
+        # Disabled: both boxes emptied.
+        m.execute_script("""
+            for (const id of ["add-input", "composer-input"]) {
+                const field = document.querySelector(`[data-testid=${id}]`);
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "");
+                field.dispatchEvent(new Event("input", {bubbles: true}));
+            }
+        """)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=add-send]').disabled"), "Go disabled")
+        both("disabled")
+
     def test_side_columns_depend_only_on_window_width(self):
         """The list's and the
         conversation's own widths follow the window's width alone — the
