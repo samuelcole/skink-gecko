@@ -550,6 +550,8 @@ class StandIn(BaseHTTPRequestHandler):
             self.end_headers()
             return None
         if issues and self.path == "/v1/models":
+            if hold := getattr(server, "hold_models", None):
+                hold.wait(30)
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
             return self.answer(json.dumps({"data": [{"id": "fixture"}]}))
@@ -1779,7 +1781,29 @@ class UINext(unittest.TestCase):
         self.assertEqual(list(models.iterdir()), [], "nothing half-downloaded is left")
         self.screenshot(m, f"{self._testMethodName}-interrupted")
 
+        # The same from the line at the bottom, with no task to say it on.
+        line = lambda: self.model_line(m)
+        self.real_click(m, "[data-testid=item-remove]")
+        self.wait(lambda: self.rows(m) == [], "the task to go")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "didn’t finish" in line() and "Try again" in line(), "the line to say so")
+        self.screenshot(m, f"{self._testMethodName}-line")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "couldn’t finish the download" in (m.execute_script(
+            "return document.querySelector('[data-testid=choice-error]')?.textContent") or ""), "the question to say why")
         mode["now"] = "hold"
+        self.choose(m, "local")
+        self.wait(lambda: "Downloading 50%" in line(), "the download the person started")
+        self.add_item(m, "say Hello.")
+        self.wait(lambda: status() == "Downloading 50%. Starts when done.", "a task to wait for it")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-run]')"), "the task to stop waiting")
+        time.sleep(1)
+        self.assertIn("Downloading 50%", line(), "stopping the task leaves the person's own download alone")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: "not set up yet" in line(), "their download to stop")
+
         top = lambda: m.execute_script("return document.querySelector('[data-testid=item]').getBoundingClientRect().top")
         before = top()
         retry()
@@ -3528,6 +3552,35 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
+        # The model changes while the question about sharing is open: a yes to
+        # the server it named sends nothing to the other one.
+        choice_open = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
+        working = lambda: m.execute_script("return !!document.querySelector('[data-testid=model-progress]')")
+        def pick(server):
+            self.real_click(m, "[data-testid=model-change]")
+            self.pick_otari(m, server)
+            self.answer_question(m, True, "Use Otari?", server.api)
+        pick(first)
+        self.wait(lambda: not choice_open() and not working(), "the first server again")
+        asked = len([r for r in second.requests if r["path"] == "/v1/models"])
+        second.hold_models = threading.Event()
+        self.addCleanup(second.hold_models.set)
+        pick(second)
+        self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
+        self.real_type(m, reply, "And a cat")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.wait(lambda: self.question(m), "the question about the first server")
+        second.hold_models.set()
+        # The page can't be asked while the question holds it up.
+        time.sleep(2)
+        self.answer_question(m, True, "Share this conversation?", first.api)
+        self.wait(lambda: "changed while it was asking" in said(), "the message to be held back")
+        self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.wait(lambda: len(self.chats(second)) == 2, "it to go once the right one is agreed to")
+        self.wait(lambda: said().count("Noted.") == 3, "the third answer")
+
         # After a restart another process, started for that server, has the
         # list. It goes on with the conversation without asking again.
         m = self.restart(m)
@@ -3537,9 +3590,9 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: "Name a flower" in said() and "Noted." in said(), "the earlier conversation")
         self.real_type(m, reply, "And a fish" + Keys.ENTER)
-        self.wait(lambda: len(self.chats(second)) == 2, "it to go on")
+        self.wait(lambda: len(self.chats(second)) == 3, "it to go on")
         self.assertIsNone(self.question(m))
-        self.assertIn("And a bird", self.chats(second)[1]["body"])
+        self.assertIn("And a bird", self.chats(second)[2]["body"])
 
         # A server that stops taking the key gets a new sign-in.
         second.issues = "third-key"
@@ -3548,7 +3601,10 @@ class UINext(unittest.TestCase):
         self.answer_question(m, True, "Use Otari?", second.api)
         self.wait(lambda: [r["key"] for r in second.requests if r["path"] == "/v1/models"][-1] == "Bearer third-key",
                   "the new sign-in to be used")
-        self.wait_agent_ready(m)
+        # The agent held the old sign-in, so it's replaced as well.
+        self.wait(lambda: "Otari" in self.model_line(m) and not working() and len(self.agents()) == 1, "the choice to end")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "ready",
+                  "the new agent")
         self.wait(lambda: self.rows(m) or m.execute_script("return !!document.querySelector('[data-testid=back]')"), "the task")
 
         routes = lambda: m.execute_script("return Services.prefs.getBranch('skink.chatRoute.').getChildList('').length")
@@ -3557,6 +3613,28 @@ class UINext(unittest.TestCase):
         self.assertEqual(routes(), 1)
         self.real_click(m, "[data-testid=item-remove]")
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
+
+    def test_a_waiting_task_outlives_its_agent(self):
+        """The agent dies behind the question. Choosing a model starts another
+        one, and it runs the task that was waiting."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "Name a flower")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
+        pids = [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+        self.assertTrue(pids)
+        for pid in pids:
+            os.kill(pid, signal.SIGKILL)
+        self.wait(lambda: not self.agents(), "the agent to go")
+        self.pick_otari(m, server)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: self.chats(server), "the task to run on a new agent")
+        self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
+        self.assertEqual(len(self.chats(server)), 1)
 
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
@@ -3581,6 +3659,8 @@ class UINext(unittest.TestCase):
         mode("hold")
         self.real_click(m, "[data-testid=choice-chatgpt]")
         self.wait(lambda: "Waiting for you to sign in" in said(), "the wait")
+        self.assertIn("Waiting for you to sign in", self.rows(m)[0]["status"], "the task says so too")
+        self.assertIn("Waiting for you to sign in", self.model_line(m))
         self.real_click(m, "[data-testid=choice-cancel]")
         self.wait(lambda: "isn't set up yet" in (self.rows(m)[0]["status"] or ""), "the task to stay")
         mode("ok")

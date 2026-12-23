@@ -106,7 +106,7 @@ test("Otari's sign-in closes the question, and a failure brings it back", async 
   await chosen;
   const { asking, error } = choice.getSnapshot();
   assert.deepEqual([asking, error], [true, "Could not connect."]);
-  assert.equal(choice.wanted, true);
+  assert.equal(choice.forTasks, false);
   chosen = choice.choose("otari", "https://otari.ai");
   calls[1].end.resolve(true);
   await chosen;
@@ -117,7 +117,30 @@ test("changing the model asks with no task waiting, and says when it's ready", a
   let ready = 0;
   const choice = new ModelChoice({ choose: async () => true, cancel() {}, ready: () => void ready++ });
   choice.change();
-  assert.deepEqual([choice.getSnapshot().asking, choice.wanted], [true, false]);
+  assert.deepEqual([choice.getSnapshot().asking, choice.forTasks], [true, false]);
   await choice.choose("chatgpt");
   assert.deepEqual([choice.getSnapshot().asking, ready], [false, 1]);
+});
+
+test("a download the person started isn't for the tasks that later wait for it", async () => {
+  const { choice, calls } = setup();
+  choice.change();
+  void choice.choose("local");
+  void choice.ask();
+  assert.equal(choice.forTasks, false);
+  choice.cancel();
+  void choice.ask();
+  void choice.choose("local");
+  assert.equal(choice.forTasks, true);
+  assert.equal(calls.length, 2);
+});
+
+test("a download the person started and lost says why when they try again", async () => {
+  const { choice, calls } = setup();
+  choice.change();
+  const chosen = choice.choose("local");
+  calls[0].end.reject(new Error("The download stopped."));
+  await chosen;
+  choice.change();
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "The download stopped." });
 });

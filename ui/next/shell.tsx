@@ -22,7 +22,7 @@ import { boot, type ConnectionPhase } from "./boot.ts";
 import { needsYou, TaskList, type ListState } from "./list.ts";
 import { Markdown } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
-import { ModelChoice, type ChoiceState } from "./choice.ts";
+import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
@@ -88,17 +88,25 @@ function modelChoice(wire: SkinkWireClient, ready: () => void): ModelChoice {
   });
 }
 
+const STARTING: Record<Place, string> = {
+  local: "Starting the download",
+  otari: "Connecting",
+  chatgpt: "Waiting for you to sign in",
+};
+
 /** What a task waiting for a model says. */
 function waitingNote({ asking, working, progress }: ChoiceState): string {
-  if (asking) return "Waiting for you to choose where Skink’s AI runs.";
-  if (!working) return "Starts when the model has loaded.";
-  return `${progress ?? (working === "local" ? "Starting the download" : "Connecting")}. Starts when done.`.replace("….", "…");
+  if (working) return `${progress ?? STARTING[working]}. Starts when done.`.replace("….", "…");
+  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
 }
 const WaitingNote = createContext("");
 
 function useShell(wire: SkinkWireClient, cwd: string) {
   const listRef = useRef<TaskList | undefined>(undefined);
   const chosenRef = useRef(false);
+  // The list of an agent that has closed, and the tasks it was holding.
+  const closedRef = useRef<TaskList | undefined>(undefined);
+  const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
   const [model, setModel] = useState("");
@@ -109,7 +117,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     setMissing(false);
     nameModel();
     if (listRef.current) listRef.current.setModelState("ready");
-    else setBoots(count => count + 1);
+    else {
+      heldRef.current.push(...(closedRef.current?.release() ?? []));
+      setBoots(count => count + 1);
+    }
   }));
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
@@ -124,7 +135,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       onPhase(nextPhase, message) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
-        if (nextPhase === "closed") listRef.current = undefined;
+        if (nextPhase === "closed") {
+          closedRef.current = listRef.current;
+          listRef.current = undefined;
+        }
       },
       onReady(client, model) {
         list = new TaskList(client, cwd, model.state,
@@ -138,10 +152,13 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // stops with the last of them.
         const { subscribe, getSnapshot } = list;
         subscribe(() => {
-          if (choice.getSnapshot().working && choice.wanted && !getSnapshot().modelWaiting.length) choice.cancel();
+          if (choice.forTasks && !getSnapshot().modelWaiting.length) choice.cancel();
         });
         setAgent({ wire, client, list });
-        void list.start();
+        const starting = list;
+        void starting.start().then(() => {
+          for (const { id, followUp } of heldRef.current.splice(0)) void starting.run(id, followUp);
+        });
       },
       onModelState(model) {
         // Another model has been chosen since, so this one's isn't news.
@@ -590,9 +607,9 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
   const name = suggestion.text ?? suggestion.url ?? "";
   const rowRef = useRef<HTMLLIElement | null>(null);
 
-  function dismiss() {
+  function settle(change: () => Promise<unknown>) {
     const wasHere = rowRef.current?.contains(document.activeElement);
-    void list.dismiss(id);
+    void change();
     // The button is going; don't leave the keyboard nowhere.
     if (wasHere) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
   }
@@ -610,10 +627,10 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
           )}
         </div>
         <div className="skink-item-actions">
-          <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => void list.accept(id)}>
+          <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => settle(() => list.accept(id))}>
             Start
           </button>
-          <button type="button" data-testid="suggestion-dismiss" aria-label={`Dismiss: ${name}`} onClick={dismiss}>
+          <button type="button" data-testid="suggestion-dismiss" aria-label={`Dismiss: ${name}`} onClick={() => settle(() => list.dismiss(id))}>
             Dismiss
           </button>
         </div>
@@ -891,18 +908,22 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         />
       </WaitingNote>
       <p className="skink-model">
-        {choosing.working && !choosing.asking ? (
+        {choosing.working ? (
           <>
-            <span data-testid="model-progress">{choosing.progress ?? "Connecting…"}</span>
+            <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>
             <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
               Cancel
             </button>
           </>
         ) : (
           <>
-            <span data-testid="model-name">Skink’s AI: {model || "not set up yet"}</span>
+            {choosing.error && !choosing.asking ? (
+              <span role="alert" data-testid="model-error">The download didn’t finish.</span>
+            ) : (
+              <span data-testid="model-name">Skink’s AI: {model || "not set up yet"}</span>
+            )}
             <button type="button" data-testid="model-change" onClick={() => choice.change()}>
-              {model ? "Change" : "Set up"}
+              {choosing.error && !choosing.asking ? "Try again" : model ? "Change" : "Set up"}
             </button>
           </>
         )}

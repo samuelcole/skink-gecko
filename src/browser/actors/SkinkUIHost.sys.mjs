@@ -739,6 +739,7 @@ export function connect(window) {
     for (const { record } of saving.values()) record.busy = false;
     saving.clear();
     removals.clear();
+    fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
     turn = null;
@@ -902,27 +903,34 @@ export function connect(window) {
   async function agreedRoute(session, current) {
     const record = chatRoute(session);
     if (!record || record.byDefault) {
+      // Another model can be chosen while a question below is open. The yes
+      // was for the one it named, so the message goes nowhere else.
+      const route = defaultRoute;
+      const unchanged = () => {
+        current();
+        if (defaultRoute !== route) throw new Told("Not sent. Skink’s AI changed while it was asking. Send this again.");
+      };
       // This agent is tied to the account it started with. Otari's sign-in
       // is watched (watchSignIns), but ChatGPT has nothing to watch.
-      if (defaultRoute.provider === "ChatGPT") {
-        const now = await onlineRoute(defaultRoute);
-        current();
-        if (!sameAccount(now, defaultRoute)) {
+      if (route.provider === "ChatGPT") {
+        const now = await onlineRoute(route);
+        unchanged();
+        if (!sameAccount(now, route)) {
           throw new Told("Not sent. ChatGPT is signed in to a different account now. Choose ChatGPT again to use it.");
         }
       }
       // Another window may have replaced the yes this agent started with.
-      if (defaultRoute.provider !== "Local" && !agreeToUse(window, defaultRoute)) {
-        throw new Told("Not sent. Skink needs your OK to use " + defaultRoute.provider + ".");
+      if (route.provider !== "Local" && !agreeToUse(window, route)) {
+        throw new Told("Not sent. Skink needs your OK to use " + route.provider + ".");
       }
-      current();
+      unchanged();
       // The agent itself knows when it has no record of its own (it answers
       // "other_provider"), as long as it's the one the message is for.
-      const same = record ? sameAccount(record.route, defaultRoute)
-        : fresh.has(session) || sameAccount(agentRoute, defaultRoute);
-      if (!same && !agreeToShare(window, session, defaultRoute, true)) throw new Told(notShared(defaultRoute));
-      current();
-      return defaultRoute;
+      const same = record ? sameAccount(record.route, route)
+        : fresh.has(session) || sameAccount(agentRoute, route);
+      if (!same && !agreeToShare(window, session, route, true)) throw new Told(notShared(route));
+      unchanged();
+      return route;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
@@ -1168,7 +1176,7 @@ export function connect(window) {
       }
       // Asked before the server hears from Skink about anything but signing in.
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
-      if (!agreeToUse(window, route) || job.cancelled) return false;
+      if (job.cancelled || !agreeToUse(window, route) || job.cancelled) return false;
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -1206,7 +1214,7 @@ export function connect(window) {
     }
     if (job.cancelled) return false;
     const route = await onlineRoute({ provider: "ChatGPT" });
-    if (!agreeToUse(window, route) || job.cancelled) return false;
+    if (job.cancelled || !agreeToUse(window, route) || job.cancelled) return false;
     const liveProc = proc;
     if (!liveProc) return useByDefault(route, "--chatgpt");
     if (!chatGPT.has(route.account)) {

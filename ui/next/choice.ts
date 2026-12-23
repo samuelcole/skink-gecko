@@ -33,6 +33,7 @@ export class ModelChoice {
   #listeners = new Set<() => void>();
   // Everything started before there's a model waits for the same answer.
   #answer: PromiseWithResolvers<boolean> | null = null;
+  #forTasks = false;
   // Changes with each attempt, so a cancelled one can't report back.
   #attempt = 0;
 
@@ -68,20 +69,23 @@ export class ModelChoice {
     return promise;
   }
 
-  /** Whether a task is waiting for the answer. */
-  get wanted(): boolean {
-    return this.#answer !== null;
+  /** Whether what's under way was started for a task, so that it should stop
+   * when none is left. One the person started themselves goes on. */
+  get forTasks(): boolean {
+    return this.#state.working !== null && this.#forTasks;
   }
 
-  /** Asks because the person wants to change it, not because a task needs it. */
+  /** Asks because the person wants to change it, not because a task needs
+   * it. A download that failed says why here. */
   change(): void {
-    if (!this.#state.working) this.#set({ asking: true, error: null });
+    if (!this.#state.working) this.#set({ asking: true });
   }
 
   /** `address` is Otari's server. */
   async choose(place: Place, address?: string): Promise<void> {
     if (this.#state.working) return;
     const attempt = ++this.#attempt;
+    this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
     // a page in this window, so for those the question goes.
     this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });

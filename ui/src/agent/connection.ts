@@ -535,8 +535,7 @@ export class AcpClient {
     return this.#request("skink/preferences", { revision, values });
   }
 
-  /** Everything on the list, ticked-off items included; archived ones are
-   * off it. */
+  /** What Skink offers that isn't on the list yet, newest first. */
   async listSuggestions(): Promise<Suggestion[]> {
     return (await this.#request<{ suggestions: Suggestion[] }>("skink/suggestions", {})).suggestions;
   }
@@ -551,6 +550,8 @@ export class AcpClient {
     await this.#request("skink/suggestions", { action: "dismiss", id });
   }
 
+  /** Everything on the list, ticked-off items included; archived ones are
+   * off it. */
   async listItems(): Promise<Item[]> {
     return (await this.#request<{ items: Item[] }>("skink/items", {})).items;
   }

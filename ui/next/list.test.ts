@@ -688,6 +688,19 @@ test("a task stopped during the question doesn't run or complain after it", asyn
   assert.deepEqual([prompts(), list.getSnapshot().runErrors], [[], {}]);
 });
 
+test("what a closed agent's list was holding can go to the next one", async () => {
+  const { list, answers, prompts } = withoutModel([{ text: "a" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  const held = list.run("i1", "and more");
+  await settle();
+  assert.deepEqual(list.release(), [{ id: "i1", followUp: "and more" }]);
+  assert.equal(await held, true);
+  answers[0]!(true);
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().modelWaiting], [[], []]);
+});
+
 test("too little memory isn't a missing model, so nothing is asked", async () => {
   const { list, answers, prompts } = withoutModel([{ text: "a" }]);
   await list.start();

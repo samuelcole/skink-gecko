@@ -128,6 +128,16 @@ export class TaskList {
     for (const entry of waiting) entry.resolve(false);
   }
 
+  /** Hands over what's waiting for a model, for the list of a new agent to
+   * run: this one's agent has closed. */
+  release(): { id: string; followUp?: string }[] {
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    this.#set({ modelWaiting: [] });
+    for (const entry of waiting) entry.resolve(true);
+    return waiting.map(({ id, followUp }) => ({ id, followUp }));
+  }
+
   /** The model's state, at the start or from a later `_skink/model` push.
    * A failed load reaches the agent through the chain below, for its own
    * retry, unless there's no model to load. */
