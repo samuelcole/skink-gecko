@@ -46,7 +46,8 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `permissions.load` and `permissions.save`; every other action
+`pane.place`, `pane.close`, `chooseProvider`, `cancelModel`, `chatModel`,
+`otari.chatServers`, `permissions.load` and `permissions.save`; every other action
 still rejects with `"<action>" is not available in the new UI yet`.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
@@ -90,7 +91,7 @@ questions (see the module's own comment at the top of this file); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel` and `skink/items` (the to-do list) reach the agent, each
+`session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
@@ -127,15 +128,19 @@ window. There are two:
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks "Share this
   conversation?" before a conversation moves to another provider, and returns
-  `null` after a no. Moving to the local model, or to another model from the
-  same provider, doesn't ask.
+  `null` after a no. Moving to the local model never asks. Another model from
+  the same provider and account doesn't either, as long as there's a record of
+  which model had the conversation, or none has had it yet.
 
 The chosen model is kept per conversation in the old UI's own record
 (`skink.chatRoute.<session>`), so a conversation moved to the local model in
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
-old UI writes the record without it. `session/prompt` reads the record every
+old UI writes the record without it. `byDefault` means the conversation wasn't
+moved: it went to the model for everything, and goes with that one when it
+changes, after a question if that's another provider or account. `session/prompt` reads the record every
 time and asks first if it names an online provider without that yes, or if the
-sign-in was replaced since. With ChatGPT as the default, a change of its active
+sign-in was replaced since. Without a record it asks before going online,
+unless no model has had the conversation yet. With ChatGPT as the default, a change of its active
 account is noticed at the next prompt, which is refused until Skink is reopened
 and asks about the new one. After a no, the prompt gets a JSON-RPC error and
 nothing is sent. The bundle can't name a route: the host rebuilds the prompt,
@@ -181,14 +186,14 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
-| `setupError` | — | `string` | Last provider-start failure, or `""`. |
+| `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |

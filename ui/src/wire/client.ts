@@ -378,8 +378,8 @@ export class SkinkWireClient {
 
   readonly providers = {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
-    chooseProvider: (provider: "local" | "chatgpt" | "otari", account?: string): Promise<ChooseProviderResult> =>
-      this.request("chooseProvider", provider, account),
+    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string): Promise<ChooseProviderResult> =>
+      this.request("chooseProvider", provider, accountOrServer),
     /** Reloads the window into setup, so a success may never be answered. */
     resetProvider: (): Promise<unknown> => this.request("resetProvider"),
     chatGPTAccounts: (): Promise<unknown[]> => this.request("chatGPTAccounts"),
@@ -387,9 +387,10 @@ export class SkinkWireClient {
     signOutChatGPT: (id: string): Promise<unknown> => this.request("signOutChatGPT", id),
     modelCached: (): Promise<boolean> => this.request("modelCached"),
     cancelModel: (): Promise<unknown> => this.request("cancelModel"),
-    setupError: (): Promise<string> => this.request("setupError"),
+    setupError: (): Promise<string | { error: string; signInAgain: string }> => this.request("setupError"),
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
-    chatModel: (session: string): Promise<string> => this.request("chatModel", session),
+    /** Without a session, what new conversations use (new UI only). */
+    chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>

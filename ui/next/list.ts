@@ -7,12 +7,14 @@
 // right now: which item is running, which are waiting their turn, and which
 // one is open. Losing it on a restart loses nothing the person entered.
 
-import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Suggestion, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
 
 export interface ListState {
   /** Null until the agent first answers. */
   items: Item[] | null;
+  /** What Skink offers, not on the list until it's accepted. */
+  suggestions: Suggestion[];
   running: string | null;
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
@@ -30,7 +32,7 @@ export interface ListState {
   runErrors: Record<string, string>;
 }
 
-interface ModelWaitingEntry {
+export interface ModelWaitingEntry {
   id: string;
   followUp: string | undefined;
   resolve(sent: Sent): void;
@@ -44,6 +46,8 @@ export function needsYou(item: Item, state: ListState): boolean {
       state.queued.includes(id) || state.modelWaiting.includes(id)) return false;
   return item.status === "waiting" || state.running !== id;
 }
+
+const NO_MODEL = "This hasn't started, because Skink's AI isn't set up yet. Start it again to set that up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
@@ -67,7 +71,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+    items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
     runErrors: {},
   };
   #listeners = new Set<() => void>();
@@ -76,6 +80,10 @@ export class TaskList {
   // "loading" blocks, not a failed load.
   #modelReady: boolean;
   #modelWaitingEntries: ModelWaitingEntry[] = [];
+  // There's no model at all, so a run asks where to get one first.
+  #modelMissing = false;
+  #askForModel: (() => Promise<boolean | string>) | undefined;
+  #asking = false;
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -86,12 +94,16 @@ export class TaskList {
   // for the same item.
   #tickets = new Map<string, { giveUp(): void }>();
   #refreshes = 0;
+  #suggestionReads = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
   #stopTask: Unsubscribe;
 
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready") {
+  /** `askForModel` resolves true once there's a model to use, or to what
+   * went wrong, if anything did. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>) {
+    this.#askForModel = askForModel;
     this.#client = client;
     this.#cwd = cwd;
     this.#modelReady = model !== "loading";
@@ -127,13 +139,43 @@ export class TaskList {
     for (const entry of waiting) entry.resolve(null);
   }
 
-  /** A later `_skink/model` push. "Ready" and "failed" are treated alike;
-   * a failed load reaches the agent through the chain below instead. */
-  setModelState(state: ModelState["state"]): void {
-    const ready = state !== "loading";
-    if (ready === this.#modelReady) return;
-    this.#modelReady = ready;
-    if (!ready) return; // nothing to drain; a regression to "loading" isn't expected
+  /** Hands over what's waiting for a model, for the list of a new agent to
+   * run and settle: this one's agent has closed. */
+  release(): ModelWaitingEntry[] {
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    this.#set({ modelWaiting: [] });
+    return waiting;
+  }
+
+  /** The model's state, at the start or from a later `_skink/model` push.
+   * A failed load reaches the agent through the chain below, for its own
+   * retry, unless there's no model to load. */
+  setModelState(state: ModelState["state"], reason?: ModelState["reason"]): void {
+    this.#modelMissing = state === "failed" && reason === "model_missing" && !!this.#askForModel;
+    this.#modelReady = state !== "loading" && !this.#modelMissing;
+    if (this.#modelReady) this.#startWaiting();
+    else if (this.#modelWaitingEntries.length) void this.#findModel();
+  }
+
+  async #findModel(): Promise<void> {
+    if (!this.#modelMissing || this.#asking) return;
+    this.#asking = true;
+    const ready = await this.#askForModel!();
+    this.#asking = false;
+    if (ready === true) {
+      this.setModelState("ready");
+      return;
+    }
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    const runErrors = { ...this.#state.runErrors };
+    for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
+    this.#set({ modelWaiting: [], runErrors });
+    for (const entry of waiting) entry.resolve(null);
+  }
+
+  #startWaiting(): void {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     this.#set({ modelWaiting: [] });
@@ -226,6 +268,9 @@ export class TaskList {
   /** First read of the list. Items ticked off just before the last close
    * never got to leave it, so they do now. */
   async start(): Promise<void> {
+    // Before anything can be added: the agent offers its first-day
+    // suggestions only while the list has never been used.
+    void this.#refreshSuggestions();
     await this.refresh();
     const done = this.#state.items?.filter(item => item.state === "done") ?? [];
     if (done.length) await this.#try(() => Promise.all(done.map(item => this.#update(item.identifier, { state: "archived" }))));
@@ -256,6 +301,43 @@ export class TaskList {
       void this.run(id);
     }
     return added || null;
+  }
+
+  /** Not being able to read these shows none: nothing in them is the
+   * person's own. */
+  async #refreshSuggestions(): Promise<void> {
+    const turn = ++this.#suggestionReads;
+    const suggestions = await this.#client.listSuggestions().catch(() => []);
+    if (turn === this.#suggestionReads) this.#set({ suggestions });
+  }
+
+  /** Takes a suggestion off the screen at once, and lets the agent's answer
+   * bring it back if the change fails. */
+  async #settleSuggestion(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    const suggestions = this.#state.suggestions.filter(other => other.identifier !== id);
+    if (suggestions.length === this.#state.suggestions.length) return false;
+    this.#suggestionReads++; // an answer already on its way still has it
+    this.#set({ suggestions });
+    const settled = await this.#try(change);
+    void this.#refreshSuggestions();
+    return settled;
+  }
+
+  /** Puts a suggestion on the list and starts it, as `ask` does. */
+  async accept(id: string): Promise<boolean> {
+    let item = "";
+    const added = await this.#settleSuggestion(id, async () => {
+      item = (await this.#client.acceptSuggestion(id)).identifier;
+    });
+    if (added && this.#item(item)) {
+      void this.show(item);
+      void this.run(item);
+    }
+    return added;
+  }
+
+  dismiss(id: string): Promise<boolean> {
+    return this.#settleSuggestion(id, () => this.#client.dismissSuggestion(id));
   }
 
   edit(id: string, text: string): Promise<boolean> {
@@ -338,6 +420,7 @@ export class TaskList {
       return new Promise<Sent>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, resolve });
         this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
+        void this.#findModel();
       });
     }
     return this.#enqueue(id, followUp);

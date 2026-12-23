@@ -1,0 +1,146 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ModelChoice, type Place } from "./choice.ts";
+
+function setup() {
+  const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
+  const cancelled: Place[] = [];
+  const choice = new ModelChoice({
+    choose(place, progress) {
+      const end = Promise.withResolvers<boolean>();
+      calls.push({ place, progress, end });
+      return end.promise;
+    },
+    cancel: place => void cancelled.push(place),
+  });
+  return { choice, calls, cancelled };
+}
+
+test("tasks started before there's a model share one question and its answer", async () => {
+  const { choice, calls } = setup();
+  const first = choice.ask();
+  const second = choice.ask();
+  assert.equal(choice.getSnapshot().asking, true);
+  const chosen = choice.choose("chatgpt");
+  calls[0].end.resolve(true);
+  await chosen;
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.equal(choice.getSnapshot().asking, false);
+});
+
+test("a download closes the question, reports progress, and holds later tasks too", async () => {
+  const { choice, calls } = setup();
+  const first = choice.ask();
+  const chosen = choice.choose("local");
+  assert.equal(choice.getSnapshot().asking, false);
+  calls[0].progress("Downloading 4%");
+  assert.equal(choice.getSnapshot().progress, "Downloading 4%");
+  const later = choice.ask();
+  assert.equal(choice.getSnapshot().asking, false);
+  calls[0].end.resolve(true);
+  await chosen;
+  assert.deepEqual(await Promise.all([first, later]), [true, true]);
+});
+
+test("an interrupted download says why, and the next start asks again", async () => {
+  const { choice, calls } = setup();
+  const task = choice.ask();
+  const chosen = choice.choose("local");
+  calls[0].end.reject(new Error("The download stopped."));
+  await chosen;
+  assert.equal(await task, false);
+  assert.equal(choice.getSnapshot().error, "The download stopped.");
+  void choice.ask();
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+});
+
+test("a failed sign-in keeps the question and the task, for another try", async () => {
+  const { choice, calls } = setup();
+  const task = choice.ask();
+  const failed = choice.choose("otari");
+  calls[0].end.reject(new Error("Couldn't sign in."));
+  await failed;
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "Couldn't sign in." });
+  const again = choice.choose("otari");
+  assert.equal(choice.getSnapshot().error, null);
+  calls[1].end.resolve(true);
+  await again;
+  assert.equal(await task, true);
+});
+
+test("backing out of a sign-in leaves the question up without an error", async () => {
+  const { choice, calls } = setup();
+  void choice.ask();
+  const chosen = choice.choose("chatgpt");
+  calls[0].end.resolve(false);
+  await chosen;
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+});
+
+test("cancelling stops the work, and its late result changes nothing", async () => {
+  const { choice, calls, cancelled } = setup();
+  const task = choice.ask();
+  const chosen = choice.choose("chatgpt");
+  choice.cancel();
+  assert.equal(await task, false);
+  assert.deepEqual(cancelled, ["chatgpt"]);
+  const next = choice.ask();
+  calls[0].progress("late");
+  calls[0].end.resolve(true);
+  await chosen;
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+  choice.cancel();
+  assert.equal(await next, false);
+});
+
+test("Otari's sign-in closes the question, and a failure brings it back", async () => {
+  const { choice, calls } = setup();
+  const task = choice.ask();
+  let chosen = choice.choose("otari", "https://otari.ai");
+  assert.equal(choice.getSnapshot().asking, false);
+  calls[0].end.reject(new Error("Could not connect."));
+  await chosen;
+  const { asking, error } = choice.getSnapshot();
+  assert.deepEqual([asking, error], [true, "Could not connect."]);
+  assert.equal(choice.forTasks, false);
+  chosen = choice.choose("otari", "https://otari.ai");
+  calls[1].end.resolve(true);
+  await chosen;
+  assert.equal(await task, true);
+});
+
+test("changing the model asks with no task waiting, and says when it's ready", async () => {
+  let ready = 0;
+  const choice = new ModelChoice({ choose: async () => true, cancel() {}, ready: () => void ready++ });
+  choice.change();
+  assert.deepEqual([choice.getSnapshot().asking, choice.forTasks], [true, false]);
+  await choice.choose("chatgpt");
+  assert.deepEqual([choice.getSnapshot().asking, ready], [false, 1]);
+});
+
+test("a download the person started isn't for the tasks that later wait for it", async () => {
+  const { choice, calls } = setup();
+  choice.change();
+  void choice.choose("local");
+  void choice.ask();
+  assert.equal(choice.forTasks, false);
+  choice.cancel();
+  void choice.ask();
+  void choice.choose("local");
+  assert.equal(choice.forTasks, true);
+  assert.equal(calls.length, 2);
+});
+
+test("a download the person started and lost says why when they try again", async () => {
+  const { choice, calls } = setup();
+  choice.change();
+  const chosen = choice.choose("local");
+  calls[0].end.reject(new Error("The download stopped."));
+  await chosen;
+  choice.change();
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "The download stopped." });
+});
