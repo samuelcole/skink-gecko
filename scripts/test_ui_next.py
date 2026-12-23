@@ -1682,8 +1682,7 @@ class UINext(unittest.TestCase):
         m = restarted()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         go(2)
-        self.wait(opened, "the second item's conversation")
-        time.sleep(0.5)
+        self.wait(lambda: self.rows(m)[1]["open"], "the second item's conversation")
         self.assertIsNone(showing(), "only a web page may come back")
         go(1)
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
