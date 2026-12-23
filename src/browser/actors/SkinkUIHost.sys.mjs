@@ -269,10 +269,10 @@ export function connect(window) {
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
   // so a permission request also carries the page's real address. An answer
-  // counts only for the document the request named: callPageTool() refuses
-  // any other that shares the name.
+  // counts only for the document and the offer the page had then:
+  // callPageTool() refuses any other that shares the name.
   const pageTools = new Map();
-  const askedFor = new Map(); // tool name -> document its last request named
+  const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
 
   function revokeRegistryRecord(record) {
     if (record) SkinkPagesServer.revoke(record.token);
@@ -309,7 +309,7 @@ export function connect(window) {
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
         binding: { kind: "page", documentId, rawName: tool.name, version: tool.version },
       });
-      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId });
+      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId, version: tool.version });
     }
     return tools;
   }
@@ -713,8 +713,14 @@ export function connect(window) {
       return { text: "The page changed before this tool ran.", isError: true };
     }
     const asked = "pages__" + name;
-    if (askedFor.has(asked) && askedFor.get(asked) !== documentId) {
-      return { text: "The permission was for a different page.", isError: true };
+    if (askedFor.has(asked)) {
+      const approved = askedFor.get(asked);
+      if (approved?.documentId !== documentId) {
+        return { text: "The permission was for a different page.", isError: true };
+      }
+      if (approved.version !== version) {
+        return { text: "The page changed this tool. Ask again.", isError: true };
+      }
     }
     const record = SkinkAgent.page(browser);
     const tool = record?.actor.manager === global && record.tools.find(t => t.name === rawName);
@@ -929,7 +935,7 @@ export function connect(window) {
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
           if (toolCall) {
             const page = pageTools.get(toolCall.title);
-            askedFor.set(toolCall.title, page?.documentId);
+            askedFor.set(toolCall.title, page);
             toolCall._meta = { skink: { page: page ? { site: page.site, tool: page.tool } : null } };
             text = JSON.stringify(parsed);
           }

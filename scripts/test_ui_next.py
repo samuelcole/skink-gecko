@@ -8662,6 +8662,13 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
               .sendQuery("PageActions:Call", {id: "x", tool: "buy", input: {}}).then(done, e => done(String(e)));
         """)
         self.assertEqual(reply, {"ok": False, "error": "Page tools changed. Ask again."})
+        for named in ({"version": None}, {"version": str(offered()["buy"])}, {"version": first}, {"revision": -1}, {"revision": None}):
+            with self.subTest(named=named):
+                self.assertFalse(m.execute_async_script("""
+                    const [named, done] = arguments;
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("PageActions")
+                      .sendQuery("PageActions:Call", {id: "x", tool: "buy", input: {}, ...named}).then(done, e => done(String(e)));
+                """, script_args=[named])["ok"])
         self.assertEqual(used, ["approved"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
