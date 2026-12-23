@@ -3986,7 +3986,8 @@ class UINext(unittest.TestCase):
 
     def test_a_waiting_reply_comes_back_if_no_agent_can_send_it(self):
         """The agent dies behind the question, and the next one dies before it
-        has given the list. The reply was never sent, so it's in the box."""
+        has given the list. The reply was never sent, so once there's an
+        agent again it's in the task's box, and isn't sent by itself."""
         server = self.stand_in()
         server.issues = "a-key"
         m = self.run_app(ui_next=True)
@@ -4010,7 +4011,8 @@ class UINext(unittest.TestCase):
         agent = next(Path(m.execute_script(
             'return Services.dirsvc.get("GreD", Ci.nsIFile).path')).glob("bin/skink-agent"))
         self.assertIn(self.data_root.parent, agent.parents, "only ever replace the temporary copy's agent")
-        agent.unlink()
+        real = agent.with_name("skink-agent.real")
+        agent.rename(real)
         agent.write_text("""#!/bin/sh
 echo 'skink-agent 0.2.0'
 while read -r line; do
@@ -4026,8 +4028,13 @@ done
         self.pick_otari(m, server)  # already agreed to
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]')?.dataset.state") == "closed",
                   "the next agent to die as well")
-        self.wait(lambda: "A yellow one" in (m.execute_script(
-            "return document.querySelector('[data-testid=composer-input]')?.value") or ""), "the reply to be back in the box")
+        real.replace(agent)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.rows(m), "the list from a third agent", timeout=60)
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "A yellow one",
+                  "the reply to be back in its box")
         self.assertEqual(len(self.chats(server)), 1)
 
     def test_a_first_task_runs_on_chatgpt(self):
