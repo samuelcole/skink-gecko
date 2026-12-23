@@ -217,8 +217,8 @@ export async function memoryServices(owner, dir, env, runtimeFolder) {
           throw new Error("Invalid forget request");
         // Forgetting deletes nothing. The request becomes the newest memory
         // about the thing, as when the user types it in chat. Other saves wait
-        // for the user to be idle; `forget` waits only for a running reply, and
-        // is dated when it's sent. Recall skips a memory over 1,000 characters.
+        // for the user to be idle; `forget` waits only for a running reply and the
+        // saves already waiting, and is dated when it's sent. Recall skips a memory over 1,000 characters.
         await agent({
           action:"call", name:"retain", forget:true,
           arguments:{content:`The user asked to forget ${query.trim()}.`},
