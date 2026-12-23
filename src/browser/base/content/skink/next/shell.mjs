@@ -27,9 +27,9 @@ let shown = null;
 // opened from outside, which shows beside the list. Only the viewed task's
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
+const find = createFind();
 const front = new Map();
 const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
-const find = createFind();
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
@@ -111,9 +111,9 @@ let prompting = null; // the page whose prompts may show
 
 // Takes a page's pane away, and withdraws whatever it was asking.
 function discard(b) {
+  find.leave(b);
   const { PopupNotifications: prompts } = window;
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
-  find.leave(b);
   b.remove();
 }
 
