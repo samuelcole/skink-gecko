@@ -11,8 +11,9 @@
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 
 const SECONDS = 8;
-// Lines at once, and lines a task can have: a newer one pushes an old one out,
-// so a page that downloads without end can't cover the window or fill a queue.
+// Lines at once. A task keeps no more than this about failures, the last of
+// them counting any that follow, and a newer line about anything else pushes an
+// old one out: a page that downloads without end can't fill the window or a queue.
 const MOST = 3;
 
 function html(name, text = "") {
@@ -37,12 +38,14 @@ export function createNotices({ viewing, focusPage }) {
   const closed = new Set();
   const here = n => n.task === undefined || n.task === viewing() || closed.has(n.task);
 
+  // A site picks its file names, so one can't reorder the words around it.
+  const wordsFor = n => [html("bdi", n.name), ` ${n.text}${n.more ? ` Then ${n.more} more failed.` : ""}`];
+
   function lineFor(n) {
     const line = html("div");
     line.className = "notice";
     const words = html("span");
-    // A site picks its file names, so one can't reorder the words around it.
-    words.append(html("bdi", n.name), ` ${n.text}`);
+    words.append(...wordsFor(n));
     line.append(words);
     if (n.failed) {
       const button = html("button", "Dismiss");
@@ -96,8 +99,18 @@ export function createNotices({ viewing, focusPage }) {
 
   function add({ task, name, text, failed = false }) {
     const own = notices.filter(n => n.task === task);
+    const failures = own.filter(n => n.failed);
+    if (failed && failures.length >= MOST) {
+      const last = failures.at(-1);
+      last.more = (last.more ?? 0) + 1;
+      last.line?.querySelector("span").replaceChildren(...wordsFor(last));
+      return;
+    }
     if (own.length >= MOST) {
-      leave(own.find(n => !n.failed) ?? own[0]);
+      const old = own.find(n => !n.failed);
+      if (old) {
+        leave(old);
+      }
     }
     notices.push({ task, name, text, failed });
     update();

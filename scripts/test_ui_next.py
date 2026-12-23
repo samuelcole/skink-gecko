@@ -2052,16 +2052,38 @@ class UINext(unittest.TestCase):
         time.sleep(9)
         self.assertEqual(self.notices(m), ["127.0.0.1 stopped working."], "none were waiting behind those")
 
+        # Nor with failures, but none of those goes before it's dismissed: the last line counts the rest.
+        go.clear()
+        for _ in range(5):
+            self.download(m, "broken")
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """) == 5, "the downloads to be under way")
+        go.set()
+        self.wait(lambda: self.notices(m)[-1].endswith(" didn’t download. Then 3 more failed."), "the count")
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[0], "127.0.0.1 stopped working.")
+
         # With no page to sit over, a line stays off the buttons.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
         time.sleep(0.6)
         self.screenshot(m, f"{self._testMethodName}-no-page")
-        self.assertTrue(m.execute_script("""
-            const composer = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+        above = lambda name: m.execute_script("""
+            const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
             const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
-            return lines.length > 0 && lines.every(r => r.height > 0 && r.top >= 0 && r.bottom <= composer.top);
-        """), "the line sits above the composer")
+            return lines.length > 0 && lines.every(r => r.height > 0 && r.top >= 0 && r.bottom <= box.top);
+        """, script_args=[name])
+        self.assertTrue(above("composer"), "the lines sit above the composer")
+        m.find_element("css selector", "[data-testid=composer-input]").send_keys("search")
+        self.real_click(m, "[data-testid=composer-send]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-question")
+        self.assertTrue(above("permission-prompt"), "the lines sit above the question")
 
     def test_a_notice_waits_for_its_task(self):
         url, go = self.serve_notice_pages()
@@ -2116,6 +2138,18 @@ class UINext(unittest.TestCase):
         m.execute_script("window.other.close(); window.focus()")
         time.sleep(5)
         self.assertTrue(self.notices(m), "its time starts when the window comes back")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Another window partway through starts its time again too.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
+        self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
+        time.sleep(6)
+        m.execute_script("window.other.close(); window.focus()")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
         self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
 
         # With Reduce Motion, nothing fades.
