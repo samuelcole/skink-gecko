@@ -1648,11 +1648,12 @@ class Native(e2e.Skink):
                 document.getElementById("model-file")?.textContent.includes(arguments[0]);
         """, provider)
 
-    def restart(self):
+    def restart(self, while_closed=lambda: None):
         self.js(
             "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
         )
         self.app.wait(timeout=20)
+        while_closed()
         self.launch()
         self.wait(self.window, "reopened")
         self.wait_for_chat_document()
@@ -2072,12 +2073,17 @@ class Native(e2e.Skink):
         self.send_question()
         self.wait(lambda: "The answer is 42" in self.text(), "saved answer", 25)
         store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
-        chats = json.loads(store.read_text())
-        (key, chat), = chats.items()
-        # As the new UI leaves it.
-        chat["turns"][-1]["recalled"] = True
-        store.write_text(json.dumps(chats))
-        self.restart()
+        saved = lambda: list(json.loads(store.read_text()).values())[0]["turns"]
+
+        def remember():
+            """As the new UI leaves it. The agent keeps chats in memory, so
+            it would write over this while it runs."""
+            chats = json.loads(store.read_text())
+            chat, = chats.values()
+            chat["turns"][-1]["recalled"] = True
+            store.write_text(json.dumps(chats))
+
+        self.restart(remember)
         self.click_ui("Use saved Otari")
         self.accept_dialog()
         self.wait_for_chat_document(self.url)
@@ -2086,8 +2092,9 @@ class Native(e2e.Skink):
         self.click_ui("Session History")
         self.open_history(1)
         self.wait(lambda: "The answer is 42" in self.text(), "the conversation", 25)
+        self.assertTrue(saved()[0].get("recalled"))
         self.send_question("And one more")
-        self.wait(lambda: len(json.loads(store.read_text())[key]["turns"]) == 2, "an answer to the next message", 25)
+        self.wait(lambda: len(saved()) == 2, "an answer to the next message", 25)
 
     def test_gateway_history(self):
         self.choose_gateway()
