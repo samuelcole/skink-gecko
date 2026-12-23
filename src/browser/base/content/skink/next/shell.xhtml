@@ -40,12 +40,14 @@
        element to #root's own right edge (position:absolute), so it
        needs #root itself as the positioned containing block. */
     div#root { flex: 1; min-width: 0; position: relative; background: Canvas; color: CanvasText; }
-    /* The list's own width depends only on whether an item is open (the
-       "open" attribute, toggled by shell.tsx). */
-    :root[open] div#root { flex: none; width: 320px; border-inline-end: 1px solid ThreeDShadow; }
-    /* A page shown with no item open at all (an incoming link, say) keeps
-       the list/page split it always had. */
-    :root[pages]:not([open]) div#root { flex: none; width: 380px; border-inline-end: 1px solid ThreeDShadow; }
+    /* The list's own width depends only on the window's width, the same
+       whether a conversation or a page (or both) is what it's sharing
+       the window with — never a second number for "a page, no item
+       open" (an incoming link, say). At 1280px (this window's own
+       default size) this clamps to the same 320px it always has. */
+    :root[open] div#root, :root[pages]:not([open]) div#root {
+      flex: none; width: clamp(170px, 25vw, 320px); border-inline-end: 1px solid ThreeDShadow;
+    }
     stack#panes { flex: 1; min-width: 0; background: Canvas; }
     /* Page prompts hang from here: the page's own top corner. It has the id
        of Firefox's address bar icon, which saving a password looks up. */
@@ -62,7 +64,9 @@
        own content width instead of filling this column. */
     div#conversation-root { display: none; }
     :root[open] div#conversation-root {
-      display: block; flex: none; width: 420px; margin-inline-start: auto;
+      /* The window's width alone, same as the list above; at 1280px this
+         clamps to the same 420px it always has. */
+      display: block; flex: none; width: clamp(220px, 33vw, 420px); margin-inline-start: auto;
       border-inline-start: 1px solid ThreeDShadow;
     }
     /* The UA default ::backdrop for a modal dialog element dims the whole

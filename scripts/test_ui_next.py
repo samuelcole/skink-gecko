@@ -1515,6 +1515,138 @@ class UINext(unittest.TestCase):
         self.assertEqual(after[0]["color"], before[0]["color"],
                           "a row that isn't open must still read as transparent, not a visible bar, under forced colors")
 
+    def test_side_columns_depend_only_on_window_width(self):
+        """A7 of the review list, CSS only. The list's and the
+        conversation's own widths follow the window's width alone — the
+        same at any given width whether or not a page is shown beside them
+        — and are unchanged at the window's own default size, 1280px.
+        From 390px up, the controls that never move and each row's own
+        name and checkbox stay inside the window, visible, and the
+        document itself never grows a horizontal scrollbar."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>" + "x" * 4000)
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+
+        def measure():
+            return m.execute_script("""
+                const rectOf = el => {
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return {left: r.left, right: r.right, width: r.width};
+                };
+                const area = document.getElementById("panes");
+                const page = area && [...area.children].find(
+                    b => b.getBoundingClientRect().width && b.style.visibility === "visible");
+                const within = id => {
+                    const el = document.querySelector(`[data-testid=${id}]`);
+                    if (!el) return true; // not on screen right now, nothing to check
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.left >= 0 && r.right <= window.innerWidth;
+                };
+                // document.documentElement here is the chrome <window>
+                // itself, not this shell's own content — #shell-body
+                // (shell.xhtml) is the part this review item is about.
+                const body = document.getElementById("shell-body");
+                return {
+                    list: rectOf(document.getElementById("root")),
+                    conversation: rectOf(document.getElementById("conversation-root")),
+                    page: rectOf(page),
+                    innerWidth: window.innerWidth,
+                    scrollsSideways: body.scrollWidth > body.clientWidth + 1,
+                    controlsWithin: ["composer-send", "composer-done", "add-input", "add-send",
+                                      "item-open", "item-check"].every(within),
+                };
+            """)
+
+        def clamp(min_px, vw_fraction, max_px, width):
+            return max(min_px, min(max_px, width * vw_fraction))
+
+        widths = [390, 640, 800, 1000, 1280]
+        measurements = {}
+        for width in widths:
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"window at {width}px")
+
+            # No item open, no page: the list alone has the whole window.
+            none_open = measure()
+            self.assertFalse(none_open["scrollsSideways"], f"{width}px, nothing open: no horizontal scroll")
+            self.assertTrue(none_open["controlsWithin"], f"{width}px, nothing open: controls stay on screen")
+
+            # An item open, no page: the review's own two clamp()s.
+            self.run_item(m, "say hi")
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+            open_no_page = measure()
+            expected_list = clamp(170, 0.25, 320, width)
+            expected_conversation = clamp(220, 0.33, 420, width)
+            self.assertAlmostEqual(open_no_page["list"]["width"], expected_list, delta=1,
+                                    msg=f"{width}px, open, no page: list width")
+            self.assertAlmostEqual(open_no_page["conversation"]["width"], expected_conversation, delta=1,
+                                    msg=f"{width}px, open, no page: conversation width")
+            self.assertFalse(open_no_page["scrollsSideways"], f"{width}px, open, no page: no horizontal scroll")
+            self.assertTrue(open_no_page["controlsWithin"], f"{width}px, open, no page: controls stay on screen")
+
+            # The same item, now with a page: the same two widths, not a
+            # third number for "open with a page". Waits for the page to
+            # exist (skinkPaneHost's own list), not for it to have a
+            # non-zero rendered width — at the narrowest width this
+            # review allows, 390px, the list and the conversation's own
+            # clamp() minimums (170 + 220) already fill the window, so
+            # the page between them is squeezed to 0 width, which is
+            # expected (nothing here promises the page itself stays
+            # usable at 390px, only that the other two don't move for it).
+            self.real_type(m, "[data-testid=composer-input]", f"open {url}" + Keys.ENTER)
+            self.wait(lambda: url in m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"),
+                      f"{width}px: the page to exist")
+            open_with_page = measure()
+            self.assertAlmostEqual(open_with_page["list"]["width"], open_no_page["list"]["width"], delta=1,
+                                    msg=f"{width}px: the list's width must not depend on whether a page is open")
+            self.assertAlmostEqual(open_with_page["conversation"]["width"], open_no_page["conversation"]["width"],
+                                    delta=1,
+                                    msg=f"{width}px: the conversation's width must not depend on a page being open")
+            self.assertFalse(open_with_page["scrollsSideways"], f"{width}px, open, with a page: no horizontal scroll")
+            self.assertTrue(open_with_page["controlsWithin"], f"{width}px, open, with a page: controls stay on screen")
+            measurements[width] = {
+                "list": open_with_page["list"]["width"],
+                "conversation": open_with_page["conversation"]["width"],
+                "page": open_with_page["page"]["width"] if open_with_page["page"] else None,
+            }
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+
+            # A page with no item open at all (an incoming link, say): the
+            # list's width is still the same clamp(), not the 380px this
+            # used to be for that case specifically. The scripted agent's
+            # own ticking closes a task's page along with its
+            # conversation, so this drives the shell's own [pages] CSS
+            # state directly rather than that — not a window this CSS-only
+            # item claims to open either way.
+            m.execute_script("document.documentElement.removeAttribute('open')")
+            pages_no_open = m.execute_script("""
+                return {
+                  list: document.getElementById("root").getBoundingClientRect().width,
+                  scrollsSideways: document.getElementById("shell-body").scrollWidth >
+                    document.getElementById("shell-body").clientWidth + 1,
+                };
+            """)
+            m.execute_script("document.documentElement.setAttribute('open', '')")
+            self.assertAlmostEqual(pages_no_open["list"], expected_list, delta=1,
+                                    msg=f"{width}px, a page with no item open: same list width as any other case")
+            self.assertFalse(pages_no_open["scrollsSideways"], f"{width}px, a page, no item open: no horizontal scroll")
+
+        # Unchanged at the window's own default size.
+        self.assertAlmostEqual(measurements[1280]["list"], 320, delta=1, msg="list width at 1280px, unchanged")
+        self.assertAlmostEqual(measurements[1280]["conversation"], 420, delta=1,
+                                msg="conversation width at 1280px, unchanged")
+        print("A7 page widths by window width:", {w: v["page"] for w, v in measurements.items()})
+
     def test_the_conversation_is_a_labelled_region_not_a_second_main(self):
         """A5 of the review list: the list is the document's one <main>, with
         the one <h1>. The conversation, display:none until a task is open
