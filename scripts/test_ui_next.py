@@ -4053,6 +4053,46 @@ done
                   "the reply to be back in its box")
         self.assertEqual(len(self.chats(server)), 1)
 
+    def test_go_before_the_agent_connects_still_asks_where_to_run(self):
+        """Nothing set up, and Go pressed before the packaged agent (held
+        here) has started. The text waits, then the question comes before
+        anything runs, and no chat or page content goes to the server
+        without a yes."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        real = next(self.app_src.resolve().rglob("bin/skink-agent"))
+        held = f"""#!PYTHON -u
+import os, sys, time
+while not os.path.exists("DATA/start"): time.sleep(0.05)
+os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
+"""
+        m = self.run_app(ui_next=True, agent=held, extra_prefs={"skink.agent.model": ""})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        box = "[data-testid=composer-input]"
+        asked = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input", "the box")
+        self.real_type(m, box, "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(f"return document.querySelector('{box}')?.value") == "Name a flower",
+                  "the text to wait in the box")
+        self.assertFalse(asked(), "there's no agent yet to run it")
+        (self.data_root / "start").write_text("")
+        self.wait(asked, "the question, before the first task starts", timeout=60)
+        self.assertEqual(server.requests, [])
+
+        # A no after signing in: only the sign-in has reached the server.
+        self.pick_otari(m, server)
+        self.answer_question(m, False, "Use Otari?", server.api)
+        self.assertFalse([r for r in server.requests if r["path"] == "/v1/models"], "no request with the key before a yes")
+        self.assertEqual(self.chats(server), [])
+        # A yes runs it once, untyped.
+        self.pick_otari(m, server)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: self.chats(server), "the task to start by itself")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+                  and m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "it to finish")
+        self.assertEqual(len(self.chats(server)), 1)
+        self.assertIn("Name a flower", self.chats(server)[0]["body"])
+
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
