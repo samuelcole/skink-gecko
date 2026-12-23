@@ -36,7 +36,8 @@
 // here for every prompt; the bundle can't name one in a prompt.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, paths, permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths,
+  permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, gatewayCredentials, gatewayIdentity,
   onlineRoute, sameAccount, saveChatRoute, savedGateway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
@@ -91,15 +92,6 @@ function asObject(value) {
 // The old UI's saved server, in a route's terms.
 function asOtari({ api, model }) {
   return { destination: api, model };
-}
-
-async function isExistingFile(path) {
-  if (!PathUtils.isAbsolute(path)) return false;
-  try {
-    return await IOUtils.exists(path) && (await IOUtils.stat(path)).type === "regular";
-  } catch {
-    return false;
-  }
 }
 
 // http(s), no userinfo: the one shape the pane (and a delivered link) may open.
@@ -804,6 +796,11 @@ export function connect(window) {
           if (refusal) {
             parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
             text = JSON.stringify(parsed);
+          } else if (parsed.method === undefined && parsed.error?.data?.reason === "model_missing") {
+            // Same plain-language rewrite as the memory refusal above, for
+            // a retried background load that found no model file at all.
+            parsed.error.message = modelMissingMessage();
+            text = JSON.stringify(parsed);
           }
         }
         text = scrub(text);
@@ -1071,13 +1068,22 @@ export function connect(window) {
         attempt = token;
         await stopping;
         if (attempt !== token) return; // superseded while the previous process was stopping
+        // No existence check here, unlike the old UI's own "open": a missing
+        // or unreadable file is the agent's own background load to report,
+        // not a reason to refuse starting. The pref's own value is used as
+        // given when absolute; empty or relative falls back to where a
+        // downloaded model would be, same as "chooseProvider"'s own default.
         const model = Services.prefs.getStringPref("skink.agent.model", "");
+        const resolvedModel = PathUtils.isAbsolute(model) ? model : modelPath();
         const provider = { "--gateway": "Otari", "--chatgpt": "ChatGPT" }[model];
         let online = null;
-        let problem = provider ? "Could not open " + provider + ". Check your sign-in." : "No local model is set up.";
+        // A missing or unreadable local model file is never a reason to
+        // refuse starting: that's the agent's own background load to
+        // report, not this host's (the comment above). Only an online
+        // provider can still refuse here, before anything is spawned.
+        let problem = provider ? "Could not open " + provider + ". Check your sign-in." : null;
         try {
           if (provider) online = await onlineRoute({ ...(provider === "Otari" ? asOtari(savedGateway()) : {}), provider });
-          else if (await isExistingFile(model)) problem = null;
           if (online) problem = null;
         } catch {
           // Not signed in, or nothing readable was saved.
@@ -1093,8 +1099,11 @@ export function connect(window) {
         starting = spawned;
         let started;
         try {
+          // backgroundLoad only for the local model: an online agent sends
+          // no model state at all, which already reads as ready.
           started = online ? await startOnline(online, token, onSpawn)
-            : { route: LOCAL_ROUTE, proc: await startAgent(model, undefined, { browserApprovals: false, memory: false, onSpawn }) };
+            : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
+                { browserApprovals: false, memory: false, backgroundLoad: true, onSpawn }) };
           if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Reopen Skink to be asked again.");
         } catch (error) {
           onSpawn(null);
@@ -1102,11 +1111,15 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
+          // Only a message written for the person is shown here
+          // ("unavailable" is otherwise shell.tsx's own CANT_START
+          // wording, the one place that text lives): a generic local
+          // failure has none of those to give, so it throws empty.
           throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
             : online ? "Could not open " + provider + ". Check your sign-in."
-            : "Could not start skink-agent. Check the installed agent.");
+            : "");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;

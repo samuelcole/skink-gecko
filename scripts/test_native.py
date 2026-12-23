@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import json
+from datetime import datetime
 import os
 import re
 import socket
@@ -716,20 +717,34 @@ class Native(e2e.Skink):
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "cedar");
             field.dispatchEvent(new Event("input", {bubbles:true}));
         """)
-        def recall(session):
+        def recall(session, query="cedar"):
             self.ui("""
                 delete document.body.dataset.hits;
-                window.wrappedJSObject.electron.memory.recallForTurn(arguments[0], "cedar")
-                  .then(hits => document.body.dataset.hits = String(hits.length));
-            """, session)
+                window.wrappedJSObject.electron.memory.recallForTurn(arguments[0], arguments[1])
+                  .then(hits => document.body.dataset.hits = JSON.stringify(hits.map(hit => hit.content)));
+            """, session, query)
             self.wait(lambda: self.ui("return !!document.body.dataset.hits"), "adopted recall")
-            return self.ui("return document.body.dataset.hits")
+            return json.loads(self.ui("return document.body.dataset.hits"))
 
-        self.assertEqual(recall("second"), "1")
+        self.assertEqual(recall("second"), ["I prefer cedar bookshelves."])
+        # As for real users: other saves wait for a minute without input.
+        self.js('Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 100000)')
         self.click_ui("Forget")
-        self.wait(lambda: "Forgotten" in self.text(), "forget receipt")
-        self.assertEqual(recall("third"), "0")
-        self.assertEqual(json.loads((target / old.name).read_text()), [])
+        self.wait(lambda: "you asked to forget" in self.text(), "forget receipt")
+        # Forgetting isn't deletion: an unrelated-but-relevant recall (not the
+        # forgotten query itself) still finds the original fact, never sealed
+        # or removed. The request itself is a new, newer memory, so it leads.
+        self.assertEqual(recall("third", "bookshelves"),
+                          ["The user asked to forget cedar.", "I prefer cedar bookshelves."])
+        stored = json.loads((target / old.name).read_text())
+        self.assertEqual([m["content"] for m in stored],
+                          ["I prefer cedar bookshelves.", "The user asked to forget cedar."])
+        forgotten = stored[1]["provenance"]
+        self.assertEqual(forgotten["source"], "user_turn")
+        self.assertTrue(forgotten["chat_id"] and forgotten["chat_id"] != "first")
+        datetime.fromisoformat(forgotten["at"])
+        self.assertIsNone(forgotten["site"])
+        self.assertIsNone(forgotten["fragment"])
         self.assertEqual(old.read_text(), original)
 
     def test_memory_restart(self):
@@ -1673,6 +1688,27 @@ class Native(e2e.Skink):
             env = {name.upper(): value for name, value in agent.environ().items()}
             self.assertEqual(set(env), {home, "PATH", "SKINK_BROWSER_APPROVALS"} | system)
             self.assertEqual(Path(env[home]).resolve(), (self.root / "goose").resolve())
+
+    def test_gateway_history_folder(self):
+        """A chat reopens only with its own folder."""
+        self.choose_gateway()
+        (self.pages / "shelf.html").write_text("<title>Shelf</title><p>The cedar shelf</p>")
+        self.server.granted = threading.Event()
+        self.server.granted.set()
+        self.server.steps = [("webpane_open", {"url": self.url + "/shelf.html"}), ("webpane_read", {})]
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "reply", 30)
+        self.wait_js("the chat's folder", """
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            return actor.directories.has(window.skinkPaneHost.selected().skinkChat.sessionId);
+        """)
+        self.assertEqual(self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            const {sessionId} = window.skinkPaneHost.selected().skinkChat;
+            const cwd = actor.directories.get(sessionId);
+            return [{sessionId, cwd}, {sessionId, cwd: "/"}, {sessionId: "unrelated", cwd}]
+              .map(params => actor.allows("session/load", params));
+        """), [True, False, False])
 
     def test_gateway_restore(self):
         self.choose_gateway()
@@ -3870,55 +3906,23 @@ class Native(e2e.Skink):
         self.js("window.fits = true")
         self.wait_js("saved once memory allows", "return window.saved")
         self.assertEqual(self.js("return new Set(window.sent).size"), 1)
-        # A forget must never be followed by an older save that brings the fact back.
+        # A forget goes ahead of a save that was refused, and doesn't lose it.
         self.js("""
             window.fits = false;
             window.sent = [];
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"coffee"}}).catch(() => {});
+            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"coffee"}})
+              .then(() => window.coffeeSaved = true, () => {});
         """)
         self.wait_js("refused again", "return window.sent.length >= 1")
         self.js("""
             window.fits = true;
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"coffee"}})
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget Julie"}, _meta:{"skink/provenance":{}}})
               .then(() => window.forgotten = true);
         """)
-        self.wait_js("forgotten", "return window.forgotten")
-        time.sleep(5)
-        self.assertEqual(self.js("return window.sent.at(-1)"), "delete:coffee")
-        # Also when the save is refused, then queued behind a forget that takes a while.
-        self.js("""
-            window.sent = [];
-            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.sendMemory = async params => {
-              window.sent.push(params.name);
-              if (params.name === "retain")
-                throw Object.assign(new Error("Memory unavailable"), {name:"SkinkNotEnoughMemory", required:2, available:1});
-              await new Promise(resolve => window.setTimeout(resolve, 4000));
-              window.forgottenAt = window.sent.length;
-              return {};
-            };
-            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"milk"}}).catch(() => window.milkDropped = true);
-            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"milk"}});
-        """)
-        self.wait_js("slow forget", "return window.forgottenAt && window.milkDropped")
-        time.sleep(3)
-        self.assertEqual(self.js("return window.sent.length"), self.js("return window.forgottenAt"))
-        # A save waiting for the chat turn to finish isn't sent after a forget either.
-        self.js("""
-            window.sent = [];
-            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.sendMemory = async params => { window.sent.push(params.name ?? params.action); return {}; };
-            window.realPrompt = actor.prompt;
-            actor.prompt = {finished: new Promise(resolve => window.endTurn = resolve)};
-            actor.memoryRequest({action:"call", name:"retain", arguments:{content:"cocoa"}})
-              .catch(() => window.cocoaDropped = true);
-            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"cocoa"}})
-              .then(() => { actor.prompt = window.realPrompt; window.endTurn(); });
-        """)
-        self.wait_js("save dropped after the turn", "return window.cocoaDropped")
-        self.assertEqual(self.js("return window.sent.join()"), "delete")
+        self.wait_js("both saved", "return window.forgotten && window.coffeeSaved")
+        self.assertEqual(self.js("return window.sent.filter(name => name === 'retain:forget Julie').length"), 1)
         # Turning memory off drops a refused save.
         self.js("""
             window.sent = [];
@@ -3973,17 +3977,37 @@ class Native(e2e.Skink):
             Services.prefs.setIntPref("skink.memory.backgroundIdleSeconds", 100000);
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
             window.sent = [];
-            actor.sendMemory = params => { window.sent.push(params.name); return Promise.resolve({}); };
+            actor.sendMemory = params => { window.sent.push(params); return Promise.resolve({}); };
             actor.memoryRequest({action:"call", name:"retain", arguments:{content:"y"}});
         """)
         time.sleep(3)
         self.assertEqual(self.js("return window.sent"), [])
         self.js("""
             const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
-            actor.memoryRequest({action:"call", name:"delete", arguments:{query:"y"}});
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget y"}, _meta:{"skink/provenance":{}}});
         """)
         self.wait_js("held retain sent before the forget", "return window.sent.length === 2")
-        self.assertEqual(self.js("return window.sent"), ["retain", "delete"])
+        self.assertEqual(self.js("return window.sent.map(call => call.arguments.content)"), ["y", "forget y"])
+        self.assertFalse(self.js("return window.sent.some(call => 'forget' in call)"))
+        # During a reply it waits, then takes its date: the agent dates the reply's message at the end.
+        self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            window.sent = [];
+            window.realPrompt = actor.prompt;
+            actor.prompt = {finished: new Promise(resolve => window.endTurn = resolve)};
+            actor.memoryRequest({action:"call", name:"retain", forget:true, arguments:{content:"forget z"}, _meta:{"skink/provenance":{}}});
+        """)
+        time.sleep(2)
+        self.assertEqual(self.js("return window.sent"), [])
+        ended = self.js("""
+            const actor = document.getElementById("chat").browsingContext.currentWindowGlobal.getActor("SkinkUI");
+            actor.prompt = window.realPrompt;
+            window.endTurn();
+            return Date.now();
+        """)
+        self.wait_js("forget sent after the reply", "return window.sent.length === 1")
+        self.assertGreaterEqual(
+            self.js("return Date.parse(window.sent[0]._meta['skink/provenance'].at)"), ended)
 
     def model_file(self):
         return (
@@ -4435,6 +4459,7 @@ if __name__ == "__main__":
                     "Native.test_chatgpt_switch_model",
                     "Native.test_gateway_history",
                     "Native.test_gateway_restore",
+                    "Native.test_gateway_history_folder",
                     "Native.test_gateway_onboarding",
                     "Native.test_gateway_onboarding_recovery",
                     "Native.test_gateway_focus",

@@ -7,7 +7,7 @@
 // right now: which item is running, which are waiting their turn, and which
 // one is open. Losing it on a restart loses nothing the person entered.
 
-import { AcpError, type AcpClient, type Item, type ItemChange, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
 
 export interface ListState {
@@ -16,19 +16,32 @@ export interface ListState {
   running: string | null;
   /** Items waiting for the running one to finish, in order. */
   queued: string[];
+  /** Items `run()` was asked to start while the model was loading, in
+   * order; moved into `queued` once it's ready or has given up. */
+  modelWaiting: string[];
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
   unseen: string[];
   /** The item whose conversation is showing, if any. */
   open: string | null;
   error: string | null;
+  /** A run's own failure, by item id, shown on that item, not the shared
+   * banner above. Cleared by that item's next run, or by Stop. */
+  runErrors: Record<string, string>;
 }
 
-/** Whether an item waits for the person: it's open, and Skink isn't on it or
- * about to be. That includes one Skink stopped on to ask something. */
+interface ModelWaitingEntry {
+  id: string;
+  followUp: string | undefined;
+  resolve(sent: Sent): void;
+}
+
+/** Whether an item waits for the person: it's open, and Skink isn't on it,
+ * about to be, or still waiting for the model (Skink's own to do). */
 export function needsYou(item: Item, state: ListState): boolean {
   const id = item.identifier;
-  if (item.state !== "open" || state.removing.includes(id) || state.queued.includes(id)) return false;
+  if (item.state !== "open" || state.removing.includes(id) ||
+      state.queued.includes(id) || state.modelWaiting.includes(id)) return false;
   return item.status === "waiting" || state.running !== id;
 }
 
@@ -40,16 +53,29 @@ function readable(error: unknown): string {
     if (error.reason === "other_provider") {
       return "This was done with a different model, so it can't be removed while you're using this one.";
     }
+    if (error.reason === "turn_failed") return "This didn't work. Try again.";
   }
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What became of text someone sent: true if it was handled, false if Skink
+ * got it but failed, null if it never reached the agent, so only the box it
+ * came from can keep it. */
+export type Sent = boolean | null;
+
 export class TaskList {
   #client: AcpClient;
   #cwd: string;
-  #state: ListState = { items: null, running: null, queued: [], removing: [], unseen: [], open: null, error: null };
+  #state: ListState = {
+    items: null, running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+    runErrors: {},
+  };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
+  // Whether `run()` can proceed straight to the chain below; only
+  // "loading" blocks, not a failed load.
+  #modelReady: boolean;
+  #modelWaitingEntries: ModelWaitingEntry[] = [];
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -58,16 +84,17 @@ export class TaskList {
   #chain: Promise<unknown> = Promise.resolve();
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
-  #tickets = new Map<string, symbol>();
+  #tickets = new Map<string, { giveUp(): void }>();
   #refreshes = 0;
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
   #stopTask: Unsubscribe;
 
-  constructor(client: AcpClient, cwd: string) {
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready") {
     this.#client = client;
     this.#cwd = cwd;
+    this.#modelReady = model !== "loading";
     this.#stopTask = client.onTask((sessionId, task) => {
       const items = this.#state.items;
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
@@ -89,6 +116,32 @@ export class TaskList {
     this.#stopTask();
     for (const store of this.#stores.values()) store.dispose();
     this.#listeners.clear();
+    this.releaseWaiting();
+  }
+
+  /** Gives up on what waits for the model, once the agent is gone. */
+  releaseWaiting(): void {
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    if (waiting.length) this.#set({ modelWaiting: [] });
+    for (const entry of waiting) entry.resolve(null);
+  }
+
+  /** A later `_skink/model` push. "Ready" and "failed" are treated alike;
+   * a failed load reaches the agent through the chain below instead. */
+  setModelState(state: ModelState["state"]): void {
+    const ready = state !== "loading";
+    if (ready === this.#modelReady) return;
+    this.#modelReady = ready;
+    if (!ready) return; // nothing to drain; a regression to "loading" isn't expected
+    const waiting = this.#modelWaitingEntries;
+    this.#modelWaitingEntries = [];
+    this.#set({ modelWaiting: [] });
+    // Entered in order, so the chain below (which itself serializes) runs
+    // them in the order they were asked to start.
+    for (const entry of waiting) {
+      void this.#enqueue(entry.id, entry.followUp).then(entry.resolve);
+    }
   }
 
   /** The conversation of an item, once it has been run or loaded here. */
@@ -118,6 +171,32 @@ export class TaskList {
     if (error !== this.#state.error) this.#set({ error });
     await this.#refresh(error !== null);
     return error === null;
+  }
+
+  /** Like `#try`, but a failure shows on this item, not the shared banner. */
+  async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    let error: string | null = null;
+    try {
+      await change();
+    } catch (caught) {
+      error = readable(caught);
+    }
+    if (error !== (this.#state.runErrors[id] ?? null)) {
+      const runErrors = { ...this.#state.runErrors };
+      if (error === null) delete runErrors[id];
+      else runErrors[id] = error;
+      this.#set({ runErrors });
+    }
+    await this.#refresh(false);
+    return error === null;
+  }
+
+  /** Clears a run error for an item that's about to run again, or stop. */
+  #clearRunError(id: string): Partial<ListState> {
+    if (!(id in this.#state.runErrors)) return {};
+    const runErrors = { ...this.#state.runErrors };
+    delete runErrors[id];
+    return { runErrors };
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -166,7 +245,7 @@ export class TaskList {
 
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
-  async ask(text: string, stay = false): Promise<boolean> {
+  async ask(text: string, stay = false): Promise<Sent> {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
@@ -176,7 +255,7 @@ export class TaskList {
       if (!stay) void this.show(id);
       void this.run(id);
     }
-    return added;
+    return added || null;
   }
 
   edit(id: string, text: string): Promise<boolean> {
@@ -198,7 +277,7 @@ export class TaskList {
 
   /** Takes a ticked-off item off the list, unless it was unticked since. */
   async archive(id: string): Promise<void> {
-    if (this.#state.running === id || this.#tickets.has(id)) return;
+    if (this.#state.running === id || this.#tickets.has(id) || this.#state.modelWaiting.includes(id)) return;
     if (this.#item(id)?.state === "done") await this.#try(() => this.#update(id, { state: "archived" }));
   }
 
@@ -218,9 +297,23 @@ export class TaskList {
     });
   }
 
-  /** Stops an item that's running, or takes it out of the queue. */
+  /** Stops an item that's running, waiting for its turn, or waiting for the
+   * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
-    if (this.#tickets.delete(id)) this.#set({ queued: this.#state.queued.filter(other => other !== id) });
+    const cleared = this.#clearRunError(id);
+    const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
+    if (waitingIndex !== -1) {
+      const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
+      this.#set({ ...cleared, modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
+      entry!.resolve(null);
+      return;
+    }
+    const ticket = this.#tickets.get(id);
+    if (ticket) {
+      this.#tickets.delete(id);
+      ticket.giveUp();
+      this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
+    } else if ("runErrors" in cleared) this.#set(cleared);
     const session = this.#item(id)?.sessionId;
     if (this.#state.running !== id) return;
     this.#stopped = true;
@@ -229,18 +322,42 @@ export class TaskList {
 
   /** Has Skink work on an item: with its own text, or with a follow-up in
    * its conversation. A ticked-off item goes back to open, since it isn't
-   * done after all. One that's running or waiting already is left alone. */
-  run(id: string, followUp?: string): Promise<boolean> {
-    if (this.#state.running === id || this.#state.queued.includes(id)) return Promise.resolve(false);
-    const ticket = Symbol(id);
+   * done after all. One that's running, waiting its turn or waiting for the
+   * model already is left alone. While the model is still loading, this
+   * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
+   * keep working, since none of them goes through `#inTurn` to get here. */
+  run(id: string, followUp?: string): Promise<Sent> {
+    if (
+      this.#state.running === id ||
+      this.#state.queued.includes(id) ||
+      this.#state.modelWaiting.includes(id)
+    ) {
+      return Promise.resolve(null);
+    }
+    if (!this.#modelReady) {
+      return new Promise<Sent>(resolve => {
+        this.#modelWaitingEntries.push({ id, followUp, resolve });
+        this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
+      });
+    }
+    return this.#enqueue(id, followUp);
+  }
+
+  #enqueue(id: string, followUp: string | undefined): Promise<Sent> {
+    // Settles at Stop, not when its turn would have come.
+    const ticket = { giveUp: () => {} };
+    const stopped = new Promise<null>(resolve => {
+      ticket.giveUp = () => resolve(null);
+    });
     this.#tickets.set(id, ticket);
-    this.#set({ queued: [...this.#state.queued, id] });
-    return this.#inTurn(async () => {
-      if (this.#tickets.get(id) !== ticket) return false; // stopped while waiting
+    this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
+    const turn = this.#inTurn(async () => {
+      if (this.#tickets.get(id) !== ticket) return null; // stopped while waiting
       this.#tickets.delete(id);
       this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
       this.#stopped = false;
-      const ran = await this.#try(async () => {
+      let prompted = false;
+      const ran = await this.#tryRun(id, async () => {
         const item = this.#item(id);
         const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
         if (!item || !text) return;
@@ -248,12 +365,14 @@ export class TaskList {
         const sessionId = item.sessionId ?? (await this.#newSession(id));
         if (this.#bound !== sessionId) await this.#load(sessionId);
         if (this.#stopped) return;
+        prompted = true;
         await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }] });
       });
       const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
       this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-      return ran;
+      return prompted ? ran : null;
     });
+    return Promise.race([turn, stopped]);
   }
 
   async #newSession(id: string): Promise<string> {
