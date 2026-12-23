@@ -8056,6 +8056,134 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(there.log, [], "nothing goes until the next message")
 
     @unittest.skipUnless(MAC, "the application menu is macOS only")
+    @unittest.skipUnless(MAC, "only a Mac shows a menu bar while no window is open, and only a Mac has a Dock")
+    def test_no_menu_opens_a_firefox_window(self):
+        """Nothing in the Mac's menu bar or the Dock's menu opens a plain Firefox window, offers a Mozilla
+        account or starts a second copy: with Skink's window open, from the Library's own copy of the menu
+        bar, and with no window open. New Window and a page in History open in Skink instead."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "garden.html").write_text("<title>The garden</title><h1>The garden</h1>")
+        page = self.pages_server(folder) + "/garden.html"
+        # Nothing here may reach the internet: on a build without the fix, some of these items open Mozilla's sites.
+        m = self.run_app(ui_next=None, extra_prefs=self.NO_DOWNLOADS)
+        self.wait_agent_ready(m)
+
+        # Smart Window, the promos and the profile items are only looked at, never run: they sign in to Mozilla or start a second copy.
+        run = ["menu_newNavigatorTab", "menu_newClassicWindow", "menu_newPrivateWindow", "menu_openLocation",
+               "menu_importFromAnotherBrowser", "menu_openAddons", "menu_editPDF", "menu_taskManager", "menu_searchHistory",
+               "menu_searchTabs", "menu_searchBookmarks", "menu_openHelp", "feedbackPage", "troubleShooting", "helpSwitchDevice"]
+        dock = ["macDockMenuNewWindow", "macDockMenuNewPrivateWindow"]
+        never = ["menu_newAIWindow", "menu_openFile", "bookmarksRemoteTabsPromo", "historyRemoteTabsPromo", "sync-tabs-menuitem", "sync-setup",
+                 "sync-enable", "menu_openFirefoxView", "historyRestoreLastSession", "historyUndoMenu", "historyUndoWindowMenu",
+                 "profiles-menu", "menu_referralsPage"]
+        kept = ["menu_newNavigator", "menu_FileQuitItem", "menu_showAllHistory", "bookmarksShowAll", "menu_openDownloads", "sanitizeItem"]
+        find = """const [where, id] = arguments;
+            const w = where ? Services.wm.getMostRecentWindow(where) : Services.appShell.hiddenDOMWindow, d = w.document;"""
+
+        def shown(where, ids):
+            """Which of these a person would see, once each menu has been opened."""
+            return m.execute_script(find + """
+                for (const popup of d.querySelectorAll("#main-menubar > menu > menupopup")) {
+                  popup.dispatchEvent(new w.Event("popupshowing", {bubbles: true}));
+                }
+                return id.filter(i => { const e = d.getElementById(i); return e && !e.hidden && !e.closest("[hidden]"); });
+            """, script_args=[where, ids])
+
+        def choose(where, item):
+            m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
+
+        def windows():
+            return m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => [w.document.documentElement.getAttribute("windowtype"),
+                w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+
+        kinds = lambda: [kind for kind, _ in windows()]
+
+        def close_all(keep=("skink:app",)):
+            m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
+                if (!arguments[0].includes(w.document.documentElement.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
+            self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
+
+        def find_skink():
+            for handle in m.chrome_window_handles:
+                m.switch_to_window(handle)
+                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                    return True
+            return False
+
+        problems = []
+
+        def check(name, where, keep, extra=()):
+            seen = shown(where, run + never + list(extra))
+            if seen:
+                problems.append(f"{name}: offers {seen}")
+            missing = set(kept) - set(shown(where, kept))
+            if missing:
+                problems.append(f"{name}: lost {sorted(missing)}")
+            # Run even when hidden: Firefox's own code can show an item again.
+            for item in [*run, *extra]:
+                choose(where, item)
+                time.sleep(1)
+                opened = [w for w in windows() if w[0] not in keep]
+                if opened:
+                    problems.append(f"{name}: {item} opened {opened}")
+                    close_all(keep)
+
+        check("Skink open", None, ("skink:app",), dock)
+
+        # What stays still works.
+        for item, kind in (("aboutName", "Browser:About"), ("menu_openDownloads", "Places:Organizer"), ("bookmarksShowAll", "Places:Organizer")):
+            choose(None, item)
+            self.wait(lambda: kind in kinds(), f"{item} to open its window")
+            close_all()
+        choose(None, "menu_showAllHistory")
+        self.wait(lambda: "Places:Organizer" in kinds(), "the Library")
+        time.sleep(1)
+        check("Library in front", "Places:Organizer", ("skink:app", "Places:Organizer"))
+
+        def new_window(name, where):
+            choose(where, "menu_newNavigator")
+            time.sleep(2)
+            if kinds().count("skink:app") != 1 or "navigator:browser" in kinds():
+                problems.append(f"{name}: New Window left {windows()}")
+                close_all()
+
+        new_window("Library in front", "Places:Organizer")
+        close_all()
+
+        # A page in History opens in Skink.
+        m.execute_async_script("""const done = arguments[arguments.length - 1];
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            PlacesUtils.history.insert({url: arguments[0], title: "The garden", visits: [{}]}).then(() => done(), e => done(String(e)));""",
+            script_args=[page])
+        listed = """const popup = Services.appShell.hiddenDOMWindow.document.getElementById("historyMenuPopup");
+            const entry = [...popup.children].find(e => e._placesNode?.uri == arguments[0]);"""
+        shown(None, [])
+        self.wait(lambda: m.execute_script(listed + "return !!entry", script_args=[page]), "the page in the History menu")
+        m.execute_script(listed + "Services.tm.dispatchToMainThread(() => entry.doCommand());", script_args=[page])
+        there = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI.spec") == page
+        self.wait(lambda: there() or "navigator:browser" in kinds(), "the page to open somewhere")
+        if not there():
+            problems.append(f"History: a page opened {windows()}")
+            close_all()
+        self.screenshot(m, f"{self._testMethodName}-history")
+
+        profiles = m.execute_script("""const { SelectableProfileService } = ChromeUtils.importESModule("resource:///modules/profiles/SelectableProfileService.sys.mjs");
+            return [Services.prefs.getBoolPref("browser.profiles.enabled"), SelectableProfileService.isEnabled];""")
+        if profiles != [False, False]:
+            problems.append(f"Firefox's profiles are on: {profiles}")
+
+        # macOS keeps the app running with no window. New Window brings Skink's back.
+        m.execute_script("""const hidden = Services.appShell.hiddenDOMWindow, skink = window;
+            hidden.setTimeout(() => skink.close(), 0);
+            hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
+        time.sleep(6)
+        if find_skink():
+            self.wait_agent_ready(m)
+            self.assertEqual(kinds(), ["skink:app"])
+        else:
+            problems.append("no window open: New Window didn't open Skink's")
+        self.assertEqual(problems, [], "\n" + "\n".join(problems))
+
     def test_the_menus_settings_open_the_choice(self):
         """Skink > Settings asks where Skink's AI runs: with a page on show, a
         task running and a reply half typed, wide and narrow, with the question already up, and with no
