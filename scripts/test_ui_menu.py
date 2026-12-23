@@ -266,10 +266,8 @@ class UIMenu(UINext):
         self.wait(lambda: self.clipboard(m, "image/png"), "the picture on the clipboard")
 
         self.go(m, site + "/file")
-        if "Save image" in self.menu(m, "#image")[0]:
-            self.close(m)
-            self.pick(m, "#image", "Save image")
-            time.sleep(1)
+        self.pick(m, "#image", "Save image")
+        time.sleep(1)  # nothing says a save was refused
         self.assertEqual([p.name for p in folder.iterdir()], ["dot.png"])
 
     def test_a_page_with_its_own_menu(self):
@@ -287,6 +285,17 @@ class UIMenu(UINext):
         m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[site + "/second"])
         self.arrived(m, site + "/second")
         self.assertIsNone(self.items(m), "the menu was about the page behind")
+
+        # A page that goes away just before its menu opens gets none, and not the last one's.
+        self.menu(m, "#words")
+        self.close(m)
+        state = m.execute_script("""
+            const popup = document.getElementById("contentAreaContextMenu");
+            window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId));
+            popup.openPopupAtScreen(100, 100, true);
+            return [popup.state, popup.childElementCount];
+        """)
+        self.assertEqual(state, ["closed", 0])
 
 
 def load_tests(loader, tests, pattern):

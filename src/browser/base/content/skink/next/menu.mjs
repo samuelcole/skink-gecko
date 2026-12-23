@@ -91,9 +91,17 @@ export function installMenu() {
 
   popup.addEventListener("popupshowing", e => {
     if (e.target !== popup) return;
-    popup.replaceChildren(...groups(window.nsContextMenu.contentData)
-      .flatMap((group, n) => (n ? [document.createXULElement("menuseparator"), ...group] : group)));
-    update();
+    // Emptied first: the last menu's items are about another click.
+    popup.replaceChildren();
+    try {
+      popup.append(...groups(window.nsContextMenu.contentData)
+        .flatMap((group, n) => (n ? [document.createXULElement("menuseparator"), ...group] : group)));
+      update();
+    } catch (error) {
+      // The page went away between the click and now.
+      console.error(error);
+      e.preventDefault();
+    }
   });
   popup.addEventListener("popuphiding", e => {
     if (e.target === popup) window.nsContextMenu.contentData?.actor.hiding();
