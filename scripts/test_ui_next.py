@@ -557,7 +557,7 @@ class StandIn(BaseHTTPRequestHandler):
                 hold.wait(30)
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
-            return self.answer(json.dumps({"data": [{"id": "fixture"}]}))
+            return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -4268,6 +4268,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         moved = self.request(m, "selectChatModel", session, there)
         self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
         self.assertEqual(moved(), {"value": None})
+        # Nor does a message go without one because the model for everything is
+        # now another from the same provider, which the agent wouldn't refuse.
+        first.issues, first.lists = "replaced-key", "third-model"
+        self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
+        reply = self.say(m, session, "Only with a yes")
+        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        self.assertNotIn("Only with a yes", json.dumps(first.requests))
         # One that no model has seen has nothing to share yet.
         self.assertEqual(self.request(m, "selectChatModel", self.new_session(m), there)(), {"value": "Otari · fixture"})
         self.assertIsNone(self.question(m))

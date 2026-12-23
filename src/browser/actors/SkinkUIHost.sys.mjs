@@ -897,6 +897,12 @@ export function connect(window) {
     }
   }
 
+  // Whether the agent sends a message there by itself. Told where to send one,
+  // it doesn't check who had the conversation before.
+  function agentsOwn(route) {
+    return sameAccount(route, agentRoute) && (route.provider !== "Otari" || route.model === agentRoute.model);
+  }
+
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
   // the model for everything has.
@@ -927,7 +933,7 @@ export function connect(window) {
       // The agent itself knows when it has no record of its own (it answers
       // "other_provider"), as long as it's the one the message is for.
       const same = record ? sameAccount(record.route, route)
-        : fresh.has(session) || sameAccount(agentRoute, route);
+        : fresh.has(session) || agentsOwn(route);
       if (!same && !agreeToShare(window, session, route, true)) throw new Told(notShared(route));
       unchanged();
       return route;
@@ -983,7 +989,7 @@ export function connect(window) {
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
       if (mine.recorded) params._meta = { skinkShare: true };
-      if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
+      if (!agentsOwn(route)) {
         method = "_skink/prompt";
         if (route.provider === "Local") {
           if (!localVerified) await verifyLocalModel();
