@@ -1647,6 +1647,49 @@ class UINext(unittest.TestCase):
                                 msg="conversation width at 1280px, unchanged")
         print("A7 page widths by window width:", {w: v["page"] for w, v in measurements.items()})
 
+    def test_the_three_columns_run_left_to_right(self):
+        """C10 of the review list. The list sits flush with the window's
+        own left edge; with a page open, its own rect lies strictly
+        between the list's right edge and the conversation's left edge;
+        the conversation runs flush with the window's own right edge.
+        This is shell.xhtml's own DOM order (#root, #panes,
+        #conversation-root) read through flex's left-to-right layout, not
+        an explicit order; a mutant moving #conversation-root before
+        #panes in the markup is how this test earns its keep."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + url)
+        self.wait(lambda: url in m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), "page exists")
+
+        def rects():
+            return m.execute_script("""
+                const rect = id => document.getElementById(id).getBoundingClientRect();
+                const area = document.getElementById("panes");
+                const page = [...area.children].find(
+                    b => b.getBoundingClientRect().width && b.style.visibility === "visible");
+                return {list: rect("root"), page: page?.getBoundingClientRect(), conversation: rect("conversation-root"),
+                        windowWidth: window.innerWidth};
+            """)
+
+        found = rects()
+        self.assertAlmostEqual(found["list"]["left"], 0, delta=1, msg="the list sits flush with the window's left edge")
+        self.assertIsNotNone(found["page"], "the page must actually be showing for this check to mean anything")
+        self.assertGreaterEqual(found["page"]["left"], found["list"]["right"] - 1,
+                                 "the page's own rect must start at or after the list's right edge")
+        self.assertLessEqual(found["page"]["right"], found["conversation"]["left"] + 1,
+                              "the page's own rect must end at or before the conversation's left edge")
+        self.assertAlmostEqual(found["conversation"]["right"], found["windowWidth"], delta=1,
+                                msg="the conversation sits flush with the window's right edge")
+
     def test_the_conversation_is_a_labelled_region_not_a_second_main(self):
         """A5 of the review list: the list is the document's one <main>, with
         the one <h1>. The conversation, display:none until a task is open
