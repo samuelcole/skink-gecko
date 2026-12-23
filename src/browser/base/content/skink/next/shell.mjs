@@ -29,7 +29,7 @@ let shown = null;
 let viewing = null;
 const front = new Map();
 const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
-installMenu();
+const menu = installMenu();
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
@@ -187,6 +187,7 @@ function render() {
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
     prompting = shown;
+    menu.close();
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }

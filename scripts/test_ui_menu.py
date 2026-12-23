@@ -7,9 +7,10 @@ picks items and looks at what they did, not only at the menu:
   selected words, and nothing to press that can't do anything.
 - test_a_field: cut, copy, paste, select all, a spelling suggestion, and a
   password that can't be copied.
-- test_a_picture: it's saved to the download folder, and copied.
+- test_a_picture: it's saved to the download folder, and copied. A page can't
+  have one of the person's own files saved as one.
 - test_a_page_with_its_own_menu: Skink's stays away. The keyboard's menu key
-  opens it elsewhere.
+  opens it elsewhere, and it closes when another page comes to the front.
 """
 
 import base64
@@ -35,6 +36,8 @@ PAGES = {
         <textarea id=wrong lang=en spellcheck=true rows=2 cols=30>teh</textarea><input id=secret type=password value=hunter2>
         <input id=fixed readonly value="can't change">""",
     "/picture": STYLE + b"<title>picture</title><img id=image src='/dot.png' width=120 height=80>",
+    "/file": STYLE + b"<title>file</title><img id=image src='file:///etc/hosts' alt='A picture that is a file' width=120 height=80>",
+    "/note": STYLE + b"<title>note</title><div id=note contenteditable spellcheck=false>a note</div>",
     "/own": STYLE + b"<title>own</title><p id=words>Its own menu.</p><script>oncontextmenu=e=>{e.preventDefault();document.title='mine'}</script>",
 }
 
@@ -60,7 +63,8 @@ class UIMenu(UINext):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
+        self.site = f"http://127.0.0.1:{server.server_port}"
+        return self.site
 
     def start(self, url: str, **prefs) -> Marionette:
         m = self.run_app(ui_next=True, url=url, extra_prefs=prefs)
@@ -198,6 +202,13 @@ class UIMenu(UINext):
         self.mouse(m, "#fixed", 0, "mousemove", "mousedown", "mouseup")
         self.has(m, "#fixed", [["Select all", "Reload"], ["Copy", "Back", "Forward"]])
         self.close(m)
+        self.go(m, self.site + "/note")
+        self.mouse(m, "#note", 0, "mousemove", "mousedown", "mouseup")
+        self.pick(m, "#note", "Select all")
+        self.pick(m, "#note", "Cut")
+        self.wait(lambda: self.in_page(m, "return document.getElementById('note').textContent") == "", "the note to empty")
+        self.copied(m, "a note")
+        self.go(m, self.site + "/field")
 
         # The checker looks at a field once it has the keyboard.
         self.mouse(m, "#wrong", 0, "mousemove", "mousedown", "mouseup")
@@ -225,6 +236,13 @@ class UIMenu(UINext):
         self.pick(m, "#image", "Copy image")
         self.wait(lambda: self.clipboard(m, "image/png"), "the picture on the clipboard")
 
+        self.go(m, site + "/file")
+        if "Save image" in self.menu(m, "#image")[0]:
+            self.close(m)
+            self.pick(m, "#image", "Save image")
+            time.sleep(1)
+        self.assertEqual([p.name for p in folder.iterdir()], ["dot.png"])
+
     def test_a_page_with_its_own_menu(self):
         site = self.serve()
         m = self.start(site + "/own")
@@ -237,6 +255,9 @@ class UIMenu(UINext):
         m.execute_script("window.synthesizeMouseEvent('contextmenu', 0, 0, {button: 0, clickCount: 0}, {})")
         self.wait(lambda: self.items(m) is not None, "the menu from the keyboard")
         self.assertEqual(self.items(m)[0][-2:], ["Back", "Reload"])
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[site + "/second"])
+        self.arrived(m, site + "/second")
+        self.assertIsNone(self.items(m), "the menu was about the page behind")
 
 
 def load_tests(loader, tests, pattern):

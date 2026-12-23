@@ -57,6 +57,7 @@ export function installMenu() {
     const { context, browser, spellInfo, selectionInfo, actor } = data;
     const spelling = [];
     if (spellInfo?.overMisspelling) {
+      // One for each click: clearing the last one makes the page forget this click too.
       const checker = new InlineSpellChecker();
       checker.initFromRemote(spellInfo, actor.manager);
       const words = (spellInfo.spellSuggestions ?? []).slice(0, SUGGESTIONS);
@@ -96,4 +97,9 @@ export function installMenu() {
   popup.addEventListener("popuphiding", e => {
     if (e.target === popup) window.nsContextMenu.contentData?.actor.hiding();
   });
+
+  return {
+    /** Another page is on show, which the open menu isn't about. */
+    close: () => popup.hidePopup(),
+  };
 }
