@@ -1107,10 +1107,13 @@ class UINext(unittest.TestCase):
         row's own position changing from whatever it was before), not
         just for some row with this name being open — an earlier item
         with the same name, already open, would satisfy that before this
-        one even exists."""
+        one even exists. With no AI set up it stops at the question of where
+        it should run: the item isn't on show until that's answered."""
         before_open = next((i for i, row in enumerate(self.rows(m)) if row["open"]), None)
 
         def new_row_open():
+            if m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"):
+                return True
             rows = self.rows(m)
             now_open = next((i for i, row in enumerate(rows) if row["open"]), None)
             return now_open is not None and now_open != before_open and rows[now_open]["name"] == text
@@ -3145,7 +3148,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
         self.choose(m, "cancel")
         self.wait(lambda: [row["name"] for row in self.rows(m)] == left[:1], "it to be an ordinary item")
-        self.wait(lambda: "isn't set up yet" in (self.rows(m)[0]["status"] or ""), "a no to leave it, with what to do")
+        self.wait(lambda: "isn't set up" in (self.rows(m)[0]["status"] or ""), "a no to leave it, with what to do")
         self.assertEqual(offered(), left[1:])
 
     def test_a_missing_model_still_lets_the_list_work(self):
@@ -3169,13 +3172,12 @@ class UINext(unittest.TestCase):
         # and where saying no must leave a message, not before.
         self.run_item(m, "say This never runs.")
         self.choose(m, "cancel")
-        self.wait(
-            lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
-            not in ("", "Working…"),
-            "the message to appear once something was actually asked for",
-        )
+        self.wait(lambda: self.rows(m) and self.rows(m)[0]["status"], "the message to appear once something was actually asked for")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "a no goes back to the list")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=task-status]')"), "its conversation")
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
-        self.assertIn("isn't set up yet", message, f"got: {message!r}")
+        self.assertIn("isn't set up", message, f"got: {message!r}")
         self.assertNotIn("model_missing", message, "a raw reason code must never reach the window")
         self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
                           "a run's own failure is never the shared, list-wide banner")
@@ -3236,11 +3238,9 @@ class UINext(unittest.TestCase):
 
         self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
         self.choose(m, "cancel")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.innerText") == texts[0],
-                  "a started suggestion to open like an item you typed")
         self.wait(lambda: [r["name"] for r in self.rows(m)] == [texts[0]], "it to be an ordinary item")
         self.assertEqual(offered(), [texts[2], "Book the dentist."])
-        self.assertIn("isn't set up yet", self.rows(m)[0]["status"])
+        self.assertIn("isn't set up", self.rows(m)[0]["status"])
         self.screenshot(m, f"{self._testMethodName}-started")
 
     def choose(self, m: Marionette, answer: str) -> None:
@@ -3296,7 +3296,7 @@ class UINext(unittest.TestCase):
         self.assertIn("Waiting for you to choose", status())
         self.screenshot(m, f"{self._testMethodName}-question")
         self.choose(m, "cancel")
-        self.wait(lambda: "isn't set up yet" in status(), "a no to leave the task, with what to do")
+        self.wait(lambda: "isn't set up" in status(), "a no to leave the task, with what to do")
 
         retry()
         self.choose(m, "local")
@@ -6976,7 +6976,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Could not connect to Otari" in said(), "a failed sign-in to say so")
         self.screenshot(m, f"{self._testMethodName}-failed")
         self.real_click(m, "[data-testid=choice-cancel]")
-        self.wait(lambda: "isn't set up yet" in status(), "the task to stay, with what to do")
+        self.wait(lambda: "isn't set up" in status(), "the task to stay, with what to do")
 
         # Stopped half way.
         first.sign_in = "wait"
@@ -7237,6 +7237,76 @@ done
                   "the reply to be back in its box")
         self.assertEqual(len(self.chats(server)), 1)
 
+    def test_nothing_moves_behind_the_question(self):
+        """A first task asks where Skink's AI should run over the screen as it
+        was: the question fades in, and nothing behind it moves until there's
+        an answer. Not now and Escape go back there, with the task in the
+        list, saying once that it hasn't started. From a task that's open, you
+        stay in that one."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL,
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # Every frame: where things are, and how far in the question is.
+        watch = lambda: m.execute_script("""
+            const box = document.querySelector("[data-testid=add]"), choice = document.querySelector("[data-testid=choice]");
+            window.seen = [];
+            (function look() {
+                const r = box.getBoundingClientRect();
+                window.seen.push({box: [r.left, r.top, r.width, r.height].map(Math.round).join(), open: document.documentElement.hasAttribute("open"),
+                    rows: document.querySelectorAll("[data-testid=item]").length, copy: document.querySelectorAll(".skink-travel").length,
+                    asks: choice.open, opacity: +getComputedStyle(choice).opacity,
+                    talk: document.querySelector("[data-testid=conversation] h2")?.textContent ?? ""});
+                window.watching = requestAnimationFrame(look);
+            })();
+        """)
+        seen = lambda: m.execute_script("cancelAnimationFrame(window.watching); return window.seen")
+        state = lambda: m.execute_script("return [!!document.querySelector('[data-testid=choice]').open, document.documentElement.hasAttribute('open')]")
+        place = lambda frames: {(f["box"], f["open"], f["rows"], f["copy"], f["talk"]) for f in frames}
+
+        for n, no in enumerate(("cancel", "escape"), 1):
+            watch()
+            self.real_type(m, "[data-testid=add-input]", f"say number {n}" + Keys.ENTER)
+            self.wait(lambda: state()[0], "the question")
+            self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "choice-otari", "usable at once")
+            time.sleep(0.6)
+            frames = seen()
+            self.assertEqual(len(place(frames)), 1, f"nothing behind may move: {place(frames)}")
+            part = [f["opacity"] for f in frames if f["asks"] and 0 < f["opacity"] < 1]
+            self.assertGreater(len(part), 2, "the question eases in")
+            watch()
+            if no == "cancel":
+                self.real_click(m, "[data-testid=choice-cancel]")
+            else:
+                m.execute_script("return document.activeElement").send_keys(Keys.ESCAPE)
+            self.wait(lambda: len(self.rows(m)) == n, "the task, in the list")
+            time.sleep(0.6)
+            frames = seen()
+            self.assertEqual({(f["box"], f["open"], f["copy"]) for f in frames}, {(frames[0]["box"], False, 0)}, "home again, and nothing flew")
+            self.assertEqual(self.rows(m)[-1]["status"], "Not started. Skink's AI isn't set up.")
+            self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input")
+            self.screenshot(m, f"{self._testMethodName}-after-{no}")
+
+        # From a task that's open: its conversation stays, whatever's asked next.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: state()[1], "the first task")
+        time.sleep(0.4)
+        watch()
+        self.real_type(m, "[data-testid=add-input]", "say number 3" + Keys.ENTER)
+        self.wait(lambda: state()[0], "the question")
+        time.sleep(0.5)
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: len(self.rows(m)) == 3, "the third task")
+        time.sleep(0.5)
+        self.assertEqual({f["talk"] for f in seen()}, {"say number 1"})
+
+        # Once a place is picked the task opens.
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not state()[1], "the list")
+        self.real_type(m, "[data-testid=add-input]", "say number 4" + Keys.ENTER)
+        self.choose(m, "local")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.textContent") == "say number 4", "the task to open")
+
     def test_first_start_fits_the_window(self):
         """Suggestions, the line about the model and the question, at every
         width, with a task open and not: all text inside its column and none
@@ -7271,6 +7341,8 @@ done
                 self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280 px")
                 self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
                 self.choose(m, "cancel")
+                self.wait(lambda: len(self.rows(m)) == 1, "the task, in the list")
+                self.real_click(m, "[data-testid=item-open]")
                 self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "the conversation")
                 self.wait(lambda: focused() == "add-input", "the keyboard to go to the list's box, as the task has nothing to reply to")
             for width in (1280, 800, 390):
@@ -7287,6 +7359,9 @@ done
         time.sleep(0.4)
         self.real_click(m, "[data-testid=suggestion] [data-testid=suggestion-accept]")
         self.choose(m, "cancel")
+        self.wait(lambda: len(self.rows(m)) == 2, "both tasks, in the list")
+        time.sleep(0.4)
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: focused() == "to-list", "the keyboard to go to the way back to the list")
         self.assertIn(m.execute_script("return document.querySelector('[data-testid=turn-question]')?.innerText"), names, "what was asked is on show")
         self.real_click(m, "[data-testid=to-list]")
@@ -7406,7 +7481,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("Waiting for you to sign in", self.rows(m)[0]["status"], "the task says so too")
         self.assertIn("Waiting for you to sign in", self.model_line(m))
         self.real_click(m, "[data-testid=choice-cancel]")
-        self.wait(lambda: "isn't set up yet" in (self.rows(m)[0]["status"] or ""), "the task to stay")
+        self.wait(lambda: "isn't set up" in (self.rows(m)[0]["status"] or ""), "the task to stay")
         mode("ok")
         self.real_click(m, "[data-testid=item-run]")
         self.choose(m, "chatgpt")
