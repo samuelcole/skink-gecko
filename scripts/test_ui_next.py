@@ -1712,7 +1712,7 @@ class UINext(unittest.TestCase):
                          "the keyboard goes to the list's own box, not a conversation's")
 
     def test_ticking_the_open_row_closes_at_once(self):
-        """A4 of the review list: ticking the open row's own checkbox must
+        """Ticking the open row's own checkbox must
         do what its Done button does — close the conversation at once,
         through the same list method (finish), not leave it open until
         some later archive pass removes the item (which, with someone
@@ -1741,7 +1741,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "unticking undoes it")
 
     def test_the_open_rows_bar_survives_forced_colors(self):
-        """A6 of the review list: every row reserves a transparent 4px
+        """Every row reserves a transparent 4px
         border-inline-start (shell.css), so marking the open row never
         moves anything. Under forced colors, "transparent" must stay
         transparent — not every row's own reserved border turning into a
@@ -1782,7 +1782,7 @@ class UINext(unittest.TestCase):
                           "a row that isn't open must still read as transparent, not a visible bar, under forced colors")
 
     def test_the_open_rows_look_by_computed_style(self):
-        """C11 of the review list. Earlier marking checks (test_the_open_
+        """Earlier marking checks (test_the_open_
         row_is_marked) read data-open and aria-current, not whether CSS
         actually paints anything different for them — a broken
         [data-open] selector (shell.css) would still pass those. This
@@ -1806,7 +1806,7 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(look[0]["bar"], look[1]["bar"], "only the open row gets the bar")
 
     def test_side_columns_depend_only_on_window_width(self):
-        """A7 of the review list, CSS only. The list's and the
+        """The list's and the
         conversation's own widths follow the window's width alone — the
         same at any given width whether or not a page is shown beside them
         — and are unchanged at the window's own default size, 1280px.
@@ -1843,7 +1843,7 @@ class UINext(unittest.TestCase):
                 };
                 // document.documentElement here is the chrome <window>
                 // itself, not this shell's own content — #shell-body
-                // (shell.xhtml) is the part this review item is about.
+                // (shell.xhtml) is the part measured here.
                 const body = document.getElementById("shell-body");
                 return {
                     list: rectOf(document.getElementById("root")),
@@ -1870,7 +1870,7 @@ class UINext(unittest.TestCase):
             self.assertFalse(none_open["scrollsSideways"], f"{width}px, nothing open: no horizontal scroll")
             self.assertTrue(none_open["controlsWithin"], f"{width}px, nothing open: controls stay on screen")
 
-            # An item open, no page: the review's own two clamp()s.
+            # An item open, no page: shell.css's own two clamp()s.
             self.run_item(m, "say hi")
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
@@ -1938,7 +1938,7 @@ class UINext(unittest.TestCase):
         print("A7 page widths by window width:", {w: v["page"] for w, v in measurements.items()})
 
     def test_the_three_columns_run_left_to_right(self):
-        """C10 of the review list. The list sits flush with the window's
+        """The list sits flush with the window's
         own left edge; with a page open, its own rect lies strictly
         between the list's right edge and the conversation's left edge;
         the conversation runs flush with the window's own right edge.
@@ -1981,7 +1981,7 @@ class UINext(unittest.TestCase):
                                 msg="the conversation sits flush with the window's right edge")
 
     def test_the_conversation_is_a_labelled_region_not_a_second_main(self):
-        """A5 of the review list: the list is the document's one <main>, with
+        """The list is the document's one <main>, with
         the one <h1>. The conversation, display:none until a task is open
         (shell.xhtml), is its own labelled region instead, named by its own
         heading, an <h2>. Scoped to #root and #conversation-root — Firefox's
@@ -3685,7 +3685,7 @@ class UINext(unittest.TestCase):
                                 msg="the line on screen must not move once the page closes again")
 
     def test_a_task_whose_first_page_is_the_slow_one(self):
-        """C12 of the review list. The slow-load coverage above only ever
+        """The slow-load coverage above only ever
         exercises a page navigating away from one that already loaded; a
         task's very first page can itself be the slow one."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -3750,7 +3750,7 @@ class UINext(unittest.TestCase):
                           "the empty middle column must paint the same as #root (Canvas) in dark mode, not white")
 
     def test_reopening_a_long_conversation_stays_at_the_bottom(self):
-        """A2 of the review list: #conversation-root is display:none while
+        """#conversation-root is display:none while
         closed, so a conversation grows to its full height, out of sight,
         before ever becoming visible — no layout-effect ordering can "pin
         to the bottom" at that point, since there's no scrollable box yet
@@ -3785,7 +3785,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(self.transcript_at_bottom(m), "reopened, a long conversation must still show its bottom")
 
     def test_transcript_follow_logic(self):
-        """A3 of the review list. Two things the layout must get right
+        """Two things the layout must get right
         without any script of its own: a person who scrolls up, a little
         or a lot, while more text arrives, must stay on the same line,
         not get snapped back down; and a transient height change in the
@@ -3837,7 +3837,7 @@ class UINext(unittest.TestCase):
         # below the same way the forced check further down means to.
         self.wait(at_bottom, "settled once the padding is gone again")
 
-        # A real scroll, part way up (within the 10-23px the review names):
+        # A real scroll, part way up (15px):
         # must not be reset to the bottom by the next turn arriving. What
         # "stays put" means is where the line on screen is, not scrollTop's
         # own number — growth elsewhere moves that number on purpose, to
@@ -3861,7 +3861,7 @@ class UINext(unittest.TestCase):
                                 msg="scrolled up a lot, a new turn arriving must not move the line that was on screen")
 
     def test_a_scroll_up_racing_a_resize_is_never_undone(self):
-        """More evidence from the review: the opposite failure, a scroll
+        """The opposite failure: a scroll
         up overridden because a resize (or any other view update) reached
         the transcript before the scroll's own 'scroll' event did. Nothing
         here is script-driven any more (shell.css's own layout, not
