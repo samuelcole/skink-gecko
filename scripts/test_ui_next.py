@@ -8487,10 +8487,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: self.setting(m, "otari") == [
                 f"Signed in at {where}. If you sign out, Skink asks where its AI should run.", "", "Sign out"], "who is signed in")
             self.screenshot(m, f"{self._testMethodName}-{width}")
+            places = lambda: m.execute_script("""
+                return [...document.querySelectorAll("[data-testid=settings] :is(h3, button)")].map(part => {
+                  const {x, y, height} = part.getBoundingClientRect();
+                  return [part.localName, x, y, height].map(value => typeof value === "number" ? Math.round(value) : value);
+                });""")
+            before = places()
             self.real_click(m, "[data-testid=settings-otari] button")
             self.wait(lambda: "still signed in" in self.setting(m, "otari")[1], "why it didn't work", timeout=40)
             self.assertEqual(self.setting(m, "otari")[2], "Sign out")
             self.screenshot(m, f"{self._testMethodName}-{width}-failed")
+            self.assertEqual(places(), before, "the note moves nothing")
+            self.assertEqual(m.execute_script("""
+                return [...document.querySelectorAll("[data-testid=settings-otari] p")].map(line => line.checkVisibility({visibilityProperty: true}));"""),
+                [False, True], "the note takes the place of the words")
             self.assertEqual((choice(), state(), asking()), ("--gateway", "ready", False))
             self.assertIn(where, saved())
             self.real_click(m, "[data-testid=settings-done]")

@@ -1477,7 +1477,21 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 60px;
+  padding-block: 9px;
+}
+
+/* The words and the note take turns in one place, with room for the longer, so
+   that a note moves nothing. */
+.skink-setting > div {
+  display: grid;
+}
+
+.skink-setting p {
+  grid-area: 2 / 1;
+}
+
+.skink-setting p:has(+ .skink-setting-note:not(:empty)) {
+  visibility: hidden;
 }
 
 .skink-pane-root .skink-setting h3 {
@@ -1513,10 +1527,6 @@
   .skink-pane-root .skink-settings h2 {
     font-size: 32px;
     line-height: 40px;
-  }
-
-  .skink-setting {
-    padding-block: 8px;
   }
 
   .skink-pane-root .skink-settings .skink-plain {
