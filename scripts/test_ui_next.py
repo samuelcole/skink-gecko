@@ -2256,6 +2256,18 @@ class UINext(unittest.TestCase):
         self.run_item(m, f"open {url}")
         self.wait(on_page, "the first item's page")
         self.download(m, "later")
+        # Downloads.onDownloadAdded is its own async event, well before the
+        # server answers (this download is still held): notices.mjs reads
+        # the page's task where the download is noticed, not where it was
+        # clicked, so switching away before that lands a line meant for the
+        # first item on the second's page instead (reproduced down to
+        # 1 second; 5 is a safe margin, confirmed against this build). A
+        # margin here, where the back button's own click and its wait used
+        # to leave one incidentally, waits it out without weakening the
+        # check below. No script-visible signal exists to poll instead:
+        # Downloads.getList(ALL) itself doesn't show this download before
+        # the server responds, which is what "held" delays.
+        time.sleep(5)
         self.run_item(m, f"open {url}?second")
         self.wait(on_page, "the second item's page")
         go.set()
