@@ -2,12 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { otariRequestApi, parseOtariAddress } from "skink/otari/otariAddress";
-import { registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
+import { otariEndpoints, otariRequestApi, parseOtariAddress } from "skink/otari/otariAddress";
+import { dropOtariKey, registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
 import { registerWebSearchIpc, WEB_SEARCH_IPC } from "skink/search/searchMain";
 
 const PREF = "skink.otari.providers";
 const cipher = () => Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+// Behind a primary password that hasn't been given. The keys are there.
+function locked() {
+  const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
+  return token.hasPassword && !token.isLoggedIn;
+}
 function records() {
   return new Map(JSON.parse(Services.prefs.getStringPref(PREF, "[]")));
 }
@@ -23,7 +28,7 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
       } catch {
         // A locked key still selects Otari. Never send this query elsewhere.
       }
-      return { provider: record.provider, key: null };
+      return { provider: record.provider, key: null, unreadable: locked() ? "locked" : "damaged" };
     },
     set(api, {provider, key, manageUrl}) {
       const data = records();
@@ -88,9 +93,15 @@ export function otariServices(open) {
     } else if (provider === "chat" && records().has(address)) return "failed";
     const result = await handlers.get(OTARI_IPC.connect)(null, address, "skink");
     if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
-    if (!old && records().has(result.api)) return "failed";
+    // A new key that isn't kept would go on working at Otari, unseen.
+    const drop = why => {
+      const { origin, prefix } = parseOtariAddress(result.api);
+      void dropOtariKey(otariEndpoints(origin, prefix), result.key);
+      return why;
+    };
+    if (!old && records().has(result.api)) return drop("failed");
     await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, old?.provider ?? provider);
-    return keys.get(result.api)?.key === result.key ? "connected" : "locked";
+    return keys.get(result.api)?.key === result.key ? "connected" : drop("locked");
   }
   return (action, args) => {
     if (action === "otari.searchServers") return keys.saved();
