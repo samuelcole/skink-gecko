@@ -10,6 +10,12 @@ revision=$(cat agent.txt)
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
 git -C "$source_dir" cat-file -e "$revision^{commit}"
 
+# The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
+if [[ $(uname) == Darwin ]]; then
+  MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
+  export MACOSX_DEPLOYMENT_TARGET
+fi
+
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({

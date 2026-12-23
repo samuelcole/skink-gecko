@@ -13,9 +13,11 @@ for f in libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
   cp "$SHERPA_ONNX_LIB/$f" "$out/$f.new"
   mv "$out/$f.new" "$out/$f"
 done
+MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
+export MACOSX_DEPLOYMENT_TARGET
 clang++ -O2 -std=c++17 -I"$SHERPA_ONNX_INCLUDE" scripts/voice/recognize.cpp \
   -L"$SHERPA_ONNX_LIB" -lsherpa-onnx-c-api -Wl,-rpath,@executable_path -o "$out/recognize.new"
 "$out/recognize.new" "$out/p110" </dev/null
 mv "$out/recognize.new" "$out/recognize"
-swiftc -parse-as-library -O scripts/voice/meeting-audio.swift -o "$out/meeting-audio.new"
+swiftc -target "$(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET" -parse-as-library -O scripts/voice/meeting-audio.swift -o "$out/meeting-audio.new"
 mv "$out/meeting-audio.new" "$out/meeting-audio"

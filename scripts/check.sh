@@ -21,6 +21,10 @@ if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
   expect "name" "$(plist CFBundleName)" "Skink Gecko"
+  # An older Mac then says so itself, rather than opening a window that can't work.
+  expect "oldest macOS" "$(plist LSMinimumSystemVersion)" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../macos.txt")"
+  memory="$(dirname "$app")/Skink-Memory.zip"; [ -f "$memory" ] || memory=
+  if ! python3 "$(dirname "${BASH_SOURCE[0]}")/check-macos.py" "$app" ${memory:+"$memory"}; then fail=1; fi
   # A default-link-handler candidate declares http and https; Launch Services
   # infers "web browser" from exactly this (no separate category key).
   urltypes=$(plist "CFBundleURLTypes" 2>/dev/null)
