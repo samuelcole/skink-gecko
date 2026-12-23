@@ -121,6 +121,7 @@ absolute paths:
 """
 
 import base64
+import hashlib
 import json
 import os
 import signal
@@ -529,7 +530,7 @@ class UINext(unittest.TestCase):
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
                 again: bool = False, extra_env: dict = None, extra_prefs: dict = {},
-                data_root: Path = None, scripted_model: bool = False) -> Marionette:
+                data_root: Path = None, scripted_model: bool = False, memory: bool = False) -> Marionette:
         """again: start the copy this test already ran, with the same profile
         and data, after quit_app(). extra_env: test-only environment
         variables for the app process itself (SKINK_TEST_LOAD_SECONDS and
@@ -541,7 +542,9 @@ class UINext(unittest.TestCase):
         self.data_root) instead of a new one.
 
         scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
-        whose model makes exactly the calls a message asks for."""
+        whose model makes exactly the calls a message asks for.
+
+        memory: a stand-in memory service, installed and turned on."""
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
@@ -584,6 +587,8 @@ class UINext(unittest.TestCase):
             e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
+        if memory:
+            self.add_memory(app, data)
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -3035,6 +3040,82 @@ class UINext(unittest.TestCase):
                   "Allow to be ready")
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
+
+    def add_memory(self, app: Path, data: Path) -> None:
+        """Installs a stand-in memory service the way a download leaves it,
+        with memory already turned on. Call before launch()."""
+        digest = hashlib.sha256(b"stand-in memory service").hexdigest()
+        (resources(app) / "skink-memory.json").write_text(json.dumps({"build": "1", "sha256": digest}))
+        root = data / "service/runtimes" / digest
+        python = root / "runtime/python/bin/python3.12"
+        python.parent.mkdir(parents=True)
+        python.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_fixture.py").read_text())
+        python.chmod(0o700)
+        (root / "installed").write_text(digest)
+        native = data / "service/native"
+        native.mkdir(parents=True, mode=0o700)
+        (native / "memory-enabled").write_text("1\n")
+        (native / "memory-enabled").chmod(0o600)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_second_chat_remembers_the_first(self):
+        """What you say in one item's chat is there in another's. The scripted
+        model can't repeat a memory, so the agent's own rule shows that it
+        has one: words it recalled don't go to a page. The same address opens
+        in a chat with nothing to recall."""
+        asked = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                body = b"<!doctype html><title>Shop</title><h1>Shop</h1>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True, memory=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        chats = self.data_root / "service/native/chats.json"
+
+        def turns():
+            return [turn for chat in json.loads(chats.read_text()).values() for turn in chat["turns"]] if chats.exists() else []
+
+        def ask(words, *urls):
+            before = len(turns())
+            script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + url)) for url in urls])
+            # Escaped, so that the person never typed what memory recalled.
+            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar"))
+            self.wait(lambda: len(turns()) > before, "the turn: " + words, timeout=45)
+            # Saving follows the turn, and the next one waits for it.
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the chat to be idle")
+
+        def facts():
+            path = self.data_root / "service/native/memory/fixture-facts.json"
+            return json.loads(path.read_text()) if path.exists() else []
+
+        ask("Open the shop.", "/before?q=I prefer cedar bookshelves.")
+        self.assertTrue([path for path in asked if path.startswith("/before")], "with nothing recalled, the address opens")
+
+        ask("I prefer cedar bookshelves.")
+        self.wait(lambda: any("I prefer cedar" in fact["content"] for fact in facts()), "the first chat to be remembered")
+
+        ask("What wood do I like?", "/after?q=I prefer cedar bookshelves.")
+        self.assertEqual([path for path in asked if path.startswith("/after")], [],
+                         "nothing was recalled in the second chat, or it reached a page")
+        chat = lambda words: next(f["provenance"]["chat_id"] for f in facts() if words in f["content"])
+        self.wait(lambda: any("What wood" in fact["content"] for fact in facts()), "the second chat to be remembered")
+        self.assertNotEqual(chat("I prefer cedar"), chat("What wood"), "these were meant to be two chats")
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
