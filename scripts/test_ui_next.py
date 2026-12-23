@@ -40,6 +40,9 @@ The to-do list, with a scripted agent, needs no model either:
 - test_the_agent_reads_and_points_at_a_page: the agent reads the page and its
   passage is marked and in view, also when the item was in the background;
   a page that didn't open doesn't stay on show; steps are in the agent's words.
+- test_the_highlight_stays_on_its_words: only the quoted words are marked, and
+  the mark follows them as the page changes, under the page's own pop-ups.
+  They're brought back into view until the person scrolls.
 - test_a_page_stays_with_the_item_on_show: a link's page goes to the item
   on show, not to another that starts first.
 - test_an_opening_page_does_not_interrupt_typing: a page the agent opens
@@ -132,6 +135,7 @@ import threading
 import time
 import unittest
 import zlib
+from collections import Counter
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -2074,17 +2078,27 @@ class UINext(unittest.TestCase):
 
     def pointed(self, m: Marionette) -> dict:
         """The highlight on the page on show, against the passage it's for
-        and the part of the page that can be seen."""
-        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
-        return self.ui_in_pane(m, tab, """
-            const box = document.getElementById("__skink_point")?.getBoundingClientRect();
-            const line = document.getElementById("tuesday").getBoundingClientRect();
-            return {
-              covers: !!box && box.top <= line.top && box.bottom >= line.bottom && box.left <= line.left && box.right >= line.right,
-              tight: !!box && box.height < line.height + 40,
-              inView: line.top >= 0 && line.bottom <= innerHeight && line.width > 0,
-            };
+        and the part of the page that can be seen. Only the browser can see
+        the highlight, so this asks as the browser."""
+        result = m.execute_async_script("""
+            const done = arguments[0];
+            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            global.getActor("MarionetteCommands").executeScript(`
+                const docShell = window.docShell;
+                const marks = docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
+                  .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
+                const row = document.getElementById("tuesday"), line = row.getBoundingClientRect();
+                const plain = text => String(text).replace(/\\s+/g, "");
+                return {
+                  marked: marks.rangeCount === 1 && plain(marks.getRangeAt(0)) === plain(row.textContent),
+                  inView: line.top >= 0 && line.bottom <= innerHeight && line.width > 0,
+                };
+            `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
+              .then(value => done({value}), e => done({error: String(e)}));
         """)
+        if "error" in result:
+            self.fail(f"reading the highlight failed: {result['error']}")
+        return result["value"]
 
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -2120,7 +2134,7 @@ class UINext(unittest.TestCase):
         lines = read["text"].splitlines()
         self.assertEqual([line for line in lines if line.startswith("URL: ")], ["URL: " + hours],
                          "a page's title must not pass for another address")
-        self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
+        self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
         # Steps are in the agent's words, not tool names.
         self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
                   == [f"Did step {i}" for i in range(4)], "each step in the agent's words")
@@ -2177,7 +2191,111 @@ class UINext(unittest.TestCase):
         m.execute_script("document.querySelector('[data-testid=item]:last-child').scrollIntoView()")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
-        self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, in view when shown")
+        self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
+
+    def test_the_highlight_stays_on_its_words(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "news.html").write_text("""<!doctype html><meta charset=utf-8><title>News</title><style>
+            html{overflow-anchor:none} body{margin:0;font:20px/40px sans-serif;background:#fff;color:#000}
+            #popup{position:fixed;inset:0;z-index:1;background:#3366cc} .far{height:3000px}
+            #dark{background:#111;color:#eee;user-select:none}</style>
+            <div id=ad></div><div class=far></div>
+            <p id=passage>Nothing changes today. The <b>library</b> stays open until eight on Tuesdays. Parking is still free.</p>
+            <p id=dark>Doors close quietly.</p><div class=far></div><div id=popup hidden></div>""")
+        url = self.pages_server(folder) + "/news.html"
+        m = self.run_app(ui_next=True, url=url)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "News", "the page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        page = lambda code, *values: self.ui_in_pane(m, tab, code, *values)
+
+        def point(quote):
+            return m.execute_async_script("""
+                const [quote, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+                  .sendQuery("Skink:Point", {quote}).then(done, e => done({error: String(e)}));
+            """, script_args=[quote])
+
+        def colors(words, name):
+            """The color behind `words` on each of their lines, or None if they're out of view."""
+            spots = page("""
+                const range = document.createRange(), spots = [];
+                const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                for (let node; (node = walk.nextNode()); ) {
+                  const at = node.data.indexOf(arguments[0]);
+                  if (at < 0) continue;
+                  range.setStart(node, at);
+                  range.setEnd(node, at + arguments[0].length);
+                  for (const r of range.getClientRects()) {
+                    if (r.top < 0 || r.bottom > innerHeight) return null;
+                    spots.push([r.left, r.right, r.top + 3]);
+                  }
+                }
+                return spots;
+            """, words)
+            if spots is None:
+                return None
+            self.assertTrue(spots, words)
+            pane = m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                return [r.left, r.top, innerWidth];
+            """)
+            shot = self.shot_pixels(m, f"{self._testMethodName}-{name}")
+            scale = shot[0] / pane[2]
+            # Letters reach into the row, but most of it is what's behind them.
+            return {Counter(pixel_at(shot, (pane[0] + x) * scale, (pane[1] + y) * scale)
+                            for x in range(int(left) + 1, int(right))).most_common(1)[0][0] for left, right, y in spots}
+
+        got = {}
+
+        def shows(words, name, color):
+            got[name, words] = colors(words, name)
+            return got[name, words] == {color}
+
+        def comes(check):
+            try:
+                self.wait(check, "", timeout=3)
+                return True
+            except AssertionError:
+                return False
+
+        white, popup, marked, on_dark = (255, 255, 255), (0x33, 0x66, 0xCC), (0xF7, 0xE6, 0xA1), (0x5C, 0x50, 0x20)
+        words, beside = "stays open until eight on Tuesdays", "Parking is still free"
+        right = lambda name: comes(lambda: shows(words, name, marked) and shows(beside, name, white))
+        grow = lambda: page("document.getElementById('ad').style.height = (document.getElementById('ad').offsetHeight + 1500) + 'px'")
+        quote = "the library stays open until eight on Tuesdays"
+        seen = {}
+        self.assertTrue(point(quote)["ok"])
+        seen["only the words are marked"] = right("marked")
+        page("document.getElementById('popup').hidden = false")
+        seen["under the page's pop-up"] = comes(lambda: shows(words, "popup", popup))
+        page("document.getElementById('popup').hidden = true")
+        seen["on the words once it closes"] = right("closed")
+        self.assertTrue(point(quote)["ok"])
+        grow()
+        seen["back in view after content loads above"] = right("grown")
+        page("document.body.style.width = '260px'")
+        seen["on the words in a narrower page"] = right("narrow")
+
+        self.assertTrue(point(quote)["ok"])
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, -1500, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+        """)
+        self.assertTrue(comes(lambda: colors(words, "scrolled") is None), "the wheel scrolled the page")
+        grow()
+        time.sleep(1.5)
+        seen["left alone once the person scrolls"] = colors(words, "left") is None
+        self.assertTrue(point(quote)["ok"])
+        seen["back when asked again"] = right("again")
+
+        self.assertFalse(point("the library is closed")["ok"])
+        seen["kept when other words aren't there"] = right("missing")
+        self.assertTrue(point("Doors close quietly.")["ok"])
+        seen["readable on dark"] = comes(lambda: shows("Doors close quietly", "dark", on_dark))
+        seen["one mark at a time"] = comes(lambda: shows(words, "moved", white))
+        seen["nothing added to the page"] = page("return document.documentElement.children.length") == 2
+        self.assertEqual({name: ok for name, ok in seen.items() if not ok}, {}, got)
 
     def test_a_page_stays_with_the_item_on_show(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -3243,7 +3361,7 @@ class UINext(unittest.TestCase):
         self.assertIn("Read the page", steps)
         self.assertNotIn("pages__", " ".join(steps))
         self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), base + "/hours.html")
-        self.wait(lambda: self.pointed(m) == {"covers": True, "tight": True, "inView": True}, "the passage, marked and in view")
+        self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
 
     def test_link_opens_page_with_agent_alongside(self):
         """A URL passed on the command line opens its own pane, with a

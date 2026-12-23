@@ -427,15 +427,76 @@ export class SkinkPageChild extends JSWindowActorChild {
     for (let next; (next = [...el.children].find(has)); ) {
       el = next;
     }
-    el.scrollIntoView({ block: "center" });
-    doc.getElementById("__skink_point")?.remove();
-    const r = el.getBoundingClientRect();
-    const win = this.contentWindow;
-    const box = doc.createElement("div");
-    box.id = "__skink_point";
-    box.style.cssText = `position:absolute;left:${r.left + win.scrollX - 6}px;top:${r.top + win.scrollY - 6}px;width:${r.width + 12}px;height:${r.height + 12}px;outline:3px solid #f5a623;background:rgba(245,166,35,.15);border-radius:6px;pointer-events:none;z-index:2147483647`;
-    doc.documentElement.appendChild(box);
+    const range = this.#words(el, q);
+    // Firefox's own find-in-page mark: it moves with the text, sits under
+    // whatever covers the text, and a page can't see or change it.
+    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
+      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
+    const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
+    mark.removeAllRanges();
+    mark.addRange(range);
+    // The second background is for light text.
+    mark.setColors("currentColor", "#f7e6a1", "currentColor", "#5c5020");
+    const { SELECTION_FIND, SELECTION_ANCHOR_REGION, SCROLL_SYNCHRONOUS, SCROLL_OVERFLOW_HIDDEN, SCROLL_VERTICAL_CENTER } =
+      Ci.nsISelectionController;
+    this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
+      SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
     return { ok: true, lit: el.innerText.slice(0, 200) };
+  }
+
+  /** The folded words `q` in `el`, whatever elements and spaces they run across; all of `el` if they can't be told apart. */
+  #words(el, q) {
+    const doc = this.document;
+    const { NodeFilter } = this.contentWindow;
+    const range = doc.createRange();
+    const from = [];
+    let text = "";
+    const walk = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walk.nextNode()); ) {
+      if (!node.parentElement.checkVisibility({ visibilityProperty: true })) continue;
+      for (let i = 0; i < node.length; i++) {
+        const letter = fold(node.data[i]).trim();
+        text += letter;
+        for (let n = 0; n < letter.length; n++) from.push([node, i]);
+      }
+    }
+    const letters = q.replace(/ /g, "");
+    const at = text.indexOf(letters);
+    if (at < 0) {
+      range.selectNodeContents(el);
+      return range;
+    }
+    const [last, end] = from[at + letters.length - 1];
+    range.setStart(...from[at]);
+    range.setEnd(last, end + 1);
+    return range;
+  }
+
+  #watch = 0;
+
+  /** Scrolls to `range`, and again if the page moves it out of view in the next 10 seconds, until the person scrolls or acts. */
+  #keepInView(range, scroll) {
+    const win = this.contentWindow;
+    const epoch = this.#inputEpoch;
+    const until = Date.now() + 10000;
+    const place = () => {
+      const r = range.getClientRects()[0];
+      return r && { top: r.top, bottom: r.bottom, scrolled: win.scrollY, inPage: r.top + win.scrollY };
+    };
+    win.clearInterval(this.#watch);
+    scroll();
+    let was = place();
+    this.#watch = win.setInterval(() => {
+      const now = place();
+      const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
+      // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.
+      if (!now || epoch !== this.#inputEpoch || Date.now() > until || (!moved && now.scrolled !== was?.scrolled)) {
+        win.clearInterval(this.#watch);
+        return;
+      }
+      if (moved && (now.top < 0 || now.bottom > win.innerHeight)) scroll();
+      was = place();
+    }, 250);
   }
 
   #candidates(target) {
