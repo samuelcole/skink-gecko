@@ -84,11 +84,14 @@ record every request, need no model either:
   closed, after the sign-in changed, or to another server starts nothing.
 - test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
 
-One runs the shipped agent's own rules, with a scripted model. It needs
-skink-agent's test build (SKINK_SCRIPTED_AGENT) and skips without it:
+Two run the shipped agent's own code, with a scripted model. They need
+skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
+- test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
+  page, the page's own tools don't run, except ones that only look. The agent
+  opens no other page over it, unless asked to after the click.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -3737,6 +3740,106 @@ class UINext(unittest.TestCase):
             self.assertIn("result", reply(), label)
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_agent_keeps_off_a_page_in_use(self):
+        used = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/used"):
+                    used.append(self.path)
+                tool = lambda name, more: (f"document.modelContext.registerTool({{name: '{name}', description: '{name}',"
+                                           f"inputSchema: {{type: 'object', properties: {{}}}}, {more}"
+                                           f"async execute() {{ await fetch('/used/{name}'); return 'ok'; }}}});")
+                body = ("<!doctype html><title>Shop</title><h1>Shop</h1><script>" + tool("buy", "")
+                        + tool("look", "annotations: {readOnlyHint: true},") + "</script>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        opening = lambda path: dict(name="pages__webpane_open", arguments=dict(url=base + path))
+        tool = lambda name: dict(name=f"pages__127_0_0_1_{server.server_port}_page__{name}", arguments={})
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            window.testErrors = [];
+            window.testListener = {QueryInterface: ChromeUtils.generateQI(["nsIConsoleListener"]),
+                                   observe(message) { window.testErrors.push(String(message.message)); }};
+            Services.console.registerListener(window.testListener);
+        """)
+        self.addCleanup(m.execute_script, "Services.console.unregisterListener(window.testListener)")
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')")
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length === 2;
+        """)
+
+        def send(words, *calls):
+            before = turns()
+            self.run_item(m, words + " CALL " + json.dumps(calls))
+            return lambda: turns() > before and idle()
+
+        def allow(before=lambda: None):
+            self.wait(asks, "the question about the page's tool", timeout=30)
+            before()
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks(), "the question to go")
+
+        def click_page():
+            m.execute_script("""
+                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ["mousedown", "mouseup"])
+                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});
+            """)
+            time.sleep(0.3)  # the page's process reports it
+
+        done = send("Open the shop.", opening("/"))
+        self.wait(done, "the shop", timeout=30)
+        self.wait(offered, "the shop's tools")
+
+        # In use while the agent works: it neither acts there nor opens another page over it.
+        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
+        allow(click_page)
+        self.wait(done, "the turn to end", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-in-use")
+        errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
+        self.assertEqual((used, showing(), errors), ([], base + "/", []))
+
+        # Looking is fine.
+        click_page()
+        done = send("Look around.", tool("look"))
+        allow()
+        self.wait(done, "the turn to end", timeout=30)
+        self.assertEqual(used, ["/used/look"])
+
+        # Asked for after using the page, another one opens.
+        click_page()
+        done = send("Open the next one.", opening("/next"))
+        self.wait(done, "the next page", timeout=30)
+        self.assertEqual(showing(), base + "/next")
+
+        # Left alone for a while, the page is the agent's to use again.
+        self.wait(offered, "the next page's tools")
+        time.sleep(10)
+        done = send("Buy it.", tool("buy"))
+        allow()
+        self.wait(done, "the turn to end", timeout=30)
+        self.assertEqual(used, ["/used/look", "/used/buy"])
 
 
 def alive(pid):

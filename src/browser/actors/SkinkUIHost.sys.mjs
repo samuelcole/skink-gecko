@@ -198,7 +198,7 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
-  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled}
+  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at}
   let localVerified = false;
   // Every pages-registry token ever minted this window, so a stale one is
   // still scrubbed from agent output after the registry that issued it is
@@ -375,6 +375,9 @@ export function connect(window) {
           this.report();
         }
       },
+      userActed() {
+        // SkinkAgent keeps when the page was last used; inUse() asks it.
+      },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
         // signal (from SkinkPagesServer's "notifications/cancelled") already
@@ -550,6 +553,15 @@ export function connect(window) {
     }
   }
 
+  // Says so if the person clicked, typed or scrolled in the session's page on
+  // show in the last few seconds, and after `since`.
+  function inUse(session, since = 0) {
+    const shown = window.skinkPaneHost?.selected();
+    if (!SkinkAgent.holds() || SkinkAgent.lastInput <= since || !shown || shown.skinkTask !== session ||
+        shown.browserId !== SkinkAgent.lastInputIn) return null;
+    return { text: "The user is using the page. Don't act on it; tell the user what you would do and wait.", isError: true };
+  }
+
   async function openPane(session, args, signal) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
@@ -559,6 +571,9 @@ export function connect(window) {
       return { text: "webpane_open requires an http or https url with no credentials.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
+    // A message sent after using the page asks for what it takes to answer it.
+    const busy = inUse(session, turn?.at);
+    if (busy) return busy;
     let pane;
     try {
       pane = ensurePane(session);
@@ -640,9 +655,12 @@ export function connect(window) {
       return { text: "The permission was for a different page.", isError: true };
     }
     const record = SkinkAgent.page(browser);
-    if (!record || record.actor.manager !== global || !record.tools.some(t => t.name === rawName)) {
+    const tool = record?.actor.manager === global && record.tools.find(t => t.name === rawName);
+    if (!tool) {
       return { text: "This tool is no longer offered. List the page's tools again.", isError: true };
     }
+    const busy = tool.annotations?.readOnlyHint !== true && inUse(session);
+    if (busy) return busy;
     if (signal.aborted) return { text: "Stopped", isError: true };
     const id = Services.uuid.generateUUID().toString();
     const onAbort = () => {
@@ -911,7 +929,7 @@ export function connect(window) {
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
     if (turn) return refuse("Skink is still working on something else.");
-    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false };
+    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now() };
     const liveProc = proc;
     const current = () => check(proc === liveProc && turn === mine);
     let method = "session/prompt";
