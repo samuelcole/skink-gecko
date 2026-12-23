@@ -2378,6 +2378,24 @@ class UINext(unittest.TestCase):
         leave()
         self.wait(lambda: look()["value"] == "", "the half-typed address to go")
 
+        # Return with nothing changed only goes back to the page.
+        m.execute_script("window.skinkPaneHost.selected().skinkLoads = 0; window.skinkPaneHost.selected().addProgressListener("
+                         "window.loads = {QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),"
+                         " onStateChange() { window.skinkPaneHost.selected().skinkLoads++; }})")
+        self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+        self.wait(lambda: look()["inPage"], "the keyboard in the page")
+        time.sleep(0.5)
+        self.assertEqual((m.execute_script("return window.skinkPaneHost.selected().skinkLoads"), len(look()["rows"])), (0, 1))
+        # A word is not an address, and is never lost. Nor is a file's name one.
+        self.real_type(m, "[data-testid=add-input]", "Lunch")
+        leave()
+        time.sleep(0.2)
+        self.assertEqual(look()["value"], "Lunch")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 5)
+        leave()
+        known = m.execute_script("return ['nytimes.com', 'bbc.co.uk', 'budget.xlsx', 'index.html', 'Dr.Smith'].map(n => window.skinkPaneHost.knownSite(n))")
+        self.assertEqual(known, [True, True, False, False, False])
+
         self.real_type(m, "[data-testid=add-input]", f"{site}/b.html" + Keys.ENTER)
         self.wait(lambda: look()["at"] == f"{site}/b.html", "the other page")
         seen = look()

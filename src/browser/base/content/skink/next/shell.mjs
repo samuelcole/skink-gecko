@@ -356,6 +356,14 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
   address,
+  // Whether a name ends like a site's: nytimes.com does, budget.xlsx doesn't.
+  knownSite(name) {
+    try {
+      return Services.eTLD.hasKnownPublicSuffixFromHost(name);
+    } catch {
+      return false;
+    }
+  },
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;

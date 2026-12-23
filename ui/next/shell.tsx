@@ -449,6 +449,20 @@ interface PageAddress {
   rest?: string;
 }
 
+interface PaneHost {
+  address?(): PageAddress | null;
+  selected?(): HTMLElement | null;
+}
+const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
+
+/** Where words typed over a page's address go. Its own site needs no
+ * http:// and can have any name: localhost, or a number. */
+function addressOver(page: PageAddress | null, words: string): string | null {
+  const text = words.trim();
+  const same = page?.site && page.before === "" && text.startsWith(page.site) && /^($|[/?#])/.test(text.slice(page.site.length));
+  return typedAddress(same ? `https://${text}` : text);
+}
+
 /** An address to type over. Only a web page has one. */
 function wholeAddress(address: PageAddress | null): string {
   return address?.site ? address.before + address.site + address.path + (address.rest ?? "") : "";
@@ -463,8 +477,7 @@ function pagesOf(item: Item): string {
 function usePageAddress(): PageAddress | null {
   const [address, setAddress] = useState<PageAddress | null>(null);
   useEffect(() => {
-    const host = (window as { skinkPaneHost?: { address?(): PageAddress | null } }).skinkPaneHost;
-    setAddress(host?.address?.() ?? null);
+    setAddress(paneHost()?.address?.() ?? null);
     const told = (event: Event) => setAddress((event as CustomEvent<PageAddress | null>).detail);
     window.addEventListener("skink-address", told);
     return () => window.removeEventListener("skink-address", told);
@@ -550,7 +563,8 @@ function Composer({
   }, [disabled, away]);
 
   async function submit(send = onSend) {
-    const text = showsAddress ? whole : draft.trim();
+    if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
+    const text = draft.trim();
     if (!text || disabled) return;
     fromAddressRef.current = false;
     setChanging(false);
@@ -649,7 +663,7 @@ function Composer({
           onBlur={() => {
             setChanging(false);
             // An address half changed isn't where the page is. Words stay.
-            if (fromAddressRef.current && !/\s/.test(draft)) setDraft("");
+            if (fromAddressRef.current && !/\s/.test(draft) && (/[.:/]/.test(draft) || whole.includes(draft))) setDraft("");
             fromAddressRef.current = false;
           }}
           onKeyDown={onKeyDown}
@@ -1286,12 +1300,12 @@ function ListScreen({
     });
   }, [list, setDraft]);
   function trySend(text: string, stay: boolean): Promise<Sent> {
-    const url = typedAddress(text);
+    const url = addressOver(address, text);
     // Typed over a page: it goes there, in the same task.
     if (url && address && wire && !stay) {
       return wire.links.open(url).then(
         () => {
-          (window as { skinkPaneHost?: { selected?(): HTMLElement | null } }).skinkPaneHost?.selected?.()?.focus();
+          paneHost()?.selected?.()?.focus();
           return true;
         },
         () => null,

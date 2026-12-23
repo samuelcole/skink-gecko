@@ -324,6 +324,7 @@ export function connect(window) {
   let viewing = null; // the session on show, or "item:" and its id for an item with none yet; null for the list
   const moved = new Map(); // "item:" and an id -> the session that item got since
   const nowAt = task => moved.get(task) ?? task;
+  let added = null; // "item:" and the id of the last one added, until it's opened or has a session
 
   // The page each session's item is on, for after a restart: `saved` is what
   // the agent has, `want` what it should have (null once closed, undefined
@@ -346,6 +347,7 @@ export function connect(window) {
     if (session && !moved.has(key)) {
       if (panes.has(key) || viewing === key) adoptPage(key, session);
       moved.set(key, session);
+      if (added === key) added = null;
       addresses.delete(key);
     }
     const record = addressOf(session ?? key);
@@ -475,7 +477,7 @@ export function connect(window) {
   }
 
   // The pages of `from` become `to`'s: an item gets its session, or one with
-  // none yet is opened from the list with a page beside it (`from` is null).
+  // none yet is added with a page beside the list (`from` is null).
   function adoptPage(from, to) {
     if (panes.has(to)) return;
     const pane = panes.get(from);
@@ -904,6 +906,7 @@ export function connect(window) {
               removals.delete(parsed.id);
             }
             const { items, item } = asObject(parsed.result);
+            if (typeof item?.identifier === "string" && !item.sessionId && !addresses.has("item:" + item.identifier)) added = "item:" + item.identifier;
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
           // Nothing recalled reaches the model until this is answered. The
@@ -1657,7 +1660,11 @@ export function connect(window) {
         check(typeof task === "string" && task);
         const session = nowAt(task);
         if (place) {
-          if (session.startsWith("item:")) adoptPage(null, session);
+          // Started with a page beside the list: that page is what it's about.
+          if (session === added) {
+            adoptPage(null, session);
+            added = null;
+          }
           // Before it's viewed: a page that takes the front of the task on
           // show also takes the keyboard.
           bringBack(session);

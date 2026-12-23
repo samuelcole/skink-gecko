@@ -37,12 +37,17 @@ export function onlyAddress(words: string): string | null {
 }
 
 /** The same for an address typed on its own, which may name a port. "open"
- * before it is a request, for Skink. */
-export function typedAddress(words: string): string | null {
+ * before it is a request, for Skink. Without http:// it has to end like a
+ * site's name, by Firefox's own list: budget.xlsx is words. */
+export function typedAddress(
+  words: string,
+  known = (name: string): boolean => (globalThis as { skinkPaneHost?: { knownSite?(name: string): boolean } }).skinkPaneHost?.knownSite?.(name) ?? true,
+): string | null {
   const text = words.trim();
   if (!text || /\s/.test(text)) return null;
   const bare = /^[^/:@?#]+\.[^/:@.?#\d][^/:@.?#]*(:\d+)?([/?#]|$)/.test(text);
-  return (webUrl(text) ?? (bare ? webUrl(`https://${text}`) : null))?.href ?? null;
+  const site = bare ? webUrl(`https://${text}`) : null;
+  return (webUrl(text) ?? (site && known(site.hostname) ? site : null))?.href ?? null;
 }
 
 type OnLink = (url: string) => void;
