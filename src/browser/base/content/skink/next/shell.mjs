@@ -16,6 +16,7 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
@@ -28,6 +29,7 @@ let shown = null;
 let viewing = null;
 const front = new Map();
 const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
+const find = createFind();
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
@@ -111,6 +113,7 @@ let prompting = null; // the page whose prompts may show
 function discard(b) {
   const { PopupNotifications: prompts } = window;
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
+  find.leave(b);
   b.remove();
 }
 
@@ -182,6 +185,7 @@ function render() {
   }
   const any = !!shown;
   panes.hidden = !any;
+  find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
     prompting = shown;
@@ -325,6 +329,7 @@ const host = {
       b.skinkChat.event("closed");
       b.skinkChat = null;
     }
+    const typing = b === document.activeElement || find.typing();
     discard(b);
     const wasFront = front.get(b.skinkTask) === b;
     if (wasFront) {
@@ -334,11 +339,11 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
-    if (shown === b) {
-      shown = front.get(viewing) ?? null;
-      shown?.focus();
-    }
+    const wasShown = shown === b;
+    if (wasShown) shown = front.get(viewing) ?? null;
     render();
+    // The page behind can take the keyboard only once it's on show.
+    if (wasShown && typing) shown?.focus();
   },
 };
 window.skinkPaneHost = host;
