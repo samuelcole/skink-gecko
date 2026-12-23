@@ -9,8 +9,14 @@
 // web Origin is refused even with a valid token - a page reaching the
 // loopback port always sends one, and only the agent holds a token.
 
+// Half of a surrogate pair, from a page's own words or from cutting them short,
+// is written as an escape the agent can't read, and the whole reply is lost.
+// Every escape is matched, so that a backslash in the text stays one.
+const wellFormed = text => text.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g,
+  (escape, what) => (what.length > 1 ? "\\ufffd" : escape));
+
 function json(status, body, extra = {}) {
-  const bytes = body == null ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body));
+  const bytes = body == null ? new Uint8Array() : new TextEncoder().encode(wellFormed(JSON.stringify(body)));
   return { status, bytes, headers: { "Content-Type": "application/json", ...extra } };
 }
 

@@ -763,8 +763,10 @@ export function connect(window) {
       const browser = panes.get(session)?.browser;
       const shown = window.skinkPaneHost?.selected() === browser && webDocument(browser);
       return shown ? { host: shown.uri.displayHostPort, title: pageTitle(browser) } : null;
-    } catch {
-      return null; // going away: the chat goes on without it
+    } catch (error) {
+      // Going away, or anything else: the chat goes on without it.
+      console.error(error);
+      return null;
     }
   }
 

@@ -6583,6 +6583,15 @@ class UINext(unittest.TestCase):
         self.assertIn("Second Page", prompt, prompt)
         self.assertNotIn("First Page", prompt, prompt)
 
+        # Half an emoji, which a page can have in its title, doesn't stop the chat.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.title = 'Third \\\\ud83d Page \\ud83d'")
+        self.wait(lambda: "Third" in m.execute_script("return window.skinkPaneHost.selected().contentTitle"), "the new title")
+        prompt = report()
+        self.assertIn("Third", prompt, prompt)
+        self.ui_in_pane(m, tab, "document.title = 'Second Page'")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page", "the title again")
+
         # Another item is never told of this one's page.
         shown = len(self.rows(m))
         self.add_item(m, "REPORT_PROMPT")
