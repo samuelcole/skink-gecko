@@ -1841,8 +1841,28 @@ class UINext(unittest.TestCase):
         go(f"http://127.0.0.1:{port}/a.html")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().currentURI.filePath") == "/a.html", "a.html")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "half a task")
-        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len("half a task"))
+        # More words than fit stay inside the window: four lines at most, one
+        # when you leave the box, and the page never moves.
+        box = lambda: m.execute_script("""
+            const add = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            return [add.top, add.bottom, document.getElementById("panes").getBoundingClientRect().top];
+        """)
+        before = box()
+        self.real_type(m, "[data-testid=add-input]", " with a wood stove and room for the dog" * 20)
+        during = box()
+        self.screenshot(m, f"{self._testMethodName}-many-words")
+        self.assertEqual((during[0], during[2]), (before[0], before[2]))
+        self.assertGreaterEqual(during[0], 0, "the first line is inside the window")
+        self.assertTrue(before[1] + 30 < during[1] < before[1] + 60, f"it grows, to four lines: {before} {during}")
         m.execute_script("document.querySelector('[data-testid=composer-input]').focus()")
+        self.assertEqual(box(), before, "one line again")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+        m.execute_script("""
+            const field = document.querySelector("[data-testid=add-input]");
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "");
+            field.dispatchEvent(new Event("input", {bubbles: true}));
+            document.querySelector("[data-testid=composer-input]").focus();
+        """)
         self.wait(lambda: shown() == f"http://127.0.0.1:{port}/a.html", "the address again")
 
         long = "www.bank.example." + ".".join(["account-security-check"] * 8) + ".localhost"

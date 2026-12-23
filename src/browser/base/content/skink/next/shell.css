@@ -373,11 +373,14 @@
 }
 
 /* Beside a task or a page it's the address box: exactly as wide as the page,
-   right above it, and only an outline, so the page stays the picture. */
+   right above it, and only an outline, so the page stays the picture. There's
+   no room above it, so more words grow down over the page while you type them,
+   and are one line again when you leave the box. */
 :root:is([open], [pages]) [data-testid="add"] {
   left: var(--list-width);
   width: calc(100vw - var(--list-width) - var(--talk-width));
-  bottom: calc(100% - 40px);
+  top: 8px;
+  bottom: auto;
   min-height: 32px;
   padding: 7px 8px 7px 12px;
   border-radius: 8px;
@@ -385,6 +388,16 @@
   box-shadow: inset 0 0 0 1px var(--line);
   font: 13px / 18px var(--sans);
   letter-spacing: 0;
+}
+
+@media (min-width: 900px) {
+  :root:is([open], [pages]) [data-testid="add"] .skink-field {
+    max-height: 72px;
+  }
+
+  :root:is([open], [pages]) [data-testid="add"]:not(:focus-within) .skink-field {
+    max-height: 18px;
+  }
 }
 
 :root:is([open], [pages]) [data-testid="add"] .skink-main {
@@ -1440,6 +1453,7 @@
       left: var(--side);
       width: auto;
       right: var(--side);
+      top: auto;
       bottom: 16px;
       min-height: 62px;
       padding: 16px 9px 16px 16px;
