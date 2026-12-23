@@ -27,7 +27,12 @@ let shown = null;
 // pages can show; each task remembers which of its pages was last in front.
 let viewing = null;
 const front = new Map();
-const notices = createNotices({ viewing: () => viewing, focusPage: () => shown?.focus() });
+const closedPanes = new WeakMap(); // the pane each closed page was in
+const notices = createNotices({
+  viewing: () => viewing,
+  focusPage: () => shown?.focus(),
+  paneOf: page => page?.embedderElement ?? closedPanes.get(page),
+});
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
@@ -37,8 +42,19 @@ const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.s
 // this file's shell.xhtml adds to #mainPopupSet.
 const PANE_ATTRS = {
   type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers",
-  manualactiveness: "true", tooltip: "aHTMLTooltip", flex: "1",
+  manualactiveness: "true", tooltip: "aHTMLTooltip", autocompletepopup: "PopupAutoComplete", flex: "1",
 };
+
+// What a form field offers. Left out is whatever opens Firefox's own settings,
+// password manager or import window, which Skink doesn't have: the links under
+// the list, and saved addresses and cards, which always come with one. Saved
+// entries can be deleted from the list instead.
+const formPrefs = Services.prefs.getDefaultBranch("");
+formPrefs.setBoolPref("signon.showAutoCompleteFooter", false);
+formPrefs.setStringPref("signon.showAutoCompleteImport", "");
+formPrefs.setBoolPref("browser.autocomplete.removeRecords.enabled", true);
+formPrefs.setBoolPref("extensions.formautofill.addresses.enabled", false);
+formPrefs.setBoolPref("extensions.formautofill.creditCards.enabled", false);
 
 function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
   const b = document.createXULElement("browser");
@@ -111,6 +127,7 @@ let prompting = null; // the page whose prompts may show
 function discard(b) {
   const { PopupNotifications: prompts } = window;
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
+  if (b.browsingContext) closedPanes.set(b.browsingContext, b);
   b.remove();
 }
 
@@ -189,6 +206,8 @@ function render() {
   document.documentElement.toggleAttribute("pages", any);
   if (prompting !== shown) {
     prompting = shown;
+    // A form's list belongs to the page that was in front, which may not close it itself.
+    document.getElementById("PopupAutoComplete").hidePopup();
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }
@@ -346,6 +365,9 @@ const host = {
   },
 };
 window.skinkPaneHost = host;
+// Firefox's own "Learn more" links, as on the warning in a sign-in form that
+// isn't encrypted. They open like any other page, beside the task on show.
+window.openTrustedLinkIn = url => { host.open(url, { window: true }); };
 SkinkAgent.useHost(host);
 
 // A page's process died: put a fresh pane in its place, reload the page
