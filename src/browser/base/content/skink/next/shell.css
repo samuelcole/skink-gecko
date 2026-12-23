@@ -1434,6 +1434,129 @@
   margin-inline-start: -12px;
 }
 
+/* --- How far Skink may go on a site ------------------------------------ */
+
+.skink-limit {
+  --knob: 18px;
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--move), visibility var(--move);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.skink-limit[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+
+.skink-limit > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The line runs between the middles of the knob at either end. */
+.skink-limit-track {
+  position: relative;
+  height: calc(var(--knob) + 8px);
+  margin: 4px calc(var(--knob) / 2) 0;
+  background: linear-gradient(var(--field-line), var(--field-line)) no-repeat center / 100% 2px;
+}
+
+.skink-limit-track::before {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(50% - 1px);
+  inset-inline-start: 0;
+  width: calc(var(--at) * 100%);
+  height: 2px;
+  background: var(--ink);
+}
+
+.skink-limit-track i {
+  position: absolute;
+  inset-block-start: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  margin-inline-start: -4px;
+  border-radius: 50%;
+  background: var(--field-line);
+}
+
+.skink-limit-track i[data-passed] {
+  background: var(--ink);
+}
+
+.skink-limit input {
+  position: absolute;
+  inset: 0 calc(var(--knob) / -2);
+  width: calc(100% + var(--knob));
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+.skink-limit input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 0;
+  border-radius: 6px;
+}
+
+.skink-limit input::-moz-range-track {
+  background: none;
+}
+
+.skink-limit input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--knob);
+  height: var(--knob);
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.skink-limit-names {
+  display: flex;
+  justify-content: space-between;
+  color: var(--quiet);
+  font-weight: 500;
+}
+
+.skink-limit-names span {
+  cursor: pointer;
+}
+
+.skink-limit-names [data-chosen] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Room for the longest, so that changing steps moves nothing. */
+.skink-limit p {
+  min-height: 51px;
+  margin: 7px 0 0;
+  color: var(--quiet);
+}
+
+@media (max-width: 899px), (hover: none) {
+  .skink-limit {
+    --knob: 24px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .skink-limit-track {
+    height: 44px;
+  }
+
+  .skink-limit p {
+    min-height: 60px;
+  }
+}
+
 /* --- Settings ----------------------------------------------------------- */
 
 .skink-settings {
