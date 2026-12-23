@@ -32,8 +32,8 @@ const memories = state === "empty" ? [] : [
   ["You’re reading Walden, and you stopped at “The Ponds”.", "From gutenberg.org, 11 December"],
   ["You do the big shop on a Sunday.", "You said this on 9 December"],
 ].map(([text, from]) => ({ text, from }));
-/* The words for a site's limit are stand-ins. They come from the drawing of the control that Change opens. Only sites that differ from the usual are here. */
-const sites = state === "empty" ? [] : [["gutenberg.org", "Does it for you"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
+/* How far Skink may go on a site: You drive, Ask me first or Do it for me. Only sites that differ from the usual, Ask me first, are here. */
+const sites = state === "empty" ? [] : [["gutenberg.org", "Do it for me"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
 const accounts = { Otari: "Signed in at api.otari.ai. If you sign out, Skink asks where its AI should run.", ChatGPT: "Signed in" };
 let using = "Otari";
 let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten"].includes(state) ? "memories" : "top", isDefault = false;
