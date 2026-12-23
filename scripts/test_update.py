@@ -48,6 +48,7 @@ class Update(unittest.TestCase):
     newer: Path
     output: Path
 
+    NO_DOWNLOADS = harness.UINext.NO_DOWNLOADS
     run_app = harness.UINext.run_app
     launch = harness.UINext.launch  # run_app's own
     stop = harness.UINext.stop
