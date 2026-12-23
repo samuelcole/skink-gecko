@@ -542,6 +542,25 @@ class UINext(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"Timed out waiting for {label}")
 
+    def settled(self, get, label, timeout=15, still=3) -> None:
+        """Waits for get() to stop changing across `still` consecutive
+        polls (wait's own 0.1s apart), rather than a fixed sleep, before
+        a caller checks it holds a particular value — a value read once,
+        right after some other state change, can still be mid-flight from
+        an asynchronous round trip the other change only started."""
+        last, runs = object(), 0
+
+        def stable():
+            nonlocal last, runs
+            current = get()
+            if current == last:
+                runs += 1
+                return runs >= still
+            last, runs = current, 0
+            return False
+
+        self.wait(stable, label, timeout)
+
     def screenshot(self, m: Marionette, name: str) -> None:
         (self.output / f"{name}.png").write_bytes(m.screenshot(format="binary", full=False))
 
@@ -1872,6 +1891,12 @@ class UINext(unittest.TestCase):
             # before the switch to item n actually happens; this item
             # itself being the open one is the real signal.
             self.wait(lambda n=n: self.rows(m)[n - 1]["open"], f"item {n}'s conversation, not whichever was open before")
+            # Settled, not sampled once: an asynchronous pane.place round
+            # trip (SkinkUIParent) can still be mid-flight right after the
+            # switch, so a plain read here could pass before it's had a
+            # chance to bring anything back, not because it genuinely found
+            # nothing to.
+            self.settled(showing, f"item {n}'s own page state to settle")
             self.assertIsNone(showing(), f"item {n} has no page to bring back")
         go(1)
         self.wait(lambda: showing() == f"{site}/next", "the same page")
