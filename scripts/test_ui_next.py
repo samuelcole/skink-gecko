@@ -1755,6 +1755,12 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-stop]")
         self.wait(lambda: m.execute_script(value) == "say Held.\n\nsomething newer", "both texts in the box")
         go.write_text("")
+        self.real_click(m, "[data-testid=back]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the other item to finish")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script(value) == "say Held.\n\nsomething newer", "the unsent text, still in the box")
+        asked = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].map(q => q.innerText)")
+        self.assertEqual(asked, ["say First."], "the stopped reply must never be sent")
 
     def test_typed_text_survives_an_agent_that_cant_start(self):
         """Enter's text stays in the box even once the agent is declared

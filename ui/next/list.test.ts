@@ -244,7 +244,8 @@ test("a follow-up stopped while waiting stays stopped when another is queued aft
   await settle();
   const stopped = list.run("i2", "stopped");
   list.stop("i2");
-  assert.equal(await stopped, null, "given back at once, not once the other item is done");
+  assert.equal(await Promise.race([stopped, settle().then(() => "still waiting")]), null,
+    "given back at once, not once the other item is done");
   const wanted = list.run("i2", "wanted");
   finish("ok");
   await settle();
