@@ -84,13 +84,14 @@ record every request, need no model either:
   closed, after the sign-in changed, or to another server starts nothing.
 - test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
 
-Three run the shipped agent's own rules, with a scripted model. They need
+Four run the shipped agent's own rules, with a scripted model. They need
 skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
 - test_a_second_chat_remembers_the_first: with memory on, what's typed in one
   item's chat is recalled in another's. A stand-in memory service (Mac only).
+- test_nothing_is_remembered_until_memory_is_on: the same with memory off.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
   messages, never the memories looked up for them (Mac only).
 
@@ -534,7 +535,7 @@ class UINext(unittest.TestCase):
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
                 again: bool = False, extra_env: dict = None, extra_prefs: dict = {},
-                data_root: Path = None, scripted_model: bool = False, memory: bool = False) -> Marionette:
+                data_root: Path = None, scripted_model: bool = False, memory: str = None) -> Marionette:
         """again: start the copy this test already ran, with the same profile
         and data, after quit_app(). extra_env: test-only environment
         variables for the app process itself (SKINK_TEST_LOAD_SECONDS and
@@ -548,7 +549,8 @@ class UINext(unittest.TestCase):
         scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
         whose model makes exactly the calls a message asks for.
 
-        memory: a stand-in memory service, installed and turned on."""
+        memory: "on" or "off": a stand-in memory service, installed, and
+        whether the person turned it on."""
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
@@ -592,7 +594,7 @@ class UINext(unittest.TestCase):
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
         if memory:
-            self.add_memory(app, data)
+            self.add_memory(app, data, memory == "on")
         prefs = {
             "marionette.port": 0,
             "skink.goose.dataRoot": str(data),
@@ -1391,6 +1393,10 @@ class UINext(unittest.TestCase):
         self.run_item(m, "say slow")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Working…",
                   "the work to start")
+        # "Working…" shows before the message is sent, and Done until then has
+        # nothing to stop. The agent repeats a message once it has it.
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].some(t => t.innerText === 'say slow')"),
+                  "the message to reach the agent")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["done"], "the task, ticked, on the list")
         # This agent is slow to stop: longer than a ticked-off task takes to fade.
@@ -3045,9 +3051,9 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
-    def add_memory(self, app: Path, data: Path) -> None:
-        """Installs a stand-in memory service the way a download leaves it,
-        with memory already turned on. Call before launch()."""
+    def add_memory(self, app: Path, data: Path, on: bool) -> None:
+        """Installs a stand-in memory service the way a download leaves it.
+        Call before launch()."""
         digest = hashlib.sha256(b"stand-in memory service").hexdigest()
         (resources(app) / "skink-memory.json").write_text(json.dumps({"build": "1", "sha256": digest}))
         root = data / "service/runtimes" / digest
@@ -3056,6 +3062,8 @@ class UINext(unittest.TestCase):
         python.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_fixture.py").read_text())
         python.chmod(0o700)
         (root / "installed").write_text(digest)
+        if not on:
+            return
         native = data / "service/native"
         native.mkdir(parents=True, mode=0o700)
         (native / "memory-enabled").write_text("1\n")
@@ -3087,7 +3095,7 @@ class UINext(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         origin = f"http://127.0.0.1:{server.server_port}"
-        m = self.run_app(ui_next=True, scripted_model=True, memory=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory="on")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         chats = self.data_root / "service/native/chats.json"
@@ -3125,10 +3133,24 @@ class UINext(unittest.TestCase):
         self.wait(lambda: any("What wood" in fact["content"] for fact in facts()), "the second chat to be remembered")
         self.assertNotEqual(chat("I prefer cedar"), chat("What wood"), "these were meant to be two chats")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_nothing_is_remembered_until_memory_is_on(self):
+        """Memory is off until the person turns it on, even with its service
+        installed: nothing is saved, and the service never starts."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="off")
+        self.wait_agent_ready(m)
+        self.run_item(m, "I prefer cedar bookshelves over walnut ones. CALL []")
+        chats = self.data_root / "service/native/chats.json"
+        self.wait(lambda: chats.exists() and "cedar" in chats.read_text(), "the turn to be kept", timeout=45)
+        # Saving would follow the turn, and the next turn waits for it.
+        self.real_type(m, "[data-testid=composer-input]", "And a desk? CALL []" + Keys.ENTER)
+        self.wait(lambda: "And a desk?" in chats.read_text(), "the next turn to be kept", timeout=45)
+        self.assertFalse((self.data_root / "service/native/memory").exists(), "the memory service ran")
+
     def test_the_local_model_answers_from_another_chat(self):
         """The same with the real local model, which has to use the memory."""
         self.require_model()
-        m = self.run_app(ui_next=True, model=True, memory=True)
+        m = self.run_app(ui_next=True, model=True, memory="on")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         chats = self.data_root / "service/native/chats.json"
@@ -3699,7 +3721,7 @@ class UINext(unittest.TestCase):
         this computer: the messages and replies, as the question says, but
         never the memories Skink looked up for them."""
         server = self.stand_in()
-        m = self.run_app(ui_next=True, scripted_model=True, memory=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory="on")
         self.wait_agent_ready(m)
         # One agent at a time can have the store, and the shell's has it.
         for line in self.agents():
