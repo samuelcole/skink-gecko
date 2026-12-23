@@ -55,33 +55,17 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
     else ref.current?.close();
   }, [state.asking]);
 
-  function notNow() {
-    setServer(null);
-    choice.cancel();
-  }
-
-  // Left to itself, Escape crashes the app: closing a dialog that way asks for
-  // a process that only web pages have (WindowContext::ConsumeHistoryActivation).
-  useEffect(() => {
-    if (!state.asking) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      if (!event.repeat) notNow();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [state.asking]);
-
   return (
     <dialog
       ref={ref}
       data-testid="choice"
       className="skink-choice"
       aria-labelledby="skink-choice-title"
-      onCancel={event => {
-        event.preventDefault();
-        notNow();
+      // Escape. Never prevent this one: Firefox then crashes, as it looks for a
+      // process that only web pages have (WindowContext::ConsumeHistoryActivation).
+      onCancel={() => {
+        setServer(null);
+        choice.cancel();
       }}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
@@ -142,7 +126,10 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           type="button"
           data-testid="choice-cancel"
           className="skink-plain"
-          onClick={notNow}
+          onClick={() => {
+            setServer(null);
+            choice.cancel();
+          }}
         >
           Not now
         </button>
