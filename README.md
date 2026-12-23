@@ -318,7 +318,7 @@ scripts/slot.sh tool -- ./mach python "$PWD"/scripts/parity.py "$app" "$MODEL" "
   --package-revision "$PACKAGE_REV" --agent-revision "$AGENT_REV"
 ```
 
-The command takes a private snapshot of the app, runs the package checker on that copy, then exercises setup, history and provider isolation, page reading, approval, takeover, site access, memory and search. Each check gets its own temporary profile and data directory. Use the existing reference GGUF. The tests use local providers and synthetic sites and memory records. Live accounts, downloads and signing are outside this run.
+The command takes a private snapshot of the app, runs the package checker on that copy, then exercises setup, history and provider isolation, page reading, approval, takeover, site access, memory and search. The last journey, `walden`, runs in the new UI (`scripts/test_journeys.py`): with a chapter of Walden open, a question and a follow-up must be answered from that page, with the passage highlighted and no web search. Each check gets its own temporary profile and data directory. Use the existing reference GGUF. The tests use local providers and synthetic sites and memory records. Live accounts, downloads and signing are outside this run.
 
 Inspect `report.json`. Source revisions are supplied by the caller. SHA-256 hashes identify the actual agent and browser archive. Each case directory contains its test result, browser log and screenshots. Review the images before accepting a build, especially the filtered history, approval prompt and form result. Keep the directory private. Reruns require a new directory so prior evidence survives.
 
