@@ -706,11 +706,13 @@ class UINext(unittest.TestCase):
     # Nothing listens there. Loopback addresses don't use it.
     NO_DOWNLOADS = {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 1}
 
-    def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
+    def run_app(self, ui_next: bool | None, model: bool = False, url: str = None, agent: str = None,
                 again: bool = False, extra_env: dict = None, extra_prefs: dict = {},
                 files: dict = {}, data_root: Path = None,
                 scripted_model: bool = False, memory: str | Path = None) -> Marionette:
-        """again: start the copy this test already ran, with the same profile
+        """ui_next: None leaves skink.ui.next at the app's own default.
+
+        again: start the copy this test already ran, with the same profile
         and data, after quit_app(). extra_env: test-only environment
         variables for the app process itself (SKINK_TEST_LOAD_SECONDS and
         friends), forwarded to skink-agent only under skink.goose.dataRoot
@@ -806,7 +808,7 @@ class UINext(unittest.TestCase):
             **extra_prefs,
         }
         (profile / "user.js").write_text(
-            "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
+            "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items() if value is not None)
         )
         return self.launch(url)
 
@@ -1183,13 +1185,45 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(state["ready"], "true", f"the shell in a frame got a host: {state}")
         self.assertIn("top-level", state["error"] or "")
 
+    def opens_the_new_window(self, m, name):
+        self.assertEqual(m.execute_script("return document.documentURI"), "chrome://browser/content/skink/next/shell.xhtml")
+        self.wait_agent_ready(m)
+        self.assertEqual(self.status(m), "")
+        self.wait(lambda: self.model_line(m) == "Set up Skink’s AI", "the line about the model")
+        offered = lambda: m.execute_script("return document.querySelectorAll('[data-testid=suggestion]').length")
+        self.wait(lambda: offered() == 3, "three suggestions")
+        self.screenshot(m, f"{self._testMethodName}-{name}")
+
+    def test_a_new_person_starts_in_the_new_window(self):
+        """The list, three suggestions, and where Skink's AI should run once one is started."""
+        m = self.run_app(ui_next=None)
+        self.opens_the_new_window(m, "first")
+        self.assertEqual(m.execute_script("return document.activeElement.dataset.testid"), "add-input")
+        self.real_click(m, "[data-testid=suggestion-accept]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        self.assertEqual(m.execute_script("""
+            return ["otari", "local", "chatgpt"].filter(place => document.querySelector(`[data-testid=choice-${place}]`)?.checkVisibility())
+        """), ["otari", "local", "chatgpt"])
+        self.screenshot(m, f"{self._testMethodName}-choice")
+        self.choose(m, "cancel")
+
+    def test_a_profile_from_the_old_window_opens_the_new_one(self):
+        """One that never touched the pref, as after an update."""
+        m = self.run_app(ui_next=False)
+        self.assertEqual(m.execute_script("return document.documentURI"), "chrome://browser/content/skink/skink.xhtml")
+        self.quit_app(m)
+        for name in ("user.js", "prefs.js"):
+            file = self.root / "profile" / name
+            file.write_text("".join(line for line in file.read_text().splitlines(True) if '"skink.ui.next"' not in line))
+        self.opens_the_new_window(self.run_app(ui_next=None, again=True), "updated")
+
     def test_pref_off_loads_the_old_skink_xhtml(self):
         m = self.run_app(ui_next=False)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.assertEqual(
             m.execute_script("return document.documentURI"),
             "chrome://browser/content/skink/skink.xhtml",
-            "with skink.ui.next off (the default), nothing about the old UI's window may change",
+            "with skink.ui.next off, nothing about the old UI's window may change",
         )
         outcome = m.execute_script("""
             const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
