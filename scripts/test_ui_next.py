@@ -93,6 +93,8 @@ Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
 
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
+- test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
+  Skink's AI runs, never Firefox's settings, and closing it changes nothing.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
 - test_sharing_names_where_otari_is_now: "Share this conversation?" names
@@ -610,10 +612,12 @@ class StandIn(BaseHTTPRequestHandler):
             return self.answer(json.dumps({"access_token": self.server.issues}))
         if self.path == "/v1/oauth/apps/revoke":
             return self.answer("{}")
+        if hold := getattr(self.server, "hold_answer", None):
+            hold.wait(60)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, reason in (({"role": "assistant", "content": "Noted."}, None), ({}, "stop")):
+        for delta, reason in (({"role": "assistant", "content": getattr(self.server, "says", "Noted.")}, None), ({}, "stop")):
             chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -6664,6 +6668,125 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(self.request(m, "selectChatModel", session, to)(), {"value": "Otari · mistralai/mistral-large-4"})
         self.assertIsNone(self.question(m))
         self.assertEqual(there.log, [], "nothing goes until the next message")
+
+    @unittest.skipUnless(MAC, "the application menu is macOS only")
+    def test_the_menus_settings_open_the_choice(self):
+        """Skink > Settings asks where Skink's AI runs: with a page on show, a
+        task running and a reply half typed, wide and narrow, with the question already up, and with no
+        window open. Closing it puts the person back where they were."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+
+        asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
+        firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
+
+        def settings():
+            # Skink's window has no menu bar, so macOS shows the hidden window's.
+            m.execute_script("""
+                const menu = Services.appShell.hiddenDOMWindow.document.getElementById("menu_settings");
+                Services.tm.dispatchToMainThread(() => menu.doCommand());
+            """)
+            self.wait(lambda: asking() or firefox(), "Settings to open something")
+            self.assertFalse(firefox(), "Settings opened Firefox's settings, in a Firefox window")
+            self.assertTrue(asking())
+
+        # A page is on show, a task is running and a reply is half typed.
+        server.says = f"Noted. See [the garden]({server.api.replace('/v1', '/garden')})."
+        self.run_item(m, "Name a flower")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        link = "[data-testid=turn-text] .skink-link"
+        self.wait(lambda: status() == "idle" and m.execute_script(f"return !!document.querySelector('{link}')"), "the answer", timeout=30)
+        self.real_click(m, link)
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") or ""
+        self.wait(lambda: shown().endswith("/garden"), "the page beside it")
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        reply = "[data-testid=composer-input]"
+        self.real_type(m, reply, "And another" + Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) == 2, "the reply to reach the server")
+        self.real_type(m, reply, "and a tree")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').setSelectionRange(4, 5)")
+        place = lambda: m.execute_script("""
+            const field = document.querySelector("[data-testid=composer-input]"), at = document.activeElement;
+            const page = window.skinkPaneHost.selected(), box = page?.getBoundingClientRect();
+            const talk = document.querySelector("[data-testid=conversation]")?.getBoundingClientRect();
+            return {text: field?.value, caret: field && [field.selectionStart, field.selectionEnd],
+                    focus: at.dataset.testid ?? at.localName, status: document.querySelector("[data-testid=task-status]")?.dataset.status,
+                    page: page && [page.currentURI.spec, box.x, box.y, box.width, box.height, page.checkVisibility({visibilityProperty: true})],
+                    talk: talk && [talk.x, talk.y, talk.width, talk.height],
+                    open: [...document.querySelectorAll("[data-testid=item-open][aria-current=true]")].map(row => row.textContent)};
+        """)
+        for width in (1280, 800):
+            m.set_window_rect(width=width, height=820)
+            self.settled(place, f"the window at {width}")
+            before = place()
+            self.assertEqual((before["text"], before["open"]), ("and a tree", ["Name a flower"]))
+            self.assertNotEqual(before["status"], "idle", "the task must still be running")
+            for close in ("Not now", "Escape"):
+                with self.subTest(width=width, close=close):
+                    settings()
+                    self.screenshot(m, f"{self._testMethodName}-{width}-{close.split()[0].lower()}")
+                    if close == "Escape":
+                        self.real_type(m, "[data-testid=choice-otari]", Keys.ESCAPE)
+                    else:
+                        self.real_click(m, "[data-testid=choice-cancel]")
+                    self.wait(lambda: not asking(), f"{close} to close it")
+                    self.settled(place, "the window")
+                    self.assertEqual(place(), before)
+            self.screenshot(m, f"{self._testMethodName}-{width}-back")
+        self.assertEqual(len(self.chats(server)), 2, "no task is started again")
+
+        # Already up, with an address half typed.
+        settings()
+        self.real_click(m, "[data-testid=choice-otari]")
+        address = lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value")
+        self.wait(address, "the address")
+        self.real_type(m, "[data-testid=choice-server]", "x")
+        typed = address()
+        settings()
+        time.sleep(0.5)
+        self.assertEqual(address(), typed, "asking again must leave what's typed")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not asking(), "the question to go")
+        self.assertEqual(place(), before)
+        server.hold_answer.set()
+        self.wait(lambda: place()["status"] == "idle", "the task to finish", timeout=30)
+        # The narrow window keeps the conversation behind its page.
+        m.set_window_rect(width=1280, height=820)
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText") or ""
+        self.wait(lambda: said().count("Noted.") == 2, "both answers")
+        self.assertEqual(place()["text"], "and a tree")
+
+        # No window open: one opens, asking.
+        m.execute_script("""
+            const hidden = Services.appShell.hiddenDOMWindow;
+            const menu = hidden.document.getElementById("menu_settings");
+            const old = window;
+            hidden.setTimeout(() => {
+              old.close();
+              hidden.setTimeout(() => menu.doCommand(), 1500);
+            }, 0);
+        """)
+        time.sleep(2)
+
+        def reopened():
+            for handle in m.chrome_window_handles:
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and asking():
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
+            return False
+        # A saved online model asks its own question first, over the window.
+        self.wait(reopened, "a new window, asking", timeout=30)
+        self.assertFalse(firefox())
+        self.screenshot(m, f"{self._testMethodName}-new-window")
 
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
