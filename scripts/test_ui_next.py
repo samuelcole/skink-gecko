@@ -812,6 +812,37 @@ class UINext(unittest.TestCase):
         """, script_args=[selector])
         self.assertEqual(hit, "clicked", f"{selector} can't be clicked")
 
+    def transcript_at_bottom(self, m: Marionette) -> bool:
+        """The transcript (shell.css: reversed, so scrollTop 0 is the
+        bottom and scrolling up reads negative) is showing its own
+        newest turn, not held back by even a sliver."""
+        return m.execute_script(
+            "return document.querySelector('[data-testid=transcript]').scrollTop > -4")
+
+    def visible_turn(self, m: Marionette):
+        """The transcript's own topmost at-least-partly-visible turn: its
+        index (stable — turns only ever append) and where its own top
+        edge sits relative to the transcript's box. What a person
+        watching the screen would see move or not, since scrollTop's own
+        number means something different once a resize, not just new
+        content, moves the reversed scroller's own anchor edge."""
+        return m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            const box = el.getBoundingClientRect();
+            const turns = [...document.querySelectorAll('[data-testid=turn]')];
+            const index = turns.findIndex(t => t.getBoundingClientRect().bottom > box.top);
+            return { index, top: turns[index].getBoundingClientRect().top - box.top };
+        """)
+
+    def turn_top(self, m: Marionette, index: int) -> float:
+        """The same turn's own top edge, by the stable index visible_turn
+        gave, once growth elsewhere may have moved what's topmost."""
+        return m.execute_script("""
+            const el = document.querySelector('[data-testid=transcript]');
+            const turn = document.querySelectorAll('[data-testid=turn]')[arguments[0]];
+            return turn.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        """, script_args=[index])
+
     def rows(self, m: Marionette) -> list:
         """What each row on the list shows, top to bottom."""
         return m.execute_script("""
@@ -3366,13 +3397,12 @@ class UINext(unittest.TestCase):
             self.wait(lambda i=i: m.execute_script(
                 "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
                 f"turn {i}")
-        transcript = lambda: m.execute_script("""
+        scrollable = lambda: m.execute_script("""
             const el = document.querySelector('[data-testid=transcript]');
-            return { scrollable: el.scrollHeight > el.clientHeight + 10,
-                     atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 4 };
+            return el.scrollHeight > el.clientHeight + 10;
         """)
-        self.assertTrue(transcript()["scrollable"], "the transcript must be tall enough to scroll for this check")
-        self.assertTrue(transcript()["atBottom"], "a freshly grown transcript starts at the bottom")
+        self.assertTrue(scrollable(), "the transcript must be tall enough to scroll for this check")
+        self.assertTrue(self.transcript_at_bottom(m), "a freshly grown transcript starts at the bottom")
 
         rects = lambda: m.execute_script("""
             const rect = el => { if (!el) return null;
@@ -3482,7 +3512,7 @@ class UINext(unittest.TestCase):
         # turn — it's not the page that moved anything. From here on
         # nothing sends anything new, so scroll position is simply
         # unchanged for the rest of this page's lifecycle.
-        self.assertTrue(transcript()["atBottom"], "a transcript at the bottom must stay there once its own open request is answered")
+        self.assertTrue(self.transcript_at_bottom(m), "a transcript at the bottom must stay there once its own open request is answered")
         before_scroll = scroll_top()
 
         # A fresh half-written reply, and the keyboard, from here on.
@@ -3564,15 +3594,20 @@ class UINext(unittest.TestCase):
         def scroll_to_middle():
             m.execute_script("""
                 const el = document.querySelector('[data-testid=transcript]');
-                // Half of scrollHeight itself can be past the real max (this
-                // content isn't quite twice the viewport's own height), which
-                // clamps straight back to the bottom instead of the middle.
-                el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+                // Reversed (shell.css): 0 is the bottom and the top is
+                // negative, so the middle is half of that negative range,
+                // not half of scrollHeight itself — which would just clamp
+                // back to 0, the bottom, instead of the middle.
+                el.scrollTop = -(el.scrollHeight - el.clientHeight) / 2;
             """)
         scroll_to_middle()
-        self.wait(lambda: (scroll_to_middle(), not transcript()["atBottom"])[1],
+        self.wait(lambda: (scroll_to_middle(), not self.transcript_at_bottom(m))[1],
                   "the transcript to leave the bottom once scrolled to the middle")
-        mid_scroll = scroll_top()
+        # Sending this message is itself a new turn (see before_scroll's own
+        # comment above), so what must hold here isn't scrollTop's raw
+        # number — content growing below a scrolled-up position legitimately
+        # moves that — but the line that was on screen before it.
+        visible = self.visible_turn(m)
 
         # send_keys only ever adds to what's there — the half-written
         # draft from earlier is still in the box, so this erases it first
@@ -3584,11 +3619,13 @@ class UINext(unittest.TestCase):
                   "the page to reopen for the open item")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.wait(lambda: ready_state(tab) == "complete", "the reopened page to finish its own load")
-        self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once a page opens")
+        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+                                msg="the line on screen must not move once a page opens")
 
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
-        self.assertEqual(scroll_top(), mid_scroll, "the scroll position must not change once the page closes again")
+        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+                                msg="the line on screen must not move once the page closes again")
 
     def test_a_task_whose_first_page_is_the_slow_one(self):
         """C12 of the review list. The slow-load coverage above only ever
@@ -3656,13 +3693,13 @@ class UINext(unittest.TestCase):
                           "the empty middle column must paint the same as #root (Canvas) in dark mode, not white")
 
     def test_reopening_a_long_conversation_stays_at_the_bottom(self):
-        """A2 of the review list: the parent's layout effect sets the
-        "open" attribute (which makes #conversation-root visible) after
-        the child Transcript's own layout effect has already tried to pin
-        to the bottom (React runs child layout effects before the
-        parent's), so that first snap lands on a still-display:none,
-        zero-height element and does nothing; nothing re-applies it once
-        the conversation becomes visible."""
+        """A2 of the review list: #conversation-root is display:none while
+        closed, so a conversation grows to its full height, out of sight,
+        before ever becoming visible — no layout-effect ordering can "pin
+        to the bottom" at that point, since there's no scrollable box yet
+        to pin. shell.css's own layout (the reversed transcript) needs no
+        such moment: scrollTop 0 is already the bottom once the element
+        has a size at all."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -3679,12 +3716,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda i=i: m.execute_script(
                 "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
                 f"turn {i}")
-        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
-        at_bottom = lambda: m.execute_script("""
-            const el = document.querySelector('[data-testid=transcript]');
-            return el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-        """)
-        self.assertTrue(at_bottom(), "freshly grown, it starts at the bottom")
+        self.assertTrue(self.transcript_at_bottom(m), "freshly grown, it starts at the bottom")
 
         # Close outright (Done, empty reply box), then reopen.
         self.real_click(m, "[data-testid=composer-done]")
@@ -3693,15 +3725,16 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=transcript]')"),
                   "the conversation to reopen")
-        self.assertTrue(at_bottom(), f"reopened, a long conversation must still show its bottom, not scrollTop={scroll_top()}")
+        self.assertTrue(self.transcript_at_bottom(m), "reopened, a long conversation must still show its bottom")
 
     def test_transcript_follow_logic(self):
-        """A3 of the review list. Two things the follow logic must get
-        right: a person who scrolls up a little while more text arrives
-        must stay there, not get snapped back down; and a transient height
-        change in the status line beside the transcript (it wraps onto an
-        extra line between turns) must not be read as "left the bottom",
-        so the next turn still scrolls to meet it."""
+        """A3 of the review list. Two things the layout must get right
+        without any script of its own: a person who scrolls up, a little
+        or a lot, while more text arrives, must stay on the same line,
+        not get snapped back down; and a transient height change in the
+        status line beside the transcript (it wraps onto an extra line
+        between turns) must not stop a transcript at the bottom from
+        following the next turn there too."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -3718,11 +3751,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda i=i: m.execute_script(
                 "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
                 f"turn {i}")
-        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
-        at_bottom = lambda: m.execute_script("""
-            const el = document.querySelector('[data-testid=transcript]');
-            return el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-        """)
+        at_bottom = lambda: self.transcript_at_bottom(m)
         self.wait(at_bottom, "freshly grown, to settle at the bottom")
 
         # A transient height change in the status line, not a real scroll:
@@ -3752,26 +3781,37 @@ class UINext(unittest.TestCase):
         self.wait(at_bottom, "settled once the padding is gone again")
 
         # A real scroll, part way up (within the 10-23px the review names):
-        # must not be reset to the bottom by the next turn arriving.
-        m.execute_script("""
-            const el = document.querySelector('[data-testid=transcript]');
-            el.scrollTop = el.scrollTop - 15;
-        """)
-        scrolled_to = scroll_top()
+        # must not be reset to the bottom by the next turn arriving. What
+        # "stays put" means is where the line on screen is, not scrollTop's
+        # own number — growth elsewhere moves that number on purpose, to
+        # hold the line still (shell.css's overflow-anchor).
+        m.execute_script("document.querySelector('[data-testid=transcript]').scrollTop -= 15;")
+        visible = self.visible_turn(m)
         self.real_type(m, "[data-testid=composer-input]", "say line 13" + Keys.ENTER)
         self.wait(lambda: m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "line 13", "turn 13")
-        self.assertAlmostEqual(scroll_top(), scrolled_to, delta=1,
-                                msg="scrolling up 15px, then a new turn arriving, must not snap back to the bottom")
+        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+                                msg="scrolling up 15px, then a new turn arriving, must not move the line that was on screen")
+
+        # The same, scrolled up past everything: still the same line, not
+        # the bottom.
+        m.execute_script("document.querySelector('[data-testid=transcript]').scrollTop -= 9999;")
+        visible = self.visible_turn(m)
+        self.real_type(m, "[data-testid=composer-input]", "say line 14" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "line 14", "turn 14")
+        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+                                msg="scrolled up a lot, a new turn arriving must not move the line that was on screen")
 
     def test_a_scroll_up_racing_a_resize_is_never_undone(self):
         """More evidence from the review: the opposite failure, a scroll
         up overridden because a resize (or any other view update) reached
-        the transcript before the scroll's own 'scroll' event did. A real
-        'scroll' event always dispatches asynchronously, never inside the
-        script that caused it, so doing the scroll and the resize in one
-        script forces that exact order and makes the race itself, not
-        timing, decide the outcome."""
+        the transcript before the scroll's own 'scroll' event did. Nothing
+        here is script-driven any more (shell.css's own layout, not
+        ui/next/shell.tsx, holds the position), so there's no handler left
+        to race — doing the scroll and the resize in one script, as the
+        original race did, is now just a plain regression check that
+        nothing has reintroduced one."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
@@ -3784,24 +3824,26 @@ class UINext(unittest.TestCase):
             self.wait(lambda i=i: m.execute_script(
                 "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == f"line {i}",
                 f"turn {i}")
-        at_bottom = lambda: m.execute_script("""
-            const el = document.querySelector('[data-testid=transcript]');
-            return el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-        """)
-        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
-        self.wait(at_bottom, "freshly grown, to settle at the bottom")
+        self.wait(lambda: self.transcript_at_bottom(m), "freshly grown, to settle at the bottom")
 
-        scrolled_to = m.execute_script("""
+        scroll_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
+        m.execute_script("""
             const el = document.querySelector('[data-testid=transcript]');
             el.scrollTop -= 100;
             const status = document.querySelector('[data-testid=task-status]');
             status.style.setProperty('padding-bottom', '40px', 'important');
             void status.offsetHeight;
-            return el.scrollTop;
         """)
-        self.settled(scroll_top, "the scroll position to settle once the forced resize and the scroll event are both done")
-        self.assertAlmostEqual(scroll_top(), scrolled_to, delta=1,
-                                msg="a scroll up, raced by a resize before its own scroll event is handled, must not be undone")
+        # A resize of the transcript's own box, not new content, shifts
+        # what scrollTop's number is (the reversed scroller's own anchor
+        # edge moved) even though nothing about where the content sits on
+        # screen is wrong — so "not undone" is read off being nowhere near
+        # the bottom, not off a specific number.
+        self.settled(scroll_top, "the scroll position to settle once the forced resize is done")
+        self.assertFalse(self.transcript_at_bottom(m),
+                          "a scroll up, raced by a resize before its own scroll event is handled, must not be undone")
+        self.assertLess(scroll_top(), -50,
+                         "the scroll up must still be substantially honored, not nearly reverted")
 
     def test_list_is_usable_while_the_model_loads(self):
         """The issue's own acceptance check, against the real pinned agent
