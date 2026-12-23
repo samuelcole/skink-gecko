@@ -137,6 +137,8 @@ Every worker brief carries these invariants:
 
 **Red first, and keep it.** New behavior starts with a failing test at the real boundary: an xpcshell or browser-chrome mochitest, run headless in a test objdir as `AGENTS.md` describes, or a rendered check on the packaged app driven by Marionette. Commit the failing test, or paste its output into the ledger, before implementing. Finalize cites that red instead of reverting to reproduce it. Where no harness reaches the behavior yet (for example, model behavior through a provider), record a scripted reproduction and its output. Docs-only work uses link and content checks. Work that only adds tests for existing behavior has no failing state to commit, so its red is a mutation run: weaken each guard in turn with a scripted edit, show its test fails, and restore the file with `git checkout -- <file>`. A survivor means a missing test, unless you can show the mutant is equivalent.
 
+**Confirming a bug means reaching it.** Finding the faulty code in a published build shows that it shipped, not that anyone can hit it. Before calling a bug confirmed or building its fix, run that build and do what the person would do. When the result is that something doesn't happen, add a control where it does, so a check that never got that far can't pass for an answer. One fix was built, reviewed and nearly merged for a button that the published app never shows.
+
 **Review at the depth the change earns.** How far the change reaches sets the tier:
 
 - *quick*: low-risk docs and config.

@@ -147,6 +147,20 @@ def resources(app):
     return app / "Contents/Resources" if MAC else app
 
 
+def use_scripted_agent(app):
+    """Run skink-agent's own test build, whose model makes exactly the calls a
+    message asks for, in a temporary copy of the app. Its code is the shipped
+    agent's; only the model's choices are scripted. The app's own agent still
+    answers the settings requests (--setup), which the test build doesn't."""
+    agent = resources(app) / "bin/skink-agent"
+    agent.rename(agent.with_name("skink-agent-shipped"))
+    shutil.copy2(os.environ["SKINK_SCRIPTED_AGENT"], agent.with_name("skink-agent-scripted"))
+    agent.write_text("""#!/bin/sh
+case "$2" in --setup) exec "$0-shipped" "$@" ;; *) exec "$0-scripted" "$@" ;; esac
+""")
+    agent.chmod(0o755)
+
+
 def executable(app):
     return app / "Contents/MacOS/skink" if MAC else app / ("skink.exe" if WINDOWS else "skink")
 
@@ -475,12 +489,14 @@ class Skink(unittest.TestCase):
         app = self.root / APP
         if not app.exists():
             copy_app(args.app.resolve(), app)
+            if self._testMethodName == "test_page_rules":
+                use_scripted_agent(app)
         if not getattr(args, "gguf", None) and self._testMethodName in ("test_chat", "test_shared_history", "test_agent_pages", "test_live_chat", "test_site_relay", "test_voice_settings", "test_dictation", "test_live_voice") and not (profile / "user.js").exists():
             self.seed(data, resources(app) / 'bin/skink')
         if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
             manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules"):
             runtime = self.root / "fixture"
             binary = runtime / "runtime/python/bin/python3.12"
             binary.parent.mkdir(parents=True)
@@ -489,6 +505,8 @@ class Skink(unittest.TestCase):
             binary.chmod(0o700)
             if self._testMethodName == "test_native_recall":
                 binary.with_name("sample").touch()
+            if self._testMethodName == "test_page_rules":
+                binary.with_name("maps").touch()
             if MAC:
                 self.archive = self.root / "fixture.zip"
                 subprocess.run(["ditto", "-c", "-k", "--keepParent", runtime / "runtime", self.archive], check=True)
@@ -545,8 +563,8 @@ class Skink(unittest.TestCase):
             "test_first_run", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
-            # test_missing removes the agent, so nothing loads the model.
-            if Path(args.gguf).is_file() and self._testMethodName != "test_missing":
+            # Nothing loads the model here: one has no agent, the other a scripted one.
+            if Path(args.gguf).is_file() and self._testMethodName not in ("test_missing", "test_page_rules"):
                 self.model_place()
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
@@ -1558,6 +1576,7 @@ class Skink(unittest.TestCase):
             return keys.saved().includes(arguments[0]) && !keys.keyed().length &&
                 !Services.prefs.getStringPref("skink.otari.providers").includes("test-key");
         """, self.url))
+        self.wait(lambda: self.ui("return !!window.wrappedJSObject.electron"), "the chat page's API")
         self.ui("""
             const request = window.wrappedJSObject.JSON.parse('{"query":"cedar"}');
             window.wrappedJSObject.electron.search.web(request).then(result => {
@@ -1627,7 +1646,7 @@ class Skink(unittest.TestCase):
         self.exercise_memory("second")
 
     def exercise_memory(self, session):
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules"):
             self.js("""
                 const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
                 const archive = arguments[0];
@@ -2147,6 +2166,57 @@ class Skink(unittest.TestCase):
             return true;
         """,
         )
+
+    def test_saved_password(self):
+        """Save, Update and Remove do what they say, not only close the prompt."""
+        logins = lambda: self.m.execute_async_script("""
+            const done = arguments[0];
+            Services.logins.getAllLogins().then(all => done(all.map(l => [l.origin, l.username, l.password])), e => done(String(e)));
+        """)
+        prompt = lambda: self.js("""
+            const panel = document.querySelector('#notification-popup');
+            const prompt = panel.querySelector('popupnotification:not([hidden])');
+            return panel.state === 'open' && prompt?.id.includes('password') ? prompt.getAttribute('label') : null;
+        """)
+
+        def sign_in(password):
+            (self.pages / "done.html").write_text("<title>Submitted</title>")
+            self.open_page(f"""<form action="/done.html" method="post">
+                <input name=user autocomplete=username value="sample">
+                <input name=pass type=password autocomplete=current-password value="{password}">
+                <button style="position:absolute;top:0;left:0;width:160px;height:40px">Log in</button></form>""")
+            self.click()
+            self.title("Submitted")
+            self.wait(prompt, "password prompt")
+            time.sleep(1)  # Firefox ignores a click in a prompt's first half second.
+
+        def answer(what):
+            self.js("const prompt = document.querySelector('#notification-popup popupnotification:not([hidden])');" + what)
+
+        self.js("Services.prefs.setBoolPref('signon.autofillForms', true)")
+        sign_in("first")
+        answer("prompt.button.click()")
+        self.wait(lambda: logins() == [[self.url, "sample", "first"]], "Save to save the password")
+        self.assertIsNone(prompt())
+
+        # Next time, it's filled in.
+        self.open_page("""<form action="/done.html" method="post">
+            <input name=user autocomplete=username><input name=pass type=password autocomplete=current-password></form>""")
+        filled = lambda: self.m.execute_async_script(AGENT + """
+            const done = arguments[0];
+            agent.host.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+              .executeScript("return [...document.querySelectorAll('input')].map(i => i.value)", [],
+                {sandboxName: "login", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+        """)
+        self.wait(lambda: filled() == ["sample", "first"], "the saved password to be filled in")
+
+        sign_in("second")
+        answer("prompt.button.click()")
+        self.wait(lambda: logins() == [[self.url, "sample", "second"]], "Update to change the password")
+
+        sign_in("third")
+        answer("prompt.menupopup.querySelector('menuitem').doCommand()")
+        self.wait(lambda: logins() == [], "Remove to delete the password")
 
     def test_auth_and_leave(self):
         self.open_page('<a href="/auth">Sign in</a>')
