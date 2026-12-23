@@ -3582,26 +3582,18 @@ class UINext(unittest.TestCase):
 
     def agents(self):
         """pid and command line of every skink-agent under this test's own
-        app copy. A default local one can already be running (SKK-507: no
-        model chosen is never a reason to wait, so the shell starts one in
-        the background the moment it opens), so a check that means "no
-        agent at all" has to say so against this, not against []."""
+        app copy. A default local one can already be running with no model
+        chosen at all, so "no agent" means comparing against this, not
+        against []."""
         listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
         return [line.strip() for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
 
     def shells_own_local_agent(self):
         """The baseline agents() list right after the shell's own window
         opens with no model chosen yet, before this test's own, separate
-        "open" calls add or replace anything. A check further down meaning
-        "nothing else started" has to compare against this, not against [].
-
-        SKK-507: no model chosen is never a reason to wait, so with a
-        local agent that knows SKINK_BACKGROUND_LOAD the shell starts one
-        in the background on its own, and this is exactly that one agent.
-        The agent agent.txt pins today doesn't know that option yet (see
-        AGENTS.md) and still exits at once for the missing default model,
-        same as before SKK-507; until a pinned agent does, this reads []
-        here, same as it always did."""
+        "open" calls add or replace anything: at most the one local agent
+        that can already be running then. A check further down meaning
+        "nothing else started" has to compare against this, not against []."""
         deadline = time.monotonic() + 3
         baseline = self.agents()
         while not baseline and time.monotonic() < deadline:
