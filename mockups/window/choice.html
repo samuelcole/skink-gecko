@@ -16,7 +16,7 @@ const d = document.querySelector("dialog"), lights = '<div class="lights"><i></i
 const PLACES = [["Otari", "Your questions and page content go to the server you choose.", "Choose a server and sign in · No model download"], ["On this Mac", "Skink’s AI runs on your Mac, not on a server.", "5.1 GB download · Needs 16 GB of memory or more"], ["ChatGPT", "Your questions and page content go to OpenAI.", "Sign in through your browser · Uses your ChatGPT plan"]];
 const GO = ["otari", "leave", "waiting"];
 const places = (chosen = 0, now = "", busy = false) => lights + `<div class="question">${title}${PLACES.map(([n, a, b], i) => `<button class="place${i === chosen ? " chosen" : ""}" data-go="${GO[i]}"${busy ? " disabled" : ""}><b>${n}</b><span>${a}</span>${i === chosen && now ? `<small class="now" role="${busy ? "status" : "alert"}">${now}</small>` : `<small>${b}</small>`}</button>`).join("")}${later}</div>`;
-const server = (note = "Next, you’ll sign in on the server’s own page.") => lights + `<div class="question">${title}<label>Otari server<input value="https://otari.ai" spellcheck="false" autofocus></label>${note}<div class="do"><button class="main" data-go="signin">Connect</button><button class="plain" data-go="choice">Back</button></div>${later}</div>`;
+const server = (note = "Next, you’ll sign in on the server’s own page.") => lights + `<div class="question">${title}<label>Otari server<input value="https://api.otari.ai" spellcheck="false" autofocus></label>${note}<div class="do"><button class="main" data-go="signin">Connect</button><button class="plain" data-go="choice">Back</button></div>${later}</div>`;
 const STEPS = {
   choice: () => places(),
   waiting: () => places(2, "Waiting for you to sign in…", true),

@@ -38,7 +38,7 @@
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { computeSkinkConfig, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, gatewayCredentials, gatewayIdentity,
+import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, gatewayCredentials, gatewayIdentity,
   onlineRoute, sameAccount, saveChatRoute, savedGateway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
@@ -859,6 +859,8 @@ export function connect(window) {
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
+      await checkMovedSignIn(window, api);
+      if (attempt !== token) return null;
       return { route, proc: await startAgent("--gateway", { api, model, key }, options) };
     }
     const service = await startChatGPT();
@@ -1115,7 +1117,7 @@ export function connect(window) {
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
           // failure has none of those to give, so it throws empty.
-          throw new Error(error instanceof Told ? error.message
+          throw new Error(error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
             : online ? "Could not open " + provider + ". Check your sign-in."
