@@ -2813,7 +2813,7 @@ class UINext(unittest.TestCase):
         finally:
             self.screenshot(m, f"{self._testMethodName}-before")
         self.add_item(m, "water the plants")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-check]")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[-1]["state"] == "done", "the chore to be ticked off")
         names = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
         before = names()[:2]
@@ -2822,7 +2822,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: names() == before, "the same list, without the chore ticked off before")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-open]")
         self.wait(lambda: "pelican" in (m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText") or "").lower(),
             "the item's conversation from before the restart", timeout=60)
@@ -3168,8 +3168,8 @@ class UINext(unittest.TestCase):
         search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
         threading.Thread(target=search.serve_forever, daemon=True).start()
         self.addCleanup(search.shutdown)
-        self.extra_env = {"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"}
-        m = self.run_app(ui_next=True, model=True)
+        m = self.run_app(ui_next=True, model=True,
+                         extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
 
@@ -3515,7 +3515,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "Name a flower")
         self.choose(m, "otari")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value") == "https://otari.ai",
-                  "Mozilla's server to be filled in")
+                  "the usual server to be filled in")
         self.screenshot(m, f"{self._testMethodName}-server")
         self.real_click(m, "[data-testid=choice-back]")
         self.pick_otari(m, first)
