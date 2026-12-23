@@ -21,9 +21,9 @@ export interface BootCallbacks {
    * transport trouble carries none, leaving shell.tsx's own CANT_START. */
   onPhase(phase: ConnectionPhase, message?: string): void;
   /** Called exactly once, the moment the phase first becomes "ready", with
-   * the model's own starting state (read from `initialize`'s result; never
+   * the channel's number and the model's own starting state (read from `initialize`'s result; never
    * waited on — "ready" here means the agent, not the model). */
-  onReady(client: AcpClient, model: ModelState): void;
+  onReady(client: AcpClient, model: ModelState, channel: number): void;
   /** Every `_skink/model` push the agent sends once it's ready, in arrival
    * order, starting after the one `onReady` already carried. */
   onModelState(state: ModelState): void;
@@ -110,7 +110,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       setPhase("ready");
       if (disposed) return;
       readyModelCaptured = true;
-      callbacks.onReady(client, latestModel ?? readModelState(result));
+      callbacks.onReady(client, latestModel ?? readModelState(result), channel.id);
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no

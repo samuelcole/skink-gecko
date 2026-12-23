@@ -14,10 +14,10 @@ export type Place = "local" | "otari" | "chatgpt";
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address?: string): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean>;
   cancel(place: Place): void;
-  /** There's a model to use from here on. */
-  ready?(): void;
+  /** There's a model to use from here on: the choice with this number. */
+  ready?(number: number): void;
 }
 
 export interface ChoiceState {
@@ -107,14 +107,14 @@ export class ModelChoice {
     try {
       ready = await this.#host.choose(place, progress => {
         if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
-      }, address);
+      }, address, attempt);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
     }
     if (attempt !== this.#attempt) return;
     // Without an answer yet, a sign-in puts the question up for another go.
     this.#set({ asking: !ready && place !== "local", working: null, progress: null, error });
-    if (ready) this.#host.ready?.();
+    if (ready) this.#host.ready?.(attempt);
     if (!this.#state.asking) this.#settle(ready);
   }
 

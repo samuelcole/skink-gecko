@@ -25,9 +25,12 @@ const PLATFORM = {
   Linux: {asset:"Skink-Memory-linux-x86_64.tar.gz", python:["bin", "python3.12"]},
   WINNT: {asset:"Skink-Memory-windows-x86_64.tar.gz", python:["python.exe"]},
 }[Services.appinfo.OS];
+// The archive and what's in it are on disk together while it's unpacked.
+const ROOM = 2_000_000_000;
 class Runtime {
   state = {state: "not-installed"};
   status = () => this.state;
+  notify = () => {};
   onStatus = fn => { this.notify = fn; };
   serverBinary = () => join(this.root, "runtime", "python", ...PLATFORM.python);
 
@@ -54,11 +57,23 @@ class Runtime {
     if (!this.digest) throw new Error("This build has no published memory runtime");
     const parent = PathUtils.parent(this.root);
     await IOUtils.makeDirectory(parent, {permissions: 0o700});
+    // What a crash left behind. A newer one can be another Skink's download.
+    for (const path of await IOUtils.getChildren(parent)) {
+      if (/^[0-9a-f]{8}(\.|$)/.test(PathUtils.filename(path)) &&
+          Date.now() - (await IOUtils.stat(path)).lastModified > 86_400_000)
+        await IOUtils.remove(path, {recursive:true});
+    }
+    const disk = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    disk.initWithPath(parent);
+    if (disk.diskSpaceAvailable < ROOM) throw Object.assign(new Error("Not enough room for memory"), {reason: "room"});
     // Short, because Windows limits a whole path to 259 characters.
     const stage = join(parent, crypto.randomUUID().slice(0, 8));
     const archive = stage + PLATFORM.asset.slice(PLATFORM.asset.indexOf("."));
-    await IOUtils.makeDirectory(stage, {permissions: 0o700});
+    // Quitting waits until what's below has cleaned up.
+    const quit = () => this.cancel();
+    IOUtils.profileBeforeChange.addBlocker("Skink memory: stop its download", quit);
     try {
+      await IOUtils.makeDirectory(stage, {permissions: 0o700});
       this.download = await Downloads.createDownload({
         source: {url:this.url, isPrivate:true}, target:archive,
       });
@@ -84,6 +99,12 @@ class Runtime {
       if (this.cancelled) return;
       // A partially removed installation can still have a directory at this
       // digest. Move it aside only after its replacement has been verified.
+      // Another window's or another Skink's finished one may be running.
+      if (await IOUtils.exists(this.serverBinary()) && await IOUtils.exists(join(this.root, "installed"))) {
+        this.state = {state:"installed"};
+        this.notify(this.state);
+        return;
+      }
       if (await IOUtils.exists(this.root)) {
         await IOUtils.move(this.root, join(stage, "incomplete"), {noOverwrite:true});
         await IOUtils.remove(join(stage, "incomplete"), {recursive:true});
@@ -97,13 +118,14 @@ class Runtime {
       this.download = null;
       await IOUtils.remove(archive, {ignoreAbsent:true});
       await IOUtils.remove(stage, {recursive:true, ignoreAbsent:true});
+      IOUtils.profileBeforeChange.removeBlocker(quit);
     }
   }
 
   ensureInstalled() {
     if (this.state.state !== "not-installed") return;
     this.cancelled = false;
-    this.task = this.install().catch(() => { this.state = {state: "failed"}; });
+    this.task = this.install().catch(error => { this.state = {state: "failed", ...(error?.reason && {reason:error.reason})}; });
   }
 
   retry() {
@@ -118,8 +140,16 @@ class Runtime {
     await this.download?.cancel();
     await this.proc?.kill();
     await this.task;
-    this.state = {state: "not-installed"};
+    if (this.state.state !== "installed") this.state = {state: "not-installed"};
   }
+}
+
+// The new window's agent does the rest of memory by itself: it only needs this
+// release's service on disk.
+export async function memoryInstaller(dir, env, runtimeFolder) {
+  const runtime = new Runtime(dir, env, runtimeFolder);
+  await runtime.initialize();
+  return runtime;
 }
 
 // Only the current profile is eligible. Neither endpoint comes from the renderer.
