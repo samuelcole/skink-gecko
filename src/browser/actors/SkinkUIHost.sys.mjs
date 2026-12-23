@@ -943,8 +943,7 @@ export function connect(window) {
   }
 
   function notShared({ provider }) {
-    return "Not sent. " + (provider === "Local" ? "You chose not to continue this conversation with the local model."
-      : "You chose not to share this conversation with " + provider + ".");
+    return "Not sent. You chose not to share this conversation with " + provider + ".";
   }
 
   // The agent says another provider started this conversation, so it goes on

@@ -106,13 +106,6 @@ export function confirmShare(win, { name, destination }) {
     "and any page content it reads. Other chats, saved memories and credentials stay private.");
 }
 
-function confirmLocal(win) {
-  return Services.prompt.confirm(win, "Continue on " + LOCAL_ROUTE.destination + "?",
-    "This conversation started with another model. From your next message on, the local model on " +
-    LOCAL_ROUTE.destination.replace("This", "this") + " will answer, and will read the earlier messages here. " +
-    "The earlier model gets nothing more from this conversation.");
-}
-
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
 // online start that nobody agreed to.
 const grants = new WeakSet();
@@ -221,9 +214,10 @@ export function saveChatRoute(session, route, byDefault = false) {
     cipher.encryptString(JSON.stringify({ session, route, agreed: true, byDefault })));
 }
 
-// Asks before this conversation's earlier messages go to `route`.
+// Asks before this conversation's earlier messages go to `route`. The local
+// model needs no yes: they stay on this computer.
 export function agreeToShare(win, session, route, byDefault = false) {
-  if (!(route.provider === "Local" ? confirmLocal(win) : confirmShare(win, route))) return false;
+  if (route.provider !== "Local" && !confirmShare(win, route)) return false;
   stillSignedIn(route);
   saveChatRoute(session, route, byDefault);
   return true;

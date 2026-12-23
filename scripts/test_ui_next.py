@@ -549,6 +549,8 @@ class StandIn(BaseHTTPRequestHandler):
             self.send_header("Location", back + "?" + urlencode({"code": "fixture", "state": fields["state"][0]}))
             self.end_headers()
             return None
+        if file := self.path == "/model" and getattr(server, "file", None):
+            return self.answer(file, "application/octet-stream")
         if issues and self.path == "/v1/models":
             if hold := getattr(server, "hold_models", None):
                 hold.wait(30)
@@ -3751,7 +3753,11 @@ class UINext(unittest.TestCase):
         same agent. Then another server, from inside the conversation."""
         first, second = self.stand_in(), self.stand_in()
         first.issues, second.issues = "first-key", "second-key"
-        m = self.run_app(ui_next=True)
+        # Downloads and checks out, but no agent can load it.
+        first.file = "not a model" * 4000
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_MODEL": json.dumps({
+            "url": first.api.replace("/v1", "/model"), "bytes": len(first.file),
+            "sha256": hashlib.sha256(first.file.encode()).hexdigest()})})
         self.wait_agent_ready(m)
         self.wait(lambda: "not set up yet" in self.model_line(m), "the line that says there's no model")
         agents = self.agents()
@@ -3861,6 +3867,32 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.chats(second)) == 2, "it to go once the right one is agreed to")
         self.wait(lambda: said().count("Noted.") == 3, "the third answer")
 
+        # To the local model without a question, since nothing leaves the
+        # computer, and back online only with one.
+        route = lambda: m.execute_script("""
+            const {chatRoute} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [name] = Services.prefs.getBranch("skink.chatRoute.").getChildList("");
+            return chatRoute(name).route.provider;
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: not working() and "Otari" not in self.model_line(m), "the local model")
+        self.real_type(m, reply, "And a dog")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.wait(lambda: self.question(m) or route() == "Local", "the message to go to the local model")
+        self.assertIsNone(self.question(m), "the local model needs no yes")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "failed",
+                  "the file that isn't a model to fail")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        self.wait(lambda: not choice_open() and not working() and "Otari" in self.model_line(m), "the second server again")
+        if not m.execute_script("return document.querySelector('[data-testid=composer-input]').value"):
+            self.real_type(m, reply, "And a dog")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.wait(lambda: len(self.chats(second)) == 3, "it to go back online")
+        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
+
         # After a restart another process, started for that server, has the
         # list. It goes on with the conversation without asking again.
         m = self.restart(m)
@@ -3870,9 +3902,9 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: "Name a flower" in said() and "Noted." in said(), "the earlier conversation")
         self.real_type(m, reply, "And a fish" + Keys.ENTER)
-        self.wait(lambda: len(self.chats(second)) == 3, "it to go on")
+        self.wait(lambda: len(self.chats(second)) == 4, "it to go on")
         self.assertIsNone(self.question(m))
-        self.assertIn("And a bird", self.chats(second)[2]["body"])
+        self.assertIn("And a bird", self.chats(second)[3]["body"])
 
         # A server that stops taking the key gets a new sign-in.
         second.issues = "third-key"
