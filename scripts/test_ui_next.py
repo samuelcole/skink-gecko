@@ -2,7 +2,7 @@
 
 Starts a fresh copy of the packaged app, headless, each test with its own
 profile, skink.goose.dataRoot and Marionette port (never the maintainer's own
-app or profile; see AGENTS.md's "Rendered checks" section). Three checks need no
+app or profile; see AGENTS.md's "Rendered checks" section). Five checks need no
 model:
 
 - test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip:
@@ -13,6 +13,13 @@ model:
 - test_pref_off_loads_the_old_skink_xhtml: with the pref off (the default),
   nothing changed — the window is still the old skink.xhtml, and the host
   refuses it outright.
+- test_permissions_load_and_save_round_trip_through_the_agent_store:
+  permissions.load/permissions.save on SkinkUIHost reach the same
+  agent-side permission-policy store SkinkUIParent's own cases already
+  use; a saved grant survives a second, fresh app copy and profile
+  pointed at the same skink.goose.dataRoot.
+- test_permissions_requests_run_in_order_and_refuse_a_blind_save: a load
+  waits for the save before it, and a save needs a load first.
 - test_pref_on_page_pane_and_overlays_stack_over_it: the shell hosts a web
   page as its own remote pane beside the chat, a chrome-level
   overlay (dialog, popover, dropdown, toast, tooltip) actually paints over
@@ -37,6 +44,9 @@ The to-do list, with a scripted agent, needs no model either:
   on show, not to another that starts first.
 - test_an_opening_page_does_not_interrupt_typing: a page the agent opens
   leaves the keyboard in the reply box.
+- test_an_items_page_comes_back: after a quit and after a crash, an item opens
+  on the page it was last on. Only the opened item's page loads, a closed one
+  stays closed, and one that can't load leaves the conversation usable.
 - test_page_permission_prompts: a page's request for the location,
   notifications, camera or microphone asks first and gets the answer given.
 - test_a_prompt_stays_with_its_own_page: a request from a page that isn't on
@@ -47,6 +57,25 @@ The to-do list, with a scripted agent, needs no model either:
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere.
+
+Online models, with the real agent and stand-in servers on 127.0.0.1 that
+record every request, need no model either:
+
+- test_an_online_model_asks_first: a provider chosen in the old UI starts
+  nothing here until the person says yes; a no sends nothing; a yes is
+  remembered until the sign-in is replaced, which also stops the agent.
+- test_moving_a_conversation_online_asks_first: another provider gets a
+  conversation's earlier messages only after a yes, for each way it can get
+  there, and one moved to the local model doesn't go online.
+- test_a_yes_counts_only_for_what_was_asked: a yes given after the window
+  closed, after the sign-in changed, or to another server starts nothing.
+- test_chatgpt_asks_first: the same questions for ChatGPT, yes and no.
+
+One runs the shipped agent's own rules, with a scripted model. It needs
+skink-agent's test build (SKINK_SCRIPTED_AGENT) and skips without it:
+
+- test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
+  page's own tool is neither asked about nor run until the person is through.
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -74,6 +103,7 @@ absolute paths:
       "<path>/Skink Gecko.app" [--output DIR] [--model PATH] [unittest args...]
 """
 
+import base64
 import json
 import os
 import signal
@@ -91,6 +121,8 @@ from pathlib import Path
 
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
+
+import e2e
 
 MAC = sys.platform == "darwin"
 APP_NAME = "Skink Gecko.app" if MAC else "skink"
@@ -199,10 +231,10 @@ MODEL_BYTES = 5_060_482_240
 MODEL_STEP = 120
 
 
-# Keeps a list in memory. Asks for permission on every prompt except one that
+# Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, urllib.request
+import json, os, select, sys, threading, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -213,7 +245,7 @@ def task(**t):
         if i.get("sessionId") == sid: i["status"] = t["status"]
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 print("skink-agent 0.2.0", flush=True)
-items = []
+items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
 said = {}
 pages = {}
 def use(name, args):
@@ -221,7 +253,17 @@ def use(name, args):
     headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
     for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args})):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
-        reply = urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
+        ask = lambda call: urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
+        got = []
+        asking = threading.Thread(target=lambda: got.append(ask(call)), daemon=True)
+        asking.start()
+        while asking.is_alive():
+            asking.join(0.05)
+            if os.path.exists(data + "/stop"):
+                # Called off, as the real agent does when the person presses Stop.
+                ask({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": method}})
+                return {"failed": True, "text": "stopped"}
+        reply = got[0]
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
     return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
 def open_page(url): use("webpane_open", {"url": url})
@@ -238,7 +280,7 @@ def use_tools(calls):
 sid = held = None
 # Unbuffered: select() can't see a second message that a buffer already took.
 stdin = open(0, "rb", 0)
-n = sessions = 0
+n = 0; sessions = sum("sessionId" in i for i in items)
 while True:
     if os.path.exists(data + "/die"): os._exit(1)
     # A held turn goes on once "go" exists; the list still answers meanwhile.
@@ -265,6 +307,9 @@ while True:
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        if "action" in p:
+            with open(data + "/items.new", "w") as f: json.dump(items, f)
+            os.replace(data + "/items.new", data + "/items.json")
         out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
     elif method == "session/prompt":
         sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
@@ -298,6 +343,31 @@ while True:
 """
 
 
+class StandIn(BaseHTTPRequestHandler):
+    """An Otari server that keeps every request and always answers "Noted."."""
+
+    def log_message(self, *args):
+        pass
+
+    def keep(self, body=""):
+        self.server.requests.append({"path": self.path, "key": self.headers.get("Authorization"), "body": body})
+
+    def do_GET(self):
+        self.keep()
+        self.send_error(404)
+
+    def do_POST(self):
+        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for delta, reason in (({"role": "assistant", "content": "Noted."}, None), ({}, "stop")):
+            chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
 class UINext(unittest.TestCase):
     app_src: Path
     output: Path
@@ -305,9 +375,17 @@ class UINext(unittest.TestCase):
     extra_env: dict = {}
 
     def run_app(self, ui_next: bool, model: bool = False, url: str = None, agent: str = None,
-                again: bool = False, extra_prefs: dict = {}) -> Marionette:
+                again: bool = False, extra_prefs: dict = {},
+                data_root: Path = None, scripted_model: bool = False) -> Marionette:
         """again: start the copy this test already ran, with the same profile
-        and data, after quit_app()."""
+        and data, after quit_app().
+
+        data_root: a fresh app copy and a fresh profile, but pointed at an
+        already-written skink.goose.dataRoot (an earlier run_app()'s
+        self.data_root) instead of a new one.
+
+        scripted_model: skink-agent's own test build (SKINK_SCRIPTED_AGENT),
+        whose model makes exactly the calls a message asks for."""
         if again:
             return self.launch(url)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -319,8 +397,11 @@ class UINext(unittest.TestCase):
         )
         profile = root / "profile"
         profile.mkdir()
-        data = root / "goose"
-        data.mkdir()
+        if data_root is not None:
+            data = data_root
+        else:
+            data = root / "goose"
+            data.mkdir()
         self.data_root = data
         model_path = ""
         if model:
@@ -337,6 +418,10 @@ class UINext(unittest.TestCase):
             binary.unlink()  # never write through to the original
             binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
             binary.chmod(0o755)
+            model_path = str(data / "model.gguf")
+            Path(model_path).write_bytes(b"not a model")
+        if scripted_model:
+            e2e.use_scripted_agent(app)
             model_path = str(data / "model.gguf")
             Path(model_path).write_bytes(b"not a model")
         prefs = {
@@ -415,6 +500,12 @@ class UINext(unittest.TestCase):
         """Quit as a person would, and wait until it's gone."""
         m.execute_script("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit))")
         self.proc.wait(timeout=30)
+        (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
+
+    def crash_app(self) -> None:
+        """Kill the app and its agent at once, as a crash or a power cut would."""
+        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
         (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
 
     def stop(self, proc: subprocess.Popen) -> None:
@@ -583,14 +674,15 @@ class UINext(unittest.TestCase):
             m.execute_script("return !!document.getElementById('root')?.firstElementChild"),
             "the shell's React root never rendered into #root",
         )
-        # The host serves only this document, and only "config".
+        # The host serves only this document, and only its own small set of
+        # actions ("fullscreen" isn't one of them).
         probe = m.execute_async_script("""
             const [done] = arguments;
             const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
             const outcome = f => { try { f(); return "connected"; } catch (e) { return "refused: " + e.message; } };
             const other = outcome(() => connect(Services.appShell.hiddenDOMWindow));
             const host = connect(window);
-            host.request("permissions.load", []).then(
+            host.request("fullscreen", []).then(
               () => done({other, unsupported: "served"}),
               e => done({other, unsupported: "rejected: " + e.message}));
         """)
@@ -630,6 +722,96 @@ class UINext(unittest.TestCase):
             try { connect(window); return "connected"; } catch (e) { return "refused: " + e.message; }
         """)
         self.assertTrue(outcome.startswith("refused"), f"with skink.ui.next off, the host must refuse: {outcome}")
+
+    def run_host_script(self, m: Marionette, script: str):
+        """Runs an async script body against one connect(window) host kept
+        alive for every await inside `script`: SkinkUIHost's own
+        permissionRevision/permissionWrites are scoped to one connect()
+        call, exactly like SkinkUIParent's own this.permissionRevision is
+        scoped to one actor, so a "permissions.save" must follow a
+        "permissions.load" on that very same host object, never a fresh
+        one. `script` is the body of an async arrow function with `host`
+        in scope and must return the value to hand back."""
+        result = m.execute_async_script("""
+            const [done] = arguments;
+            (async () => {
+              const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+              const host = connect(window);
+              """ + script + """
+            })().then(value => done({ok: true, value}), e => done({ok: false, error: String(e && e.message || e)}));
+        """)
+        self.assertTrue(result["ok"], f"host script failed: {result.get('error')}")
+        return result["value"]
+
+    def load_permissions(self, m: Marionette):
+        return self.run_host_script(m, "return await host.request('permissions.load', []);")
+
+    def save_access(self, m: Marionette, access: list):
+        """Loads first (as any real caller must, to learn the current
+        revision) then saves "access" on that same host, mirroring
+        SkinkUIParent's own permissions.save case."""
+        return self.run_host_script(m, f"""
+            await host.request('permissions.load', []);
+            return await host.request('permissions.save', ['access', {json.dumps(access)}]);
+        """)
+
+    def test_permissions_load_and_save_round_trip_through_the_agent_store(self):
+        """A grant saved through the new UI's host is kept by the agent: a
+        fresh app copy and profile on the same skink.goose.dataRoot sees it,
+        and can take it away."""
+        origin = "https://permissions-test.invalid"
+
+        def ready(m):
+            self.wait(
+                lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
+                "the shell's in-process config round trip (data-ready)",
+            )
+
+        m = self.run_app(ui_next=True)
+        ready(m)
+        before = self.load_permissions(m)
+        self.assertEqual(before["access"], [], "a new data root starts with no grants")
+        self.save_access(m, [origin])
+        saved = self.load_permissions(m)
+        self.assertEqual(saved["access"], [origin])
+        self.assertGreater(saved["revision"], before["revision"])
+        self.quit_app(m)
+
+        m = self.run_app(ui_next=True, data_root=self.data_root)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        ready(m)
+        self.assertEqual(self.load_permissions(m), saved, "a fresh profile must read the same policy")
+        self.save_access(m, [])
+        self.assertEqual(self.load_permissions(m)["access"], [])
+
+    def test_permissions_requests_run_in_order_and_refuse_a_blind_save(self):
+        """A load asked for during a save sees that save, and the next save
+        still works. A save before any load, or of an unknown field, is
+        refused and changes nothing."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(
+            lambda: m.execute_script("return document.documentElement.dataset.ready") == "true",
+            "the shell's in-process config round trip (data-ready)",
+        )
+        result = self.run_host_script(m, """
+            const outcome = p => p.then(() => "saved", () => "refused");
+            const access = ["https://permissions-test.invalid"];
+            const blind = await outcome(host.request("permissions.save", ["access", access]));
+            const before = await host.request("permissions.load", []);
+            const unknown = await outcome(host.request("permissions.save", ["revision", 7]));
+            const save = host.request("permissions.save", ["access", access]);
+            const during = await host.request("permissions.load", []);
+            await save;
+            const next = await outcome(host.request("permissions.save", ["access", []]));
+            return { blind, before, unknown, during, next };
+        """)
+        self.assertEqual(result["blind"], "refused")
+        self.assertEqual(result["before"]["access"], [])
+        self.assertEqual(result["unknown"], "refused")
+        self.assertEqual(result["during"]["access"], ["https://permissions-test.invalid"],
+                         "a load during a save must not answer with the policy from before it")
+        self.assertEqual(result["next"], "saved")
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
@@ -1158,6 +1340,213 @@ class UINext(unittest.TestCase):
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
 
+    def test_an_items_page_comes_back(self):
+        asked = []
+        finish = threading.Event()  # until then, /missing answers 404 but never ends
+        self.addCleanup(finish.set)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(404 if self.path.startswith("/missing") else 200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(f"<!doctype html><title>{self.path}</title><a href=/next>Next</a>".encode())
+                if self.path == "/missing":
+                    self.wfile.write(b"<p>Not here.</p>" * 500)
+                    self.wfile.flush()
+                    finish.wait(60)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        site = f"http://127.0.0.1:{server.server_port}"
+        loads = lambda: [path for path in asked if path != "/favicon.ico"]
+        file = lambda: json.loads((self.data_root / "items.json").read_text())
+        saved = lambda: [item.get("page", "never") for item in file()]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+
+        def restarted():
+            asked.clear()
+            m = self.run_app(ui_next=True, again=True)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 4, "the list")
+            return m
+
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        go = lambda n: self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-open]")
+        opened = lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation], [data-testid=back]')")
+
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: showing() is None, "the list alone")
+
+        self.wait_agent_ready(m)
+        for name in ("one", "two", "three"):
+            self.add_item(m, f"open {site}/{name}")
+        self.add_item(m, "say nothing to see")
+        self.wait(lambda: [r["status"] for r in self.rows(m)] == ["Ready"] * 4, "every item to finish")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/one", "the first item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('a').click()")
+        self.wait(lambda: showing() == f"{site}/next", "the link clicked in it")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: saved() == [f"{site}/next", f"{site}/two", None, "never"], f"each page to be saved, not {saved()}")
+        self.quit_app(m)
+        self.assertEqual(saved(), [f"{site}/next", f"{site}/two", None, "never"], "quitting must not count as closing")
+
+        m = restarted()
+        self.assertEqual((loads(), m.execute_script("return window.skinkPaneHost.list().length")), ([], 0),
+                         "the list must not load any page")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the page the first item was last on")
+        self.wait(lambda: loads() == ["/next"], f"only that page to load, not {loads()}")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
+                         "a page coming back must not take the keyboard from the box")
+        self.screenshot(m, f"{self._testMethodName}-quit")
+        back()
+        for n in (3, 4):
+            go(n)
+            self.wait(opened, f"item {n}'s conversation")
+            time.sleep(0.5)
+            self.assertIsNone(showing(), f"item {n} has no page to bring back")
+            self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(lambda: showing() == f"{site}/next", "the same page")
+        self.assertEqual(loads(), ["/next"], "coming back to an item must not load its page again")
+        # A move within the page, as many sites make, then a crash.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '/within#part')")
+        self.wait(lambda: saved()[0] == f"{site}/within#part", "the new address to be saved", timeout=3)
+        self.crash_app()
+
+        m = restarted()
+        go(1)
+        self.wait(lambda: showing() == f"{site}/within#part", "the last page from before the crash")
+        self.screenshot(m, f"{self._testMethodName}-crash")
+        back()
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's own page")
+        self.assertEqual(loads(), ["/within", "/two"])
+        # A page of its own that hasn't loaded yet comes to the front, and the
+        # one behind it is closed: that one doesn't come back.
+        m.execute_script("""
+            const host = window.skinkPaneHost, [task, chat] = [host.selected().skinkTask, host.selected()];
+            host.reveal(host.createPane({ task, event() {}, report() {}, stop() {} }));
+            host.close(String(chat.browserId));
+        """)
+        self.wait(lambda: saved()[1] is None, "the closed page to be forgotten")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.quit_app(m)
+
+        # Skink is stopped before it knows that a page isn't there.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        del items[1]["result"]
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(page => page.url)") == [f"{site}/missing"],
+                  "the missing page to arrive")
+        (self.data_root / "stop").touch()
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "Skink to be stopped")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
+        # It tries another, then goes back to the first.
+        (self.data_root / "stop").unlink()
+        finish.set()
+        go(2)
+        self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing-too" + Keys.ENTER)
+        self.wait(lambda: "/missing-too" in loads(), "Skink to try another page")
+        self.wait(lambda: self.turn_text(m) == f"{site}/missing-too", "the turn to end")
+        self.wait(lambda: showing() == f"{site}/missing", "the page before it")
+        time.sleep(2)
+        self.assertEqual(saved()[1], f"{site}/two", "going back to a page that isn't there must not keep it")
+        self.quit_app(m)
+
+        # Skink tries a page that isn't there, for an item nobody has opened
+        # since the restart. An item with two pages leaves the list.
+        items = file()
+        items[1] = {**items[1], "page": f"{site}/two", "text": f"open {site}/missing", "status": "cancelled"}
+        items[1].pop("result", None)
+        items[2]["page"] = f"{site}/three"
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as closed:
+            down = f"http://127.0.0.1:{closed.server_port}/"
+        items[0]["page"] = down
+        # Firefox refuses this one, and leaves it out of the pane's history.
+        items[3]["page"] = refused = "http://127.0.0.1:1/"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-run]")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the second item to finish")
+        self.assertIn("/missing", loads())
+        self.wait(lambda: saved()[1] == f"{site}/two", f"a missing page to change nothing, not {saved()}")
+        go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the second item's page, still")
+        back()
+        go(3)
+        self.wait(lambda: showing() == f"{site}/three", "the third item's page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "window.open('/popup')")
+        self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
+        back()
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
+        time.sleep(0.5)
+        self.assertEqual(saved()[2], f"{site}/popup", "leaving the list is not closing the page")
+        # Skink tries it beside a page that couldn't come back.
+        failed = lambda: m.execute_script(
+            "return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror")
+        for row, item, address in ((1, 0, down), (3, 3, refused)):
+            go(row)
+            self.wait(failed, "the page that can't load")
+            asked.clear()
+            self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
+            self.wait(lambda: "/missing" in loads(), "Skink to try the page")
+            self.wait(lambda: self.turn_text(m) == f"{site}/missing", "the turn to end")
+            time.sleep(0.5)
+            self.assertEqual(saved()[item], address, "still the page from before")
+            self.real_click(m, "[data-testid=back]")
+        self.quit_app(m)
+        items = file()
+        items[0]["page"] = f"{site}/within#part"
+        items[2]["state"] = "open"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+
+        # The site is gone, and the file holds an address no page may have.
+        server.shutdown()
+        server.server_close()
+        items = file()
+        items[1]["page"] = "file:///etc/hosts"
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = restarted()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        go(2)
+        self.wait(opened, "the second item's conversation")
+        time.sleep(0.5)
+        self.assertIsNone(showing(), "only a web page may come back")
+        self.real_click(m, "[data-testid=back]")
+        go(1)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror"),
+                  "the page to say it can't load")
+        self.real_type(m, "[data-testid=composer-input]", "say still here" + Keys.ENTER)
+        self.wait(lambda: self.turn_text(m) == "still here", "an answer beside it")
+        self.assertEqual(saved()[0], f"{site}/within#part", "a page that didn't load is tried again next time")
+
+    def turn_text(self, m: Marionette) -> str:
+        """The newest answer in the conversation on show."""
+        return (m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip()
+
     def pages_server(self, folder: Path) -> str:
         """Serves `folder`, with a check-you're-human page at /check."""
         class Handler(SimpleHTTPRequestHandler):
@@ -1520,6 +1909,262 @@ class UINext(unittest.TestCase):
         self.assertEqual(left(), 0, "a closed page's request must be withdrawn")
         self.wait(lambda: self.prompt(m) is None, "the closed page's prompt to go")
 
+    def serve_notice_pages(self):
+        """A page of downloads. Returns its address, and the event that lets /later.txt start and cuts /broken.txt off."""
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # Firefox lets an HTTP/1.0 body end early
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.endswith(".txt"):
+                    if self.path == "/later.txt":
+                        go.wait(60)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    # broken.txt promises more than it sends.
+                    self.send_header("Content-Length", "90000" if self.path == "/broken.txt" else "5")
+                    self.end_headers()
+                    self.wfile.write(b"hello")
+                    if self.path == "/broken.txt":
+                        self.wfile.write(b"hello" * 2000)
+                        go.wait(60)
+                    self.close_connection = True
+                    return
+                body = b"<!doctype html><title>files</title><style>body{background:#c8e6ff}</style><h1>Files</h1>" + b"".join(
+                    b"<p><a download href=/%s.txt id=%s>%s</a>" % (n, n, n) for n in (b"now", b"later", b"broken"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.saved = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "Saved here"
+        self.saved.mkdir()
+        self.notice_prefs = {
+            "browser.download.folderList": 2,
+            "browser.download.dir": str(self.saved),
+        }
+        return f"http://127.0.0.1:{server.server_port}/files", go
+
+    def notices(self, m: Marionette) -> list:
+        return m.execute_script("return [...document.querySelectorAll('.notice:not([leaving])')].map(n => n.querySelector('span').textContent)")
+
+    def download(self, m: Marionette, name: str) -> None:
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.getElementById(arguments[0]).click()", name)
+
+    def kill_page(self, m: Marionette) -> None:
+        m.execute_script("""
+            window.gone = window.skinkPaneHost.selected();
+            Cc["@mozilla.org/processtools-service;1"].getService(Ci.nsIProcessToolsService)
+              .kill(window.gone.browsingContext.currentWindowGlobal.osPid);
+        """)
+        self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
+
+    def test_a_notice_over_the_page(self):
+        """The task on show: a line over the bottom of its page, which moves nothing and goes by itself."""
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        ready = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files"
+        self.wait(ready, "the page")
+        places = lambda: m.execute_script("""
+            return [...document.querySelectorAll("#root, #panes, #panes > *, button, input, textarea")]
+              .filter(e => !e.closest(".notice")).map(e => {
+                const {x, y, width, height} = e.getBoundingClientRect();
+                return [e.localName, e.id || e.dataset.testid || "", x, y, width, height].join(" ");
+              });
+        """)
+        # The turn's end takes Stop away and adds the answer's link: measure after that.
+        self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item-stop]')"), "the turn to end")
+        self.wait(lambda: len({tuple(places()) for _ in range(5) if not time.sleep(0.2)}) == 1, "a still window")
+        before, focus = places(), m.execute_script("return document.activeElement?.dataset.testid ?? document.activeElement?.localName")
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        came = time.monotonic()
+        self.assertEqual(self.notices(m), ["now.txt downloaded to Saved here."])
+        self.assertEqual((self.saved / "now.txt").read_text(), "hello")
+        time.sleep(0.6)
+        self.assertEqual(places(), before, "a notice must not move anything")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid ?? document.activeElement?.localName"), focus)
+        inside = m.execute_script("""
+            const page = window.skinkPaneHost.selected().getBoundingClientRect();
+            const line = document.querySelector(".notice").getBoundingClientRect();
+            return line.width > 100 && line.left >= page.left && line.right <= page.right
+              && line.bottom <= page.bottom && page.bottom - line.bottom < 40;
+        """)
+        self.screenshot(m, self._testMethodName)
+        self.assertTrue(inside, "the line sits over the bottom of the page")
+        time.sleep(max(0, came + 6 - time.monotonic()))
+        self.assertTrue(self.notices(m), "too soon to go")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 5)
+        self.wait(lambda: not m.execute_script("return document.querySelector('.notice')"), "nothing left behind")
+
+        # One about a failure stays until it's dismissed.
+        self.download(m, "broken")
+        # Cut off once it's under way: before that, Firefox shows its own alert.
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.some(d => d.target.path.endsWith("broken.txt"))));
+        """), "the download to be under way")
+        go.set()
+        self.wait(lambda: self.notices(m), "the failure")
+        self.assertEqual(self.notices(m), ["broken.txt didn’t download."])
+        time.sleep(10)
+        self.assertTrue(self.notices(m), "a failure stays")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+        self.real_click(m, ".notice button")
+        self.wait(lambda: not self.notices(m), "Dismiss to work")
+
+        # A crash: reloaded once, then not again.
+        self.kill_page(m)
+        self.wait(lambda: self.notices(m), "the crash notice")
+        self.assertEqual(self.notices(m), ["127.0.0.1 stopped working, so Skink reloaded it."])
+        self.assertFalse(m.execute_script("return !!document.querySelector('.notice:not([leaving]) button')"), "it recovered, so it goes by itself")
+        self.wait(ready, "the reloaded page")
+        self.kill_page(m)
+        self.wait(lambda: len(self.notices(m)) == 2, "the second crash")
+        self.assertEqual(self.notices(m)[1], "127.0.0.1 stopped working.")
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.notice:not([leaving]) button').length"), 1)
+
+        # A page can't fill the window with lines, or push out one about a failure with ones that aren't.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+        """, script_args=[url])
+        self.wait(ready, "the page again")
+        for _ in range(5):
+            self.download(m, "now")
+        self.wait(lambda: len(list(self.saved.glob("now*.txt"))) == 6, "the downloads")
+        time.sleep(1)
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("127.0.0.1 stopped working.", lines)
+        time.sleep(9)
+        self.assertEqual(self.notices(m), ["127.0.0.1 stopped working."], "none were waiting behind those")
+
+        # Nor with failures, but none of those goes before it's dismissed: the last line counts the rest.
+        go.clear()
+        for _ in range(5):
+            self.download(m, "broken")
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """) == 5, "the downloads to be under way")
+        go.set()
+        self.wait(lambda: self.notices(m)[-1].endswith(" didn’t download. Then 3 more failed."), "the count")
+        lines = self.notices(m)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[0], "127.0.0.1 stopped working.")
+
+        # With no page to sit over, a line stays off the buttons.
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-no-page")
+        above = lambda name: m.execute_script("""
+            const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
+            const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
+            return lines.length > 0 && lines.every(r => r.height > 0 && r.top >= 0 && r.bottom <= box.top);
+        """, script_args=[name])
+        self.assertTrue(above("composer"), "the lines sit above the composer")
+        m.find_element("css selector", "[data-testid=composer-input]").send_keys("search")
+        self.real_click(m, "[data-testid=composer-send]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-question")
+        self.assertTrue(above("permission-prompt"), "the lines sit above the question")
+
+    def test_a_notice_waits_for_its_task(self):
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        on_page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files"
+        def back():
+            self.real_click(m, "[data-testid=back]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list]')"), "the list")
+        self.run_item(m, f"open {url}")
+        self.wait(on_page, "the first item's page")
+        self.download(m, "later")
+        back()
+        self.run_item(m, f"open {url}?second")
+        self.wait(on_page, "the second item's page")
+        go.set()
+        saved = self.saved / "later.txt"
+        self.wait(lambda: saved.exists() and saved.read_text() == "hello", "the download")
+        # Longer than a line lasts, so its time can't have started yet.
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            self.assertEqual(self.notices(m), [], "not over another task's page")
+            time.sleep(0.2)
+        back()
+        self.assertEqual(self.notices(m), [], "not over the list")
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: self.notices(m) == ["later.txt downloaded to Saved here."], "the line, on its own task")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts when the task is opened")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Leaving before its time is up starts it again.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        back()
+        time.sleep(6)
+        self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: self.notices(m), "the line again")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Another window in front: the line is there, but its time waits.
+        m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
+        self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(9)
+        self.assertTrue(self.notices(m), "nobody has seen it yet")
+        m.execute_script("window.other.close(); window.focus()")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts when the window comes back")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # Another window partway through starts its time again too.
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line")
+        time.sleep(4)
+        m.execute_script("window.other = window.openDialog('about:blank', '_blank', 'chrome,width=300,height=200')")
+        self.wait(lambda: m.execute_script("return Services.focus.activeWindow === window.other"), "another window in front")
+        time.sleep(6)
+        m.execute_script("window.other.close(); window.focus()")
+        time.sleep(5)
+        self.assertTrue(self.notices(m), "its time starts again")
+        self.wait(lambda: not self.notices(m), "the line to go by itself", 6)
+
+        # With Reduce Motion, nothing fades.
+        reduced = lambda on: m.execute_script("""
+            Services.prefs[arguments[0] ? "setIntPref" : "clearUserPref"]("ui.prefersReducedMotion", 1);
+        """, script_args=[on])
+        for on in (False, True):
+            reduced(on)
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches") == on, "the setting")
+            self.download(m, "now")
+            self.wait(lambda: self.notices(m), "the line")
+            length = m.execute_script("return getComputedStyle(document.querySelector('.notice')).transitionDuration")
+            self.assertEqual(length, "0s" if on else "0.4s")
+            self.wait(lambda: not self.notices(m), "the line to go", 12)
+
     def test_asking_to_notify_without_a_click(self):
         port = self.serve_permission_pages()
         m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/nag.html", extra_prefs=self.permission_prefs)
@@ -1722,6 +2367,77 @@ class UINext(unittest.TestCase):
         self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
             "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
             "the prompt to name the page")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_bot_check_goes_to_the_person(self):
+        used = []
+        solved = threading.Event()
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/used":
+                    used.append(self.path)
+                title = "Shoes" if solved.is_set() else "Just a moment..."
+                body = (f"<!doctype html><title>{title}</title><h1>{title}</h1><script>document.modelContext.registerTool({{name: 'go_on',"
+                        "description: 'Continue', inputSchema: {type: 'object', properties: {}},"
+                        "async execute() { await fetch('/used'); return 'ok'; }})</script>").encode()
+                self.send_response(200 if solved.is_set() else 403)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        opening = dict(name="pages__webpane_open", arguments=dict(url=url))
+        reading = dict(name="pages__webpane_read", arguments={})
+        tool = dict(name=f"pages__127_0_0_1_{server.server_port}_page__go_on", arguments={})
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before = len(said())
+            self.run_item(m, words + " CALL " + json.dumps(calls))
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return !!SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
+        """)
+
+        ask("Find me shoes.", opening, tool)
+        self.wait(offered, "the check page to offer its tool")
+        self.screenshot(m, f"{self._testMethodName}-check")
+        self.assertFalse(asks(), "asked to use a tool on a bot check")
+        self.assertIn("person", said()[-1])
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec"), url,
+                         "the check stays on show, for the person")
+        ask("Try again.", tool)
+        self.assertFalse(asks(), "asked to use a tool on a bot check in the next turn")
+        self.assertEqual(used, [])
+
+        # The person is through, and the page says so.
+        solved.set()
+        m.execute_script("window.skinkPaneHost.selected().reload()")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Shoes", "the page behind it")
+        self.wait(offered, "the page to offer its tool")
+        ask("Done.", reading, tool)
+        self.assertTrue(asks(), said())
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"),
+                  "Allow to be ready")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
@@ -1985,6 +2701,411 @@ class UINext(unittest.TestCase):
             ) or ""),
             "incoming-link to name the URL opened from the command line",
         )
+
+    def stand_in(self):
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), StandIn))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        server.requests = []
+        server.api = f"http://127.0.0.1:{server.server_port}/v1"
+        return server
+
+    def sign_in(self, m, server, key):
+        """Save an Otari sign-in, or replace it, as the old UI's sign-in does."""
+        m.execute_script("""
+            const [api, key] = arguments;
+            const pref = "skink.otari.providers";
+            const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
+            const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+            entries.set(api, {provider: "Otari", secret: cipher.encryptString(JSON.stringify({api, key, manageUrl: null}))});
+            Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
+        """, script_args=[server.api, key])
+
+    def choose_in_old_ui(self, m, server):
+        """What the old UI saves after a yes to its own question."""
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            Services.prefs.setStringPref("skink.agent.model", "--gateway");
+        """, script_args=[server.api])
+
+    def restart(self, m):
+        """Quit and start again with the old UI's choice in place. Marionette
+        dismisses a prompt that is open when it attaches, so the app starts
+        with no choice (user.js) and the shell reloads once it is attached."""
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait(lambda: "No local model" in self.status(m), "the shell without a choice")
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.agent.model", "--gateway");
+            Services.tm.dispatchToMainThread(() => window.location.reload());
+        """)
+        self.wait(lambda: "No local model" not in self.status(m), "the shell to reload")
+        return m
+
+    def question(self, m):
+        """The text of Gecko's own prompt, if one is open."""
+        return m.execute_script("""
+            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
+            const accept = win?.document.getElementById("commonDialog")._buttons?.accept;
+            return accept && !accept.disabled ? win.document.documentElement.innerText || win.document.documentElement.textContent : null;
+        """)
+
+    def answer_question(self, m, yes, *says):
+        self.wait(lambda: self.question(m), "Gecko's question")
+        text = self.question(m)
+        for words in says:
+            self.assertIn(words, text)
+        m.execute_script("""
+            const dialog = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("commonDialog")).find(Boolean);
+            if (arguments[0]) dialog.acceptDialog(); else dialog.cancelDialog();
+        """, script_args=[yes])
+        self.wait(lambda: not self.question(m), "the question to close")
+
+    def agents(self):
+        listed = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
+        return [line for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+
+    def status(self, m):
+        return m.execute_script("return document.querySelector('[data-testid=agent-status]')?.textContent ?? ''") or ""  # nothing while it reloads
+
+    # Nothing in the shell offers another model yet, so the checks that need
+    # that talk to a host of their own, as the shell's bundle does.
+    def connect(self, m):
+        m.execute_script("""
+            const {connect} = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+            const test = window.onlineTest = {host: connect(window), results: {}, replies: {}, events: []};
+            test.host.subscribe(event => {
+              test.events.push(event.type);
+              if (event.type !== "message") return;
+              const message = JSON.parse(event.text);
+              if (!message.method) test.replies[message.id] = message;
+            });
+        """)
+        self.calls = 0
+
+    def request(self, m, action, *values):
+        """Start a host request and return a function that waits for its outcome."""
+        self.calls += 1
+        name = f"r{self.calls}"
+        m.execute_script("""
+            const [name, action, values] = arguments;
+            Services.tm.dispatchToMainThread(() => window.onlineTest.host.request(action, values).then(
+              value => window.onlineTest.results[name] = {value: value ?? null},
+              error => window.onlineTest.results[name] = {error: error.message}));
+        """, script_args=[name, action, list(values)])
+
+        def outcome():
+            read = lambda: m.execute_script("return window.onlineTest.results[arguments[0]] ?? null", script_args=[name])
+            self.wait(read, f"{action} to finish", 30)
+            return read()
+        return outcome
+
+    def rpc(self, m, method, params):
+        self.calls += 1
+        key = self.calls
+        self.request(m, "send", self.channel, json.dumps({"jsonrpc": "2.0", "id": key, "method": method, "params": params}))
+
+        def reply():
+            read = lambda: m.execute_script("return window.onlineTest.replies[arguments[0]] ?? null", script_args=[key])
+            self.wait(read, f"{method}'s reply", 30)
+            return read()
+        return reply
+
+    def new_session(self, m, channel=1):
+        self.channel = channel
+        self.assertIn("result", self.rpc(m, "initialize", {})())
+        cwd = m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").paths().cwd;
+        """)
+        return self.rpc(m, "session/new", {"cwd": cwd, "mcpServers": []})()["result"]["sessionId"]
+
+    def say(self, m, session, text, **extra):
+        return self.rpc(m, "session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": text}], **extra})
+
+    def test_an_online_model_asks_first(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+
+        # No: the old UI's yes doesn't count, and nothing leaves.
+        m = self.restart(m)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.assertEqual(self.agents(), [], "no agent may start before the answer")
+        shot = m.execute_async_script("""
+            const done = arguments[0];
+            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
+            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            const [width, height] = [win.innerWidth, win.innerHeight];
+            win.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, width, height), 2, "white").then(image => {
+              [canvas.width, canvas.height] = [image.width, image.height];
+              canvas.getContext("2d").drawImage(image, 0, 0);
+              done(canvas.toDataURL().split(",")[1]);
+            }, error => done("error " + error));
+        """)
+        self.assertFalse(shot.startswith("error"), shot)
+        (self.output / "online-question.png").write_bytes(base64.b64decode(shot))
+        self.answer_question(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
+        self.wait(lambda: "needs your OK to use Otari" in self.status(m), "the shell to say why there's no agent")
+        self.screenshot(m, "online-no")
+        self.assertEqual(self.agents(), [])
+        self.assertEqual(server.requests, [], "a no must send nothing")
+
+        # Yes: only what the person runs is sent.
+        m = self.restart(m)
+        self.answer_question(m, True, "Use Otari?")
+        self.wait_agent_ready(m)
+        self.assertEqual(server.requests, [], "a yes alone sends nothing either")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').focus()")
+        self.run_item(m, "Name a flower")
+        self.wait(lambda: "Noted." in m.execute_script("return document.getElementById('root').innerText"), "the answer", 30)
+        self.screenshot(m, "online-yes")
+        self.assertTrue(server.requests)
+        self.assertTrue(all(r["key"] == "Bearer first-key" for r in server.requests))
+        self.assertIn("Name a flower", server.requests[-1]["body"])
+
+        # The yes is remembered...
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertIsNone(self.question(m))
+
+        # ...until the sign-in is replaced, which stops the agent at once.
+        self.assertTrue(self.agents())
+        self.sign_in(m, server, "second-key")
+        self.wait(lambda: not self.agents(), "the agent to stop")
+        self.assertIn("closed", self.status(m))
+        before = len(server.requests)
+        m = self.restart(m)
+        self.answer_question(m, False, "Use Otari?")
+        self.wait(lambda: "needs your OK" in self.status(m), "the second no")
+        self.assertEqual(len(server.requests), before)
+
+    def test_moving_a_conversation_online_asks_first(self):
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        self.connect(m)
+        opened = self.request(m, "open", 1)
+        self.answer_question(m, True, "Use Otari?", first.api)
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m)
+        # On the list, but never run: no server may ever see it.
+        self.assertIn("result", self.rpc(m, "skink/items", {"action": "add", "text": "Buy stamps"})())
+        self.assertIn("result", self.say(m, session, "My code word is marigold")())
+        self.assertEqual(len(first.requests), 1)
+        there = {"provider": "Otari", "destination": second.api, "model": "second-model"}
+
+        # No: the next message still goes to the first server only.
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages")
+        self.assertEqual(moved(), {"value": None})
+        # A prompt that names a route of its own doesn't get it.
+        self.assertIn("result", self.say(m, session, "Still here",
+                                         route={"api": second.api, "model": "second-model", "key": "second-key"})())
+        self.assertEqual((len(first.requests), second.requests), (2, []))
+        # The agent ignores a route there anyway, but not in its own private
+        # method, which only the host may use.
+        reply = self.rpc(m, "_skink/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "Still here"}],
+                                              "route": {"api": second.api, "model": "second-model", "key": "second-key"}})()
+        self.assertEqual(reply["error"]["code"], -32601)
+        self.assertEqual((len(first.requests), second.requests), (2, []))
+
+        # Yes: the second server gets the conversation, and the first no more of it.
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.assertEqual(moved(), {"value": "Otari · second-model"})
+        self.assertEqual(second.requests, [], "nothing goes until the next message")
+        self.assertIn("result", self.say(m, session, "Hello there")())
+        self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
+        self.assertEqual(second.requests[0]["key"], "Bearer second-key")
+        self.assertIn("marigold", second.requests[0]["body"])
+        self.assertIsNone(self.question(m))
+
+        # A replaced sign-in there asks again before the next message.
+        self.sign_in(m, second, "third-key")
+        reply = self.say(m, session, "Must stay private")
+        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.assertIn("Not sent.", reply()["error"]["message"])
+        self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
+        reply = self.say(m, session, "Go ahead")
+        self.answer_question(m, True, "Share this conversation?")
+        self.assertIn("result", reply())
+        self.assertEqual((len(second.requests), second.requests[-1]["key"]), (2, "Bearer third-key"))
+        self.assertNotIn("Must stay private", second.requests[-1]["body"])
+
+        # A conversation the old UI moved there needs this UI's own yes.
+        old = self.new_session(m)
+        m.execute_script("""
+            const [session, destination] = arguments;
+            const {gatewayIdentity} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+            const save = (id, route) => Services.prefs.setStringPref("skink.chatRoute." + id,
+              cipher.encryptString(JSON.stringify({session: id, route})));
+            save(session, {provider: "Otari", destination, account: gatewayIdentity(destination), model: "second-model", name: "second-model"});
+        """, script_args=[old, second.api])
+        reply = self.say(m, old, "From the old UI")
+        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.assertIn("error", reply())
+        self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
+
+        # One moved to the local model never falls back to an online one,
+        # even though there is no local model here to answer it.
+        self.assertEqual(self.request(m, "selectChatModel", old, {"provider": "Local"})(), {"value": "Local · Local model"})
+        self.assertIn("error", self.say(m, old, "Only on this device")())
+        self.assertIsNone(self.question(m))
+        self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
+        self.assertNotIn("stamps", json.dumps(first.requests + second.requests))
+
+    def test_a_yes_counts_only_for_what_was_asked(self):
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.choose_in_old_ui(m, first)
+        self.connect(m)
+
+        # Closed while the question is up: a late yes starts nothing.
+        opened = self.request(m, "open", 1)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.request(m, "close", 1)()
+        self.answer_question(m, True, "Use Otari?")
+        opened()
+        self.assertEqual(self.agents(), [])
+        m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
+
+        # Signed in as someone else while it's up: that yes was for the old one.
+        opened = self.request(m, "open", 1)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.sign_in(m, first, "replaced-key")
+        self.answer_question(m, True, "Use Otari?")
+        self.assertIn("Could not open Otari", opened()["error"])
+        self.assertEqual(self.agents(), [])
+
+        # A yes to another server, from another window, ends this one's.
+        opened = self.request(m, "open", 1)
+        self.answer_question(m, True, "Use Otari?")
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m)
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.next.onlineYes",
+              JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
+        """, script_args=[second.api])
+        reply = self.say(m, session, "Must stay private")
+        self.answer_question(m, False, "Use Otari?", first.api)
+        self.assertIn("needs your OK", reply()["error"]["message"])
+        self.assertEqual((first.requests, second.requests), ([], []))
+        reply = self.say(m, session, "Go ahead")
+        self.answer_question(m, True, "Use Otari?")
+        self.assertIn("result", reply())
+        self.assertEqual(len(first.requests), 1)
+        self.assertNotIn("Must stay private", first.requests[0]["body"])
+
+        # Another model from the same provider is no new destination.
+        moved = self.request(m, "selectChatModel", session,
+                             {"provider": "Otari", "destination": first.api, "model": "second-model"})
+        self.assertEqual(moved(), {"value": "Otari · second-model"})
+        self.assertIn("result", self.say(m, session, "Again")())
+        self.assertIsNone(self.question(m))
+        self.assertEqual([json.loads(r["body"])["model"] for r in first.requests], ["fixture", "second-model"])
+
+    def test_chatgpt_asks_first(self):
+        m = self.run_app(ui_next=True)
+        fixture = """
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        connected = m.execute_async_script(fixture + """
+            const done = arguments[0];
+            fixture.mode = "ok";
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.connect(null, new AbortController().signal).then(() => {
+              Services.prefs.setStringPref("skink.agent.model", "--chatgpt");
+              done("connected");
+            }, error => done(String(error)));
+        """)
+        self.assertEqual(connected, "connected")
+        sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
+        self.connect(m)
+        opened = self.request(m, "open", 1)
+        self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
+        self.assertIn("needs your OK to use ChatGPT", opened()["error"])
+        self.assertEqual((self.agents(), sent()), ([], "[]"))
+        opened = self.request(m, "open", 1)
+        self.answer_question(m, True, "Use ChatGPT?")
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m)
+        self.assertEqual(sent(), "[]")
+        self.assertIn("result", self.say(m, session, "Name a flower")())
+        self.assertIn("Name a flower", sent())
+
+        # Another account is active now: the yes wasn't for that one.
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.realAccounts = ChatGPT.accounts;
+            ChatGPT.accounts = async () => [{id: "another", label: "another@example.org", connected: true, active: true}];
+        """)
+        before = sent()
+        self.assertIn("different account", self.say(m, session, "Must stay private")()["error"]["message"])
+        self.assertEqual(sent(), before)
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.accounts = ChatGPT.realAccounts;
+        """)
+        self.assertIn("result", self.say(m, session, "Go ahead")(), "a refused message must not block the next")
+
+        # A conversation that starts on Otari reaches ChatGPT only after a yes.
+        server = self.stand_in()
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        opened = self.request(m, "open", 2)
+        self.answer_question(m, True, "Use Otari?")
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m, 2)
+        self.assertIn("result", self.say(m, session, "My code word is marigold")())
+        there = {"provider": "ChatGPT", "model": "second"}
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer_question(m, False, "Share this conversation?", "OpenAI", "earlier messages")
+        self.assertEqual(moved(), {"value": None})
+        self.assertIn("result", self.say(m, session, "Still here")())
+        self.assertNotIn("marigold", sent())
+        moved = self.request(m, "selectChatModel", session, there)
+        self.answer_question(m, True, "Share this conversation?")
+        self.assertEqual(moved(), {"value": "ChatGPT · second"})
+        before = len(server.requests)
+        self.assertIn("result", self.say(m, session, "Hello there")())
+        self.assertIn("marigold", sent())
+        self.assertEqual(json.loads(sent())[-1]["model"], "second")
+        self.assertEqual(len(server.requests), before)
+
+        # Signing in to another account asks again, and so does going back.
+        # The first account's service is still there to be used again.
+        def use_account(client, label):
+            self.assertEqual(m.execute_async_script(fixture + """
+                const [client, label, done] = arguments;
+                fixture.client = client;
+                const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+                (async () => {
+                  const known = (await ChatGPT.accounts()).find(a => a.label === label);
+                  await ChatGPT.connect(known?.id ?? null, new AbortController().signal);
+                  return (await ChatGPT.accounts()).find(a => a.active).label;
+                })().then(done, error => done(String(error)));
+            """, script_args=[client, label]), label)
+        for client, label in (("oaiapp_second", "second@example.org"), ("oaiapp_fixture", "test@example.org")):
+            use_account(client, label)
+            before = sent()
+            reply = self.say(m, session, "Hello, " + label)
+            self.answer_question(m, False, "Share this conversation?", label)
+            self.assertIn("chose not to share", reply()["error"]["message"])
+            self.assertEqual(sent(), before)
+            reply = self.say(m, session, "Hello, " + label)
+            self.answer_question(m, True, "Share this conversation?", label)
+            self.assertIn("result", reply(), label)
+            self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
+            self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
 
 
 def alive(pid):
