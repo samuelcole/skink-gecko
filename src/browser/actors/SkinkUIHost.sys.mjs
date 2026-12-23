@@ -520,6 +520,21 @@ export function connect(window) {
     ].join("\n\n") };
   }
 
+  // Test only, reached solely through the hook above: resolves once a
+  // check clears "skink.test.pointPaused", polling rather than one timer
+  // so a check can set it again before the point call that notices it
+  // ever reads it, with no race of its own either way.
+  function testPointPause() {
+    Services.prefs.setBoolPref("skink.test.pointPaused", true);
+    return new Promise(resolve => {
+      const poll = () => {
+        if (!Services.prefs.getBoolPref("skink.test.pointPaused", false)) resolve();
+        else setTimeout(poll, 10);
+      };
+      poll();
+    });
+  }
+
   async function pointAt(session, args, signal) {
     const quote = args.text;
     if (typeof quote !== "string" || !quote.trim() || quote.length > MAX_PASSAGE) {
@@ -529,6 +544,11 @@ export function connect(window) {
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const found = await askPage(global, "Skink:Point", { quote }, signal);
+    // Test only (skink.spike.testHooks): held open here, with the actor's
+    // own reply already in hand, so a check can force a navigation or a
+    // task switch into this exact gap before anything below reads the
+    // pane again — never a sleep standing in for that order.
+    if (Services.prefs.getBoolPref("skink.spike.testHooks", false)) await testPointPause();
     if (signal.aborted) return { text: "Stopped", isError: true };
     const shown = webDocument(pane.browser);
     if (shown?.global !== global) {
@@ -540,10 +560,17 @@ export function connect(window) {
     pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
     // The agent keeps this for later (a quotation button under its own
     // answer), so it must be the live document's own address, never the
-    // model's or the page's own text — the same exposable address (no
-    // user name or password) webpane_read gives for the same reason.
-    return { text: "Highlighted.",
-      structuredContent: { passage: { text: quote, url: Services.io.createExposableURI(shown.uri).spec } } };
+    // model's or the page's own text. The page's own actor reads its
+    // address in the same step as the find itself (never re-read here,
+    // from the pane, once the reply has arrived: the person may already
+    // be looking at another page by then) — the same exposable address
+    // (no user name or password) webpane_read gives for the same reason.
+    // Its own document could in principle have been replaced in the
+    // instant between that read and this reply reaching here; without a
+    // url there's nothing to show safely, so the passage is left out.
+    return typeof found.url === "string"
+      ? { text: "Highlighted.", structuredContent: { passage: { text: quote, url: found.url } } }
+      : { text: "Highlighted." };
   }
 
   function pointAgain(pane) {

@@ -447,7 +447,12 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    return { ok: true, lit: el.innerText.slice(0, 200) };
+    // This document's own address, read here and now (never afterward, by
+    // the host re-reading the pane's currentURI once the reply arrives: by
+    // then the person may already be looking at another page) — the one
+    // place that can say, in the same step as the find itself, which page
+    // these words were really found on.
+    return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec };
   }
 
   /** The folded words `q` in `el`, whatever elements and spaces they run across; all of `el` if they can't be told apart. */

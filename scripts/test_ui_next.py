@@ -2931,7 +2931,7 @@ class UINext(unittest.TestCase):
             "<!doctype html><meta charset=utf-8><title>Library</title><style>p{margin:0;height:3000px}</style>"
             "<h1>Hours</h1><p>Far above.</p><table><tr><td>Mon</td><td>10 a.m. – 6 p.m.</td></tr>"
             "<tr id=tuesday><td>Tue</td><td>10 a.m. – 8 p.m.</td></tr></table><p>Far below.</p>")
-        (folder / "other.html").write_text("<!doctype html><title>Other</title><h1>Something else</h1>")
+        (folder / "other.html").write_text("<!doctype html><title>Other</title><h1>Nothing like the first one</h1>")
         (folder / "html.html").write_text("<!doctype html><title>Caution</title><p>Caution: &lt;b&gt;wet floor&lt;/b&gt; ahead.</p>")
         base = self.pages_server(folder)
         hours, other, html_page = base + "/hours.html", base + "/other.html", base + "/html.html"
@@ -2957,10 +2957,15 @@ class UINext(unittest.TestCase):
             return calls(calls_, lambda text: self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER))
 
         showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        transcript_top = lambda: m.execute_script("return document.querySelector('[data-testid=transcript]').scrollTop")
+        # Where the conversation itself sits on screen: not scrollTop, which
+        # Transcript's own column-reverse scroller may read the other way
+        # around, but the actual box a visible line of it draws in.
+        quote_screen_top = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=quote]')?.getBoundingClientRect().top ?? null")
 
         results = ask([["webpane_open", {"url": hours}], ["webpane_point", {"text": quote_text}]])
         self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
 
         # Shown under the answer, as the page's own words and site, plain text.
         rows = self.quote_rows(m)
@@ -2976,16 +2981,17 @@ class UINext(unittest.TestCase):
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.ui_in_pane(m, tab, "scrollBy(0, 2500)")
         self.wait(lambda: not self.pointed(m)["inView"], "the passage to scroll out of view")
-        before_top = transcript_top()
+        before_top = quote_screen_top()
         self.click_quote(m)
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view again")
-        self.assertEqual(transcript_top(), before_top, "a click on its own quotation must not move the conversation")
+        self.assertEqual(quote_screen_top(), before_top, "a click on its own quotation must not move the conversation")
 
         # The keyboard marks it too, and stays on the button, not the page.
         self.ui_in_pane(m, tab, "scrollBy(0, 2500)")
         self.wait(lambda: not self.pointed(m)["inView"], "the passage to scroll out of view again")
-        m.execute_script("document.querySelectorAll('[data-testid=quote]')[0].focus()")
-        m.execute_script("window.synthesizeKey('VK_RETURN', {})")
+        # Real keystrokes (as real_type does for the composer), not a
+        # script-dispatched event: window only has synthesizeMouseEvent.
+        m.find_element("css selector", "[data-testid=quote]").send_keys(Keys.RETURN)
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked again from the keyboard")
         self.assertEqual(m.execute_script("return document.activeElement?.getAttribute('data-testid')"), "quote",
                          "the keyboard must stay on the quotation button")
@@ -3031,24 +3037,33 @@ class UINext(unittest.TestCase):
 
         # No url at all: a site that matches the page already on show still
         # marks it; a site that doesn't, or no site either, can't be shown.
-        results = reply([["webpane_point", {"text": "Something else", "_omitUrl": True, "_site": "127.0.0.1"}]])
+        before_count = len(self.quote_rows(m))
+        results = reply([["webpane_point", {"text": "Nothing like the first one", "_omitUrl": True, "_site": "127.0.0.1"}]])
         self.assertFalse(results[0]["failed"], results)
-        self.click_quote(m, len(self.quote_rows(m)) - 1)
-        self.wait(lambda: self.marked_text(m) == "Something else", "a host match, with no url, still marks the page on show")
+        self.wait(lambda: len(self.quote_rows(m)) == before_count + 1, "the new quotation to appear")
+        self.click_quote(m, before_count)
+        print("DEBUG marked_text=", repr(self.marked_text(m)), "quote_rows=", self.quote_rows(m), flush=True)
+        self.wait(lambda: self.marked_text(m) == "Nothing like the first one", "a host match, with no url, still marks the page on show")
 
-        results = reply([["webpane_point", {"text": "Something else", "_omitUrl": True, "_site": "example.invalid"}]])
+        before_count = len(self.quote_rows(m))
+        results = reply([["webpane_point", {"text": "Nothing like the first one", "_omitUrl": True, "_site": "example.invalid"}]])
         self.assertFalse(results[0]["failed"], results)
-        self.click_quote(m, len(self.quote_rows(m)) - 1)
+        self.wait(lambda: len(self.quote_rows(m)) == before_count + 1, "the new quotation to appear")
+        self.click_quote(m, before_count)
         self.wait(lambda: self.quote_rows(m)[-1]["site"] == "Couldn’t open the page", "a host that doesn't match, with no url, can't be shown")
 
-        results = reply([["webpane_point", {"text": "Something else", "_omitUrl": True}]])
+        before_count = len(self.quote_rows(m))
+        results = reply([["webpane_point", {"text": "Nothing like the first one", "_omitUrl": True}]])
         self.assertFalse(results[0]["failed"], results)
-        self.click_quote(m, len(self.quote_rows(m)) - 1)
+        self.wait(lambda: len(self.quote_rows(m)) == before_count + 1, "the new quotation to appear")
+        self.click_quote(m, before_count)
         self.wait(lambda: self.quote_rows(m)[-1]["site"] == "Couldn’t open the page", "with neither a url nor a site, it can't be shown either")
 
         # HTML-looking words are shown as plain text, never as markup.
+        before_count = len(self.quote_rows(m))
         results = reply([["webpane_open", {"url": html_page}], ["webpane_point", {"text": "<b>wet floor</b>"}]])
         self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == before_count + 1, "the new quotation to appear")
         words_html = m.execute_script(
             "const r = document.querySelectorAll('[data-testid=quote]'); return r[r.length - 1].querySelector('.skink-quote-words').innerHTML")
         self.assertNotIn("<b>", words_html, "HTML in a quotation's words must never become markup")
@@ -3097,6 +3112,7 @@ class UINext(unittest.TestCase):
         # stale failure or state left behind by the one it cancelled.
         results = ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
         self.assertFalse(results[0]["failed"] or results[1]["failed"], results)
+        self.wait(lambda: len(self.quote_rows(m)) == 1, "the quotation to appear")
         self.click_quote(m)
         self.click_quote(m)
         self.wait(lambda: self.marked_text(m) == "Find the cat here.", "the later click's own answer")
@@ -3127,6 +3143,84 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: showing() == before_switch, "the task's own page, unchanged by the cancelled click")
         self.assertIsNone(self.marked_text(m), "nor once that task is shown again")
+
+    def test_a_passage_names_the_page_it_was_really_found_on(self):
+        """webpane_point's own address comes from the page's actor, read in
+        the same step as the find itself: moved on by the time the host
+        reads the pane again, the passage must still name the page the
+        words were actually found on, or be missing, never the one shown
+        later. Forced with a test-only pause, never a sleep."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>A</title><p>Find the cat here.</p>")
+        (folder / "b.html").write_text("<!doctype html><title>B</title><p>Find the dog here.</p>")
+        base = self.pages_server(folder)
+        a_url, b_url = base + "/a.html", base + "/b.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", true)')
+        self.addCleanup(lambda: m.execute_script('Services.prefs.setBoolPref("skink.spike.testHooks", false)'))
+        paused = lambda: m.execute_script('return Services.prefs.getBoolPref("skink.test.pointPaused", false)')
+        release = lambda: m.execute_script('Services.prefs.setBoolPref("skink.test.pointPaused", false)')
+
+        def ask(calls_):
+            used.unlink(missing_ok=True)
+            self.run_item(m, "use " + json.dumps(calls_))
+
+        def finish(n):
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == n, "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        # Settled before any of this test's own point calls pause the
+        # agent: the scripted agent is a single process, one message at a
+        # time, so switching to another task's own row (below) must never
+        # itself need anything from it while the agent is stuck mid-call.
+        self.run_item(m, "say hello, a task with nothing to do with the others")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "settled")
+
+        # The same document, a different address (history.pushState, no
+        # navigation at all): the actor's own read, taken before this
+        # happened, is what must be reported, never one taken after.
+        ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
+        self.wait(paused, "paused with the actor's own reply already in hand")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '#moved')")
+        release()
+        opened, pointed = finish(2)
+        self.assertFalse(opened["failed"] or pointed["failed"], [opened, pointed])
+        self.assertEqual(pointed["structuredContent"]["passage"]["url"], a_url,
+                          "the address at the moment the words were found, never one read later")
+
+        # A real navigation away, while the reply is held: the page the
+        # words were found on is gone by the time anything reads the pane
+        # again, so the call itself must not pretend the mark still holds
+        # (and with it, never report the second page's address either).
+        ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
+        self.wait(paused, "paused with the actor's own reply already in hand")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, f"location.href = {json.dumps(b_url)}")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == b_url,
+                  "the navigation itself to land before releasing the point call")
+        release()
+        opened, pointed = finish(2)
+        self.assertFalse(opened["failed"])
+        self.assertTrue(pointed["failed"], "a page that moved on must not quietly keep the old mark")
+        self.assertIsNone(pointed.get("structuredContent"), "and never a passage for the page shown now")
+
+        # Another task's page shown meanwhile: this task's own point call
+        # still names its own page, whatever else is on screen by the time
+        # it's read.
+        ask([["webpane_open", {"url": a_url}], ["webpane_point", {"text": "find the cat here"}]])
+        self.wait(paused, "paused with the actor's own reply already in hand")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        release()
+        opened, pointed = finish(2)
+        self.assertFalse(opened["failed"] or pointed["failed"], [opened, pointed])
+        self.assertEqual(pointed["structuredContent"]["passage"]["url"], a_url,
+                          "this task's own page, not whatever task is shown when the reply is read")
 
     def test_a_page_stays_with_the_item_on_show(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
