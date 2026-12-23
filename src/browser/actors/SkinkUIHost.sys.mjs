@@ -268,10 +268,9 @@ export function connect(window) {
   let registry = null; // the pages registry bound to the live session, once known
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
-  // so a permission request also carries the page's real address. An answer
-  // counts only for the document and the offer the page had then:
-  // callPageTool() refuses any other that shares the name, and any call
-  // nobody was asked about.
+  // so a permission request also carries the page's real address. The agent
+  // asks before every call. callPageTool() refuses one unless the last
+  // question about that name was for this document and this offer.
   const pageTools = new Map();
   const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
 

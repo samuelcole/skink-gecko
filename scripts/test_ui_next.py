@@ -8669,7 +8669,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         as_agent("tools/list")
         reply = as_agent("tools/call", name=buying["name"].removeprefix("pages__"), arguments={})
-        self.assertEqual((reply["isError"], used), (True, []), "a tool nobody was asked about must not run")
+        self.assertEqual((reply["content"][0]["text"], used), ("Nobody was asked about this tool.", []))
 
         def approve_after(change, arrived, meanwhile=lambda: None):
             before = turns()
@@ -8690,6 +8690,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         approve_after("listed", lambda: offered().get("buy", second) != second and given() == offered()["buy"],
                       lambda: as_agent("tools/list"))
         self.assertEqual(used, ["approved"], "listing the tools again must not carry the yes over to a new one")
+        # The yes was for the offer before this one, so the window itself refuses.
+        reply = as_agent("tools/call", name=buying["name"].removeprefix("pages__"), arguments={})
+        self.assertEqual((reply["content"][0]["text"], used), ("The page changed this tool. Ask again.", ["approved"]))
 
         reply = m.execute_async_script("""
             const [done] = arguments;
