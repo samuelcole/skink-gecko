@@ -21,9 +21,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from marionette_driver.errors import NoSuchWindowException
+from marionette_driver.errors import JavascriptException, NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
+
+import model_place
 
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
@@ -450,6 +452,10 @@ class Skink(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}"
+        self._model_place = None
+        # Registered before stop_agent, so it releases after stop_agent and
+        # the app have both stopped (addCleanup runs in reverse order).
+        self.addCleanup(lambda: self._model_place and self._model_place.release())
         self.addCleanup(self.stop_agent)
         self.launch()
         self.wait(self.window, "Skink window")
@@ -557,6 +563,9 @@ class Skink(unittest.TestCase):
             "test_first_run", "test_download", "test_bad_cache",
         ):
             prefs["skink.agent.model"] = str(Path(args.gguf))  # with the system's own separators
+            # Nothing loads the model here: one has no agent, the other a scripted one.
+            if Path(args.gguf).is_file() and self._testMethodName not in ("test_missing", "test_page_rules"):
+                self.model_place()
         (profile / "user.js").write_text(
             "".join(f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items())
         )
@@ -672,6 +681,14 @@ class Skink(unittest.TestCase):
             self.m.screenshot(format="binary", full=False)
         )
 
+    def model_place(self):
+        """Takes at most one model-queue place per test (see
+        scripts/model_place.py); released in setUp's cleanup, after the
+        app and the agent have both stopped."""
+        if self._model_place is None:
+            self._model_place = model_place.take(self._testMethodName)
+        return self._model_place
+
     def stop_agent(self):
         data = self.root / "goose"
         binary = resources(self.root / APP) / "bin/skink"
@@ -681,13 +698,18 @@ class Skink(unittest.TestCase):
                 "SKINK_AGENT_SERVICE_GOOSE_PATH_ROOT": str(data)}, check=True)
 
     def ui(self, code, *values):
-        result = self.m.execute_async_script("""
+        try:
+            result = self.m.execute_async_script("""
           const [code, values, done] = arguments;
           const g = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
           if (!g) return done({reloading: true});
           g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"skink", newSandbox:true, timeout:5000})
             .then(value => done({value}), e => done(/destroyed before query/.test(e) ? {reloading: true} : {error: String(e)}));
         """, script_args=[code, list(values)])
+        except JavascriptException as e:
+            if "Document was unloaded" in str(e):  # it reloaded while this ran
+                raise ChatReloading("the chat was reloading") from e
+            raise
         if result.get("reloading"):
             raise ChatReloading("the chat was reloading")
         if "error" in result:
