@@ -3077,8 +3077,37 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not self.question(m), "the question to close")
 
     def agents(self):
-        listed = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
-        return [line for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+        """pid and command line of every skink-agent under this test's own
+        app copy. A default local one can already be running (SKK-507: no
+        model chosen is never a reason to wait, so the shell starts one in
+        the background the moment it opens), so a check that means "no
+        agent at all" has to say so against this, not against []."""
+        listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
+        return [line.strip() for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+
+    def shells_own_local_agent(self):
+        """The baseline agents() list right after the shell's own window
+        opens with no model chosen yet, before this test's own, separate
+        "open" calls add or replace anything. A check further down meaning
+        "nothing else started" has to compare against this, not against [].
+
+        SKK-507: no model chosen is never a reason to wait, so with a
+        local agent that knows SKINK_BACKGROUND_LOAD the shell starts one
+        in the background on its own, and this is exactly that one agent.
+        The agent agent.txt pins today doesn't know that option yet (see
+        AGENTS.md) and still exits at once for the missing default model,
+        same as before SKK-507; until a pinned agent does, this reads []
+        here, same as it always did."""
+        deadline = time.monotonic() + 3
+        baseline = self.agents()
+        while not baseline and time.monotonic() < deadline:
+            time.sleep(0.1)
+            baseline = self.agents()
+        if baseline:
+            self.assertEqual(len(baseline), 1, f"at most the shell's own local agent may be running here: {baseline}")
+            self.assertNotIn("--gateway", baseline[0], f"must be the local agent, not online: {baseline}")
+            self.assertNotIn("--chatgpt", baseline[0], f"must be the local agent, not online: {baseline}")
+        return baseline
 
     def status(self, m):
         return m.execute_script("return document.querySelector('[data-testid=agent-status]')?.textContent ?? ''") or ""  # nothing while it reloads
@@ -3276,6 +3305,7 @@ class UINext(unittest.TestCase):
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
+        baseline = self.shells_own_local_agent()
         self.sign_in(m, first, "first-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
@@ -3286,7 +3316,7 @@ class UINext(unittest.TestCase):
         self.request(m, "close", 1)()
         self.answer_question(m, True, "Use Otari?")
         opened()
-        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.agents(), baseline)
         m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
 
         # Signed in as someone else while it's up: that yes was for the old one.
@@ -3295,7 +3325,7 @@ class UINext(unittest.TestCase):
         self.sign_in(m, first, "replaced-key")
         self.answer_question(m, True, "Use Otari?")
         self.assertIn("Could not open Otari", opened()["error"])
-        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.agents(), baseline)
 
         # A yes to another server, from another window, ends this one's.
         opened = self.request(m, "open", 1)
@@ -3326,6 +3356,7 @@ class UINext(unittest.TestCase):
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
+        baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
         """
@@ -3348,7 +3379,7 @@ class UINext(unittest.TestCase):
         opened = self.request(m, "open", 1)
         self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
         self.assertIn("needs your OK to use ChatGPT", opened()["error"])
-        self.assertEqual((self.agents(), sent()), ([], "[]"))
+        self.assertEqual((self.agents(), sent()), (baseline, "[]"))
         opened = self.request(m, "open", 1)
         self.answer_question(m, True, "Use ChatGPT?")
         self.assertEqual(opened(), {"value": None})
