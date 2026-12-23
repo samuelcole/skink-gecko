@@ -542,7 +542,7 @@
   border-block-end: 1px solid var(--border-color-deemphasized, ThreeDShadow);
 }
 
-.skink-item-head h1 {
+.skink-item-head h2 {
   flex: 1;
   min-width: 0;
   font-size: 1.25rem;

@@ -584,10 +584,14 @@ function Conversation({
     }
   }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
 
+  const headingId = `conversation-title-${id}`;
   return (
-    <main className="skink-conversation" data-testid="conversation">
+    // A region, not a second <main>: the list (below) is the document's
+    // one main landmark. Named by its own heading, an h2 under the one
+    // page h1 (the list's own), not a second top-level heading.
+    <section className="skink-conversation" data-testid="conversation" aria-labelledby={headingId}>
       <div className="skink-item-head">
-        <h1>{itemName(item)}</h1>
+        <h2 id={headingId}>{itemName(item)}</h2>
         {!disabled && <RunButton item={item} state={state} list={list} />}
       </div>
       <Transcript view={view} onLink={openLink} />
@@ -607,7 +611,7 @@ function Conversation({
         onDone={() => void list.finish(id)}
         doneDisabled={disabled}
       />
-    </main>
+    </section>
   );
 }
 

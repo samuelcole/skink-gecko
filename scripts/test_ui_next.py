@@ -1474,6 +1474,37 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "unticking undoes it")
 
+    def test_the_conversation_is_a_labelled_region_not_a_second_main(self):
+        """A5 of the review list: the list is the document's one <main>, with
+        the one <h1>. The conversation, display:none until a task is open
+        (shell.xhtml), is its own labelled region instead, named by its own
+        heading, an <h2>. Scoped to #root and #conversation-root — Firefox's
+        own chrome carries other, unrelated <main> and <h1> elements of its
+        own (popup notification templates, always in the document)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "first")
+        shell = lambda: m.execute_script("""
+            const within = sel => [...document.querySelectorAll(`#root ${sel}, #conversation-root ${sel}`)];
+            const conv = document.querySelector('#conversation-root [data-testid=conversation]');
+            return {
+              main: within('main').length, h1: within('h1').length,
+              convTag: conv?.tagName,
+              convLabelledby: conv?.getAttribute('aria-labelledby') &&
+                document.getElementById(conv.getAttribute('aria-labelledby'))?.innerText,
+              convHeading: conv?.querySelector('h2, h1')?.tagName,
+            };
+        """)
+        self.assertEqual((shell()["main"], shell()["h1"]), (1, 1), "before opening a conversation")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "open")
+        found = shell()
+        self.assertEqual((found["main"], found["h1"]), (1, 1), "still one <main> and one <h1>, conversation included")
+        self.assertNotEqual(found["convTag"], "main", "the conversation must not be a second <main>")
+        self.assertEqual(found["convLabelledby"], "first", "named by its own heading, not a generic label")
+        self.assertEqual(found["convHeading"], "h2", "the conversation's own heading is an h2, not a second h1")
+
     def test_each_item_keeps_its_own_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("a", "b", "c"):
@@ -2434,13 +2465,13 @@ class UINext(unittest.TestCase):
         # way a person would (clicking another item's row).
         self.real_type(m, "[data-testid=composer-input]", "half a reply")
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h1')?.innerText")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.innerText")
                   == "say nothing", "the other item's conversation")
         # A half-written item waits too, untouched by any of this: the list
         # (and its own box) never left the screen in the first place.
         self.assertEqual(m.execute_script(add_box)[0], "half a thou", "the draft, still there")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h1')?.innerText")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.innerText")
                   == "ask me", "back to the first item's conversation")
         self.assertEqual(
             m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
