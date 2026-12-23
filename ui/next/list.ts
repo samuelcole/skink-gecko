@@ -120,6 +120,8 @@ export class TaskList {
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
   #refreshes = 0;
+  // Undo or Reopen is on its way to the agent, so they can't leave the list.
+  #reopening = new Set<string>();
   #query = "";
   #finds = 0;
   #suggestionReads = 0;
@@ -327,8 +329,11 @@ export class TaskList {
       return;
     }
     // The box is for starting tasks first, so a search that fails is quiet.
-    const found = await this.#client.findItems(this.#query).catch(() => []);
-    if (turn === this.#finds) this.#set({ found });
+    const answer = await this.#client.findItems(this.#query).catch(() => []);
+    if (turn !== this.#finds) return;
+    // One can have gone back on the list meanwhile.
+    const found = answer.filter(item => item.state === "archived" && !this.#state.items?.some(other => other.identifier === item.identifier));
+    this.#set({ found });
   }
 
   /** First read of the list. Items ticked off just before the last close
@@ -427,9 +432,14 @@ export class TaskList {
     });
   }
 
-  tick(id: string, done: boolean): Promise<boolean> {
+  async tick(id: string, done: boolean): Promise<boolean> {
     if (done) this.stop(id);
-    return this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
+    else this.#reopening.add(id);
+    try {
+      return await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
+    } finally {
+      this.#reopening.delete(id);
+    }
   }
 
   /** Ticks off an item from its conversation, and goes back to the list. One
@@ -442,7 +452,7 @@ export class TaskList {
   /** Takes a ticked-off item off the list, unless it was unticked since. */
   async archive(id: string): Promise<void> {
     if (this.#state.running === id || this.#tickets.has(id) || this.#state.modelWaiting.includes(id)) return;
-    if (this.#item(id)?.state !== "done") return;
+    if (this.#item(id)?.state !== "done" || this.#reopening.has(id)) return;
     await this.#try(() => this.#update(id, { state: "archived" }));
     if (this.#query) await this.find(this.#query);
   }

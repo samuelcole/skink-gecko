@@ -808,6 +808,12 @@ function Row({
     return () => sized.disconnect();
   }, [done, open]);
 
+  // The question is about the task as it was: completing or reopening it some
+  // other way takes the question back.
+  const setAskingRef = useRef(setAsking);
+  setAskingRef.current = setAsking;
+  useLayoutEffect(() => () => setAskingRef.current(false), [item.state]);
+
   /** Swaps Remove for its question, or back. The keyboard goes with it, to
    * the button that changes nothing. */
   function ask(now: boolean) {
@@ -825,7 +831,13 @@ function Row({
   async function leave(change: () => Promise<boolean>) {
     const row = rowRef.current;
     const wasHere = !!row?.contains(document.activeElement);
-    if (!(await change()) || !wasHere) return;
+    const left = await change();
+    if (!wasHere) return;
+    if (!left) {
+      // It's still here, and so is the keyboard.
+      if (document.activeElement === document.body || document.activeElement === document.documentElement) nameRef.current?.focus();
+      return;
+    }
     // The button is gone; don't leave the keyboard nowhere. Focus that has
     // since moved to something else stays there.
     const now = document.activeElement;

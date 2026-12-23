@@ -1069,3 +1069,33 @@ test("deleting a found task takes it out of what's found, and closes it", async 
   assert.deepEqual(list.getSnapshot().found, []);
   assert.equal(list.getSnapshot().open, null);
 });
+
+test("undo wins over the task leaving the list at the same moment", async () => {
+  const { list, items } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  await list.tick("i1", true);
+  await Promise.all([list.tick("i1", false), list.archive("i1")]);
+  assert.equal(items[0]!.state, "open");
+  assert.deepEqual(names(list.getSnapshot().items!), ["a"]);
+});
+
+test("a task that went back on the list while it was being found isn't in both places", async () => {
+  const { list } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  const late = list.find("Walden");
+  await list.tick("i1", false);
+  await late;
+  const { items, found } = list.getSnapshot();
+  assert.deepEqual([names(items!), names(found)], [[walden.text], []]);
+});
+
+test("only completed tasks count as found, whatever the agent answers", async () => {
+  const { list, items } = fakeAgent([walden, { text: "Walden again" }]);
+  await list.start();
+  items[1]!.state = "archived";
+  const finding = list.find("Walden");
+  await Promise.resolve();
+  await finding;
+  assert.deepEqual(names(list.getSnapshot().found), [walden.text], "the other one is on this window's list");
+});

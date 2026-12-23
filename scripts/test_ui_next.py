@@ -5892,6 +5892,16 @@ class UINext(unittest.TestCase):
                 self.real_click(m, f"{row} [data-testid=item-keep]")
                 self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item-keep]')"), "the row as it was")
         self.assertEqual(len(self.rows(m)), 3)
+        # Completing it from its conversation takes the question back, for good.
+        second = "[data-testid=item]:nth-child(2)"
+        self.real_click(m, f"{second} [data-testid=item-remove]")
+        self.real_click(m, f"{second} [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "done", "completed")
+        self.real_click(m, "[data-testid=item-undo]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "open", "undone")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-delete]')"), "no question left over")
         self.real_type(m, "[data-testid=item]:nth-child(3) [data-testid=item-remove]", Keys.ENTER)
         self.wait(lambda: m.execute_script(focus) == "item-keep", "the keyboard on Keep")
         self.real_type(m, "[data-testid=item-keep]", Keys.ESCAPE)
