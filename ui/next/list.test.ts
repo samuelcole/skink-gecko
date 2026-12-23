@@ -668,7 +668,7 @@ test("no answer leaves the task in the list with a way to retry, which asks agai
   assert.equal(await ran, null, "never sent, so a reply goes back in the box");
   const { modelWaiting, runErrors } = list.getSnapshot();
   assert.deepEqual([modelWaiting, items.length, prompts()], [[], 1, []]);
-  assert.match(runErrors.i1!, /hasn't started/);
+  assert.match(runErrors.i1!, /Not started/);
   void list.run("i1");
   await settle();
   assert.equal(answers.length, 2);

@@ -108,6 +108,12 @@
 
 /* --- Shared parts ------------------------------------------------------ */
 
+/* Whatever a click does something to says so, in the whole window: Skink's own
+   parts, the find bar, notices and Firefox's prompts. Pages set their own. */
+:is(button, toolbarbutton, a[href], input[type="checkbox"]):not(:disabled, [disabled]) {
+  cursor: pointer;
+}
+
 /* Every button starts as plain words. The main one on a screen is filled. */
 .skink-pane-root button {
   appearance: none;
@@ -222,6 +228,11 @@
 
 .skink-composer-input {
   appearance: none;
+  /* Room for the caret at the very start, or the box's own edge cuts it. The
+     words stay where they are. */
+  box-sizing: content-box;
+  margin-inline: -2px;
+  padding-inline: 2px;
   height: 100%;
   resize: none;
   overflow: auto;
@@ -592,9 +603,16 @@
 }
 
 .skink-item-second {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 18px;
   font-size: 12px;
+}
+
+/* The status and the actions share one place, so it always has room for
+   whichever is taller, and neither reaches the next row. */
+.skink-item-second > * {
+  grid-area: 1 / 1;
 }
 
 /* Never cut, whatever it says. */
@@ -610,18 +628,38 @@
 }
 
 /* What a row can do takes its status line's place while you point at it. */
+/* Three of them fit on one line in the narrowest list by starting a little
+   further left, under the circle, only as far as they need. With larger text
+   they take another line. */
 .skink-item-actions {
-  position: absolute;
-  inset-inline-start: 0;
-  top: 0;
+  --between: clamp(8px, 15vw - 204px, 12px);
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  column-gap: var(--between);
+  margin-inline: -24px -6px;
   opacity: 0;
+}
+
+.skink-item-actions::before {
+  content: "";
+  flex: 1 1 0;
+  max-width: 24px;
+  margin-inline-end: calc(-1 * var(--between));
+}
+
+/* Why something failed stays on show, so there they go under it. */
+.skink-item-second:has(.skink-item-note-full) .skink-item-actions {
+  grid-row: 2;
+}
+
+.skink-item-actions,
+.skink-item-actions button {
   pointer-events: none;
 }
 
 .skink-pane-root .skink-item-actions button {
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover {
@@ -631,6 +669,9 @@
 
 :is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions {
   opacity: 1;
+}
+
+:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions button {
   pointer-events: auto;
 }
 
@@ -1274,6 +1315,13 @@
   color: var(--quiet);
 }
 
+/* True of all three, so it's said once, under them. */
+.skink-choice-note {
+  margin-block: 14px 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
 /* The one chosen is marked by its fill alone, like the open task. Before
    that, the first has only the keyboard's ring: nobody has chosen it. Nor by
    pointing: the question can open under a pointer that hasn't moved. */
@@ -1380,11 +1428,13 @@
   }
 
   .skink-item-actions {
-    position: static;
     opacity: 1;
-    pointer-events: auto;
-    margin-inline-start: auto;
+    margin-inline: auto 0;
     padding-inline-end: 16px;
+  }
+
+  .skink-item-actions::before {
+    display: none;
   }
 
   :is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
@@ -1393,6 +1443,7 @@
 
   .skink-pane-root .skink-item-actions button {
     min-height: 24px;
+    pointer-events: auto;
   }
 }
 

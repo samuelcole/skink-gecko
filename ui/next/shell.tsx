@@ -1053,10 +1053,34 @@ function useListState(list: TaskList | null): ListState {
   );
 }
 
+/** The list as it was before a new task asked where Skink's AI should run,
+ * for as long as that question is up: it fades in over a screen where nothing
+ * moves. Once a place is picked, the task opens. After a no you're back where
+ * you were, and the task waits in the list. A task that was already open when
+ * it asked stays open. */
+function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice): ListState {
+  const { asking, working } = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
+  const before = useRef({ list, state: now });
+  const held = useRef<string | null>(null);
+  const id = now.open;
+  if (before.current.list !== list || id === null || id === before.current.state.open) held.current = null;
+  else if (asking && now.modelWaiting.includes(id)) held.current = id;
+  // Neither waiting nor refused: there's an AI now, and it's on its way.
+  else if (held.current !== id || (!asking && (working || !(now.modelWaiting.includes(id) || now.runErrors[id])))) held.current = null;
+  const refused = held.current !== null && !asking && !!now.runErrors[held.current];
+  if (held.current === null) before.current = { list, state: now };
+  const was = before.current.state;
+  useLayoutEffect(() => {
+    if (refused) void list?.show(was.open);
+  }, [refused, list, was]);
+  return held.current === null ? now : was;
+}
+
 /** On screen from the first frame, before `agent` exists: guarded inside,
  * not skipped by a conditional mount, so no hook here runs conditionally. */
 function ListScreen({
   agent,
+  choice,
   disabled,
   draft,
   setDraft,
@@ -1064,6 +1088,7 @@ function ListScreen({
   setPermissionRequest,
 }: {
   agent: Agent | null;
+  choice: ModelChoice;
   disabled: boolean;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
@@ -1073,7 +1098,7 @@ function ListScreen({
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
   const trouble = useContext(Trouble);
-  const state = useListState(list);
+  const state = useUnmoved(list, useListState(list), choice);
   const open = state.items?.find(item => item.identifier === state.open);
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? (open.sessionId ?? "") : null;
@@ -1344,6 +1369,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         <Trouble value={phaseMessage(phase, phaseMessageText)}>
           <ListScreen
             agent={agent}
+            choice={choice}
             disabled={!ready}
             draft={draft}
             setDraft={setDraft}
@@ -1365,14 +1391,16 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             {choosing.error && !choosing.asking && (
               <span role="alert" data-testid="model-error">The download didn’t finish.</span>
             )}
-            {/* Where the AI runs, and the way to change it, in one. */}
+            {/* Where the AI runs, and the way to change it, in one. The
+                model's own name is a detail: read out, and on pointing. */}
             <button
               type="button"
               data-testid="model-change"
+              title={model.includes(" · ") && !(choosing.error && !choosing.asking) ? model : undefined}
               aria-label={model && !(choosing.error && !choosing.asking) ? `Skink’s AI: ${model}. Change` : undefined}
               onClick={() => choice.change()}
             >
-              {choosing.error && !choosing.asking ? "Try again" : model || "Set up Skink’s AI"}
+              {choosing.error && !choosing.asking ? "Try again" : model.split(" · ")[0] || "Set up Skink’s AI"}
             </button>
           </>
         )}
