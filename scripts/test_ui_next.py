@@ -92,6 +92,7 @@ The to-do list, with a scripted agent, needs no model either:
 Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
 
+- test_escape_closes_the_choice: like Not now, however often, and the app stays open.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
 - test_sharing_names_where_otari_is_now: "Share this conversation?" names
@@ -6536,6 +6537,36 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m = self.restart(m)
         self.wait_agent_ready(m)
         self.assertIsNone(self.question(m))
+
+    def test_escape_closes_the_choice(self):
+        """It did crash the app, once the person had clicked or typed. From a
+        button, from the address, with nothing focused, and more than once."""
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        js = lambda code, *values: m.execute_script(code, script_args=list(values))
+        asking = lambda: js("return document.querySelector('[data-testid=choice]').open")
+        typed = "half a task"
+        self.real_type(m, "[data-testid=add-input]", typed)
+        for where in ("choice-otari", "choice-server", "nothing", "choice-otari"):
+            with self.subTest(where=where):
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(asking, "the question")
+                if where == "choice-server":
+                    self.real_click(m, "[data-testid=choice-otari]")
+                    self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+                if where == "nothing":
+                    js("document.activeElement.blur()")
+                    m.execute_script("""
+                        const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                        tip.beginInputTransactionForTests(window);
+                        const key = new KeyboardEvent("", {key: "Escape", code: "Escape", keyCode: 27});
+                        tip.keydown(key); tip.keyup(key);
+                    """)
+                else:
+                    self.real_type(m, f"[data-testid={where}]", Keys.ESCAPE)
+                self.wait(lambda: not asking(), "Escape to close it")
+                self.assertEqual(js("return document.querySelector('[data-testid=add-input]').value"), typed)
+        self.assertIsNone(self.proc.poll())
 
     def test_the_choice_offers_otaris_new_address(self):
         """Someone who signed in before Otari moved is offered where it is now. Their sign-in is used while Otari takes it. Once
