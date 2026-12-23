@@ -553,13 +553,14 @@ export function connect(window) {
     }
   }
 
-  // Says so if the person clicked, typed or scrolled in the session's page on
-  // show in the last few seconds, and after `since`.
+  // Says so if the person clicked, typed or scrolled in the session's page, or
+  // a pop-up from it, in the last few seconds and after `since`.
   function inUse(session, since = 0) {
-    const shown = window.skinkPaneHost?.selected();
-    if (!SkinkAgent.holds() || SkinkAgent.lastInput <= since || !shown || shown.skinkTask !== session ||
-        shown.browserId !== SkinkAgent.lastInputIn) return null;
-    return { text: "The user is using the page. Don't act on it; tell the user what you would do and wait.", isError: true };
+    const used = [...window.document.querySelectorAll("browser")].some(b => {
+      const at = b.skinkTask === session && SkinkAgent.usedAt.get(b);
+      return at && at > since && SkinkAgent.holds(at);
+    });
+    return used && { text: "The user is using the page. Don't act on it; tell the user what you would do and wait.", isError: true };
   }
 
   async function openPane(session, args, signal) {

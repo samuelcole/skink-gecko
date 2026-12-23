@@ -3756,7 +3756,10 @@ class UINext(unittest.TestCase):
                                            f"inputSchema: {{type: 'object', properties: {{}}}}, {more}"
                                            f"async execute() {{ await fetch('/used/{name}'); return 'ok'; }}}});")
                 body = ("<!doctype html><title>Shop</title><h1>Shop</h1><script>" + tool("buy", "")
-                        + tool("look", "annotations: {readOnlyHint: true},") + "</script>").encode()
+                        + tool("look", "annotations: {readOnlyHint: true},") + "</script>")
+                if self.path == "/link":
+                    body += "<a href='/popup' target=_blank style='position:fixed;inset:0'>More</a>"
+                body = body.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
@@ -3828,10 +3831,12 @@ class UINext(unittest.TestCase):
         self.assertEqual(used, ["/used/look"])
 
         # Asked for after using the page, another one opens.
+        clicked = time.monotonic()
         click_page()
         done = send("Open the next one.", opening("/next"))
         self.wait(done, "the next page", timeout=30)
         self.assertEqual(showing(), base + "/next")
+        self.assertLess(time.monotonic() - clicked, 10, "too slow to show anything")
 
         # Left alone for a while, the page is the agent's to use again.
         self.wait(offered, "the next page's tools")
@@ -3840,6 +3845,18 @@ class UINext(unittest.TestCase):
         allow()
         self.wait(done, "the turn to end", timeout=30)
         self.assertEqual(used, ["/used/look", "/used/buy"])
+
+        # The click opened a page of its own: the one behind it is in use too.
+        done = send("Open the one with a link.", opening("/link"))
+        self.wait(done, "the page with a link", timeout=30)
+        self.wait(offered, "its tools")
+        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
+        allow(click_page)
+        self.wait(done, "the turn to end", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-popup")
+        pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
+        self.assertEqual((used, showing(), base + "/link" in pages),
+                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
 
 
 def alive(pid):
