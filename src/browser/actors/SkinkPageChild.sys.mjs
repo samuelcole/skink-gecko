@@ -481,7 +481,9 @@ export class SkinkPageChild extends JSWindowActorChild {
     const until = Date.now() + 10000;
     const place = () => {
       const r = range.getClientRects()[0];
-      return r && { top: r.top, bottom: r.bottom, scrolled: win.scrollY, inPage: r.top + win.scrollY };
+      let scrolled = 0;
+      for (let el = range.startContainer; el; el = el.parentNode) scrolled += el.scrollTop ?? 0;
+      return r && { top: r.top, bottom: r.bottom, scrolled, inPage: r.top + scrolled };
     };
     win.clearInterval(this.#watch);
     scroll();

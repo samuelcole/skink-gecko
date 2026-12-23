@@ -2198,10 +2198,11 @@ class UINext(unittest.TestCase):
         (folder / "news.html").write_text("""<!doctype html><meta charset=utf-8><title>News</title><style>
             html{overflow-anchor:none} body{margin:0;font:20px/40px sans-serif;background:#fff;color:#000}
             #popup{position:fixed;inset:0;z-index:1;background:#3366cc} .far{height:3000px}
-            #dark{background:#111;color:#eee;user-select:none}</style>
+            #box{height:200px;overflow:auto} #dark{background:#111;color:#eee;user-select:none}</style>
             <div id=ad></div><div class=far></div>
             <p id=passage>Nothing changes today. The <b>library</b> stays open until eight on Tuesdays. Parking is still free.</p>
-            <p id=dark>Doors close quietly.</p><div class=far></div><div id=popup hidden></div>""")
+            <p id=dark>Doors close quietly.</p>
+            <div id=box><div class=far></div><p>Bring a card with you.</p><div class=far></div></div><div class=far></div><div id=popup hidden></div>""")
         url = self.pages_server(folder) + "/news.html"
         m = self.run_app(ui_next=True, url=url)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -2288,6 +2289,18 @@ class UINext(unittest.TestCase):
         seen["left alone once the person scrolls"] = colors(words, "left") is None
         self.assertTrue(point(quote)["ok"])
         seen["back when asked again"] = right("again")
+        # As dragging the scroll bar does, which the page isn't told of as a click.
+        page("scrollBy(0, -1500)")
+        time.sleep(0.6)
+        grow()
+        time.sleep(0.6)
+        seen["left alone after the scroll bar"] = colors(words, "bar") is None
+        self.assertTrue(point("Bring a card with you")["ok"])
+        seen["in view in a part that scrolls"] = comes(lambda: shows("Bring a card with you", "box", marked))
+        page("document.getElementById('box').scrollTop = 0")
+        time.sleep(0.8)
+        seen["left alone in a part that scrolls"] = page("return document.getElementById('box').scrollTop") == 0
+        self.assertTrue(point(quote)["ok"])
 
         self.assertFalse(point("the library is closed")["ok"])
         seen["kept when other words aren't there"] = right("missing")
