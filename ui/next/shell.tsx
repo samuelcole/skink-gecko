@@ -123,8 +123,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [boots, setBoots] = useState(0);
   const [model, setModel] = useState("");
   const [missing, setMissing] = useState(false);
-  // An agent that started with an online model can't use memory, even after a
-  // change to the local one. Once nothing is running, a new one takes over.
+  // An agent that started without memory can't use it later. Once nothing is
+  // running, a new one takes over.
   const replaceAgent = async () => {
     const list = listRef.current;
     if (!list) return;
@@ -1331,7 +1331,7 @@ const MEMORY_WORDS = {
   room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
 };
 
-/** Whether Skink can remember, or "" when the model is online or isn't there.
+/** Whether Skink can remember, or "" when there's no model yet.
  * `about` is whatever changes that. */
 function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
   const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");

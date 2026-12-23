@@ -14,8 +14,8 @@
 // The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS, so the agent itself asks before every
-// site-tool call. With the local model memory is always on, and
-// "memory.getState" downloads its service; an online one never uses it. Only initialize, session/new, session/load,
+// site-tool call. Memory is always on, one for every model, and
+// "memory.getState" downloads its service. Only initialize, session/new, session/load,
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
@@ -1003,7 +1003,7 @@ export function connect(window) {
   async function startOnline(route, token, onSpawn) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
-    const options = { browserApprovals: false, memory: false, onSpawn, grant };
+    const options = { browserApprovals: false, onSpawn, grant };
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
@@ -1447,18 +1447,17 @@ export function connect(window) {
     return useByDefault(LOCAL_ROUTE, result);
   }
 
-  // Only once the local model itself is there: the two never download at the
-  // same time, and nobody who only uses an online model needs this.
+  // The local model comes first: the two never download at the same time.
   async function memoryState() {
-    if (defaultRoute?.provider !== "Local" || modelJobs.size || modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())) return { enabled: false, install: null };
+    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
     if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
-    // This agent started without memory, with an online model or before the
-    // file could be written. The shell starts another once nothing is running.
+    // This agent started without memory, because the file couldn't be written
+    // or the service didn't start. The shell starts another once nothing is running.
     if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
     const liveProc = proc;
     const service = await memoryDownload();
-    if (proc !== liveProc || defaultRoute?.provider !== "Local") return { enabled: false, install: null };
+    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
     service.ensureInstalled();
     const install = service.status();
     if (install.state !== "installed" || memoryWorks) return { enabled: true, install };
@@ -1561,7 +1560,7 @@ export function connect(window) {
         try {
           // backgroundLoad only for the local model: an online agent sends
           // no model state at all, which already reads as ready.
-          memoryOn = !online && await turnMemoryOn();
+          memoryOn = await turnMemoryOn();
           if (attempt !== token) return onSpawn(null);
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,

@@ -191,7 +191,7 @@ export async function startAgent(model, gateway, options = {}) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
-  if (memory && PathUtils.isAbsolute(model)) {
+  if (memory && model !== "--setup") {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
@@ -1169,6 +1169,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     try {
       win.document.getElementById("model-file").textContent = "Default · ChatGPT · " + service.label + " · Manage providers…";
       const proc = await startAgent("--gateway", service.gateway, {
+        memory: false,
         grant: grantSavedChoice({ provider: "ChatGPT", account: service.account }) });
       this.chatGPT = service;
       proc.wait().finally(() => service.close()).catch(() => {});
@@ -1187,6 +1188,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     await checkMovedSignIn(win, api);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
     return startAgent("--gateway", { api, model, key }, {
+      memory: false,
       grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
   }
   historyLoads = new Map();

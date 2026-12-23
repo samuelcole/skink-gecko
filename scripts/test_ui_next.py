@@ -6393,8 +6393,8 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
         """Items wait while memory starts, and the model changes twice. Each
-        runs, in order, on the one that was chosen when it was sent. Memory
-        keeps what the model on this computer got, and nothing else."""
+        runs, in order, on the one that was chosen when it was sent. They all
+        share one memory: the online one gets what the local one was told."""
         server = self.stand_in()
         m = self.start_waiting(server)
         agents = self.agents()
@@ -6409,13 +6409,15 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-waiting")
 
         facts = lambda: [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
-        self.wait(lambda: len(facts()) == 4, "the four local ones to be done", 90)
-        self.assertEqual(facts(), [f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks", "pine shelves")])
+        self.wait(lambda: len(facts()) == 5, "all five to be done", 90)
+        self.assertEqual(facts(), [*(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
+                                   "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
         self.assertEqual(len(self.chats(server)), 1)
         self.assertIn("Name a flower", self.chats(server)[0]["body"])
-        for wood in ("birch", "maple", "oak", "pine"):
-            self.assertNotIn(wood, self.chats(server)[0]["body"])
+        for wood in ("birch", "maple", "oak"):
+            self.assertIn(wood, self.chats(server)[0]["body"])
+        self.assertNotIn("pine", self.chats(server)[0]["body"], "that was sent later")
         self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
@@ -6423,7 +6425,7 @@ class UINext(unittest.TestCase):
         self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
         self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
-        self.assertEqual(len(facts()), 4)
+        self.wait(lambda: len(facts()) == 6, "that one to be remembered too")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_an_item_whose_model_is_gone_stays(self):
@@ -8450,8 +8452,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_moving_a_chat_that_remembered_online(self):
         """What an online server gets from a chat that recalled something on
-        this computer: the messages and replies, as the question says, but
-        never the memories Skink looked up for them."""
+        this computer: the messages and replies, as the question says, and
+        what Skink remembers that fits the new message. What it looked up for
+        the earlier ones isn't sent again."""
         server = self.stand_in()
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
         self.wait_agent_ready(m)
@@ -8487,16 +8490,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
-        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.")
+        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.",
+                             "Other chats and credentials stay private. Skink may also send things it remembers that fit what you ask.")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
         self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
         self.assertEqual(len(server.requests), 1)
         body = server.requests[0]["body"]
         (self.output / "moved-online.json").write_text(body)
-        self.assertIn("What wood do I like?", body)
-        self.assertNotIn("Recalled memories", body)
-        self.assertNotIn("cedar", body)
-        self.assertEqual(facts(), kept, "what's said to an online model isn't saved")
+        said = [message["content"] for message in json.loads(body)["messages"] if message["role"] == "user"]
+        self.assertTrue(said[0].startswith("What wood do I like? CALL"), said[0])
+        self.assertNotIn("Recalled memories", json.dumps(json.loads(body)["messages"][:-1]))
+        self.assertIn("Recalled memories", said[-1])
+        self.assertIn("I prefer cedar bookshelves over walnut ones.", said[-1])
+        self.assertEqual(facts(), [*kept, "And for a desk?"])
 
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()
