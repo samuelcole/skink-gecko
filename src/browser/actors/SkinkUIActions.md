@@ -128,9 +128,9 @@ window. There are two:
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks "Share this
   conversation?" before a conversation moves to another provider, and returns
-  `null` after a no. Moving to the local model, or to another model from the
-  same provider and account, doesn't ask. Without a record of which model had
-  the conversation it always asks, unless none has had it yet.
+  `null` after a no. Moving to the local model never asks. Another model from
+  the same provider and account doesn't either, as long as there's a record of
+  which model had the conversation, or none has had it yet.
 
 The chosen model is kept per conversation in the old UI's own record
 (`skink.chatRoute.<session>`), so a conversation moved to the local model in
