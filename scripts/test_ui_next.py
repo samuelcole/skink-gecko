@@ -1515,6 +1515,30 @@ class UINext(unittest.TestCase):
         self.assertEqual(after[0]["color"], before[0]["color"],
                           "a row that isn't open must still read as transparent, not a visible bar, under forced colors")
 
+    def test_the_open_rows_look_by_computed_style(self):
+        """C11 of the review list. Earlier marking checks (test_the_open_
+        row_is_marked) read data-open and aria-current, not whether CSS
+        actually paints anything different for them — a broken
+        [data-open] selector (shell.css) would still pass those. This
+        reads the open row's own fill and bar by computed style instead,
+        on the open row alone."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "first")
+        self.add_item(m, "second")
+        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+        self.wait(lambda: self.rows(m)[1]["open"], "the second item open")
+        look = m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=item]')].map(li => {
+                const s = getComputedStyle(li);
+                return {open: li.dataset.open === "true", fill: s.backgroundColor, bar: s.borderInlineStartColor};
+            });
+        """)
+        self.assertEqual([row["open"] for row in look], [False, True])
+        self.assertNotEqual(look[0]["fill"], look[1]["fill"], "only the open row gets the fill")
+        self.assertNotEqual(look[0]["bar"], look[1]["bar"], "only the open row gets the bar")
+
     def test_side_columns_depend_only_on_window_width(self):
         """A7 of the review list, CSS only. The list's and the
         conversation's own widths follow the window's width alone — the
