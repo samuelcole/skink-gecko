@@ -1274,13 +1274,19 @@ class UINext(unittest.TestCase):
         self.add_item(m, "ask me")
         self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "the first to start")
         self.assertEqual(marks(), [False, False], "Skink is on one, and the other waits its turn")
-        before = lefts()
+        self.assertEqual(lefts()[0], lefts()[1], "both names must start aligned before any mark")
         self.screenshot(m, f"{self._testMethodName}-working")
         (self.data_root / "go").touch()
-        # The question opens its own task; the list reads its marks either way.
+        # The question opens its own task, narrowing the list to its own
+        # column — a real, independent width change (not a side effect of
+        # the mark itself) that this test must not compare across: the
+        # first item's name legitimately sits at a different pixel once
+        # the list is narrow than it did at full width. What a mark must
+        # not do is shift its own row out of line with the other one
+        # (neither row's own mark changes the list's width).
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
         self.wait(lambda: marks() == [True, True], "marks for an answer and for a question")
-        self.assertEqual(lefts(), before, "a mark must not move the names")
+        self.assertEqual(lefts()[0], lefts()[1], "a mark must not move one row's name out of line with the other's")
         self.screenshot(m, f"{self._testMethodName}-marked")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
@@ -1690,11 +1696,16 @@ class UINext(unittest.TestCase):
         self.assertEqual(showing(), hours + "#tuesday")
         listed()
 
-        # Pointed at while the list was on show: in view once the item is.
+        # Pointed at while a different item was open: in view once this one is.
+        # There's no back button in the three-column shell to clear the open
+        # item first, so whatever was already on show (from the step above)
+        # is still on show here too — a background item's own page must
+        # leave that alone, not replace it.
+        shown_before = showing()
         results = ask([["webpane_open", {"url": hours}], ["webpane_read", {}], point], stay=True)
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
-        self.assertIsNone(showing(), "a background item must not take over the window")
+        self.assertEqual(showing(), shown_before, "a background item must not take over the window")
         m.execute_script("document.querySelector('[data-testid=item]:last-child').scrollIntoView()")
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
@@ -2878,9 +2889,11 @@ class UINext(unittest.TestCase):
         self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(server.requests, [], "a yes alone sends nothing either")
-        m.execute_script("document.querySelector('[data-testid=composer-input]').focus()")
         self.run_item(m, "Name a flower")
-        self.wait(lambda: "Noted." in m.execute_script("return document.getElementById('root').innerText"), "the answer", 30)
+        # The answer renders in the conversation's own column
+        # (#conversation-root), a separate node from the list (#root).
+        self.wait(lambda: "Noted." in m.execute_script("return document.getElementById('conversation-root').innerText"),
+                  "the answer", 30)
         self.screenshot(m, "online-yes")
         self.assertTrue(server.requests)
         self.assertTrue(all(r["key"] == "Bearer first-key" for r in server.requests))
