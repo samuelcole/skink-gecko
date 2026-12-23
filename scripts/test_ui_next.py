@@ -94,6 +94,8 @@ record every request, need no model either:
 
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
+- test_sharing_names_where_otari_is_now: "Share this conversation?" names
+  the server messages go to, for a sign-in from before Otari moved.
 - test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_an_online_model_asks_first: a provider chosen in the old UI starts
@@ -6044,6 +6046,32 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
+
+    def test_sharing_names_where_otari_is_now(self):
+        """With a sign-in from before Otari moved. The yes is kept under the old address, so an earlier one still counts."""
+        there = self.enterContext(otari.StandIn())
+        self.addCleanup(there.shutdown)
+        m = self.run_app(ui_next=True)
+        js = lambda code, *values: m.execute_script(code, script_args=list(values))
+        there.attach(js)
+        there.sign_in(js, "old-key")
+        first = self.stand_in()
+        self.sign_in(m, first, "first-key")
+        self.choose_in_old_ui(m, first)
+        self.connect(m)
+        opened = self.request(m, "open", 1)
+        self.answer_question(m, True, "Use Otari?", first.api)
+        self.assertEqual(opened(), {"value": None})
+        session = self.new_session(m)
+        to = {"provider": "Otari", "destination": otari.SAVED, "model": "mistralai/mistral-large-4"}
+        for yes in (False, True):
+            moved = self.request(m, "selectChatModel", session, to)
+            self.answer_question(m, yes, "Share this conversation?", f"at https://{otari.NOW}/api/v1?",
+                                 "Replies may include things Skink remembered.")
+            self.assertEqual(moved(), {"value": "Otari · mistralai/mistral-large-4" if yes else None})
+        self.assertEqual(self.request(m, "selectChatModel", session, to)(), {"value": "Otari · mistralai/mistral-large-4"})
+        self.assertIsNone(self.question(m))
+        self.assertEqual(there.log, [], "nothing goes until the next message")
 
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""

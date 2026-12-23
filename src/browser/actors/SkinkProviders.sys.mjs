@@ -137,12 +137,17 @@ export function confirmChatGPT(win) {
     "This choice is saved until you change providers.");
 }
 
-export function confirmShare(win, { name, destination }) {
+// Where a route's messages go now. Its destination stays the address the
+// sign-in has, which chats and a yes are kept under.
+const serverFor = ({ provider, destination }) => provider === "Otari" ? requestApi(destination) : destination;
+
+export function confirmShare(win, route) {
   return Services.prompt.confirm(win, "Share this conversation?",
-    "Switch this chat to " + name + " at " + destination + "? " +
+    "Switch this chat to " + route.name + " at " + serverFor(route) + "? " +
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
-    "including any page content or tool results in them. The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, saved memories and credentials stay private.");
+    "including any page content or tool results in them. Replies may include things Skink remembered. " +
+    "The new provider also receives tool definitions " +
+    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private.");
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
@@ -213,12 +218,9 @@ export function agreeToUse(win, route) {
     // Unreadable is not a yes.
   }
   if (!sameAccount(yes, route)) {
-    const otari = route.provider === "Otari";
-    const using = otari ? " using your Otari sign-in" : " using your ChatGPT plan";
-    // Where it goes now. The yes is kept under the address the sign-in has.
-    const server = otari ? requestApi(route.destination) : route.destination;
+    const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
     if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
-      "When you run a to-do item or send a message, Skink will send it to " + server + using +
+      "When you run a to-do item or send a message, Skink will send it to " + serverFor(route) + using +
       ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;
