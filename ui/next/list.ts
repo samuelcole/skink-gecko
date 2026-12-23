@@ -48,7 +48,7 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
-const NO_MODEL = "This hasn't started, because Skink's AI isn't set up yet. Start it again to set that up.";
+const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
@@ -103,6 +103,7 @@ export class TaskList {
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
+  #hushed = 0;
   #stopTask: Unsubscribe;
 
   /** `askForModel` resolves true once there's a model to use, or to what
@@ -205,7 +206,21 @@ export class TaskList {
   #set(change: Partial<ListState>): void {
     if (this.#disposed) return;
     this.#state = { ...this.#state, ...change };
-    for (const listener of [...this.#listeners]) listener();
+    if (!this.#hushed) for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** With no model set up, a new item is told of only once it's on the list,
+   * open and asking for one: one change, so nothing shows of it before the
+   * question does. */
+  async #atOnce(add: () => Promise<Sent>): Promise<Sent> {
+    if (!this.#modelMissing) return add();
+    this.#hushed++;
+    try {
+      return await add();
+    } finally {
+      this.#hushed--;
+      this.#set({});
+    }
   }
 
   #item(id: string): Item | undefined {
@@ -300,7 +315,11 @@ export class TaskList {
 
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
-  async ask(text: string, stay = false): Promise<Sent> {
+  ask(text: string, stay = false): Promise<Sent> {
+    return this.#atOnce(() => this.#ask(text, stay));
+  }
+
+  async #ask(text: string, stay: boolean): Promise<Sent> {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
@@ -336,7 +355,11 @@ export class TaskList {
   }
 
   /** Puts a suggestion on the list and starts it, as `ask` does. */
-  async accept(id: string): Promise<boolean> {
+  accept(id: string): Promise<Sent> {
+    return this.#atOnce(() => this.#accept(id));
+  }
+
+  async #accept(id: string): Promise<Sent> {
     let item = "";
     const added = await this.#settleSuggestion(id, async () => {
       item = (await this.#client.acceptSuggestion(id)).identifier;
