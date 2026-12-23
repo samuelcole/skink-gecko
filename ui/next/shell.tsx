@@ -447,6 +447,19 @@ function Row({
     return () => clearTimeout(timer);
   }, [done, busy, disabled, open, id, list]);
 
+  // A task becoming open — by a click, by Enter adding it, or any other
+  // way — brings its own row into view, moving as little as possible.
+  // Opening also narrows the list to its own column, rewrapping every
+  // row's own name and so changing its height and position: a frame,
+  // not this same effect, so it reads where the row ends up once that
+  // reflow (elsewhere in the tree, its own effect) has already applied,
+  // not before.
+  useEffect(() => {
+    if (!open) return;
+    const raf = requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
   async function remove() {
     const row = rowRef.current;
     const wasHere = !!row?.contains(document.activeElement);

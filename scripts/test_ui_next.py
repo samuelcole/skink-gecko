@@ -1664,6 +1664,68 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: marks() == [False, True], "a ticked-off task to lose its mark")
 
+    def test_opening_a_row_brings_it_into_view(self):
+        """A task becoming open — by a click, by Enter adding it, or any
+        other way — must bring its own row into view, after the list has
+        its new (narrower) width, not before: opening narrows the list
+        from the full window to its own column, rewrapping every row's
+        own name and so changing its height and position, and a scroll
+        decided before that reflow lands on the wrong row. It moves as
+        little as possible (block: "nearest"), and never scrolls the
+        list at any other time."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        in_view = lambda index: m.execute_script("""
+            const rows = document.querySelectorAll('[data-testid=item]');
+            const list = document.querySelector('.skink-list').getBoundingClientRect();
+            const r = rows[arguments[0]].getBoundingClientRect();
+            return r.top < list.bottom && r.bottom > list.top;
+        """, script_args=[index])
+        for width in (1280, 800):
+            for i in range(24):
+                self.add_item(m, f"say the plumber about the kitchen tap, item {i}, and whether Thursday morning still works for him")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "all settled", timeout=30)
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda w=width: m.execute_script("return window.innerWidth") == w, f"{width}px")
+            m.execute_script("document.querySelectorAll('[data-testid=item]')[14].scrollIntoView({block: 'center'})")
+            self.real_click(m, "[data-testid=item]:nth-child(15) [data-testid=item-open]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "open")
+            self.wait(lambda: in_view(14), f"at {width}px, the clicked row to end up in view, not off the bottom or top")
+            self.screenshot(m, f"{self._testMethodName}-{width}-clicked")
+
+            # Scrolled away, then a new task (opened as soon as it's
+            # added) must bring its own row into view too.
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            self.real_type(m, "[data-testid=add-input]", "say a new one" + Keys.ENTER)
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('.skink-conversation .skink-item-head h2')?.innerText") == "say a new one", "new, open")
+            self.wait(lambda: in_view(24), f"at {width}px, a newly added (and opened) task's own row to come into view too")
+            self.screenshot(m, f"{self._testMethodName}-{width}-new")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed again")
+
+            # Not scrolled at any other time: ticking a row off, without
+            # opening it, must not move the list at all, even though
+            # that row is sitting well below the top.
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 1")
+            before = m.execute_script("return document.querySelector('.skink-list').scrollTop")
+            self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+            time.sleep(0.5)
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-list').scrollTop"), before,
+                              "ticking a row off, without opening it, must not scroll the list")
+            self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+            # Remove everything before the next width, so item counts and
+            # indices start clean.
+            while self.rows(m):
+                before = len(self.rows(m))
+                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
+                self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
+            self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
+
     def test_the_open_row_is_marked(self):
         """Exactly one row, or none, carries the open mark (a filled
         background plus a solid inline-start bar, aria-current="true" on
