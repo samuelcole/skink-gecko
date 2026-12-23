@@ -509,6 +509,8 @@ check "model_place.take/release work end to end with the real slot.sh" "$(printf
 # mean anything is refused rather than leaving every client waiting forever.
 rc=0; "$one" model -- true <&- 2>/dev/null || rc=$?
 check "a caller with stdin closed still gets a place" 0 "$rc"
+rc=0; out=$("$one" model --hold <&- 2>/dev/null) || rc=$?
+check "--hold with stdin closed is refused, not told it's ready" "2 " "$rc $out"
 for bad in 0 two; do
   rc=0; SKINK_MODEL_COUNT=$bad "$one" status >/dev/null 2>&1 || rc=$?
   check "a place count of '$bad' is refused" 2 "$rc"

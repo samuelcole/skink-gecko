@@ -339,7 +339,10 @@ claim() {
   # The caller's real stdin, saved before the order list below takes over
   # fd 0: without this, a command run through run, tool or model gets the
   # list of places as its own stdin instead.
-  { exec 8<&0; } 2>/dev/null || exec 8</dev/null # no stdin at all: use an empty one
+  if ! { exec 8<&0; } 2>/dev/null; then
+    [ -z "$hold" ] || { echo "slot.sh: --hold needs a pipe on stdin, held open for as long as the place is wanted" >&2; exit 2; }
+    exec 8</dev/null # no stdin at all: give the command an empty one
+  fi
   while :; do
     [ -e "$ticket" ] || ticket=$(lockf -k -s "$queue/lock" "$self" __ticket "$queue" $$)
     if [ -n "$hold" ]; then
