@@ -21,7 +21,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from marionette_driver.errors import NoSuchWindowException
+from marionette_driver.errors import JavascriptException, NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
@@ -698,13 +698,18 @@ class Skink(unittest.TestCase):
                 "SKINK_AGENT_SERVICE_GOOSE_PATH_ROOT": str(data)}, check=True)
 
     def ui(self, code, *values):
-        result = self.m.execute_async_script("""
+        try:
+            result = self.m.execute_async_script("""
           const [code, values, done] = arguments;
           const g = document.getElementById("chat")?.browsingContext?.currentWindowGlobal;
           if (!g) return done({reloading: true});
           g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName:"skink", newSandbox:true, timeout:5000})
             .then(value => done({value}), e => done(/destroyed before query/.test(e) ? {reloading: true} : {error: String(e)}));
         """, script_args=[code, list(values)])
+        except JavascriptException as e:
+            if "Document was unloaded" in str(e):  # it reloaded while this ran
+                raise ChatReloading("the chat was reloading") from e
+            raise
         if result.get("reloading"):
             raise ChatReloading("the chat was reloading")
         if "error" in result:
