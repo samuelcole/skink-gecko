@@ -3,7 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ModelChoice, Place } from "./choice.ts";
+import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
+import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
 
@@ -41,7 +42,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
   async function pick(place: Place) {
     if (place !== "otari") return choice.choose(place);
     const known = await servers().catch(() => []);
-    setServer(known.at(-1) ?? "https://otari.ai");
+    setServer(offeredServer(known));
   }
 
   // A failed sign-in comes back to the address that was typed.
@@ -79,6 +80,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
             Otari server
             <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
           </label>
+          <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
           <small>Skink opens its sign-in page beside this list.</small>
           <div>
             <button type="submit" data-testid="choice-connect">

@@ -213,9 +213,12 @@ export function agreeToUse(win, route) {
     // Unreadable is not a yes.
   }
   if (!sameAccount(yes, route)) {
-    const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
+    const otari = route.provider === "Otari";
+    const using = otari ? " using your Otari sign-in" : " using your ChatGPT plan";
+    // Where it goes now. The yes is kept under the address the sign-in has.
+    const server = otari ? requestApi(route.destination) : route.destination;
     if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
-      "When you run a to-do item or send a message, Skink will send it to " + route.destination + using +
+      "When you run a to-do item or send a message, Skink will send it to " + server + using +
       ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;

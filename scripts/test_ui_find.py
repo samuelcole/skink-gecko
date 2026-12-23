@@ -56,7 +56,7 @@ class UIFind(UINext):
     def start(self, url: str = None) -> Marionette:
         m = self.run_app(ui_next=True, url=url)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "the list")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "the list")
         if url:
             self.arrived(m, url)
         return m
@@ -179,11 +179,11 @@ class UIFind(UINext):
 
     def test_find_from_the_box_and_on_a_phone(self):
         m = self.start(self.serve() + "/birds")
-        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+        self.real_type(m, "[data-testid=add-input]", "half a thought")
         self.open_bar(m)
         self.type(m, "heron")
         self.says(m, "1 of 3 matches")
-        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "half a thought")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "half a thought")
         m.execute_script("window.resizeTo(390, 800)")
         self.wait(lambda: self.bar(m)["window"] <= 390, "a phone's width")
         self.fits(self.bar(m), 0)
@@ -231,11 +231,11 @@ class UIFind(UINext):
         m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[site + "/fish"])
         self.arrived(m, site + "/fish")
         self.open_bar(m)
-        self.real_type(m, "[data-testid=composer-input]", "half")
+        self.real_type(m, "[data-testid=add-input]", "half")
         self.assertIsNotNone(self.bar(m), "the bar stays while the person types to Skink")
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[self.tab(m)])
         self.arrived(m, site + "/birds")
-        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input")
         self.closed(m)
 
         # Firefox's quick find: a slash in the page.

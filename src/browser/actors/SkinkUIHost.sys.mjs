@@ -892,6 +892,10 @@ export function connect(window) {
     liveProc.wait().finally(() => service.close()).catch(() => {});
   }
 
+  // Sign-ins from before Otari's API moved that it has refused, by account.
+  // They stay saved until choosing Otari has signed in again.
+  const refusedSignIns = new Set();
+
   // Asks if it has to, then starts the saved online provider. Returns null
   // after a no: nothing has started and no request has been made.
   async function startOnline(route, token, onSpawn) {
@@ -901,7 +905,10 @@ export function connect(window) {
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
-      await checkMovedSignIn(window, api);
+      await checkMovedSignIn(window, api).catch(error => {
+        refusedSignIns.add(route.account);
+        throw error;
+      });
       if (attempt !== token) return null;
       return { route, proc: await startAgent("--gateway", { api, model, key }, options) };
     }
@@ -1167,7 +1174,7 @@ export function connect(window) {
 
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
-    const { otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let page = null;
     const otari = otariServices(async url => {
       page = await window.skinkPaneHost.open(url, { window: true });
@@ -1176,10 +1183,15 @@ export function connect(window) {
       job.progress("Sign in to Otari beside this");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
-    const saved = () => [...savedGateways().keys()].find(api => new URL(api).host === hostOf(address));
+    // The sign-in for this server, or one from before Otari's API moved here.
+    const find = apis => apis.find(api => new URL(api).host === hostOf(address)) ??
+      apis.find(api => new URL(otariRequestApi(api)).host === hostOf(address));
+    const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
     async function signIn() {
       try {
-        const result = await otari("otari.connectChat", [address]);
+        // One that was refused is replaced under its own address, because the
+        // agent files that server's chats by it.
+        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
         if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
@@ -1200,6 +1212,7 @@ export function connect(window) {
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
+        if (error?.name === "SkinkSignInRefused") refusedSignIns.add(route.account);
         // A sign-in the server no longer takes is replaced once, unless web
         // search uses it too.
         if (again || job.cancelled || error?.name !== "NotAllowedError" || !otari("otari.chatServers", []).includes(api)) throw error;
@@ -1262,7 +1275,7 @@ export function connect(window) {
       return await (place === "otari" ? chooseOtari(job, address) : chooseChatGPT(job));
     } catch (error) {
       if (job.cancelled) return false;
-      return { error: error instanceof Told ? error.message
+      return { error: error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
         : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
         : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
