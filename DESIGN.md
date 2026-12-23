@@ -1,0 +1,276 @@
+---
+version: alpha
+name: Skink
+description: The visual design of Skink Gecko's window, in light and dark.
+colors:
+  light:
+    mat: "#e8eae4"
+    pressed: "#d8ddd4"
+    type: "#fdfefb"
+    reply: "#f1f4ee"
+    suggestion: "#dde2d8"
+    ink: "#1d332b"
+    quiet: "#53615a"
+    dismiss: "#66756d"
+    needs-you: "#a33808"
+    field-line: "#77847c"
+    tick: "#66756d"
+    button: "#1d4a3a"
+    on-button: "#fbfcf8"
+    focus: "#1d4a3a"
+    page-edge: "#1d332b1f"
+    page-shadow: "#1d332b24"
+  dark:
+    mat: "#1f2724"
+    pressed: "#303b36"
+    type: "#35413b"
+    reply: "#2b3631"
+    suggestion: "#28322d"
+    ink: "#e2e7df"
+    quiet: "#a3afa7"
+    dismiss: "#8b988f"
+    needs-you: "#f39a63"
+    field-line: "#84958b"
+    tick: "#7f8f86"
+    button: "#cfdcd0"
+    on-button: "#18211d"
+    focus: "#a9cbb5"
+    page-edge: "#ffffff26"
+    page-shadow: "#00000066"
+typography:
+  whats-next:
+    fontFamily: Georgia, serif
+    fontSize: 32px
+    fontWeight: 400
+    lineHeight: 40px
+    letterSpacing: -0.025em
+  question:
+    fontFamily: Georgia, serif
+    fontSize: 36px
+    fontWeight: 400
+    lineHeight: 44px
+    letterSpacing: -0.03em
+  your-words:
+    fontFamily: Georgia, serif
+    fontSize: 17px
+    fontWeight: 400
+    lineHeight: 23px
+    letterSpacing: -0.01em
+  your-words-open-space:
+    fontFamily: Georgia, serif
+    fontSize: 24px
+    fontWeight: 400
+    lineHeight: 32px
+    letterSpacing: -0.02em
+  answer-open-space:
+    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif
+    fontSize: 16px
+    fontWeight: 400
+    lineHeight: 26px
+  answer:
+    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif
+    fontSize: 14px
+    fontWeight: 400
+    lineHeight: 21px
+  interface:
+    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif
+    fontSize: 13px
+    fontWeight: 400
+    lineHeight: 18px
+  small:
+    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 18px
+rounded:
+  row: 7px
+  control: 8px
+  page: 10px
+  whats-next: 12px
+spacing:
+  small: 8px
+  medium: 16px
+  between-entries: 26px
+  between-entries-open-space: 34px
+  above-page: 56px
+  list-width: 216px
+  conversation-width: 288px
+  open-space-width: 760px
+  reading-width: 620px
+motion:
+  move:
+    duration: 300ms
+    delay: 0ms
+    timingFunction: cubic-bezier(0.3, 0.7, 0.2, 1)
+components:
+  window-light:
+    backgroundColor: "{colors.light.mat}"
+    textColor: "{colors.light.quiet}"
+    typography: "{typography.interface}"
+  window-dark:
+    backgroundColor: "{colors.dark.mat}"
+    textColor: "{colors.dark.quiet}"
+    typography: "{typography.interface}"
+  open-task-light:
+    backgroundColor: "{colors.light.pressed}"
+    textColor: "{colors.light.ink}"
+    rounded: "{rounded.row}"
+  open-task-dark:
+    backgroundColor: "{colors.dark.pressed}"
+    textColor: "{colors.dark.ink}"
+    rounded: "{rounded.row}"
+  needs-you-light:
+    backgroundColor: "{colors.light.mat}"
+    textColor: "{colors.light.needs-you}"
+  needs-you-dark:
+    backgroundColor: "{colors.dark.mat}"
+    textColor: "{colors.dark.needs-you}"
+  whats-next-light:
+    backgroundColor: "{colors.light.type}"
+    textColor: "{colors.light.ink}"
+    typography: "{typography.whats-next}"
+    rounded: "{rounded.whats-next}"
+  suggestion-light:
+    backgroundColor: "{colors.light.suggestion}"
+    textColor: "{colors.light.ink}"
+    typography: "{typography.your-words}"
+    rounded: "{rounded.page}"
+  reply-light:
+    backgroundColor: "{colors.light.reply}"
+    textColor: "{colors.light.ink}"
+    typography: "{typography.your-words}"
+    rounded: "{rounded.page}"
+  whats-next-dark:
+    backgroundColor: "{colors.dark.type}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.whats-next}"
+    rounded: "{rounded.whats-next}"
+  suggestion-dark:
+    backgroundColor: "{colors.dark.suggestion}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.your-words}"
+    rounded: "{rounded.page}"
+  reply-dark:
+    backgroundColor: "{colors.dark.reply}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.your-words}"
+    rounded: "{rounded.page}"
+  button-light:
+    backgroundColor: "{colors.light.button}"
+    textColor: "{colors.light.on-button}"
+    rounded: "{rounded.control}"
+    height: 32px
+  button-dark:
+    backgroundColor: "{colors.dark.button}"
+    textColor: "{colors.dark.on-button}"
+    rounded: "{rounded.control}"
+    height: 32px
+---
+
+# Skink
+
+## Overview
+
+This is what the new window should look like. The app doesn't match all of it yet; where they differ, build toward this file.
+
+Skink is for people with work to do, who care how it's done. It should be elegant and simple, with clarity and room to breathe, and it should make you want to make things.
+
+**Skink is the frame. The web page is the picture.** People made the web, and their pages are the liveliest thing on the screen. Everything of Skink's is one quiet surface around them, like the mat around a print: the list, the address and the conversation sit directly on it, with no panels, cards or dividing lines. When you're choosing between making Skink more noticeable and making the page more noticeable, choose the page.
+
+From field notes, take the manner: what you wanted, what was found, and where. Take none of the props. No paper, texture, stamps, tape or handwriting. For restraint, look at the app Things.
+
+Skink's site has [its own design](https://github.com/samuelcole/skink-web/blob/main/DESIGN.md), which looks different.
+
+The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're pictures of the design, not code to copy. Open `index.html#start`, or any name listed in `screens.js`, and `choice.html#choice`, `#otari`, `#signin`, `#waiting`, `#failed` or `#otarifailed`. Add `-dark` for dark. The people, shops and sites in them are made up, and the sign-in page is a stand-in, not Otari's own. The *Walden* text is in the public domain.
+
+## Colors
+
+- **Mat:** the whole window. There is only one surface.
+- **Ink** for what matters now: the open task, the latest answer, and buttons. **Quiet** for the rest, including tasks that aren't open.
+- **Places to type** are lighter than the mat, with a thin edge. "What's next?" is the brightest thing in the open space. The reply is softer, because it's always beside the page and would compete with it. The address box has no fill at all.
+- **Suggestions on the start screen** have a quiet fill that's always there, so they look pressable before you point at them. In light it's a shade darker than the mat; in dark, a shade lighter. Pointing at one makes the fill stronger.
+- **Orange** means one thing: a task needs you. Never use it for decoration, errors or emphasis. It always comes with words.
+- **Green** fills the one main button on a screen: Go, Send, Connect, Allow once. Other actions are plain words, except dismissing a suggestion, which is a small x.
+
+Dark is designed, not inverted: a green-black mat, soft off-white ink and a lighter orange.
+
+**Skink never recolors a page.** It doesn't tint, dim or invert one, in light or in dark. In dark mode, sites are told so, and one that has its own dark version shows it. A site without one stays as bright as its maker drew it.
+
+Text has a contrast of at least 4.5:1, including the hint in "What's next?", which is quiet. The outlines of "What's next?" and the reply, the check circles and the x have at least 3:1. The line around the address box is deliberately fainter; its text identifies it.
+
+## Typography
+
+Your words are in Georgia, wherever they're read as writing: the box, the conversation, the reply. So are "What's next?" and a question that takes the whole window. Skink's answers, and everything you scan, are in the system font.
+
+The list is for scanning, so tasks there use the system font too. The open task looks heavier without real bold, because bold changes where lines break and would move the list.
+
+## Layout
+
+The window has three parts: the list, the page and the conversation. The address box is exactly as wide as the page and sits right above it.
+
+**The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
+
+**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. It holds "What's next?", with the suggestions under it on first start, or a conversation that has no page.
+
+**The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
+
+**A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
+
+**A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
+
+**Controls never move,** with the two exceptions under Motion. Go, Send and Stop each have a place of their own, held open while they're hidden. A status, or a row's buttons on hover, fits in a second line every row already has.
+
+## Shapes
+
+Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page and the notices on top of it cast a shadow.
+
+## Motion
+
+Everything that moves uses the same easing: a spring with stiffness 400 and damping 40, about 0.3 seconds. Use the curve above where a spring isn't available. Under Reduce Motion, changes are instant.
+
+Two controls travel.
+
+"What's next?": when you press Go, the box rises and shrinks to become the address box, while the list and the conversation fade in. The box and your words shrink as one piece, without rewrapping. The words and the fill fade on the way, because the conversation has the words now.
+
+The reply: when a page opens beside a conversation that had none, the reply eases from the open space to its place on the right. The page fades in, and the words fade out of the middle and in on the right. What you've typed, and the cursor, stay as they were.
+
+## Components
+
+**What's next?** is a real text box, with the question as its hint. The hint is visible here and nowhere else. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works.
+
+**A new task (Command-T)** shows the same box in the same place, with the list still there. Suggestions stay in the list.
+
+**Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it.
+
+**The list.** Each task has a circle, its name, and a line for its status. A task that began as an address is named by the address until the page loads, then by the page's title. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. Finished tasks are filled in and struck through.
+
+**The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
+
+**The reply** is one field with Done at its left. Stop shows while Skink works. When you type, Send appears and Done becomes Clear.
+
+**Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
+
+**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. The selected choice is marked by its fill alone, like the open task in the list; using the keyboard adds the focus ring. The heading stays in the same place from step to step.
+
+Not now and Escape both leave, and everything comes back as it was, the page included. The keyboard stays inside while it's up, and screen readers hear a dialog. It fades in and out.
+
+Otari's sign-in is a web page, so it's framed like one, still with nothing else around it. Its real address is above it the whole time, with Back on one side and Not now on the other. ChatGPT's sign-in happens in the person's own browser, so the question stays up and says it's waiting. The other choices go quiet and can't be pressed; Not now stops it.
+
+If a sign-in fails, the question stays, or comes back, at the step where it can be tried again, with the address as it was typed. Both messages take the place of a line that was already there, so nothing moves. They're in ink, not orange: orange means a task needs you.
+
+Once a choice is made the list is back, with any download in it.
+
+Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT". The model's name belongs on the screen where you change it.
+
+**Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
+
+**The picture while Skink opens** is the only illustration, and it shows only while Skink is really loading. It's never held on screen for effect.
+
+## Do's and Don'ts
+
+- Do leave room empty.
+- Do write like a person: short, plain, about what you wanted.
+- Don't add a panel, card, divider, badge or second accent color.
+- Don't use sparkles, robots or glowing effects to mean AI.
+- Don't make it look like a website. It's an app, and the website is inside it.
+- Don't put color on Skink's part of the window to make it livelier. That's the page's job.
