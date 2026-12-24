@@ -108,10 +108,11 @@ class Journeys(UINext):
         with self.subTest("answered from the open page"):
             still_reading(steps)
             self.assertTrue([s for s in steps if s.endswith("webpane_read")], f"{answer!r} after {steps}")
+            self.assertRegex(answer, r"\w+ \w+ \w+", steps)
         with self.subTest("passage highlighted"):
             def marked():
                 mark = self.highlight(m, "#woods")
-                return mark["inside"] and mark["inView"]
+                return mark["inside"] and mark["inView"] and "marrow" in mark["words"].lower()
             try:
                 self.wait(marked, "the passage, highlighted and in view")
             except AssertionError as error:
@@ -121,7 +122,7 @@ class Journeys(UINext):
         answer, steps = self.ask(m, "Is he saying we should do more things, or fewer?")
         with self.subTest("follow-up"):
             still_reading(steps)
-            self.assertRegex(answer, r"(?i)\bfewer\b", steps)
+            self.assertRegex(answer, r"(?i)\b(fewer|less)\b", steps)
 
     def page(self, m):
         return m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec")
