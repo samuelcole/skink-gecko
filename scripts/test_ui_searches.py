@@ -7,7 +7,8 @@ https server on this machine, under made-up names:
 - test_a_search_by_hand_is_learned: a real search leaves its address and none of
   its words with the agent, in its files or in a log. Forms that aren't a
   search, a page that searches by itself, a page that fails and a site on a home
-  network leave nothing.
+  network leave nothing. The first-run screen says the notes never include what
+  the person types, and this is what holds it to that.
 - test_a_private_window_teaches_nothing
 - test_off_it_watches_nothing: as people have it today.
 """
@@ -52,6 +53,7 @@ SITES = {
     "cards": (form("cards", "/search"), "/search?cards={words}"),
     "account": (form("q", "/ana-lee/search"), None),
     "words-in-path": (form("q", "/tag"), None),
+    "word-in-name": (form("lanterns"), None),
     "sign-in": (form("q", "/search", more="<input type=password name=p>"), None),
     "card": (form("q", "/search", more="<input name=n autocomplete=cc-number>"), None),
     "address": (form("q", "/search", box='<input id=box name={name} autocomplete=street-address>'), None),
@@ -182,6 +184,11 @@ class UISearches(UIPages):
                 else:
                     time.sleep(1.5)
                     self.assertNotIn(name, self.guides())
+        # "Those notes never include what you type."
+        notes = [path.name + path.read_text() for path in (self.data_root / "native/site-guides").iterdir()]
+        self.assertTrue(notes)
+        for word in PARTS:
+            self.assertNotIn(word, "".join(notes).lower())
         self.assertEqual(set(self.guides()), {name for name, (_, known) in SITES.items() if known})
         requests = [json.loads(line) for line in self.sent.read_text().splitlines()]
         told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
