@@ -76,6 +76,18 @@ const LocalAddresses = {
     this.start();
     this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
   },
+  /** The page in `old` crashed, and Skink opens its address again in `browser`. */
+  crashed(old, browser, url) {
+    for (const known of [this.passed, this.names]) if (known.has(old)) known.set(browser, known.get(old));
+    if (!this.loads.has(old) || !/^https?:/.test(url)) return;
+    const uri = Services.io.newURI(url);
+    this.opening(browser, uri.spec, this.wasShown(old, uri));
+  },
+  /** Skink's step back is over. Refused or not, it says nothing of the page that failed. */
+  wentBack(browser) {
+    const load = this.loads.get(browser);
+    if (load) load.refused = false;
+  },
   /** "local", "name" for one that no public site can have, or false. */
   refused(browser) {
     return this.loads.get(browser)?.refused ?? false;

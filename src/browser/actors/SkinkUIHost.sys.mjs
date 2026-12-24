@@ -604,6 +604,7 @@ export function connect(window) {
     SkinkAgent.localAddresses.opening(browser, from.spec, SkinkAgent.localAddresses.wasShown(browser, from));
     browser.gotoIndex(index);
     await SkinkAgent._loaded(browser);
+    SkinkAgent.localAddresses.wentBack(browser);
   }
 
   async function readPage(session, signal) {

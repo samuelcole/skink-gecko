@@ -5679,7 +5679,24 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([go(dead, True)]) + Keys.ENTER)
             self.wait(lambda: done(1), "the page that fails", timeout=60)
             time.sleep(2)
-            self.assertTrue(json.loads(used.read_text())["failed"])
+            failed = json.loads(used.read_text())
+            self.assertTrue(failed["failed"])
+            self.assertNotIn("hasn't given it", failed["text"], "it was typed")
+            self.assertNotIn((two, "/secret"), asked)
+
+        with self.subTest("after a crash"):
+            # Skink opens the page again in a new pane, where it may do no more.
+            # Other tasks' pages can share its process, and come back too.
+            ask(go("http://shop.example.com/keeps/two"))
+            asked.clear()
+            m.execute_script("""
+                window.gone = window.skinkPaneHost.selected();
+                Cc["@mozilla.org/processtools-service;1"].getService(Ci.nsIProcessToolsService)
+                  .kill(window.gone.browsingContext.currentWindowGlobal.osPid);
+            """)
+            self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
+            self.wait(lambda: ("shop.example.com", "/keeps/two") in asked, "the page again")
+            time.sleep(3)
             self.assertNotIn((two, "/secret"), asked)
 
         with self.subTest("Skink's acts"):

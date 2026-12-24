@@ -500,6 +500,7 @@ window.addEventListener("oop-browser-crashed", e => {
   }
   if (!old.skinkReloadedAfterCrash) {
     fresh.skinkReloadedAfterCrash = true;
+    SkinkAgent.localAddresses.crashed(old, fresh, url);
     fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
   }
   wasShown ? show(fresh) : render();

@@ -92,7 +92,10 @@ export function installMenu() {
       item("Back", go(() => browser.goBack()), browser.canGoBack),
       item("Forward", go(() => browser.goForward()), browser.canGoForward),
       // Marked as the person's, as Firefox marks going back and forward.
-      item("Reload", go(() => browser.browsingContext.sessionHistory.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION))),
+      item("Reload", go(() => {
+        const history = browser.browsingContext?.sessionHistory;
+        history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
+      })),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
