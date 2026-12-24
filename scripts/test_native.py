@@ -1648,11 +1648,12 @@ class Native(e2e.Skink):
                 document.getElementById("model-file")?.textContent.includes(arguments[0]);
         """, provider)
 
-    def restart(self):
+    def restart(self, while_closed=lambda: None):
         self.js(
             "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eForceQuit))"
         )
         self.app.wait(timeout=20)
+        while_closed()
         self.launch()
         self.wait(self.window, "reopened")
         self.wait_for_chat_document()
@@ -2064,6 +2065,37 @@ class Native(e2e.Skink):
         self.assertEqual([r["model"] for r in requests], ["fixture", "second-model"])
         turns = [m["content"] for m in requests[-1]["messages"] if m["role"] in ("user", "assistant")]
         self.assertEqual(turns, [e2e.QUESTION, "The answer is 42.", "second question"])
+
+    def test_gateway_recalled_chat(self):
+        """A conversation in which Skink remembered something goes on after a
+        restart, though this UI looks nothing up for an online model."""
+        self.choose_gateway()
+        self.send_question()
+        self.wait(lambda: "The answer is 42" in self.text(), "saved answer", 25)
+        store, = (self.root / "goose/service/native/gateways").glob("*/chats.json")
+        saved = lambda: list(json.loads(store.read_text()).values())[0]["turns"]
+
+        def remember():
+            """As the new UI leaves it. The agent keeps chats in memory, so
+            it would write over this while it runs."""
+            chats = json.loads(store.read_text())
+            chat, = chats.values()
+            chat["turns"][-1]["recalled"] = True
+            store.write_text(json.dumps(chats))
+
+        self.restart(remember)
+        self.click_ui("Use saved Otari")
+        self.accept_dialog()
+        self.wait_for_chat_document(self.url)
+        self.wait_for_chat()
+        self.ui("""document.querySelector('button[aria-label="Open navigation"]')?.click()""")
+        self.click_ui("Session History")
+        self.open_history(1)
+        self.wait(lambda: "The answer is 42" in self.text(), "the conversation", 25)
+        self.assertTrue(saved()[0].get("recalled"))
+        self.send_question("And one more")
+        # One that failed is kept too, as cancelled.
+        self.wait(lambda: len(saved()) == 2 and "42" in saved()[1]["assistant"], "an answer to the next message", 25)
 
     def test_gateway_history(self):
         self.choose_gateway()

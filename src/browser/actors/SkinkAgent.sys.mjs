@@ -317,16 +317,16 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
-    if (input && browser.skinkChat) {
-      const url = new URL(browser.currentURI.spec);
-      browser.skinkChat.userActed?.(input, url); // only the old UI's chat is told
-    }
     if (input && browser.skinkTask !== undefined) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.
       const { scheme, prePath, filePath } = browser.currentURI;
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
       this.uses.set(browser.skinkTask, { at: Date.now(), input, url: url.slice(0, 200) });
       browser.documentGlobal.skinkPaneHost?.tellHolder?.();
+    }
+    if (input && browser.skinkChat) {
+      // After the use is kept: the new UI's pane asks about it.
+      browser.skinkChat.userActed?.(input, new URL(browser.currentURI.spec));
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
