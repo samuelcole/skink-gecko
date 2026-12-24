@@ -2461,6 +2461,8 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        # A Mac set to always show scroll bars has one between the row and the page.
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
         site = self.serve_notice_pages()[0]
         (self.data_root / "go").touch()
         self.run_item(m, "say nothing to see")
@@ -4140,16 +4142,18 @@ class UINext(unittest.TestCase):
         # button itself is gone once the conversation closes).
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
-        # The box still has "mid-thought" in it, so this first click reads
-        # Clear, not Done; the second one is the one that closes it.
-        self.real_click(m, "[data-testid=composer-done]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "",
-                  "Clear first, since there was text")
+        # It's Complete whatever is in the box, and the words are kept.
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "mid-thought")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
                   "closed by Done")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
                           "Done, from inside the conversation, still sends the keyboard to the list's own box")
+        self.real_click(m, "[data-testid=item-undo]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "undone")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "mid-thought",
+                  "the words that were in the box, still there")
 
     def test_the_open_rows_bar_survives_forced_colors(self):
         """Every row reserves a transparent 4px
@@ -7086,6 +7090,9 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         self.assertAlmostEqual(self.line_read(m, visible["index"])["top"], visible["top"], delta=2,
                                 msg="the line on screen must not move once a page opens")
+        # The words are smaller beside a page, so one more line can fit above.
+        # Then that's the first in sight, and the one that stays.
+        visible = self.line_read(m)
 
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
@@ -8046,9 +8053,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to work")
         self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
         self.wait(lambda: bar() == "away", "Skink put away")
-        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path')].map(p => p.getAttribute('d')).join()")
+        # The spiral, and the line it becomes round the button, which goes on.
+        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path, .skink-work-round path')].map(p => p.getAttribute('d')).join()")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-work-round path')"), "the line round the button")
+        time.sleep(1)  # It's all the way there: what moves now is the line going round.
         before = line()
-        self.wait(lambda: line() != before, "the spiral to move while it works")
+        self.wait(lambda: line() != before, "the line to go round while it works")
         (self.data_root / "die").touch()
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed", "the agent to stop")
         time.sleep(0.6)  # The site makes room, and the line goes back into its place.
@@ -12119,7 +12129,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                          "the page you used stays, not the one that was on its way")
 
         # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
