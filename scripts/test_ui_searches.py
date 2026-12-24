@@ -162,15 +162,24 @@ class UISearches(UIPages):
             found[re.fullmatch(r"https-(.+)\.example", path.stem)[1]] = [f"{s['path']}?{s['key']}={{words}}" for s in searches]
         return found
 
-    def holding_words(self):
-        """The files under this test's own folder that hold a typed word."""
+    def holding(self, words):
+        """The files under this test's own folder that hold one of the words,
+        in their name or inside."""
         held = []
         for path in [*self.root.rglob("*"), self.sent, self.output / f"{self._testMethodName}.log"]:
             if path.is_file() and not path.is_symlink() and "/Contents/" not in str(path):
-                data = path.read_bytes().lower()
-                if any(word.encode(code) in data for word in PARTS for code in ("utf-8", "utf-16-le")):
+                data = path.name.lower().encode() + b"\n" + path.read_bytes().lower()
+                if any(word.encode(code) in data for word in words for code in ("utf-8", "utf-16-le")):
                     held.append(str(path.relative_to(self.root)) if path.is_relative_to(self.root) else path.name)
         return held
+
+    def check_notes(self):
+        """"Those notes never include what you type." The same look must find
+        what the notes do say, or finding nothing would mean nothing."""
+        notes = "service/native/site-guides/"
+        in_notes = lambda *words: [path for path in self.holding(words) if "/" + notes in "/" + path]
+        self.assertTrue(in_notes("catalog"), "this check can't see the notes")
+        self.assertEqual(in_notes(*PARTS), [], "a typed word is in the notes")
 
     def test_a_search_by_hand_is_learned(self):
         m = self.open_shops()
@@ -189,18 +198,16 @@ class UISearches(UIPages):
                 else:
                     time.sleep(1.5)
                     self.assertNotIn(name, self.guides())
-        # "Those notes never include what you type."
-        notes = [path.name + path.read_text() for path in (self.data_root / "service/native/site-guides").iterdir()]
-        self.assertTrue(notes)
-        for word in PARTS:
-            self.assertNotIn(word, "".join(notes).lower())
+        self.check_notes()
         self.assertEqual(set(self.guides()), {name for name, (_, known) in SITES.items() if known})
         requests = [json.loads(line) for line in self.sent.read_text().splitlines()]
         told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
         print("told:", json.dumps(told))
         self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
         self.quit_app(m)
-        held = self.holding_words()
+        self.assertTrue(any(name.endswith("sent") for name in self.holding(["skink/site-guides"])), "this check can't see what was sent")
+        held = self.holding(PARTS)
+        self.assertTrue(any("places.sqlite" in path for path in held), "Firefox's history has them, so this check should see them")
         print("typed words are in:", held)
         # Firefox's own record of where the person went, in their own profile.
         for path in held:
