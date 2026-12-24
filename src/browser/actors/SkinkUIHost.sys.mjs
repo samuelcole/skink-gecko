@@ -1169,7 +1169,7 @@ export function connect(window) {
     if (!grant || attempt !== token) return null;
     const start = gateway =>
       startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
-        throw error?.name === "SkinkNotEnoughMemory" ? error : new NotStarted();
+        throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
@@ -1824,6 +1824,8 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
+          // The window offers to try again. It hears of that first.
+          if (error?.name === "SkinkInUse") emit({ pane: "alreadyOpen", args: [] });
           // Only a message written for the person is shown here
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
@@ -1831,6 +1833,7 @@ export function connect(window) {
           throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : error?.name === "SkinkInUse" ? "Skink is already open. Quit the other copy, then try again."
             : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
         }

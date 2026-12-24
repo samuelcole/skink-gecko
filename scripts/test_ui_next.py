@@ -4547,6 +4547,60 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the keyboard in the box")
         self.assertEqual(m.execute_script("return document.activeElement.value"), "say hello")
 
+    # Says what skink-agent says while another copy has the store, until there's a file named "quit" beside its data.
+    IN_USE = "#!PYTHON -u\nimport os, sys\nif not os.path.exists('DATA/quit'): print('skink-agent in use'); sys.exit(4)\n"
+
+    def test_another_copy_being_open_says_so(self):
+        """Another copy of Skink has the list: it says to quit that one, and Try
+        again starts it here once that's done. It never suggests a download."""
+        words = "Skink is already open. Quit the other copy, then try again. Try again"
+        m = self.run_app(ui_next=True, agent=self.IN_USE + SCRIPTED_AGENT.split("\n", 1)[1])
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertEqual(self.said(m)["text"], words)
+        self.real_type(m, "[data-testid=add-input]", "say hello")
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
+            m.execute_script("""
+                window.states = [];
+                new MutationObserver(() => states.push(document.querySelector("[data-testid=agent-status]").dataset.state))
+                    .observe(document.querySelector("[data-testid=agent-status]"), {attributes: true});
+            """)
+            self.real_click(m, "[data-testid=agent-retry]")
+            self.wait(lambda: m.execute_script("return states.includes('connecting')") and self.said(m).get("retry"), "the second try to fail")
+            self.assertEqual(self.said(m)["text"], words)
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+        (self.data_root / "quit").touch()
+        self.real_type(m, "[data-testid=agent-retry]", Keys.ENTER)
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
+        self.assertEqual(self.said(m)["text"], "")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the keyboard in the box")
+        self.assertEqual(m.execute_script("return document.activeElement.value"), "say hello")
+
+    def test_a_second_agent_on_the_same_list_is_refused(self):
+        """The same with skink-agent itself: one is already running on this list, as another copy of Skink's would be."""
+        data = Path(self.enterContext(app_place.folder())).resolve() / "goose"
+        store = data / "service" / "native"
+        store.mkdir(parents=True, mode=0o700)
+        # As the window starts it, with no model there yet. With --setup it would leave the list free.
+        other = subprocess.Popen([next(self.app_src.rglob("bin/skink-agent")), "gecko", data / "missing.gguf", store],
+                                 env={"HOME": str(data), "PATH": "/usr/bin:/bin", "SKINK_BACKGROUND_LOAD": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        def quit_other():
+            other.stdin.close()
+            other.stdout.close()
+            other.kill()
+            other.wait()
+        self.addCleanup(lambda: other.poll() is None and quit_other())
+        self.assertEqual(other.stdout.readline(), b"skink-agent 0.2.0\n")
+        m = self.run_app(ui_next=True, data_root=data)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertEqual(self.said(m)["text"], "Skink is already open. Quit the other copy, then try again. Try again")
+        quit_other()
+        self.real_click(m, "[data-testid=agent-retry]")
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
+
     def test_a_failed_start_doesnt_blame_the_sign_in(self):
         """With Otari chosen and signed in, and Skink's own agent unable to start."""
         server = self.stand_in()
