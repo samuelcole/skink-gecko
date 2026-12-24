@@ -11,6 +11,7 @@ https server on this machine, under made-up names:
   the person types, and this is what holds it to that.
 - test_a_private_window_teaches_nothing
 - test_off_it_watches_nothing: with the setting off.
+- test_turned_off_it_stops_on_open_pages_too
 """
 
 import json
@@ -54,6 +55,9 @@ SITES = {
     "account": (form("q", "/ana-lee/search"), None),
     "words-in-path": (form("q", "/tag"), None),
     "word-in-name": (form("lanterns"), None),
+    # The page names its box after the first letters typed there.
+    "renamed": (form() + """<script>document.forms[0].addEventListener("submit", () => { const box = document.querySelector("#box");
+        box.name = box.value.slice(0, 5); }, true)</script>""", None),
     "sign-in": (form("q", "/search", more="<input type=password name=p>"), None),
     "card": (form("q", "/search", more="<input name=n autocomplete=cc-number>"), None),
     "address": (form("q", "/search", box='<input id=box name={name} autocomplete=street-address>'), None),
@@ -289,6 +293,19 @@ class UISearches(UIPages):
         self.assertNotIn("skink/site-guides", self.sent.read_text())
         self.assertFalse(m.execute_script("""
             try { return !!window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkSearch"); } catch { return false; }"""))
+
+    def test_turned_off_it_stops_on_open_pages_too(self):
+        m = self.open_shops()
+        # A page that answers in place, so the same one is searched twice.
+        told = lambda: self.sent.read_text().count("skink/site-guides")
+        self.search(m, "script")
+        self.wait(lambda: "script" in self.guides(), "the first search to be kept")
+        self.click_page(m, "#go")
+        self.wait(lambda: told() == 2, "the second search to be told, while it's on")
+        m.execute_script("Services.prefs.setBoolPref('skink.ui.siteGuides', false)")
+        self.click_page(m, "#go")
+        time.sleep(1.5)
+        self.assertEqual(told(), 2)
 
 
 def load_tests(loader, tests, pattern):

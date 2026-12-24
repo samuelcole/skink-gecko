@@ -55,11 +55,17 @@ export function searchAddress(address, words) {
     const together = parts.join("");
     return typed.some(word => parts.includes(word) || (word.length > 2 && together.includes(word)));
   };
+  // A page can name its box after what's typed there: nor a piece of a word, or
+  // of the words run together. One letter is let by, for "q".
+  const cutFrom = kept => {
+    const parts = wordsOf(kept);
+    return [...parts, parts.join("")].some(part => part.length > 1 && [...typed, typed.join("")].some(word => word.includes(part)));
+  };
   const path = decoded(url.pathname);
   // In the path, not even the start of one: "joan" at /jo/search. The agent takes
   // short pieces like that, since /s and /en are common. A box called "q" is no
   // such piece.
-  if (holds(path) || holds(keys[0]) || wordsOf(path).some(part => typed.some(word => word.startsWith(part)))) return null;
+  if (holds(path) || holds(keys[0]) || cutFrom(keys[0]) || wordsOf(path).some(part => typed.some(word => word.startsWith(part)))) return null;
   return { path: url.pathname, key: keys[0] };
 }
 
