@@ -336,6 +336,10 @@ test("a plain element that works as a button says so, with its own name", () => 
   assert.equal(readAll(day({})), '- text "14"');
   assert.equal(readAll(day({ tabindex: "0" }, "word ".repeat(40))), `- text "${"word ".repeat(40).trim()}"`.replace(/" *$/, '"'));
   assert.equal(readAll(day({ tabindex: "0" }, "")), "");
+  // A group around other things to use isn't one thing to click.
+  const group = day({ tabindex: "-1" });
+  group.DOMNode.querySelector = selector => selector.includes("[tabindex]") ? {} : null;
+  assert.equal(readAll(group), '- text "14"');
   // What a private field holds stays out of these names too.
   const hidden = { values: new Set(), all: new Set(["hunter2"]), around: new Set() };
   assert.equal(readAll(day({ tabindex: "0" }, "Copy hunter2"), { hidden }), '- clickable "Copy [private]"');

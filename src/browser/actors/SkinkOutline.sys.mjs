@@ -280,10 +280,10 @@ export function unbuilt(document, service, depth = 0) {
 }
 
 /** What to call a plain element that a page made into a button, as many
- * calendars do with their days. "" for any other, or one around a lot. */
+ * calendars do with their days. "" for any other, or a group of things to use. */
 function clickableName(acc, element) {
   if (element.getAttribute("tabindex") === null && !acc.actionCount) return "";
-  if (element.childElementCount > 5) return "";
+  if (element.childElementCount > 5 || element.querySelector?.("a,button,input,select,textarea,[tabindex],[role]")) return "";
   const text = plain(element.getAttribute("aria-label") || element.textContent || "").trim();
   return text.length <= 80 ? text : "";
 }
