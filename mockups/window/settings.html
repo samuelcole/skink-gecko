@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Settings, over the whole window</title><link rel="stylesheet" href="window.css">
 <style>
 /* Two options. settings.html#one is a single page with everything on it. #short says how things stand, and the two lists open from it: #short.memories, #short.sites.
-   States, for either: .editing, .forgotten, .empty, .failed. Then -dark. Narrow the window for a phone. Everything can be pressed. */
+   States, for either: .editing, .forgotten, .empty, .failed. #short.unchecked has memories nobody has looked for passwords in, which an online AI isn’t given; #short.unchecked+local is the other wording for them. Then -dark. Narrow the window for a phone. Everything can be pressed. */
 body{width:100vw;height:100vh}
 main{position:absolute;inset:0;overflow:auto;scrollbar-gutter:stable both-edges}.col{position:relative;width:580px;margin:0 auto;padding:88px 0 96px}
 header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:36px}h1{font:400 36px/44px var(--serif);letter-spacing:-.03em;color:var(--ink)}
@@ -45,14 +45,15 @@ const memories = state === "empty" ? [] : [
 const sites = state === "empty" ? [] : [["fellside.example", "Do it for me"], ["oldriverpots.example", "Do it for me"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
 const accounts = { Otari: "Signed in at api.otari.ai. If you sign out, Skink asks where its AI should run.", ChatGPT: "Signed in" };
 let using = "Otari";
-let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten"].includes(state) ? "memories" : "top", isDefault = false;
+let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten", "unchecked"].includes(state) ? "memories" : "top", isDefault = false;
 if (state === "editing") memories[1].editing = true;
 if (state === "forgotten") memories[1].gone = true;
+if (state === "unchecked") for (const i of [1, 4]) memories[i].from = opened === "local" ? "Only used on this computer" : `${using} doesn’t use this`;
 if (state === "failed") using = "", accounts.Otari = "Signed out here, but its key still works. Turn it off on Otari’s own site.";
 const escape = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
 const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second"><span>${item.gone ? after : item.from}</span><div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;
-const MEMORY = "The same for every AI you use. You can edit any of it. What you tell Skink to forget isn’t used again, but its text stays on this Mac.", SITES = "How far Skink may go on a site. You can also change it on the site itself.";
-const memoryList = () => memories.length ? `<input class="find" placeholder="Find a memory" aria-label="Find a memory">${memories.map((m, i) => row("memories", m, i, ["Edit", "Forget"], "Skink won’t use this again")).join("")}` : '<p class="about">Nothing yet. Tell Skink something in a task, and it’s kept here.</p>';
+const MEMORY = `The same for every AI you use${state === "unchecked" && opened !== "local" ? `, except that ${using} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as forgotten, so that Skink knows not to bring it up.`, SITES = "How far Skink may go on a site. You can also change it on the site itself.";
+const memoryList = () => memories.length ? `<input class="find" placeholder="Find a memory" aria-label="Find a memory">${memories.map((m, i) => row("memories", m, i, ["Edit", "Forget"], "Marked as forgotten")).join("")}` : '<p class="about">Nothing yet. Tell Skink something in a task, and it’s kept here.</p>';
 const line=(name,step,i,acts,k)=>`<div class="item ${i===opened?"open":""} ${k==2?"usual":""}"><p>${name}</p><div class="second"><span>${step}</span><div class="acts"><button>${i===opened?"Close":"Change"}</button>${acts}</div></div>${i===opened?slide(NAMES.indexOf(step),k):""}</div>`;
 const siteList = () => line("Every site you haven’t set","Ask me first","usual","",2)+`<h2 style="margin-bottom:8px">Sites you’ve set</h2>`+(sites.length?sites.map((s,i)=>line(s.text,s.from,String(i),"<button>Remove</button>",3)).join(""):'<p class="about">None yet.</p>');
 const pair = (name, line, button, act, now) => `<div class="pair"><div><b>${name}</b><span${now ? ' class="now" role="alert"' : ""}>${line}</span></div>${button ? `<button class="plain" data-do="${act}" data-name="${name}">${button}</button>` : ""}</div>`;
