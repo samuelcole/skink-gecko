@@ -1378,19 +1378,79 @@
 }
 
 /* What it did, in small print under the answer. */
-.skink-tool-calls {
+.skink-steps {
   margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--quiet);
+}
+
+.skink-steps :is(ol, ul) {
+  margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
-  color: var(--quiet);
+}
+
+.skink-pane-root .skink-steps button {
+  /* Over the steps below it, which can't be pressed. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  height: auto;
+  margin: -2px 0 -3px;
+  padding: 2px 0 3px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+/* In a thin conversation it wraps, so it's never cut. */
+.skink-steps button span {
+  min-width: 0;
+  white-space: normal;
+}
+
+/* To the side while it's closed, down while it's open. */
+.skink-steps button::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 0 7px;
+  border: solid currentColor;
+  border-width: 0 1.3px 1.3px 0;
+  rotate: -45deg;
+  transition: rotate var(--move);
+}
+
+.skink-steps button[aria-expanded="true"]::after {
+  rotate: 45deg;
+}
+
+.skink-steps-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--move), visibility var(--move);
+}
+
+.skink-steps-fold[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+
+.skink-steps-fold ol {
+  min-height: 0;
+  overflow: hidden;
 }
 
 [data-testid="tool-call"] {
   overflow-wrap: anywhere;
 }
 
-[data-testid="tool-call"][data-status="failed"]::after {
+/* The agent's own words for a step already say how it went. */
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
   content: " · didn’t work";
 }
 
@@ -2103,6 +2163,17 @@
     & .skink-permission {
       font-size: 15px;
       line-height: 22px;
+    }
+
+    & .skink-steps {
+      font-size: 13px;
+    }
+
+    /* Easy to press, without a gap below it. It stops where the answer ends,
+       which can have a link in its last line. */
+    & .skink-pane-root .skink-steps button {
+      margin-block: -7px -18px;
+      padding-block: 7px 18px;
     }
 
     & [data-testid="composer"] {
