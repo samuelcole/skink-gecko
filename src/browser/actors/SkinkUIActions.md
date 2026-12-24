@@ -115,7 +115,8 @@ questions (see the module's own comment at the top of this file); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
+`session/cancel`, `skink/items` (the to-do list), `skink/suggestions` and
+`skink/drafts` (words typed and not sent) reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`

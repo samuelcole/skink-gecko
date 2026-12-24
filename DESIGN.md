@@ -296,6 +296,8 @@ For half a second after it starts or ends being Stop, a press does nothing: it w
 
 **Return while Skink works** doesn't wait for you to notice it's done. Your words go to the end of the conversation in quiet ink, with "Skink answers this next" and Take back under them. They turn to ink when Skink gets to them. A task still waiting for its model takes a reply the same way, and it's sent right after the task. Nothing you wrote is lost: words that can't be sent go back in the box.
 
+**Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
+
 **Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
