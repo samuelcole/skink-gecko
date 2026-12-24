@@ -45,7 +45,7 @@ import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMove
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
-import { outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
@@ -689,7 +689,7 @@ export function connect(window) {
     ].join("\n\n") };
   }
 
-  async function outlinePage(session, args, signal) {
+  async function outlinePage(session, args, signal, online) {
     const pane = panes.get(session);
     const shown = webDocument(pane?.browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
@@ -706,7 +706,7 @@ export function connect(window) {
       return { text: "The page changed while it was being read. Read it again.", isError: true };
     }
     if (!page?.outline) return { text: "The page isn't answering.", isError: true };
-    const parts = outlineParts(page.outline);
+    const parts = outlineParts(page.outline, online ? MAX_ONLINE_BYTES : undefined);
     const read = { global: shown.global, url, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
     pane.outline = read.parts && read;
     return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read) };
@@ -1056,7 +1056,7 @@ export function connect(window) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
     if (binding?.kind === "open") return openPane(session, asObject(args), signal);
     if (binding?.kind === "read") return readPage(session, signal);
-    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal);
+    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, order?.online === true);
     if (binding?.kind === "targets") return describeTargets(session, asObject(args), signal);
     if (binding?.kind === "act") return actOnPage(session, asObject(args), order, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);

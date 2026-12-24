@@ -155,6 +155,9 @@ export function formatTree(root, { read, children, pageUrl = "", firstRef = 1, l
 // skink-agent cuts a tool result at 12,288 bytes (tool_context.h), so what one
 // call returns has to stay under that with its header, in any script.
 const MAX_SHOWN_BYTES = 9_500;
+// An online AI is given all of it. In parts, its first look at a long page had
+// no button in it, and every step on the page took two looks.
+export const MAX_ONLINE_BYTES = 60_000;
 const bytes = text => new TextEncoder().encode(text).length;
 const clip = (text, max) => {
   if (bytes(text) <= max) return text;
