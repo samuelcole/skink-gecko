@@ -13,7 +13,7 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
+import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -504,6 +504,7 @@ function Composer({
   fresh,
   bar = null,
   onClose,
+  foot,
 }: {
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
   bar?: { up: boolean; site: string; working: boolean; trouble: boolean; news: string | null; onUp: () => void } | null;
@@ -514,6 +515,11 @@ function Composer({
    * this: it focuses fresh, rather than selecting the page's address the
    * way a plain click would. */
   fresh?: number;
+  /** Skink's own AI, bottom-left in the box — only the list's own "add"
+   * box ever has one, and only with nothing open. The field always sits
+   * in its own flex column (skink-box-body), whether or not this is ever
+   * passed, so gaining or losing it never remounts the textarea under it. */
+  foot?: ReactNode;
   /** The list's "add an item" box and a conversation's reply box can both
    * be on screen at once, so each needs its own test-id; "composer" stays
    * the default for the reply box. */
@@ -555,6 +561,14 @@ function Composer({
   const keptRef = useRef(false); // some of the page's address is still in the draft
   // New Task's own focus, consumed by the very onFocus it causes, below.
   const freshRef = useRef(false);
+  // New Task over a page (SKK-580, "Components"): the box's full shape, a
+  // shadow, as if sitting on the page, instead of the slim address line.
+  // Read inside the fresh effect without retriggering it on its own.
+  const [over, setOver] = useState(false);
+  const addressRef = useRef(address);
+  addressRef.current = address;
+  // A different page, or none now: back to the address, same as Escape.
+  useEffect(() => setOver(false), [address]);
   const whole = wholeAddress(address);
   const showsAddress = changing && draft === "" && whole !== "";
 
@@ -574,6 +588,18 @@ function Composer({
   useEffect(() => {
     // undefined on mount: nothing happens before the first real press.
     if (fresh === undefined || disabled) return;
+    // Over a page already: Command-T again is the same key that opened it,
+    // so it closes it, back to the address — the toggle DESIGN.md calls
+    // for.
+    if (addressRef.current !== null) {
+      setOver(!over);
+      if (over) inputRef.current?.blur();
+      else {
+        freshRef.current = true;
+        inputRef.current?.focus();
+      }
+      return;
+    }
     const input = inputRef.current;
     if (!input) return;
     // Already focused: no new focus event is coming to read the ref below,
@@ -587,6 +613,7 @@ function Composer({
 
   async function submit(send = onSend) {
     if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
+    setOver(false);
     const text = draft.trim();
     if (!text || disabled) return;
     fromAddressRef.current = false;
@@ -609,8 +636,17 @@ function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // New Task, nothing typed yet: Escape puts the page's own address back,
-    // the same way leaving the box always does.
+    // New Task over a page: Escape puts it back as the address, whatever's
+    // typed kept, never erased — the same as pressing Command-T again.
+    if (event.key === "Escape" && over && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      setOver(false);
+      event.currentTarget.blur();
+      return;
+    }
+    // Nothing typed yet, over the page but not through New Task (the box
+    // was simply never changed): Escape puts the address back the same way
+    // leaving the box always does.
     const freshOverPage = !showsAddress && !fromAddressRef.current && address !== null && draft === "";
     if (event.key === "Escape" && (showsAddress || fromAddressRef.current || freshOverPage) && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -628,6 +664,7 @@ function Composer({
   return (
     <form
       data-testid={testId}
+      data-over={over || undefined}
       className="skink-composer"
       onMouseDown={event => {
         // The box's own edge, and the place kept for its button.
@@ -665,57 +702,60 @@ function Composer({
           </button>
         </>
       )}
-      <div className="skink-field" data-text={draft} inert={away}>
-        <textarea
-          id={`skink-${testId}-input`}
-          data-testid={`${testId}-input`}
-          className="skink-composer-input"
-          rows={1}
-          value={showsAddress ? whole : draft}
-          data-address={showsAddress || undefined}
-          placeholder={bar ? "Reply to Skink" : onDone ? undefined : label}
-          aria-describedby={address ? `skink-${testId}-address` : undefined}
-          disabled={disabled}
-          ref={inputRef}
-          onChange={event => {
-            const { value } = event.target;
-            if (showsAddress) fromAddressRef.current = keptRef.current = true;
-            // Everything there was just put in: typed over, not changed.
-            if (value === "" || value === (event.nativeEvent as InputEvent).data) keptRef.current = false;
-            setChanging(false);
-            setDraft(value);
-          }}
-          onMouseDown={event => {
-            // The click would put the cursor somewhere in the address instead.
-            if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
-            event.preventDefault();
-            event.currentTarget.focus();
-          }}
-          onFocus={event => {
-            // New Task: fresh, not the page's address selected for editing.
-            if (freshRef.current) {
-              freshRef.current = false;
-              return;
-            }
-            if (whole === "" || draft !== "") return;
-            const input = event.currentTarget;
-            flushSync(() => setChanging(true));
-            input.select();
-          }}
-          onBlur={() => {
-            setChanging(false);
-            // An address isn't where the page is, whole or half changed. Words stay.
-            if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
-            fromAddressRef.current = false;
-          }}
-          onKeyDown={onKeyDown}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-        />
+      <div className="skink-box-body">
+        <div className="skink-field" data-text={draft} inert={away}>
+          <textarea
+            id={`skink-${testId}-input`}
+            data-testid={`${testId}-input`}
+            className="skink-composer-input"
+            rows={1}
+            value={showsAddress ? whole : draft}
+            data-address={showsAddress || undefined}
+            placeholder={bar ? "Reply to Skink" : onDone ? undefined : label}
+            aria-describedby={address ? `skink-${testId}-address` : undefined}
+            disabled={disabled}
+            ref={inputRef}
+            onChange={event => {
+              const { value } = event.target;
+              if (showsAddress) fromAddressRef.current = keptRef.current = true;
+              // Everything there was just put in: typed over, not changed.
+              if (value === "" || value === (event.nativeEvent as InputEvent).data) keptRef.current = false;
+              setChanging(false);
+              setDraft(value);
+            }}
+            onMouseDown={event => {
+              // The click would put the cursor somewhere in the address instead.
+              if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
+              event.preventDefault();
+              event.currentTarget.focus();
+            }}
+            onFocus={event => {
+              // New Task: fresh, not the page's address selected for editing.
+              if (freshRef.current) {
+                freshRef.current = false;
+                return;
+              }
+              if (whole === "" || draft !== "") return;
+              const input = event.currentTarget;
+              flushSync(() => setChanging(true));
+              input.select();
+            }}
+            onBlur={() => {
+              setChanging(false);
+              // An address isn't where the page is, whole or half changed. Words stay.
+              if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
+              fromAddressRef.current = false;
+            }}
+            onKeyDown={onKeyDown}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+          />
+        </div>
+        {foot && <div className="skink-box-foot">{foot}</div>}
       </div>
       {address && draft === "" && (
         <span id={`skink-${testId}-address`} data-testid="address" className="skink-address">
@@ -1251,6 +1291,8 @@ function ListScreen({
   memoryHidden,
   replaceAgent,
   fresh,
+  choosing,
+  model,
 }: {
   agent: Agent | null;
   choice: ModelChoice;
@@ -1268,6 +1310,10 @@ function ListScreen({
   /** Changes on New Task (Command-T): the box takes the keyboard fresh,
    * rather than selecting a page's address the way a plain click would. */
   fresh: number | undefined;
+  /** Skink's own AI: in the box's own footer with nothing open, the
+   * window's left corner otherwise (DESIGN.md, "Components"). */
+  choosing: ChoiceState;
+  model: string;
 }) {
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
@@ -1430,6 +1476,7 @@ function ListScreen({
           setDraft={setDraftTracked}
           address={address}
           fresh={fresh}
+          foot={nothingOpen ? <ModelLine choosing={choosing} model={model} choice={choice} /> : undefined}
           onSend={text => trySend(text, false)}
           onStay={text => trySend(text, true)}
         />
@@ -1461,6 +1508,16 @@ function ListScreen({
           </ul>
         </div>
       </main>
+      {
+        // Something open: the window's own left corner, as today — never
+        // both at once, so model-change/model-progress/model-error never
+        // appear twice.
+      }
+      {!nothingOpen && (
+        <p className="skink-model">
+          <ModelLine choosing={choosing} model={model} choice={choice} />
+        </p>
+      )}
       {open &&
         agent &&
         list &&
@@ -1579,6 +1636,37 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   );
 }
 
+/** Where Skink's AI runs, and the way to change it, in one: the box's own
+ * footer with nothing open, the window's left corner otherwise (DESIGN.md,
+ * "Components") — one or the other, never both, so this never mounts
+ * twice. */
+function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: string; choice: ModelChoice }) {
+  return choosing.working ? (
+    <>
+      <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>
+      <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
+        Cancel
+      </button>
+    </>
+  ) : (
+    <>
+      {choosing.error && !choosing.asking && (
+        <span role="alert" data-testid="model-error">The download didn’t finish.</span>
+      )}
+      {/* The model's own name is a detail: read out, and on pointing. */}
+      <button
+        type="button"
+        data-testid="model-change"
+        title={model.includes(" · ") && !(choosing.error && !choosing.asking) ? model : undefined}
+        aria-label={model && !(choosing.error && !choosing.asking) ? `Skink’s AI: ${model}. Change` : undefined}
+        onClick={() => choice.change()}
+      >
+        {choosing.error && !choosing.asking ? "Try again" : model.split(" · ")[0] || "Set up Skink’s AI"}
+      </button>
+    </>
+  );
+}
+
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
   const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
   const ready = phase === "ready";
@@ -1648,36 +1736,11 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             memoryHidden={!!choosing.working || (!!choosing.error && !choosing.asking)}
             replaceAgent={replaceAgent}
             fresh={fresh}
+            choosing={choosing}
+            model={model}
           />
         </Trouble>
       </WaitingNote>
-      <p className="skink-model">
-        {choosing.working ? (
-          <>
-            <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>
-            <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
-              Cancel
-            </button>
-          </>
-        ) : (
-          <>
-            {choosing.error && !choosing.asking && (
-              <span role="alert" data-testid="model-error">The download didn’t finish.</span>
-            )}
-            {/* Where the AI runs, and the way to change it, in one. The
-                model's own name is a detail: read out, and on pointing. */}
-            <button
-              type="button"
-              data-testid="model-change"
-              title={model.includes(" · ") && !(choosing.error && !choosing.asking) ? model : undefined}
-              aria-label={model && !(choosing.error && !choosing.asking) ? `Skink’s AI: ${model}. Change` : undefined}
-              onClick={() => choice.change()}
-            >
-              {choosing.error && !choosing.asking ? "Try again" : model.split(" · ")[0] || "Set up Skink’s AI"}
-            </button>
-          </>
-        )}
-      </p>
       <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
