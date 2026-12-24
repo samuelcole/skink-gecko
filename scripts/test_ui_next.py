@@ -9989,6 +9989,47 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 shot(f"{width}-over")
                 (self.output / f"{self._testMethodName}-{width}-frames.json").write_text(json.dumps(m.execute_script("return window.frames_")))
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_page_can_be_handed_back_whatever_was_left(self):
+        """You take the page while Skink works. Whichever step that cuts off,
+        the spiral can be pressed, and Skink goes on. A step that needs no
+        page of its own isn't cut off, so then there's nothing to press for.
+        (A site's own tool: test_only_the_approved_tool_runs.)"""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p>Open until eight</p><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        step = lambda name, **arguments: dict(name=f"pages__webpane_{name}", arguments=arguments)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        does = lambda: m.execute_script("const b = document.querySelector('.skink-work'); return b.disabled ? 'nothing' : b.dataset.does")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
+        for name, left, then in (("open", [step("open", url=f"{base}/next.html")], "back"),
+                                 ("highlight", [step("point", text="Open until eight")], "back"),
+                                 ("read, then highlight", [step("read"), step("point", text="Open until eight")], "back"),
+                                 ("read", [step("read")], "nothing")):
+            with self.subTest(left=name):
+                self.slow.clear()
+                self.slow_requests.clear()
+                calls = [step("open", url=f"{base}/hours.html"), step("open", url=f"{base}/slow.html"), *left]
+                self.run_item(m, f"Try {name}. CALL " + json.dumps(calls))
+                self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+                m.execute_script("""
+                    const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                    window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+                self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
+                self.slow.set()
+                self.wait(idle, "the answer to end", timeout=30)
+                time.sleep(0.7)  # A press right after the work ends was meant for Stop.
+                self.screenshot(m, f"{self._testMethodName}-{name.replace(', ', '-').replace(' ', '-')}")
+                self.assertEqual(does(), then)
+                if then == "back":
+                    before = turns()
+                    self.real_click(m, ".skink-work")
+                    self.wait(lambda: idle() and turns() == before + 1, "Skink to go on", timeout=60)
+
     def test_a_page_you_use_is_yours_until_you_write_again(self):
         """What the agent is told, and which input counts."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
