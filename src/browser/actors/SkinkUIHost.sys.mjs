@@ -513,8 +513,11 @@ export function connect(window) {
   async function ensurePaneLoaded(pane, url, signal) {
     const { browser } = pane;
     let onAbort;
+    // Stopped, there may be nothing left that ever loads.
+    const stopped = Promise.withResolvers();
     if (signal) {
       onAbort = () => {
+        stopped.resolve();
         try {
           browser.stop();
         } catch {
@@ -525,7 +528,7 @@ export function connect(window) {
     }
     try {
       startLoad(browser, url);
-      await SkinkAgent._loaded(browser);
+      await Promise.race([SkinkAgent._loaded(browser), stopped.promise]);
     } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);
     }
