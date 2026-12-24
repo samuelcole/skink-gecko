@@ -48,7 +48,7 @@ export function searchAddress(address, words) {
   if (url.protocol !== "https:" || url.username || url.password) return null;
   const wanted = fold(words);
   const keys = [...new Set([...url.searchParams].filter(([, value]) => fold(value) === wanted).map(([key]) => key))];
-  if (!wanted || keys.length !== 1 || !/^[A-Za-z_][A-Za-z_-]{0,29}$/.test(keys[0])) return null;
+  if (!wanted || keys.length !== 1 || !/^[A-Za-z_][A-Za-z_-]{0,23}$/.test(keys[0])) return null;
   for (const kept of [decoded(url.pathname), keys[0]]) {
     const parts = wordsOf(kept);
     const together = parts.join("");
