@@ -151,8 +151,8 @@ class UISearches(UIPages):
     def guides(self):
         found = {}
         for path in (self.data_root / "native/site-guides").glob("*.json"):
-            body = json.loads(path.read_text())["revisions"][-1]["body"]
-            found[re.fullmatch(r"https-(.+)\.example", path.stem)[1]] = [s.get("urlPattern") for s in body["sections"]]
+            searches = json.loads(path.read_text())["searches"]
+            found[re.fullmatch(r"https-(.+)\.example", path.stem)[1]] = [f"{s['path']}?{s['key']}={{words}}" for s in searches]
         return found
 
     def holding_words(self):
