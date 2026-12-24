@@ -286,13 +286,14 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 - **Skink has the page, and an empty box:** "Stop" and a square on a quiet ground. The line is around the page.
 - **Skink waiting for your answer, and an empty box:** nothing to press, because nothing is under way: the question has its own buttons. The spiral rests, or, if the line is around the page, that rests and there's no button at all. Stop is back as soon as Skink goes on.
 - **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
-- **Otherwise:** the spiral alone with no ground, and nothing to press.
+- **An empty box, with any other page open:** the same. A press has Skink look at the page and say the one thing on it that matters most to you. It only reads: it clicks nothing and opens nothing. On a phone the conversation opens for the answer.
+- **Otherwise,** with no page: the spiral alone with no ground, and nothing to press.
 
 **The line never closes.** It goes round after its own tail with 9% of the way open, slowly around the page (20 seconds) and in 5.2 seconds round the button, which feels the same at that size. The tail thins out, and round the button it fades too. It rests while Skink waits for you. It's one line: as it leaves one place it comes at the other, in half a second, by the side nearest it, and nothing crosses the reply box. With Reduce Motion it stands still with its gap at the top. The ring for the keyboard is inside the button, closed and still, so the two can't be taken for each other.
 
 **Stopping with words in the box.** Escape stops Skink and keeps your words, also while it waits for your answer. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. While it waits, Deny and then Stop. In a narrow window with the conversation closed, the button is Stop whatever is in the box, and Done closes the conversation and keeps the question.
 
-The button never changes under your finger. If it means something else by the time you let go, the press does nothing. Nor does one in the half second after it starts or ends being Stop: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
+The button never changes under your finger. If it means something else by the time you let go, the press does nothing. Nor does one in the half second after it starts or ends being Stop: it was meant for the button before. Screen readers hear "Send", "Stop", "Hand back the page" or "Look at this page".
 
 **Who has the page.** Use the page while Skink works and it's yours: the line comes back to the button. No sentence says so; screen readers hear "You have the page" and "Skink has the page". When it's handed back, Skink goes on with what it left. On a phone the conversation closes, so you see the page.
 

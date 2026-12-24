@@ -1192,7 +1192,7 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : {}) } };
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
@@ -1387,6 +1387,19 @@ export function connect(window) {
     if (mine.cancelled) {
       endTurn();
       return replyToBundle(id, { result: { stopReason: "cancelled" } });
+    }
+    if (params._meta.skinkLook) {
+      // Read here, so the window's own code never holds a page's words. Marked
+      // for the model alone, the agent can't take them for the person's.
+      const stop = new AbortController();
+      mine.stopped.promise.then(() => stop.abort());
+      const page = await readPage(params.sessionId, stop.signal);
+      if (proc !== liveProc || turn !== mine) return;
+      if (mine.cancelled || page.isError) {
+        endTurn();
+        return mine.cancelled ? replyToBundle(id, { result: { stopReason: "cancelled" } }) : refuse("Skink couldn’t read this page.");
+      }
+      params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };

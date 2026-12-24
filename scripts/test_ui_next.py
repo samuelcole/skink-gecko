@@ -12302,7 +12302,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 there_is(False)
                 time.sleep(0.6)
                 over = look()
-                self.assertEqual((over["does"], over["spiral"], over["around"], over["end"]), ("rest", True, False, there["end"]), over)
+                self.assertEqual((over["does"], over["spiral"], over["around"], over["end"]), ("look", True, False, there["end"]), over)
                 shot(f"{width}-over")
                 (self.output / f"{self._testMethodName}-{width}-frames.json").write_text(json.dumps(m.execute_script("return window.frames_")))
 
@@ -12342,13 +12342,102 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.wait(idle, "the answer to end", timeout=30)
                 time.sleep(0.7)  # A press right after the work ends was meant for Stop.
                 self.screenshot(m, f"{self._testMethodName}-{name.replace(', ', '-').replace(' ', '-')}")
-                self.assertEqual(does(), "back" if take else "nothing")
+                self.assertEqual(does(), "back" if take else "look")
                 if take:
                     before = turns()
                     self.real_click(m, ".skink-work")
                     # Its turn shows a moment before it's under way, so wait for its answer.
                     answered = lambda: m.execute_script("return !!document.querySelector('[data-testid=turn]:last-child [data-testid=turn-text]')")
                     self.wait(lambda: turns() == before + 1 and answered() and idle(), "Skink to go on", timeout=60)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_press_on_an_open_page_has_skink_look_at_it(self):
+        """Nothing typed and nothing left to go on with: the spiral has Skink say
+        something about the page that's open. It only reads, and the page's words
+        are for the model alone: not on screen, and not in the task's log."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} heading</h1><p>Marmalade day is Friday.</p>")
+        base = self.pages_server(folder)
+        (folder / "empty.html").write_text("<!doctype html><title>empty</title>")
+        call = lambda name: "CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html"))])
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        read = lambda: m.execute_script("""
+            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect();
+            return {does: b.disabled ? "nothing" : b.dataset.does, name: b.getAttribute("aria-label"), title: b.title, type: b.type,
+                    ground: getComputedStyle(b).backgroundColor, end: Math.round(r.right), bar: document.querySelector("[data-testid=conversation]").dataset.bar ?? null};""")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        texts = lambda name: m.execute_script("return [...document.querySelectorAll(`[data-testid=${arguments[0]}]`)].map(e => e.innerText)", script_args=[name])
+        logs = lambda: "".join(p.read_text(encoding="utf-8") for p in self.data_root.rglob("*.jsonl"))
+        self.run_item(m, "Say hello. SHOW")
+        self.wait(lambda: idle() and len(texts("turn-text")) == 1, "an answer with no page", timeout=30)
+        time.sleep(0.7)
+        self.assertEqual(read()["does"], "nothing", "there's no page to look at")
+
+        self.real_type(m, "[data-testid=composer-input]", f"Open it. {call('hours')}" + Keys.ENTER)
+        self.wait(lambda: idle() and len(texts("turn-text")) == 2 and read()["does"] == "look", "the page, and the press", timeout=30)
+        time.sleep(0.7)  # A press right after the work ends was meant for Stop.
+        there = read()
+        self.assertEqual((there["name"], there["title"], there["type"]), ("Look at this page", "Look at this page", "button"), there)
+        self.assertNotEqual(there["ground"], "rgba(0, 0, 0, 0)", "it looks like something to press")
+        self.screenshot(m, f"{self._testMethodName}-ready")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        time.sleep(0.5)
+        self.assertEqual(len(texts("turn-text")), 2, "Return in an empty box does nothing")
+        self.real_type(m, "[data-testid=composer-input]", "x")
+        self.wait(lambda: read()["does"] == "send", "words to come first")
+        self.real_type(m, "[data-testid=composer-input]", Keys.BACK_SPACE)
+        self.wait(lambda: read()["does"] == "look", "the look again")
+
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                if width == 390:
+                    m.set_window_rect(width=390, height=844)
+                    self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+                    self.wait(lambda: read()["bar"] is not None, "the bar under the page")
+                    if read()["bar"] == "up":
+                        self.real_click(m, "[data-testid=put-away]")
+                    self.wait(lambda: read()["bar"] == "away", "the conversation put away")
+                    time.sleep(0.6)
+                    self.screenshot(m, f"{self._testMethodName}-390-ready")
+                end, before, asked = read()["end"], len(texts("turn-text")), len(self.requests)
+                self.assertEqual(read()["does"], "look")
+                self.real_click(m, ".skink-work")
+                self.wait(lambda: idle() and len(texts("turn-text")) == before + 1, "something about the page", timeout=30)
+                time.sleep(0.7)
+                self.screenshot(m, f"{self._testMethodName}-{width}-looked")
+                self.assertTrue(texts("turn-text")[-1].strip())
+                self.assertEqual(len(texts("turn-question")), 2, "pressing it isn't something you said")
+                self.assertEqual(self.requests[asked:], [], "it opened something")
+                self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), f"{base}/hours.html")
+                self.assertEqual((read()["does"], read()["end"]), ("look", end), "it can be pressed again, in the same place")
+                if width == 390:
+                    self.assertEqual(read()["bar"], "up", "the answer is in sight")
+        self.assertEqual(logs().count('"looked":true'), 2)
+        # A page with nothing to read: said plainly, and it can be pressed again.
+        m.execute_script("""
+            window.skinkPaneHost.selected().loadURI(Services.io.newURI(arguments[0]), {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});""",
+                         script_args=[f"{base}/empty.html"])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().currentURI.spec") == f"{base}/empty.html" and read()["does"] == "look", "a page with no words", timeout=30)
+        time.sleep(0.7)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: "Skink couldn’t read this page." in texts("conversation")[0], "it to say so", timeout=30)
+        self.wait(lambda: read()["does"] == "look", "the look again")
+        self.screenshot(m, f"{self._testMethodName}-unreadable")
+        shown = [t for t in texts("turn-text") if t.strip()]
+        self.quit_app(m)
+        kept = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.data_root.rglob("*") if p.suffix in (".jsonl", ".json"))
+        self.assertIn("looked", kept)
+        self.assertNotIn("Marmalade", kept)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: [t for t in texts("turn-text") if t.strip()] == shown, "the same conversation after a restart", timeout=60)
+        self.assertEqual(len(texts("turn-question")), 2, "and still nothing you didn't say")
 
     def test_the_page_can_be_handed_back_after_you_stop_going_on(self):
         """You take the page, type "keep going", and press Stop before Skink has
