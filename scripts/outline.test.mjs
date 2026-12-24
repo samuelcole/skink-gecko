@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatTree, linkAddress, outlineIndex, outlineParts, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -29,23 +29,12 @@ test("a price stays under its title, and a joined-up name isn't shown", () => {
   assert.ok(out.indexOf('      - text "$5.49"') > out.findIndex(l => l.includes('link "Ferns"')), out.join("\n"));
 });
 
-test("a password or card field shows neither its value nor its length", () => {
-  for (const field of [el("input", { type: "password" }), el("input", { type: "text", autocomplete: "section-a cc-number" }),
-    el("input", { type: "text", autocomplete: "one-time-code" })]) {
-    const out = format(n("form", "", [n("textbox", "Secret", [t("•••••••")], { element: field, value: "hunter2" })])).outline;
-    assert.equal(out.split("\n").at(-1), '  - textbox "Secret" [ref=e2]');
-  }
-  assert.equal(secretField(el("input", { type: "text", autocomplete: "name" })), false);
-  const plain = format(n("textbox", "Search", [t("ferns")], { element: el("input", { type: "text" }), value: "ferns" })).outline;
-  assert.equal(plain, '- textbox "Search" value="ferns" [ref=e1]');
-});
-
 test("stops at the time limit with what it has, and says so", () => {
   let clock = 0;
   const page = n("document", "Big", Array.from({ length: 5000 }, (_, i) => n("button", "B" + i)));
   const r = format(page, { until: 10, now: () => ++clock });
   assert.equal(r.stopped, "time");
-  assert.ok(r.refs.size > 200 && r.refs.size < 1000, String(r.refs.size));
+  assert.ok(r.refs.size > 50 && r.refs.size < 100, String(r.refs.size));
   assert.ok(r.outline.startsWith('- document "Big"\n  - button "B0" [ref=e1]'));
 });
 
@@ -142,4 +131,87 @@ test("every part and the list of parts fit what the agent keeps of a tool result
     assert.equal(index.split("\n").length, parts.length);
     assert.ok(!index.includes("\ufffd"));
   }
+});
+
+// Stand-ins for nsIAccessible, read the way the page's own process does.
+const R = { ROLE_LISTITEM_MARKER: 131, ROLE_WHITESPACE: 42, ROLE_TEXT_LEAF: 30, ROLE_STATICTEXT: 29, ROLE_DOCUMENT: 9, ROLE_INTERNAL_FRAME: 4 };
+const S = {};
+const here = {}, framed = {};
+const acc = (computedARIARole, name, more = {}) => ({ role: 0, computedARIARole, name, value: "", getState() {}, attributes: {}, kids: [], ...more });
+const leaf = name => acc("", name, { role: R.ROLE_TEXT_LEAF });
+const field = (localName, attributes, ownerDocument = here) => ({ nodeType: 1, ...el(localName, attributes), ownerDocument });
+const readAll = (root, more) => formatTree(root, { read: a => readNode(a, here, R, S, more?.hidden), children: a => a.kids, withRefs: false }).outline;
+
+test("what a private field holds never shows, wherever the field is and however it's built", () => {
+  for (const [why, node] of Object.entries({
+    "in an embedded frame": field("input", { type: "password" }, framed),
+    "a password": field("input", { type: "password" }),
+    "a one-time code": field("input", { type: "text", autocomplete: "one-time-code" }),
+    "a card number after a section name": field("input", { type: "text", autocomplete: "section-a cc-number" }),
+    "revealed with Show password": field("input", { type: "text", hasBeenTypePassword: true }),
+    "a card's expiry as a menu": field("select", { autocomplete: "cc-exp-month" }),
+    "a card number in a text area": field("textarea", { autocomplete: "cc-number" }),
+  })) {
+    const out = readAll(acc("form", "", { kids: [acc("textbox", "Private", { DOMNode: node, value: "hunter2x", kids: [leaf("hunter2x")] })] }));
+    assert.ok(out.includes('"Private"') && !out.includes("hunter2x"), `${why}: ${out}`);
+  }
+});
+
+test("an ordinary field shows what it holds, once", () => {
+  const node = field("input", { type: "text" });
+  assert.equal(readAll(acc("textbox", "Search", { DOMNode: node, value: "ferns", kids: [leaf("ferns")] })), '- textbox "Search" value="ferns"');
+  assert.equal(secretField(field("input", { type: "text", autocomplete: "name" })), false);
+});
+
+test("a card number shows nowhere, even in a field that doesn't say it's one", () => {
+  const node = field("input", { type: "text" });
+  for (const value of ["4111 1111 1111 1111", "4111-1111-1111-1111", "378282246310005"]) {
+    const out = readAll(acc("textbox", "Number", { DOMNode: node, value }));
+    assert.equal(out, '- textbox "Number"', value);
+  }
+  assert.ok(readAll(acc("textbox", "Order", { DOMNode: node, value: "4111 1111 1111 1112" })).includes("1112"));
+});
+
+test("a frame that can't be read says so", () => {
+  const out = readAll(acc("document", "Shop", { kids: [acc("", "Payment", { role: R.ROLE_INTERNAL_FRAME })] }));
+  assert.match(out, /frame "Payment" \[what's inside isn't shown here\]/);
+});
+
+test("a name that won't be shown isn't worked out: Firefox reads the whole subtree for it", () => {
+  let asked = 0;
+  const slow = role => ({ ...acc(role), get name() { asked++; return "x"; } });
+  assert.equal(readAll(acc("link", "Card 4111111111111111 on file"), { hidden: ["4111111111111111"] }), '- link "Card [private] on file"');
+  for (const role of ["row", "listitem", "generic", ""]) readAll(slow(role));
+  assert.equal(asked, 0);
+});
+
+test("invisible characters and other line breaks don't get through", () => {
+  const out = format(n("button", "Pay\u0085- link\u2028x \u202egnp\u2066\u200b")).outline;
+  assert.equal(out, '- button "Pay - link x gnp" [ref=e1]');
+  assert.equal(format(t("👩\u200d🌾")).outline, '- text "👩\u200d🌾"');
+});
+
+test("a link's address leaves out a sign-in", () => {
+  assert.equal(linkAddress("https://user:pw@shop.example/", ""), "");
+});
+
+test("a whole reply fits what the agent keeps, with the longest address and title", () => {
+  const size = text => new TextEncoder().encode(text).length;
+  const url = "https://a.example/" + "x".repeat(50000), title = "本".repeat(5000);
+  const long = Array.from({ length: 3000 }, (_, i) => `- text "本の題名 ${i}"`).join("\n");
+  const parts = outlineParts(long);
+  for (const reply of [outlineReply({ url, title, outline: parts[0].text, stopped: "time" }), outlineReply({ url, title, parts, stopped: "time" }),
+    partReply({ url, parts, stopped: "time" }, parts.length)]) {
+    assert.ok(size(reply) < 12288, String(size(reply)));
+    assert.ok(reply.includes("incomplete"), "the note must survive");
+  }
+});
+
+test("a title can't pass for an address", () => {
+  assert.match(outlineReply({ url: "https://a.example/", title: 'Shop\nURL: "x"', outline: "" }), /^Title: "Shop URL: \\"x\\""$/m);
+});
+
+test("a kept part says which page it's from, and that the page may have changed", () => {
+  const parts = outlineParts('- text "a"');
+  assert.match(partReply({ url: "https://a.example/b", parts }, 1), /https:\/\/a\.example\/b[^]*may have changed/);
 });

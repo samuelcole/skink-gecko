@@ -4159,7 +4159,13 @@ class UINext(unittest.TestCase):
             "<form><h2>Sign in</h2><label>Email <input type=email value='reader@example.test'></label>"
             "<label>Password <input type=password value='made-up-secret'></label>"
             "<label>Card <input autocomplete=cc-number value='made-up-card'></label>"
+            "<label>Shown <input id=shown type=password value='made-up-shown'></label>"
+            "<label>Expiry <select autocomplete=cc-exp><option>made-up-expiry</select></label>"
+            "<label>Number <input value='4111 1111 1111 1111'></label>"
             "<label><input type=checkbox required> Keep me signed in</label></form>"
+            "<iframe title=Account srcdoc='<label>Inner <input type=password value=made-up-inner></label>"
+            "<label>Inner card <input autocomplete=cc-number value=made-up-inner-card></label>'></iframe>"
+            "<script>shown.type = 'text'</script>"
             "<p style='display:none'>Hidden words</p>")
         (folder / "long.html").write_text("<!doctype html><meta charset=utf-8><title>Long</title>" + "".join(
             f"<h2>\u68da {i}</h2>" + "".join(f"<p><a href='/{i}/{j}'>\u672c\u306e\u984c\u540d {i}-{j}</a></p>" for j in range(20)) for i in range(60)))
@@ -4205,9 +4211,11 @@ class UINext(unittest.TestCase):
         self.assertEqual(order, sorted(order), shop["text"])
         self.assertIn('textbox "Email" value="reader@example.test"', shop["text"])
         self.assertRegex(shop["text"], r'checkbox "Keep me signed in" \[checked=false\] \[required\]')
-        for never in ("made-up", "\u2022\u2022", "$999", "Hidden words", "[ref="):
+        # Every private field is named, the ones in the frame too, and none says more.
+        for name in ("Password", "Card", "Shown", "Expiry", "Number", "Inner", "Inner card"):
+            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])*$')
+        for never in ("made-up", "4111", "\u2022\u2022", "$999", "Hidden words", "[ref="):
             self.assertNotIn(never, shop["text"])
-        self.assertRegex(shop["text"], r'(?m)textbox "Password"[^=]*$')
         # Firefox lets go at its own next clean-up; nothing here asks for one.
         self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=90)
 
@@ -4220,7 +4228,14 @@ class UINext(unittest.TestCase):
         for reply in (index, part):
             self.assertLess(len(reply["text"].encode()), 12288, "the agent would cut it")
 
-        # Too big to finish: what there was in time, and it says so.
+        # The page rewrites itself, address and all: its old parts don't pass for it.
+        in_page("""const page = window.wrappedJSObject; page.document.body.innerHTML = "<h1>Now this</h1>";
+                   page.history.pushState(null, "", "/long.html?" + "x".repeat(20000)); return true;""")
+        [fresh] = ask([["webpane_snapshot", {"part": 3}]])
+        self.assertIn('heading "Now this"', fresh["text"])
+        self.assertLess(len(fresh["text"].encode()), 12288)
+
+        # Too big to finish (by time or by length; the unit tests tell them apart): what there was in time, and it says so.
         opened, huge = ask([["webpane_open", {"url": base + "/huge.html"}], ["webpane_snapshot", {}]])
         self.assertFalse(huge["failed"], huge)
         self.assertIn("[This outline is incomplete", huge["text"])
