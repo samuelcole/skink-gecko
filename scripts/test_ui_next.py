@@ -9744,7 +9744,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const r = window.skinkPaneHost.selected().getBoundingClientRect();
             for (let i = 0; i < 3; i++)
                 window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
-        self.wait(lambda: holder()["who"] == "you", "the page to be yours")
+        # The window hears of it at once, before anything asks.
+        self.wait(lambda: told() == ["skink", "you"], "the window to be told the page is yours", timeout=5)
+        self.assertEqual(holder()["who"], "you")
         since = holder()["since"]
         self.assertLess(abs(time.time() * 1000 - since), 5000)
         self.assertIsNone(button(), "Skink is still answering")
@@ -9925,7 +9927,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                         self.real_click(m, "[data-testid=bar]")
                         self.wait(lambda: look()["bar"] == "up", "Skink over the page")
                     self.real_type(m, "[data-testid=composer-input]", "Again. CALL " + json.dumps(calls))
+                    time.sleep(0.6)  # The button opens for its word, and the box for yours.
                     typed = look()
+                    boxes = m.execute_script("""
+                        const at = s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+                        const c = "[data-testid=composer]", f = getComputedStyle(document.querySelector(c + " .skink-field"));
+                        return {composer: at(c), site: at(".skink-bar-site"), field: at(c + " .skink-field"), input: at(c + " textarea"), button: at(".skink-work"),
+                                css: [f.maxHeight, f.margin, f.gridTemplateRows, getComputedStyle(document.querySelector(c)).display, f.flex, f.overflow]};""")
+                    self.assertGreaterEqual(boxes["input"][1], boxes["site"][3], f"your words are under the page's address: {boxes}")
+                    self.assertLessEqual(boxes["input"][2], boxes["button"][0], f"and end before the button: {boxes}")
+                    self.assertLess(boxes["input"][3], boxes["composer"][3], f"inside the box: {boxes}")
                     self.assertEqual((typed["does"], typed["word"], typed["fits"]), ("send", "Send", True), typed)
                     shot(f"{width}-typed")
                     self.real_click(m, ".skink-work")

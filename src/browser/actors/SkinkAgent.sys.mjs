@@ -112,7 +112,7 @@ export const SkinkAgent = {
       const { scheme, prePath, filePath } = browser.currentURI;
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
       this.uses.set(browser.skinkTask, { at: Date.now(), input, url: url.slice(0, 200) });
-      browser.ownerGlobal.skinkPaneHost?.tellHolder?.();
+      browser.documentGlobal.skinkPaneHost?.tellHolder?.();
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
