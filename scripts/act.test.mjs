@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { beside, describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -109,4 +109,15 @@ test("the empty boxes beside a button, by name", () => {
   assert.deepEqual(emptyBeside(button(body, { form: place([box("Message")]) }), hidden), ["Message"]);
   assert.deepEqual(emptyBeside({ ...button(place([box("Book")], body)), matches: () => false }, hidden), [], "only a button");
   assert.equal(near(...Array.from({ length: 9 }, (_, i) => box("Box " + i))).length, 5);
+});
+
+test("the words around a button come from the smallest part of the page that says more", () => {
+  const hidden = { values: new Set(["24681012"]), all: new Set(["24681012"]), around: new Set() };
+  const part = (innerText, parentElement = null, body = false) => ({ innerText, parentElement, matches: () => body });
+  const body = part("Everything on the page ".repeat(40), null, true);
+  const card = part("Blue tent\nTwo people, from Ravi\nRemove", part("Your things on the list\nBlue tent\nTwo people, from Ravi\nRemove", body));
+  assert.equal(beside(part("Remove", part("Remove", card)), hidden), "Your things on the list Blue tent Two people, from Ravi Remove");
+  assert.equal(beside(part("OK", part("Code 24681012 OK", body)), hidden), "Code [private] OK");
+  assert.equal(beside(part("Go", part("x".repeat(401), body)), hidden), "Go", "too much says nothing about it");
+  assert.equal(beside(null, hidden), "");
 });

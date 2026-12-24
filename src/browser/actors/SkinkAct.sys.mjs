@@ -118,11 +118,22 @@ export function emptyBeside(el, hidden) {
     plain(conceal(box.labels?.[0]?.innerText || box.getAttribute("aria-label") || box.placeholder || "", hidden)).slice(0, 60) || "a box with no name");
 }
 
+/** The words on the page around it, up to a few lines: what tells one "Remove" from another. */
+export function beside(el, hidden) {
+  let words = "";
+  for (let place = el; place && !place.matches("body,main,[role=main],html"); place = place.parentElement) {
+    const said = plain(place.innerText ?? "").replace(/\s+/g, " ").trim();
+    if (said.length > 400) break;
+    words = said;
+  }
+  return conceal(words, hidden);
+}
+
 /** What each of these is now. null for any that can't be used. Changes nothing. */
 export async function targets(document, els) {
   const service = await tree(els);
   const hidden = privateFields(document);
-  return { targets: els.map(el => describe(el, service, hidden)), empty: els.map(el => emptyBeside(el, hidden)) };
+  return { targets: els.map(el => describe(el, service, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */

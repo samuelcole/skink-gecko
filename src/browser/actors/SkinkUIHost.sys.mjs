@@ -698,7 +698,7 @@ export function connect(window) {
     if (!found || webDocument(panes.get(session)?.browser)?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty } };
+    return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around } };
   }
 
   // One step, already decided by the agent for the document and the target it
