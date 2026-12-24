@@ -2680,7 +2680,7 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{width}-up")
                 self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
                 self.wait(lambda: state() == "away" and ends()[0] == ends()[1] > 700, "Skink put away")
-                self.wait(lambda: seen("bar", "composer-send", "put-away") == [True, False, False], "only the bar")
+                self.wait(lambda: seen("bar", "composer-send", "composer-input", "put-away") == [True, True, False, False], "only the bar, with the reply's button")
                 self.assertEqual(m.execute_script("return document.querySelector('.skink-bar-note').textContent"), "half a reply")
                 self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "bar", "the keyboard on the bar")
                 self.screenshot(m, f"{self._testMethodName}-{width}-away")
@@ -6215,7 +6215,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              send: rect(document.querySelector('[data-testid=composer-send]')),
+              // It says Send only when there are words to send, so only its end is still.
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
