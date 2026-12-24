@@ -4370,9 +4370,14 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         used = self.data_root / "used"
 
-        def ask(calls):
+        def ask(calls, same_task=False):
             used.unlink(missing_ok=True)
-            self.run_item(m, "use " + json.dumps(calls))
+            words = "use " + json.dumps(calls)
+            # A new task has no page until it opens one.
+            if same_task:
+                self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+            else:
+                self.run_item(m, words)
             self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=120)
             return [json.loads(line) for line in used.read_text().splitlines()]
 
@@ -4428,14 +4433,14 @@ class UINext(unittest.TestCase):
 
         # Rewritten in place, a part still matches the list it came with, and says it may be out of date.
         in_page("""window.wrappedJSObject.document.querySelector("h2").textContent = "New"; return true;""")
-        [kept] = ask([["webpane_snapshot", {"part": 1}]])
+        [kept] = ask([["webpane_snapshot", {"part": 1}]], same_task=True)
         self.assertIn("may have changed since", kept["text"])
         self.assertIn("URL: " + base + "/long.html", kept["text"])
 
         # The page rewrites itself, address and all: its old parts don't pass for it.
         in_page("""const page = window.wrappedJSObject; page.document.body.innerHTML = "<h1>Now this</h1>";
                    page.history.pushState(null, "", "/long.html?" + "x".repeat(20000)); return true;""")
-        [fresh] = ask([["webpane_snapshot", {"part": 3}]])
+        [fresh] = ask([["webpane_snapshot", {"part": 3}]], same_task=True)
         self.assertIn('heading "Now this"', fresh["text"])
         self.assertLess(len(fresh["text"].encode()), 12288)
 
