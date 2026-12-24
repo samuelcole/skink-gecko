@@ -794,7 +794,8 @@ export function connect(window) {
       // never one page's address with the other's title.
       const { documentURI: uri, documentTitle } = shown.global;
       const oneLine = text => text.replace(/\s+/g, " ");
-      const decoded = text => text.replace(/(%[0-9a-f]{2})+/gi, codes => {
+      // Letter by letter, so that a broken code doesn't keep the rest as it is.
+      const decoded = text => text.replace(/%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](%[89ab][0-9a-f]){2}|%f[0-7](%[89ab][0-9a-f]){3}/gi, codes => {
         try {
           return decodeURIComponent(codes);
         } catch {
@@ -804,6 +805,7 @@ export function connect(window) {
       const title = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
         .filter(Boolean)
         .flatMap(part => [part, decoded(part), decoded(part.replaceAll("+", " "))].map(oneLine))
+        .filter(part => part.trim().length > 1)
         .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(documentTitle || ""));
       return { host: uri.displayHostPort, path: uri.filePath, title: oneLine(title).trim().slice(0, 200) };
     } catch (error) {

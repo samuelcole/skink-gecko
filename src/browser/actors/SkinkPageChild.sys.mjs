@@ -429,7 +429,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const found = this.#places(q, near);
     if (found.count > 1 && !found.range) {
       // The wrong one marked is worse than none.
-      return { ok: false, many: true, error: "Those words are on this page more than once, so nothing was marked. " +
+      return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
     let el = found.range?.commonAncestorContainer ?? doc.body;
@@ -507,23 +507,32 @@ export class SkinkPageChild extends JSWindowActorChild {
     const joined = (one, other) => !!other && inWord.test(one) && inWord.test(other);
     const letterAt = (at, by = 0) => nodes[at].data[offsets[at] + by];
     prefer(start => !joined(letterAt(start), letterAt(start, -1)) && !joined(letterAt(last(start)), letterAt(last(start), 1)));
-    prefer(start => this.#shown(nodes[start].parentElement));
+    // With more than this, they aren't told apart by the few that are hidden.
+    if (places.length <= 200) prefer(start => this.#shown(nodes[start].parentElement));
     let one = places.length === 1 ? places[0] : null;
     if (one === null && places.length && near) {
       const beside = all(fold(String(near)).trim());
-      // A menu can name every heading on the page.
-      const headings = beside.starts.filter(start => nodes[start].parentElement.closest("h1,h2,h3,h4,h5,h6,[role=heading]"));
-      const starts = headings.length ? headings : beside.starts;
-      let least = Infinity;
-      let next = 0;
-      for (const place of places) {
-        while (next < starts.length && starts[next] <= place) next++;
-        // The words may be part of `near` themselves.
-        const gap = next ? Math.max(0, place - (starts[next - 1] + beside.length)) : Infinity;
-        if (gap > NEAR || gap > least) continue;
-        one = gap < least ? place : null;
-        least = gap;
-      }
+      const closest = starts => {
+        let best = null;
+        let least = Infinity;
+        let next = 0;
+        for (const place of places) {
+          while (next < starts.length && starts[next] <= place) next++;
+          // The words may be part of `near` themselves.
+          const gap = next ? Math.max(0, place - (starts[next - 1] + beside.length)) : Infinity;
+          if (gap > NEAR || gap > least) continue;
+          best = gap < least ? place : null;
+          least = gap;
+        }
+        return best;
+      };
+      // A menu can name every section on the page, right above the first one.
+      const isIn = (start, what) => nodes[start].parentElement.closest(what);
+      const starts = beside.starts.filter(start => !isIn(start, "nav,[role=navigation]"));
+      one = closest(starts);
+      // If it's a heading somewhere, that has to agree.
+      const headings = starts.filter(start => isIn(start, "h1,h2,h3,h4,h5,h6,[role=heading]"));
+      if (headings.length && closest(headings) !== one) one = null;
     }
     if (one === null) return { count: places.length, range: null };
     const range = doc.createRange();
@@ -536,10 +545,13 @@ export class SkinkPageChild extends JSWindowActorChild {
   #shown(el) {
     const win = this.contentWindow;
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
-    if (el.getBoundingClientRect().right + win.scrollX <= 0) return false;
+    const rightToLeft = win.getComputedStyle(this.document.documentElement).direction === "rtl";
+    if (!rightToLeft && el.getBoundingClientRect().right + win.scrollX <= 0) return false;
     for (let part = el; part && part !== this.document.body; part = part.parentElement) {
       const { width, height } = part.getBoundingClientRect();
-      if ((width <= 1 || height <= 1) && win.getComputedStyle(part).overflow !== "visible") return false;
+      if (width > 1 && height > 1) continue;
+      const { display, overflow } = win.getComputedStyle(part);
+      if (display !== "contents" && display !== "inline" && overflow !== "visible") return false;
     }
     return true;
   }

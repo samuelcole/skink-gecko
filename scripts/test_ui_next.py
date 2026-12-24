@@ -4444,10 +4444,11 @@ class UINext(unittest.TestCase):
         (folder / "prizes.html").write_text(
             "<!doctype html><meta charset=utf-8><title>Prizes</title><style>"
             ".reader{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style>"
-            "<nav>Best Cover, Best Story, Best Map</nav><h1>Prizes</h1>"
+            "<nav>Best Cover, Best Story, Best Map, Best Hat</nav><h1>Prizes</h1>"
             + prize("cover", "Best Cover", "Ada Brisk") + prize("story", "Best Story", "Jon Tarrow")
-            + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p id=price>Tickets are $8.</p>"
-            "<p style='display:none'>Nine Bells</p><p class=reader>Tickets are $8.</p><p id=tie>Bo Aster, Bo Aster</p>")
+            + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p class=reader>Tickets are $8.</p>"
+            "<p id=price>Tickets are $8.</p><p style='display:none'>Nine Bells</p><p>Bo Aster, Bo Aster</p>"
+            "<h3>Extra</h3><p>Kite Club</p><p>Extra</p><p>Kite Club</p>")
         url = self.pages_server(folder) + "/prizes.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -4492,11 +4493,12 @@ class UINext(unittest.TestCase):
             self.assertEqual(point("Harbor Glass", near), [True, False, ["Harbor Glass", id]], near)
         self.assertEqual(point("Winner Harbor Glass", "Best Cover")[2][1], "cover")
         # Nothing tells which: no hint, a wrong one, one that fits both, one that comes
-        # after, and a heading that only a menu has before the words.
+        # after, and a section or a name that only a menu has before the words.
         self.assertEqual(point("$8")[0], True)
-        for near in (None, "", "Best Song", "Winner", "Winner Harbor Glass", "Jon Tarrow", "Best Map"):
+        for near in (None, "", "Best Song", "Winner", "Winner Harbor Glass", "Jon Tarrow", "Best Map", "Best Hat"):
             self.assertEqual(point("Harbor Glass", near), [False, True, ["$8", "price"]], near)
         self.assertEqual(point("Bo Aster")[:2], [False, True])
+        self.assertEqual(point("Kite Club", "Extra")[:2], [False, True], "a heading doesn't settle a tie")
 
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -7195,8 +7197,8 @@ class UINext(unittest.TestCase):
 
         # Nor what's in the address, decoded, in a title that repeats it.
         self.ui_in_pane(m, tab, """
-            history.pushState({}, '', '/rooms/find?q=red%20shoes+for%20two&n=100%#caf%C3%A9%20corner');
-            document.title = 'Find ' + ['?q=red shoes for two&n=100%', '?q=red shoes+for two&n=100%', location.search,
+            history.pushState({}, '', '/rooms/find?q=red%20shoes+for%20two&n=100%&x=%C3%A9%C3#caf%C3%A9%20corner');
+            document.title = 'Find ' + ['?q=red shoes for two&n=100%&x=\\u00e9%C3', '?q=red shoes+for two&n=100%&x=\\u00e9%C3', location.search,
               '#caf\u00e9 corner', location.hash].join(' | ') + ' end';""")
         self.wait(lambda: title().endswith("end"), "the title that repeats its address")
         body, message = sent("What about this?")
