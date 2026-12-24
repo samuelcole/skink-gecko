@@ -781,7 +781,8 @@ export function connect(window) {
   // tells whichever model the person chose, as the site's own words. The
   // address goes without its sign-in part, query or fragment, which can hold
   // what someone typed or a key. A title can still be the address, those parts
-  // and all, until the page sets its own, so they come out of it too.
+  // and all, until the page sets its own, so they come out of it too, written
+  // as they are in the address or decoded.
   // A page opened beside the list belongs to no chat yet.
   function openPage(session) {
     if (!session) return null;
@@ -792,9 +793,19 @@ export function connect(window) {
       // Both from the document itself, so that while another page loads they're
       // never one page's address with the other's title.
       const { documentURI: uri, documentTitle } = shown.global;
-      const kept = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
-        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), documentTitle || "");
-      return { host: uri.displayHostPort, path: uri.filePath, title: kept.replace(/\s+/g, " ").trim().slice(0, 200) };
+      const oneLine = text => text.replace(/\s+/g, " ");
+      const decoded = text => text.replace(/(%[0-9a-f]{2})+/gi, codes => {
+        try {
+          return decodeURIComponent(codes);
+        } catch {
+          return codes;
+        }
+      });
+      const title = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
+        .filter(Boolean)
+        .flatMap(part => [part, decoded(part), decoded(part.replaceAll("+", " "))].map(oneLine))
+        .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(documentTitle || ""));
+      return { host: uri.displayHostPort, path: uri.filePath, title: oneLine(title).trim().slice(0, 200) };
     } catch (error) {
       // Going away, or anything else: the chat goes on without it.
       console.error(error);

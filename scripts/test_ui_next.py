@@ -7193,6 +7193,16 @@ class UINext(unittest.TestCase):
         self.assertIn(f'A page is already open: {host}/rooms/quiet, "Quiet room"', message)
         self.assertNotIn("7702", body)
 
+        # Nor what's in the address, decoded, in a title that repeats it.
+        self.ui_in_pane(m, tab, """
+            history.pushState({}, '', '/rooms/find?q=red%20shoes+for%20two&n=100%#caf%C3%A9%20corner');
+            document.title = 'Find ' + ['?q=red shoes for two&n=100%', '?q=red shoes+for two&n=100%', location.search,
+              '#caf\u00e9 corner', location.hash].join(' | ') + ' end';""")
+        self.wait(lambda: title().endswith("end"), "the title that repeats its address")
+        body, message = sent("What about this?")
+        self.assertIn(f'A page is already open: {host}/rooms/find, "Find | | | | end"', message)
+        self.assertNotIn("shoes", body)
+
         # Closed: nothing is left of either page.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not title(), "the page to close")
