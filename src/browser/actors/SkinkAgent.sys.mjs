@@ -121,10 +121,16 @@ const LocalAddresses = {
     const { acted } = this.loads.get(browser) ?? {};
     return !!marked && (!acted || SkinkAgent.pressedAt.get(browser) > acted);
   },
-  /** The person goes back, forward or reloads, to `uri`. That much is theirs. */
-  moving(browser, uri) {
-    const load = this.loads.get(browser);
-    if (load) this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted, to: uri?.asciiHostPort });
+  // The person goes back, forward or reloads. That much is theirs: Firefox marks
+  // going back and forward as such. It gets no pass of its own, since the page on
+  // show could use that first, as when the person then stays after all.
+  moving(browser) {
+    const load = this.loads.get(browser), now = browser.currentURI;
+    if (!load) return;
+    this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
+    // A page brought back whole made no request that would have told of it, and
+    // may be reloaded.
+    if (/^https?$/.test(now?.scheme) && this.wasShown(browser, now)) this.shown.set(browser, now.asciiHostPort);
   },
   /** The person opened something there. */
   release(browser) {
@@ -176,16 +182,6 @@ const LocalAddresses = {
     const now = browser.currentURI;
     return this.shown.get(browser) === uri.asciiHostPort && /^https?$/.test(now?.scheme) && now.asciiHostPort === uri.asciiHostPort;
   },
-  // The load the person asked for with Back, Forward or Reload, or a pop-up's
-  // first, with its own redirects there. Until it answers, the page from before
-  // is still on show, and may try to go there itself.
-  meant(load, { URI: uri, channelId, loadInfo }) {
-    if (load.to !== uri.asciiHostPort) return false;
-    const before = loadInfo.redirectChainIncludingInternalRedirects;
-    if (before.length) return before.every(({ principal }) => principal.URI?.asciiHostPort === load.to);
-    load.first ??= channelId;
-    return load.first === channelId;
-  },
   // The person gave it. Another port of the same computer only by a redirect.
   given(load, { URI: uri, loadInfo }) {
     return load.given?.asciiHost === uri.asciiHost &&
@@ -214,9 +210,8 @@ const LocalAddresses = {
     if (!browser) return;
     const persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
     const last = this.loads.get(browser);
-    const meant = last && this.meant(last, subject); // noted for the person's own load too
     const load = persons ? null : last;
-    const guarded = load && !this.staying(browser, uri) && !meant;
+    const guarded = load && load.to !== uri.asciiHostPort && !this.staying(browser, uri);
     const given = guarded && this.given(load, subject);
     // Behind a proxy only the proxy knows where a name leads, and the address
     // connected to is the proxy's own.
@@ -247,7 +242,7 @@ const LocalAddresses = {
       this.refuse(subject, load);
     } else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
       if (load) load.answered = true;
-      if (last) last.to = null; // that was for this one load
+      if (last) last.to = null; // that was for a pop-up's first page
       if (here) {
         this.shown.set(browser, uri.asciiHostPort);
         // Not one that a page went to by itself.

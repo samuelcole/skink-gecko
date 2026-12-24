@@ -5633,6 +5633,9 @@ class UINext(unittest.TestCase):
             self.wait(lambda: (one, "/slow") in asked, "the local page they went back to")
             time.sleep(1)
             self.assertEqual(showing(), here(one, "/slow"))
+            asked.clear()
+            choose("Reload")
+            self.wait(lambda: (one, "/slow") in asked, "the local page again")
 
         with self.subTest("while going back"):
             # That much is the person's. Until it answers, the public page is
@@ -5643,6 +5646,12 @@ class UINext(unittest.TestCase):
             asked.clear()
             choose("Back")
             self.wait(lambda: (one, "/slow") in asked, "the way back")
+            tried = lambda: m.execute_script("""
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                return SkinkAgent.localAddresses.stopped(window.skinkPaneHost.selected());
+            """)
+            self.wait(tried, "the page's own try")
+            choose("Back")  # impatient: this one leads past the local page
             time.sleep(3)
             self.assertNotIn("/secret", [path for _, path in asked])
             slow.set()

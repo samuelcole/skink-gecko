@@ -84,19 +84,14 @@ export function installMenu() {
       : context.onTextInput ? [copy(), all()]
       : selectionInfo && !selectionInfo.docSelectionIsCollapsed ? [copy()] : [];
     // The person's own move, wherever it leads. What the page does then isn't.
-    const go = (move, by) => () => {
-      const history = browser.browsingContext?.sessionHistory;
-      let at = (history?.index ?? 0) + by;
-      // Firefox passes over pages nobody touched, but for the first and last.
-      while (by && at > 0 && at < history?.count - 1 && !history.getEntryAtIndex(at).hasUserInteraction) at += by;
-      const to = at >= 0 && at < history?.count ? history.getEntryAtIndex(at).URI : null;
-      SkinkAgent.localAddresses.moving(browser, by ? to : browser.currentURI);
+    const go = move => () => {
+      SkinkAgent.localAddresses.moving(browser);
       move();
     };
     const page = [
-      item("Back", go(() => browser.goBack(), -1), browser.canGoBack),
-      item("Forward", go(() => browser.goForward(), 1), browser.canGoForward),
-      item("Reload", go(() => browser.reload(), 0)),
+      item("Back", go(() => browser.goBack()), browser.canGoBack),
+      item("Forward", go(() => browser.goForward()), browser.canGoForward),
+      item("Reload", go(() => browser.reload())),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
