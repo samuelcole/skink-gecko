@@ -2718,6 +2718,16 @@
   visibility: hidden;
 }
 
+/* What's under them comes when they've passed. */
+[data-testid="turn"] > :not([data-testid="turn-question"]) {
+  transition: opacity 0.15s;
+}
+
+:root[data-asking-travels] [data-testid="turn"] > :not([data-testid="turn-question"]) {
+  opacity: 0;
+  transition: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   :root[open] .skink-conversation {
     animation: skink-appear 0.3s cubic-bezier(0.3, 0.7, 0.2, 1);

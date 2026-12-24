@@ -110,14 +110,12 @@ export function boxTravels(box: HTMLElement, words: string, asked: () => HTMLEle
             const line = (pieces: Piece[]) => Math.round((pieces[k]!.rect.top - pieces[0]!.rect.top) / pieces[0]!.rect.height);
             const crosses = line(was) !== line(now);
             const way = `translate(${left - rect.left}px, ${top - rect.top}px) scale(${width / rect.width}, ${height / rect.height})`;
-            moves.push(span.animate([{ transform: "none", opacity: hidden ? 0 : 1 }, ...(crosses ? [{ opacity: 0, offset: 0.25 }, { opacity: 0, offset: 0.8 }] : []), { transform: way, opacity: 1 }], { ...MOVE, fill: "both" }));
+            moves.push(span.animate([{ transform: "none" }, { transform: way }], { ...MOVE, fill: "both" }));
+            if (hidden) moves.push(span.animate([{ opacity: 0 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
+            else if (crosses) moves.push(span.animate([{ opacity: 1 }, { opacity: 0, offset: 0.12 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }], { ...MOVE, easing: "linear", fill: "both" }));
             return span;
           }));
           ROOT.toggleAttribute("data-asking-travels", true);
-          // What's under it comes when they've passed.
-          for (const part of line.closest("[data-testid=transcript]")?.querySelectorAll("[data-testid=turn] > :not([data-testid=turn-question])") ?? []) {
-            moves.push(part.animate([{ opacity: 0 }, { opacity: 0, offset: 0.8 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
-          }
         }
       }
       const end = () => {
@@ -289,7 +287,7 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>, arri
     const b = before.get(key);
     if (!b) {
       // The others are still on their way past its place at first.
-      put(a, [{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }]);
+      put(a, [{ opacity: 0 }, { opacity: 0, offset: 0.95 }, { opacity: 1 }]);
       continue;
     }
     const x = b.rect.left - a.rect.left, y = b.rect.top - a.rect.top;

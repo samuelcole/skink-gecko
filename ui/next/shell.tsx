@@ -814,7 +814,7 @@ function Composer({
         </>
       )}
       <div className="skink-box-body">
-        <div className="skink-field" data-text={draft || held} inert={away}>
+        <div ref={fieldRef} className="skink-field" data-text={draft || held} inert={away}>
           <textarea
             id={`skink-${testId}-input`}
             data-testid={`${testId}-input`}
