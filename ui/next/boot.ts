@@ -20,8 +20,9 @@ export interface BootCallbacks {
    * opening the channel was refused with one (SkinkUIHost's own words, for
    * something the person can act on); an initialize failure or any other
    * transport trouble carries none, leaving shell.tsx's own CANT_START.
-   * `signIn` comes with it when signing in again is what helps. */
-  onPhase(phase: ConnectionPhase, message?: string, signIn?: SignIn): void;
+   * `helps` comes with it when signing in again, or only trying again, is
+   * what helps. */
+  onPhase(phase: ConnectionPhase, message?: string, helps?: SignIn | "tryAgain"): void;
   /** Called exactly once, the moment the phase first becomes "ready", with
    * the channel's number and the model's own starting state (read from `initialize`'s result; never
    * waited on — "ready" here means the agent, not the model). */
@@ -57,15 +58,18 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   let stopModel: Unsubscribe | undefined;
 
   // Pushed before "open" is refused, so it's here by then.
-  let signIn: SignIn | undefined;
+  let helps: SignIn | "tryAgain" | undefined;
   const stopSignIn = wire.providers.onSignInNeeded((place, server) => {
-    signIn = { place, server };
+    helps = { place, server };
+  });
+  const stopAlreadyOpen = wire.providers.onAlreadyOpen(() => {
+    helps = "tryAgain";
   });
 
   function setPhase(next: ConnectionPhase, message?: string): void {
     if (disposed) return;
     phase = next;
-    if (next === "unavailable" && signIn) callbacks.onPhase(next, message, signIn);
+    if (next === "unavailable" && helps) callbacks.onPhase(next, message, helps);
     else callbacks.onPhase(next, message);
   }
 
@@ -147,6 +151,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       disposed = true;
       stopIncoming();
       stopSignIn();
+      stopAlreadyOpen();
       stopPermission?.();
       stopModel?.();
       transport?.close();

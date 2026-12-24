@@ -218,6 +218,9 @@ export async function startAgent(model, gateway, options = {}) {
     const ready = "skink-agent 0.2.0\n";
     let line = await proc.stdout.readString(ready.length);
     if (line === ready) return proc;
+    // Another copy of Skink has the list, so this one can't.
+    if (line === "skink-agent in use")
+      throw Object.assign(new Error("Skink is already open"), { name: "SkinkInUse" });
     while (line.startsWith("skink-agent memory") && !line.includes("\n") && line.length < 80) {
       const more = await proc.stdout.readString();
       if (!more) break;
