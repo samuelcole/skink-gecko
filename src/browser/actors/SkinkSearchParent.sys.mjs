@@ -55,8 +55,9 @@ export function searchAddress(address, words) {
     const together = parts.join("");
     return typed.some(word => parts.includes(word) || (word.length > 2 && together.includes(word)));
   };
-  // A page can name its box after what's typed there: nor a piece of a word, or
-  // of the words run together. One letter is let by, for "q".
+  // A page can name its box after what's typed there, so a name that is a piece of
+  // a word, or of the words run together, is refused. One letter is let by, for
+  // "q". This can't stop a page that disguises one ("xquilt"): it has the words already.
   const cutFrom = kept => {
     const parts = wordsOf(kept);
     return [...parts, parts.join("")].some(part => part.length > 1 && [...typed, typed.join("")].some(word => word.includes(part)));
