@@ -709,7 +709,8 @@ export function connect(window) {
     // The parts belong to the list the agent was shown, so they come from that
     // read. Some models fill in every optional argument, so a part that can't
     // be had is never an error: the page is read instead.
-    const kept = pane.outline?.global === shown.global && pane.outline.url === url ? pane.outline : null;
+    const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
+      pane.outline.online === online ? pane.outline : null;
     if (kept?.parts[args.part - 1]) return { text: partReply(kept, args.part) };
     const page = await askPage(shown.global, "Skink:Outline", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
@@ -719,7 +720,7 @@ export function connect(window) {
     }
     if (!page?.outline) return { text: "The page isn't answering.", isError: true };
     const parts = outlineParts(page.outline, online ? MAX_ONLINE_BYTES : undefined);
-    const read = { global: shown.global, url, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
+    const read = { global: shown.global, url, online, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
     pane.outline = read.parts && read;
     return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read) };
   }

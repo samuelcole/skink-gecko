@@ -278,7 +278,7 @@ function press(target, key) {
     }
     return taken;
   };
-  const chosen = () => target.type === "radio" ? target.checked : target.value;
+  const chosen = () => target.isContentEditable ? target.innerHTML : target.type === "radio" ? target.checked : target.value;
   const before = chosen();
   // Firefox presses a button for a key only if it has the focus, so Skink does
   // it, unless the page has: that's what the key was for, and it was judged so.
@@ -306,8 +306,10 @@ function press(target, key) {
   // An arrow in a radio group that changed nothing didn't work either.
   const picks = key.startsWith("Arrow") && target.type === "radio";
   const wrote = target.isContentEditable && ["Enter", "Space", "Backspace", "Delete"].includes(key);
-  if (wrote) return handled; // only the page's own code could have acted on it
-  return handled || !((field && edits.includes(key)) || picks) || chosen() !== before;
+  if (handled || !((field && edits.includes(key)) || picks || wrote) || chosen() !== before) return true;
+  // Many a chat sends on Enter without saying it took the key, and empties its
+  // box a moment later. Called undone, the message could go out twice.
+  return key === "Enter" ? null : false;
 }
 
 /** Replaces what a rich text box holds, as execCommand does for a page's own toolbar. */
@@ -387,7 +389,8 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
       win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent("keyup", { key: "Unidentified", bubbles: true, composed: true, view: win }));
       return target.value === step.text ? { ok: true } : no("failed");
     }
-    return press(target, step.key) ? { ok: true } : no("needs_keyboard");
+    const pressed = press(target, step.key);
+    return pressed ? { ok: true } : no(pressed === null ? "unconfirmed" : "needs_keyboard");
   } finally {
     acting(false);
   }

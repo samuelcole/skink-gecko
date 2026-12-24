@@ -5469,6 +5469,9 @@ class UINext(unittest.TestCase):
                         "<label>Card number <input id=n autocomplete=cc-number></label><button>Sign in</button></form>",
             "/banner": "<h1>Today</h1><button onclick=\"tell('more')\">Show more</button><div style='position:fixed;inset:0;background:#fffc'><p>We value your privacy</p>"
                        "<button onclick=\"tell('accept all')\">Accept all</button><button onclick=\"tell('only needed')\">Only what's needed</button></div>",
+            # Many a chat: it sends on Enter, doesn't say it took the key, and empties its box a moment later.
+            "/chat": "<h1>Fern</h1><div id=b contenteditable role=textbox aria-label=Reply style='border:1px solid;min-height:40px'>On my way</div>"
+                     "<script>b.onkeydown = e => { if (e.key === 'Enter') setTimeout(() => { tell('said ' + b.textContent.trim()); b.textContent = ''; }, 150); }</script>",
             # As a live page does: every row is made again, and they change places.
             "/redraws": "<h1>Scores</h1><div id=r></div><script>let n = 0; const draw = () => { n++; const names = n % 2 ? ['Follow', 'Buy tickets'] : ['Buy tickets', 'Follow'];"
                         "r.innerHTML = names.map(x => `<p><button onclick=\"tell('${x}')\">${x}</button></p>`).join(''); }; draw(); setInterval(draw, 700)</script>",
@@ -5606,6 +5609,15 @@ class UINext(unittest.TestCase):
         self.assertIsNone(question())
         self.assertEqual(did, [])
 
+        # Sent, though nothing showed it yet: it may not be called undone, or it goes out twice.
+        visit("/chat")
+        send("Send it.", ("webpane_act", dict(actions=[step(refs("Reply")[0], "press", key="Enter", effect="sends")])))
+        answer(True)
+        self.assertEqual(did, ["said On my way"])
+        self.screenshot(m, f"{self._testMethodName}-chat")
+        self.assertNotIn("Nothing was done", flat(turns()[-1]))
+        did.clear()
+
         # What's under a banner isn't pressed, and neither is the banner.
         visit("/banner")
         send("Go on.", ("webpane_act", dict(actions=[step(refs("Show more")[0])])))
@@ -5623,6 +5635,10 @@ class UINext(unittest.TestCase):
         before = len(turns())
         press = step(refs("Send it")[0])
         self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[press] * 8))]) + Keys.ENTER)
+        self.wait(lambda: question() or len(did) >= 2, "a question, or it to be under way", timeout=30)
+        if question():  # "Do it for me" isn't offered in this window, whatever was saved
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: len(did) >= 2, "it to be under way", timeout=30)
         js("""window.stoppedAt = 0; document.addEventListener("click", e => { if (e.target.closest("[data-testid=item-stop]")) window.stoppedAt = Date.now(); }, {capture: true, once: true})""")
         self.real_click(m, "[data-testid=item-stop]")
