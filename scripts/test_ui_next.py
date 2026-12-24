@@ -883,6 +883,11 @@ class Scripted(StandIn):
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
+# Unpacking the real memory service and its first start. A busy Mac took 150
+# seconds, 94 of them unpacking.
+UNPACKED = 600
+
+
 class UINext(unittest.TestCase):
     app_src: Path
     output: Path
@@ -7804,7 +7809,7 @@ class UINext(unittest.TestCase):
         self.ask_scripted(m, "I like maple bowls.")
         self.assertFalse(self.kept("maple"))
         self.let_memory_through(m)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.check_memory_line_moves_nothing(m, "installed")
         self.assertEqual(self.leftovers(), [])
 
@@ -7868,7 +7873,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.typed_turns()) == 1, "the first task to run while memory downloads", 240)
         self.assertFalse(self.kept("cedar"))
         self.let_memory_through(m)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
 
         self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
@@ -7883,7 +7888,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=memory-retry]")
         self.wait_memory(m, "installing")
         self.let_memory_through(m)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
 
     def ask_online(self, m: Marionette, server, words: str) -> str:
         """What the server got as this item's first message."""
@@ -8141,7 +8146,7 @@ class UINext(unittest.TestCase):
         self.serve_memory(m, archive)
         self.let_memory_through(m)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
         self.assertTrue(self.kept("I prefer cedar"))
 
@@ -8157,7 +8162,7 @@ class UINext(unittest.TestCase):
         self.serve_memory(m, before)
         self.let_memory_through(m)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
         self.assertTrue(self.kept("I prefer cedar"))
         self.quit_app(m)
@@ -8165,7 +8170,7 @@ class UINext(unittest.TestCase):
         self.put_memory(now)
         m = self.run_app(ui_next=True, again=True)
         self.wait_agent_ready(m)
-        self.wait_memory(m, "installed", 120)
+        self.wait_memory(m, "installed", UNPACKED)
         self.assertTrue(self.recalls(m, "updated"), "nothing was recalled after the update")
 
     @REAL_MEMORY
@@ -8241,7 +8246,7 @@ class UINext(unittest.TestCase):
             m = self.run_app(ui_next=True, model=True, again=True)
             self.wait_agent_ready(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
 
         def answer(words):
             before = len(self.typed_turns())
