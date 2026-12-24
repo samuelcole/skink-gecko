@@ -807,6 +807,32 @@ export function connect(window) {
     }
   }
 
+  // The page on show beside this chat, for tools/list's _meta, so that a
+  // question about it is answered from it instead of from a search. The agent
+  // tells whichever model the person chose, as the site's own words. The
+  // address goes without its sign-in part, query or fragment, which can hold
+  // what someone typed or a key. A title can still be the address, those parts
+  // and all, until the page sets its own, so they come out of it too.
+  // A page opened beside the list belongs to no chat yet.
+  function openPage(session) {
+    if (!session) return null;
+    try {
+      const browser = panes.get(session)?.browser;
+      const shown = window.skinkPaneHost?.selected() === browser && webDocument(browser);
+      if (!shown) return null;
+      // Both from the document itself, so that while another page loads they're
+      // never one page's address with the other's title.
+      const { documentURI: uri, documentTitle } = shown.global;
+      const kept = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
+        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), documentTitle || "");
+      return { host: uri.displayHostPort, path: uri.filePath, title: kept.replace(/\s+/g, " ").trim().slice(0, 200) };
+    } catch (error) {
+      // Going away, or anything else: the chat goes on without it.
+      console.error(error);
+      return null;
+    }
+  }
+
   // The query, and nothing else about the conversation, goes to Otari.
   async function searchOtari({ query }, signal) {
     const failed = why => ({ text: why + " Tell the user you couldn't search.", isError: true });
@@ -866,7 +892,8 @@ export function connect(window) {
       registry = null;
     }
     const record = { sessionId: null };
-    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame);
+    const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
+      () => openPage(record.sessionId));
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
