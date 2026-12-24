@@ -81,15 +81,22 @@ export function describe(el, service, hidden) {
 }
 
 // Accessibility is off between looks, and Firefox builds its tree just after it's asked for.
-async function tree(els, win) {
+// Not the page's own timer, which stops if the page goes: what waits on it would
+// never end, and accessibility would never be let go of.
+function sleep(ms) {
+  const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function tree(els) {
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
-  for (let i = 0; i < 100 && els.some(el => el?.isConnected && !service.getAccessibleFor(el)); i++) await new Promise(resolve => win.setTimeout(resolve, 5));
+  for (let i = 0; i < 100 && els.some(el => el?.isConnected && !service.getAccessibleFor(el)); i++) await sleep(5);
   return service;
 }
 
 /** What each of these is now. null for any that can't be used. Changes nothing. */
 export async function targets(document, els) {
-  const service = await tree(els, document.defaultView);
+  const service = await tree(els);
   const hidden = privateFields(document);
   return els.map(el => describe(el, service, hidden));
 }
@@ -195,7 +202,7 @@ async function write(target, text) {
   const plain = value => value.replace(/\s+/g, " ").trim();
   doc.execCommand(text ? "insertText" : "delete", false, text);
   // Some editors take the text themselves and show it a moment later.
-  for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await new Promise(resolve => doc.defaultView.setTimeout(resolve, 25));
+  for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await sleep(25);
   return plain(target.innerText) === plain(text);
 }
 
@@ -211,8 +218,9 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   const doc = el.ownerDocument, win = doc.defaultView;
   el.scrollIntoView({ block: "center", behavior: "instant" });
   el.animate([{ outline: "3px solid #f5a623" }, { outline: "3px solid #f5a623" }], SHOW_MS);
-  await new Promise(resolve => win.setTimeout(resolve, SHOW_MS));
-  const service = await tree([el], win);
+  await sleep(SHOW_MS);
+  const service = await tree([el]);
+  if (!el.isConnected || doc.defaultView !== win) return no("stale");
 
   if (taken()) return no("page_in_use");
   const check = () => {

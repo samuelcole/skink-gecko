@@ -383,6 +383,61 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
       ...(kind === R.ROLE_DOCUMENT && node !== document && !acc.firstChild && node && holds(node) ? ["what's inside isn't shown here"] : [])] };
 }
 
+const QUIET_MS = 3000;
+const LOOK_AGAIN_MS = 20_000;
+const MOST_ASKS = 3;
+
+/**
+ * Lets accessibility switch off again after reads. It stays on in the page's
+ * process, which slows the page, until Firefox next cleans up memory, and a
+ * small page can be a long time giving it a reason to. So once reading is over
+ * and the person isn't using the page, this asks for one clean-up, which
+ * Firefox does in small pieces when the process is idle.
+ *
+ * Nothing is asked for if accessibility was on before the read: then it's
+ * somebody else's. If they switched it on since, a clean-up can't switch it
+ * off, and after a few this stops asking.
+ */
+export function letGo({ isOn, usedAt, now, later, cancel }) {
+  let ours = false, reads = 0, timer = null, asks = 0, ask = null;
+  const wait = ms => {
+    timer = later(look, ms);
+  };
+  const look = () => {
+    timer = null;
+    if (!isOn() || asks === MOST_ASKS) {
+      ours = false; // off, or somebody else's
+      ask = null;
+      return;
+    }
+    const since = now() - usedAt();
+    if (since < QUIET_MS) return wait(QUIET_MS - since);
+    asks++;
+    try {
+      ask();
+    } catch (e) {
+      // Tried again below.
+    }
+    wait(LOOK_AGAIN_MS);
+  };
+  return {
+    /** Before a read, which switches accessibility on. */
+    reading() {
+      if (!isOn()) ours = true;
+      reads++;
+      if (timer) cancel(timer);
+      timer = null;
+    },
+    /** After it. `request` asks Firefox for the clean-up. */
+    done(request) {
+      if (--reads || !ours) return;
+      ask = request;
+      asks = 0;
+      wait(QUIET_MS);
+    },
+  };
+}
+
 /**
  * Reads the document this actor belongs to. Accessibility is on in this
  * process only while the read runs, unless something else has it on: Firefox
@@ -396,8 +451,11 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
   const all = documents(document);
+  // Not the page's own timer, which stops if the page goes: a read that never
+  // ends would keep letGo() waiting.
+  const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
   for (let i = 0; i < 100 && unbuilt(all, service); i++) {
-    await new Promise(resolve => win.setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 5));
     root = service.getAccessibleFor(document);
   }
   if (!root) return null;

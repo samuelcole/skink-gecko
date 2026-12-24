@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardNumber, documents, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { cardNumber, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -391,4 +391,76 @@ test("a card number is hidden however it's spaced", () => {
   assert.equal(readAll(leaf("PIN 1234 5678 9012 3456 7890 12"), { hidden: masks("1234567890123456789012") }), '- text "PIN [private]"', "a long one too");
   // A page can fill a password field with more digits than a pattern can hold.
   assert.equal(readAll(leaf("Hello"), { hidden: masks("7".repeat(30000)) }), '- text "Hello"');
+});
+
+/** Accessibility in one page process, a clock, and the person using the page. */
+function pageProcess({ on = false } = {}) {
+  const p = { on, clock: 100_000, usedAt: 0, asked: [], timers: [] };
+  p.free = letGo({ isOn: () => p.on, usedAt: () => p.usedAt, now: () => p.clock,
+    later: (run, ms) => { const timer = { run, at: p.clock + ms }; p.timers.push(timer); return timer; },
+    cancel: timer => { p.timers = p.timers.filter(t => t !== timer); } });
+  p.read = () => { p.free.reading(); p.on = true; p.free.done(() => p.asked.push(p.clock - 100_000)); };
+  p.wait = ms => {
+    for (const end = p.clock + ms; ;) {
+      const next = p.timers.sort((a, b) => a.at - b.at)[0];
+      if (!next || next.at > end) { p.clock = end; return; }
+      p.timers.shift(); p.clock = next.at; next.run();
+    }
+  };
+  return p;
+}
+
+test("one clean-up is asked for, a few seconds after the last read", () => {
+  const p = pageProcess();
+  p.read(); p.wait(2000); p.read(); p.wait(2000); p.read(); p.wait(2900);
+  assert.deepEqual(p.asked, []);
+  p.wait(200);
+  assert.deepEqual(p.asked, [7000]);
+  p.on = false; p.wait(600_000);
+  assert.deepEqual([p.asked, p.timers], [[7000], []], "it's off, so there's nothing more to do");
+  p.read(); p.wait(3000);
+  assert.equal(p.asked.length, 2, "the next read is let go of too");
+});
+
+test("a read that's still going isn't interrupted by the one before it", () => {
+  const p = pageProcess(), ask = () => p.asked.push(p.clock - 100_000);
+  p.free.reading(); p.on = true; p.wait(500);
+  p.free.reading(); p.free.done(ask); p.wait(9500);
+  assert.deepEqual(p.asked, []);
+  p.free.done(ask); p.wait(3000);
+  assert.deepEqual(p.asked, [13_000]);
+  // Nor by a clean-up that was planned before it began.
+  const q = pageProcess(), again = () => q.asked.push(q.clock - 100_000);
+  q.read(); q.wait(2000); q.free.reading(); q.wait(5000);
+  assert.deepEqual(q.asked, []);
+  q.free.done(again); q.wait(3000);
+  assert.deepEqual(q.asked, [10_000]);
+});
+
+test("never while the person is using the page", () => {
+  const p = pageProcess();
+  p.read();
+  for (let i = 0; i < 40; i++) { p.wait(500); p.usedAt = p.clock; }
+  assert.deepEqual(p.asked, []);
+  p.wait(2900); assert.deepEqual(p.asked, []);
+  p.wait(1200); assert.equal(p.asked.length, 1);
+});
+
+test("nothing is asked for when somebody else has accessibility on", () => {
+  const p = pageProcess({ on: true });
+  p.read(); p.read(); p.wait(600_000);
+  assert.deepEqual([p.asked, p.timers], [[], []]);
+  // Or when they turned it on since: a few tries, then it's theirs.
+  const q = pageProcess();
+  q.read(); q.wait(600_000);
+  assert.deepEqual([q.asked.length, q.timers], [3, []]);
+  q.read(); q.wait(600_000);
+  assert.equal(q.asked.length, 3);
+});
+
+test("a clean-up that can't be asked for doesn't stop the page's process", () => {
+  const p = pageProcess();
+  p.free.reading(); p.on = true; p.free.done(() => { throw new Error("gone"); });
+  p.wait(600_000);
+  assert.deepEqual(p.timers, []);
 });

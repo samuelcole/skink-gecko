@@ -18,6 +18,22 @@ function fold(s) {
     .replace(/\s+/g, " ");
 }
 
+// For every page in this process: accessibility is on or off for all of them.
+let usedAt = 0;
+let accessibility = null;
+function letGoOfAccessibility() {
+  if (!accessibility) {
+    const { letGo } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+    const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    accessibility = letGo({ isOn: () => Services.appinfo.accessibilityEnabled, usedAt: () => usedAt,
+      now: () => Date.now(), later: setTimeout, cancel: clearTimeout });
+  }
+  return accessibility;
+}
+// Made here, so that what waits holds nothing of the page. The page may be
+// gone by then, but it's the process that is cleaned up.
+const cleanUp = utils => () => utils.pokeGC();
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
@@ -60,6 +76,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
+      usedAt = Date.now();
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
@@ -212,6 +229,18 @@ export class SkinkPageChild extends JSWindowActorChild {
     win.dispatchEvent(new win.CustomEvent("skink-permissions-ready"));
   }
 
+  /** Runs something that switches accessibility on, and lets go of it after. */
+  async #withAccessibility(run) {
+    const request = cleanUp(this.contentWindow.windowUtils);
+    const accessibility = letGoOfAccessibility();
+    accessibility.reading();
+    try {
+      return await run();
+    } finally {
+      accessibility.done(request);
+    }
+  }
+
   async receiveMessage({ name, data }) {
     // Embedded documents report takeover only. Inspection and input stay
     // on the top-level HTTP(S) page.
@@ -249,7 +278,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const read = await readOutline(doc, { firstRef: this.#nextRef });
+        const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef }));
         if (!read) return null;
         // Never used again: a ref from an older read finds nothing, not something else.
         this.#nextRef += read.refs.size;
@@ -258,13 +287,13 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:ActTargets": {
         const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
-        return targets(doc, data.map(ref => this.#outlined.get(ref)));
+        return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
       }
       case "Skink:ActStep": {
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch;
-        return act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, acting: on => { this.#acting = on; } });
+        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+          taken: () => this.#inputEpoch !== epoch, acting: on => { this.#acting = on; } }));
       }
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
