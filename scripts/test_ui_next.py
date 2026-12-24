@@ -11645,6 +11645,44 @@ done
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.wait(lambda: len(self.chats(server)) == 2, "the reply to go through the new agent")
 
+    def test_a_new_agent_leaves_a_completed_task_open(self):
+        """The same for one that was completed and found again, which the
+        agent doesn't list: it stays open and completed, and a reply to it
+        goes through the new agent."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")
+        self.pick_otari(m, server)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+                  and m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "an answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "flower")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "it to be found")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText") == "Noted.", "it to open")
+        self.real_type(m, "[data-testid=composer-input]", "And a bird")
+        self.kill_agent()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed", "the end")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "ready",
+                  "the new agent")
+        time.sleep(1)
+        self.assertEqual(m.execute_script("""
+            return [document.querySelector("[data-testid=composer-input]")?.value,
+                    document.querySelector("[data-testid=turn-text]")?.innerText];"""), ["And a bird", "Noted."])
+        self.assertEqual(self.rows(m), [], "it's still completed")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) == 2, "the reply to go through the new agent")
+        self.assertIn("Name a flower", self.chats(server)[1]["body"])
+        self.wait(lambda: [r["name"] for r in self.rows(m)] == ["Name a flower"], "it to be back on the list")
+
     def test_go_before_the_agent_connects_still_asks_where_to_run(self):
         """Nothing set up, and Go pressed before the packaged agent (held
         here) has started. The text waits, then the question comes before
