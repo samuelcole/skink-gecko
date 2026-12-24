@@ -6547,6 +6547,54 @@ class UINext(unittest.TestCase):
         self.assertEqual(did, ["stove"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_question_never_shows_what_the_model_claims(self):
+        """Asked for a checkout button on a page without one, a small model
+        chose another button and said the checkout would start. The question
+        has the real button and the site, however long, and none of that."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        name = "Sort every fern, moss and marsh plant in the whole garden by its price, from the lowest to the highest"
+        (folder / "plants.html").write_text(f"<!doctype html><title>Plants</title><h1>Plants</h1><button>{name}</button>")
+        site = "http://plants.the-very-old-garden-by-the-long-river.fernhollow-nurseries.example.com"
+        self.pages_server(folder, site.removeprefix("http://"))
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs=self.public_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        question = lambda: re.sub(r"\s+", " ", js("return document.querySelector('[data-testid=page-question]')?.innerText") or "")
+        call = lambda tool, **args: f" CALL {json.dumps([dict(name='pages__' + tool, arguments=args)])}"
+        self.run_item(m, "Open it." + call("webpane_open", url=site + "/plants.html"))
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == site + "/plants.html" and idle(), "the page", timeout=30)
+        unsure = "Skink can't tell what this does."
+        for effect, warning in (("unsure", unsure), ("checkout", unsure), (None, unsure), ("pays", "This pays for something."), ("none", None)):
+            with self.subTest(effect=effect):
+                ref = re.search(r'button "Sort.*\[ref=(e\d+)\]', m.execute_async_script("""
+                    const done = arguments[0];
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+                """)["outline"])[1]
+                step = dict(ref=ref, do="click", why="To proceed to checkout", happens="The checkout process will start.")
+                self.real_type(m, "[data-testid=composer-input]", "Press the button." + call("webpane_act", actions=[step | ({"effect": effect} if effect else {})]) + Keys.ENTER)
+                self.wait(question, "the question", timeout=30)
+                try:
+                    self.assertEqual(question(), f"Skink wants to press “{name}” under “Plants” on {site}." + (f" {warning}" if warning else ""))
+                    for width in (1280, 390):
+                        m.set_window_rect(width=width, height=800)
+                        self.wait(lambda: js("return innerWidth") == width, f"{width} px")
+                        time.sleep(0.5)
+                        self.screenshot(m, f"{self._testMethodName}-{effect}-{width}")
+                        # All of it can be read above Allow, without scrolling.
+                        cut = js("""
+                            const box = document.querySelector(".skink-permission-scroll").getBoundingClientRect(), range = document.createRange();
+                            range.selectNodeContents(document.querySelector("[data-testid=page-question]"));
+                            return [...range.getClientRects()].filter(r => r.width && (r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1)).length;""")
+                        self.assertEqual(cut, 0, f"part of the question is out of sight at {width} px")
+                finally:
+                    m.set_window_rect(width=1280, height=820)
+                    self.wait(lambda: js("return document.querySelector('[data-testid=permission-deny]')?.disabled === false"), "Deny to be ready")
+                    self.real_click(m, "[data-testid=permission-deny]")
+                    self.wait(lambda: idle() and not question(), "the question to go", timeout=30)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):
         """A yes is for the button that was shown. One that has changed since,
         moved to another page or been covered isn't pressed. And a form behind

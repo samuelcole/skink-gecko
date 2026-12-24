@@ -81,8 +81,8 @@ function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
   if (el.isContentEditable) return name;
   const text = field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
-  const words = cut(clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), 100);
-  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
+  const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
+  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${short} (${name})` : short;
 }
 
 const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
