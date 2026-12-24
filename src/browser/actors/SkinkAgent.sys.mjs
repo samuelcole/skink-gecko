@@ -60,7 +60,121 @@ const tabbedHost = {
   },
 };
 
+// What Skink opens by itself can be steered by words on a page, so it mustn't
+// reach this computer or the local network unless the person gave that address
+// in the task, or the page on show is already that site. Firefox lets every
+// top-level load through, and only stops pages reaching there from inside.
+// What the person opens or clicks themselves is left alone.
+const LocalAddresses = {
+  loads: new WeakMap(), // browser -> what Skink opened there
+  shown: new WeakMap(), // browser -> the local site it shows, with its port
+
+  /** Before Skink opens `href`. `given`: the person gave that address. */
+  opening(browser, href, given) {
+    this.start();
+    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, at: Date.now(), answered: false, refused: false });
+  },
+  refused(browser) {
+    return !!this.loads.get(browser)?.refused;
+  },
+  /** The person opened something there. */
+  release(browser) {
+    this.start();
+    this.loads.delete(browser);
+  },
+
+  start() {
+    if (this.started) return;
+    this.started = true;
+    for (const topic of ["http-on-modify-request", "http-on-examine-response", "http-on-examine-cached-response",
+      "http-on-examine-merged-response"]) Services.obs.addObserver(this, topic);
+  },
+
+  // Firefox's own answer, for an address written in numbers or as localhost.
+  isLocal(uri) {
+    return Services.scriptSecurityManager.createContentPrincipal(uri, {}).isLoopbackHost ||
+      Services.io.hostnameIsLocalIPAddress(uri) || Services.io.hostnameIsSharedIPAddress(uri);
+  },
+  resolvesHere(channel) {
+    return new Promise(resolve => {
+      const onLookupComplete = (_request, record) => {
+        try {
+          record.QueryInterface(Ci.nsIDNSAddrRecord);
+          while (record.hasMore()) {
+            const address = record.getNextAddrAsString();
+            if (this.isLocal(Services.io.newURI(`http://${address.includes(":") ? `[${address}]` : address}/`))) return resolve(true);
+          }
+        } catch {
+          // Not found: the load says so itself.
+        }
+        return resolve(false);
+      };
+      try {
+        Services.dns.asyncResolve(channel.URI.asciiHost, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT, 0, null,
+          { onLookupComplete }, Services.tm.currentThread, channel.loadInfo.originAttributes);
+      } catch {
+        resolve(false);
+      }
+    });
+  },
+
+  allowed(browser, load, channel) {
+    const { URI: uri, loadInfo } = channel;
+    const now = browser.currentURI;
+    if (this.shown.get(browser) === uri.asciiHostPort && /^https?$/.test(now?.scheme) && now.asciiHostPort === uri.asciiHostPort) return true;
+    // Another port of the same computer only by a redirect from the first.
+    return load.given?.asciiHost === uri.asciiHost &&
+      (loadInfo.redirectChain.length > 0 || load.given.asciiHostPort === uri.asciiHostPort);
+  },
+  refuse(channel, load) {
+    // Not for a page that opened, then tried to go there.
+    load.refused = !load.answered;
+    // Aborted, so that the page from before stays and no error page shows.
+    channel.cancel(Cr.NS_BINDING_ABORTED);
+  },
+
+  observe(subject, topic) {
+    if (!(subject instanceof Ci.nsIHttpChannel)) return;
+    const { loadInfo } = subject;
+    if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
+    const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
+    if (!browser) return;
+    let load = this.loads.get(browser);
+    // A click on the page Skink opened is the person's own.
+    const used = SkinkAgent.usedAt.get(browser);
+    if (load && used > load.at && SkinkAgent.holds(used)) load = null;
+    // Behind a proxy only the proxy knows where a name leads, and the address
+    // connected to is the proxy's own.
+    const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
+    const direct = !proxy || proxy.type === "direct";
+    if (topic === "http-on-modify-request") {
+      if (!load || this.allowed(browser, load, subject)) return;
+      if (this.isLocal(subject.URI)) {
+        this.refuse(subject, load);
+        return;
+      }
+      if (!direct) return;
+      // Asked before anything is sent: only the asking can switch on a light.
+      subject.suspend();
+      this.resolvesHere(subject).then(here => {
+        if (here) this.refuse(subject, load);
+        subject.resume();
+      });
+      return;
+    }
+    // A name can lead elsewhere by the time it's used.
+    const here = direct && [Ci.nsILoadInfo.Local, Ci.nsILoadInfo.Private].includes(loadInfo.ipAddressSpace);
+    if (here && load && !this.allowed(browser, load, subject)) this.refuse(subject, load);
+    else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
+      if (load) load.answered = true;
+      if (here) this.shown.set(browser, subject.URI.asciiHostPort);
+      else this.shown.delete(browser);
+    }
+  },
+};
+
 export const SkinkAgent = {
+  localAddresses: LocalAddresses,
   host: tabbedHost,
   current: null,
   views: new Set(),

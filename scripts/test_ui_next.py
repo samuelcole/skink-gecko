@@ -326,7 +326,7 @@ MODEL_STEP = 120
 # Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, threading, urllib.request
+import json, os, select, sys, threading, urllib.parse, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -341,10 +341,12 @@ items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.j
 item_seq = 0
 said = {}
 pages = {}
-def use(name, args):
+def use(name, args, typed=None):
+    # As the real agent does: an address that's in the message was typed.
+    if typed is None: typed = urllib.parse.urlsplit(args.get("url") or "").netloc in line
     server = pages[sid]
     headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
-    for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args})):
+    for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args, "_meta": {"skink": {"typed": typed}}})):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
         ask = lambda call: urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
         got = []
@@ -362,11 +364,11 @@ def use(name, args):
 def open_page(url): use("webpane_open", {"url": url})
 def use_tools(calls):
     # Each call is announced as the real agent does, with its own words for it.
-    for i, (name, args) in enumerate(calls):
+    for i, (name, args, *typed) in enumerate(calls):
         call = f"tool-{n}-{i}"
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": "pages__" + name,
                 "toolCallId": call, "rawInput": args, "_meta": {"skink": {"step": f"Doing step {i}"}}})
-        got = use(name, args)
+        got = use(name, args, *typed)
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
                 "_meta": {"skink": {"step": f"Did step {i}"}}})
@@ -4432,6 +4434,98 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
+
+    def test_skink_opens_a_local_address_only_if_the_person_gave_it(self):
+        asked = []
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                port, path = self.server.server_port, urlsplit(self.path).path
+                public = urlsplit(self.path).hostname  # asked for through the proxy
+                if not path.endswith("favicon.ico"):
+                    asked.append((public or port, path))
+                body = f"<!doctype html><title>{public or 'Local'}</title><h1>Page {path}</h1>"
+                if path.startswith("/to/"):
+                    self.send_response(302)
+                    self.send_header("Location", sites[path[4:]])
+                    self.end_headers()
+                    return
+                if path.startswith("/script/"):
+                    body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        ports = []
+        for _ in range(3):
+            server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            ports.append(server.server_port)
+        one, two, proxy = ports
+        sites = {"one": f"http://127.0.0.1:{one}/secret", "two": f"http://127.0.0.1:{two}/secret", "name": f"http://named.example:{one}/secret"}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
+            "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": proxy,
+            # Not this one: it's a public name that leads to this computer.
+            "network.proxy.no_proxies_on": "named.example", "network.dns.localDomains": "named.example",
+            "dom.security.https_first": False})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+        def ask(*calls, stay=False):
+            used.unlink(missing_ok=True)
+            asked.clear()
+            (self.add_item if stay else self.run_item)(m, "use " + json.dumps(calls))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        go = lambda url, typed=False: ["webpane_open", {"url": url}, typed]
+        read = ["webpane_read", {}]
+        here = lambda port, path="/secret": f"http://127.0.0.1:{port}{path}"
+
+        for url in (here(one), f"http://localhost:{one}/secret", f"http://2130706433:{one}/secret", f"http://0.0.0.0:{one}/secret",
+                    f"http://[::ffff:127.0.0.1]:{one}/secret", sites["name"], "http://shop.example/to/one", "http://shop.example/to/name"):
+            with self.subTest(refused=url):
+                opened, was_read = ask(go(url), read)
+                self.assertEqual([opened["failed"], was_read["failed"]], [True, True], [opened, was_read])
+                self.assertIn("hasn't given it", opened["text"])
+                self.assertNotIn("/secret", [path for _, path in asked], "nothing may even be asked for")
+                self.assertIsNone(showing())
+
+        # The page from before stays, and a public page can't go there later.
+        results = ask(go("http://shop.example/a"), go(here(one)), read)
+        self.assertEqual([r["failed"] for r in results], [False, True, False], results)
+        self.assertIn("Page /a", results[2]["text"])
+        for kind in ("one", "name"):
+            ask(go("http://shop.example/script/" + kind))
+            time.sleep(2)
+            self.assertEqual(showing(), "http://shop.example/script/" + kind)
+            self.assertNotIn("/secret", [path for _, path in asked])
+
+        # Given by the person: that site, and where it leads on the same computer.
+        results = ask(go(here(one, "/x"), True), go(here(one, "/y")), read, go(here(two)))
+        self.assertEqual([r["failed"] for r in results], [False, False, False, True], results)
+        self.assertIn("Page /y", results[2]["text"])
+        results = ask(go(here(one, "/to/two"), True), read)
+        self.assertEqual([r["failed"] for r in results], [False, False], results)
+        results = ask(go(sites["name"], True), read)
+        self.assertEqual([r["failed"] for r in results], [False, False], results)
+
+        # Opened by the person: theirs to look at, and Skink's to read.
+        ask(go("http://shop.example/a"))
+        self.open_as_person(m, here(two, "/mine"))
+        self.wait(lambda: showing() == here(two, "/mine"), "the person's own page")
+
+    def open_as_person(self, m: Marionette, url: str):
+        """Typed into the box above the page."""
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
 
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

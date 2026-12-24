@@ -406,7 +406,10 @@ export function connect(window) {
     if (!url) return;
     record.opened = true;
     try {
-      startLoad(ensurePane(session).browser, url.href);
+      const { browser: page } = ensurePane(session);
+      // It may lead somewhere else by now.
+      SkinkAgent.localAddresses.opening(page, url.href, true);
+      startLoad(page, url.href);
     } catch {
       // The conversation shows without it.
     }
@@ -640,7 +643,8 @@ export function connect(window) {
     return used && { text: "The user is using the page. Don't act on it; tell the user what you would do and wait.", isError: true };
   }
 
-  async function openPane(session, args, signal) {
+  // `typed`: the agent found this address's site in the person's own messages.
+  async function openPane(session, args, signal, typed) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
     }
@@ -664,8 +668,13 @@ export function connect(window) {
     const settle = window.skinkPaneHost.hold(browser);
     let there;
     try {
+      SkinkAgent.localAddresses.opening(browser, url.href, typed);
       const { there: found, ...reply } = await visit(session, pane, url, signal);
       there = found;
+      if (SkinkAgent.localAddresses.refused(browser)) {
+        return { text: "Not opened. The address is on the user's own computer or local network, and the user hasn't given it in this task. " +
+          "Tell them so. They can give the address, or open it themselves.", isError: true };
+      }
       return reply;
     } finally {
       if (there === undefined) isThere(browser).then(settle, () => settle(false));
@@ -829,9 +838,9 @@ export function connect(window) {
 
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
-  async function dispatchTool(session, name, args, binding, signal) {
+  async function dispatchTool(session, name, args, binding, signal, meta) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
-    if (binding?.kind === "open") return openPane(session, asObject(args), signal);
+    if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);
     if (binding?.kind === "search") return searchOtari(asObject(args), signal);
@@ -1318,7 +1327,9 @@ export function connect(window) {
     const url = parseWebUrl(raw);
     if (url) {
       try {
-        startLoad(ensurePane(null).browser, url.href);
+        const { browser } = ensurePane(null);
+        SkinkAgent.localAddresses.release(browser);
+        startLoad(browser, url.href);
       } catch {
         // Best effort: still tell the shell a link arrived even if the pane didn't accept it.
       }
@@ -1731,7 +1742,9 @@ export function connect(window) {
         const [href, task] = args;
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
-        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
+        const { browser } = ensurePane(task ? nowAt(task) : viewing);
+        SkinkAgent.localAddresses.release(browser);
+        startLoad(browser, url.href);
         return { ok: true };
       }
 
