@@ -715,7 +715,10 @@ export class TaskList {
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.
-        if ((error as { reason?: string }).reason === "not_sent") prompted = false;
+        // The same when Skink's AI stopped while the browser still asked.
+        const { asking } = this.#state;
+        const kept = asking?.id === id && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
+        if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
         throw error;
       }
     });
@@ -724,6 +727,7 @@ export class TaskList {
     const more = this.#next.get(id);
     if (more) more.answered = answered;
     const unseen = answered && !more;
+    this.#sending = null;
     this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     return prompted ? ran : null;
   }

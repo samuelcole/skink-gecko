@@ -286,6 +286,17 @@ test("what the browser asks about is on show until its run is over", async () =>
   assert.equal(list.getSnapshot().asking, null);
 });
 
+test("words asked about come back when Skink's AI closes meanwhile", async () => {
+  const { list, die } = fakeAgent([{ text: "a", sessionId: "s1" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  list.asks("s1");
+  die();
+  assert.equal(await ran, null);
+  assert.equal(list.getSnapshot().asking, null);
+});
+
 test("an item the browser asks about waits for the person, until that's over", async () => {
   const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
   await list.refresh();
