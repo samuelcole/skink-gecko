@@ -104,14 +104,14 @@ export type SessionUpdate =
       kind: string;
       status: string;
       rawInput?: unknown;
-      _meta?: { skink?: { step?: string } };
+      _meta?: { skink?: { step?: string; left?: boolean } };
     }
   | {
       sessionUpdate: "tool_call_update";
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";

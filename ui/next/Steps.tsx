@@ -14,23 +14,23 @@ function Step({ call }: { call: ToolCallView }) {
   );
 }
 
-/** What Skink did, under its answer. More than one step that worked is one
- * line that opens; everything else is always on show. */
+/** What Skink did, under its answer. More than one step that worked, with any
+ * failed tries before them, is one line that opens. The rest is always on show. */
 export function Steps({ calls }: { calls: ToolCallView[] }) {
   const [open, setOpen] = useState(false);
   const list = useId();
-  const { worked, shown } = sortSteps(calls);
-  const folds = worked.length > 1;
+  const { folded, shown } = sortSteps(calls);
+  const folds = folded.length > 1;
   return (
     <div className="skink-steps">
       {folds && (
         <>
           <button type="button" data-testid="steps-toggle" aria-expanded={open} aria-controls={list} onClick={() => setOpen(!open)}>
-            <span>{summary(worked)}</span>
+            <span>{summary(folded)}</span>
           </button>
           <div id={list} className="skink-steps-fold" data-open={open || undefined} inert={!open}>
             <ol>
-              {worked.map(call => (
+              {folded.map(call => (
                 <Step key={call.id} call={call} />
               ))}
             </ol>

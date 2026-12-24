@@ -23,13 +23,39 @@ test("only steps that worked fold, and the rest stay in order", () => {
     call("webpane_read", { status: "pending" }),
     call("webpane_read", { status: "something new" }),
   ];
-  assert.deepEqual(sortSteps([others[0], search, ...others.slice(1, 4), allowed, ...others.slice(4)]), { worked: [search, allowed], shown: others });
+  assert.deepEqual(sortSteps([others[0], search, ...others.slice(1, 4), allowed, ...others.slice(4)]), { folded: [search, allowed], shown: others });
 });
 
-test("a step that failed stays, even when a later try worked", () => {
-  const failed = call("webpane_open", { status: "failed" });
-  const worked = call("webpane_open");
-  assert.deepEqual(sortSteps([failed, worked]), { worked: [worked], shown: [failed] });
+const failed = (title: string, over: Partial<ToolCallView> = {}) => call(title, { status: "failed", ...over });
+const shown = (...calls: ToolCallView[]) => sortSteps(calls).shown;
+
+test("a failed try folds once a later one did the same thing", () => {
+  for (const [first, then] of [["web_search", "web_search"], ["webpane_read", "webpane_read"], ["webpane_read", "webpane_snapshot"], ["webpane_point", "webpane_point"]]) {
+    const calls = [failed(first), call(then)];
+    assert.deepEqual(sortSteps(calls), { folded: calls, shown: [] }, `${first}, ${then}`);
+  }
+  const tries = [failed("webpane_read"), failed("webpane_read"), call("webpane_read")];
+  assert.deepEqual(shown(...tries), []);
+  assert.equal(summary(tries), "Read the page", "a failed try is never counted as done");
+});
+
+test("a failure stays when nothing made up for it, or that isn't clear", () => {
+  const stays = (first: ToolCallView, ...later: ToolCallView[]) => assert.deepEqual(shown(first, ...later), [first, ...later.filter(next => next.status !== "completed")]);
+  stays(failed("webpane_open"), call("webpane_open"));
+  stays(failed("webpane_read"), call("webpane_open"), call("webpane_read"));
+  stays(failed("webpane_read"), failed("webpane_open"), call("webpane_read"));
+  stays(failed("webpane_read"), call("webpane_point"));
+  stays(failed("webpane_act"), call("webpane_act"));
+  stays(failed("web_search"), call("webpane_open"));
+  const last = failed("webpane_read");
+  assert.deepEqual(shown(call("webpane_read"), last), [last], "an earlier try doesn't make up for a later one");
+});
+
+test("a refused, unanswered or left step stays, whatever worked later", () => {
+  for (const over of [{ permission: "denied" }, { permission: "expired" }, { left: true }] as Partial<ToolCallView>[]) {
+    const first = failed("webpane_read", over);
+    assert.deepEqual(shown(first, call("webpane_read")), [first], JSON.stringify(over));
+  }
 });
 
 test("the line says what was done, and never more than was", () => {
