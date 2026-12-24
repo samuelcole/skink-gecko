@@ -2118,8 +2118,7 @@ class UINext(unittest.TestCase):
         """Firefox takes what a click leads to for the person's doing. After
         Skink's click a page can't go to an address on this computer, also a
         few seconds later. After the person's own click it can."""
-        folder = self.root / "local"
-        folder.mkdir()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         site = self.pages_server(folder, "shop.example.com")
         secret = f"http://127.0.0.1:{self.public_prefs['network.proxy.http_port']}/secret.html"
         (folder / "secret.html").write_text("<!doctype html><title>Local</title><h1>Local</h1>")
