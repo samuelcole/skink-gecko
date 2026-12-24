@@ -27,6 +27,7 @@ import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
+import { QuestionScroll } from "./QuestionScroll.tsx";
 import { SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
@@ -468,7 +469,7 @@ function PermissionPrompt({
 
   return (
     <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
-      <div className="skink-permission-scroll">
+      <QuestionScroll key={waiting.requestId}>
         {ask ? (
           <PageQuestion ask={ask} />
         ) : level ? (
@@ -478,18 +479,18 @@ function PermissionPrompt({
             <p role="alert">
               {page ? (
                 <>
-                  The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
+                  Skink wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
                 </>
               ) : (
                 <>
-                  The agent wants to run <strong>{waiting.title}</strong>.
+                  Skink wants to run <strong>{waiting.title}</strong>.
                 </>
               )}
             </p>
             {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
           </>
         )}
-      </div>
+      </QuestionScroll>
       <div className="skink-permission-actions">
         <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
@@ -1634,7 +1635,7 @@ function Conversation({
               )}
               {bar && (
                 <button type="button" data-testid="put-away" onClick={putAway}>
-                  Done
+                  Back to page
                 </button>
               )}
             </div>

@@ -222,10 +222,10 @@ Under 900px there's one thing at a time, and everything Skink has works here too
 
 - **The list** has the whole window. "What's next?" is at the bottom, by your thumb.
 - **A conversation with no page** has the whole window, with "‹ List" above it. A dot there means another task wants you.
-- **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, what Skink is doing, and the reply's button at its end. Press the bar and the reply box opens around that button, which stays where it is, with the latest question and answer above it. The button's end never opens the conversation, even when there's nothing to press, so the same place never means two things. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Done, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
+- **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, what Skink is doing, and the reply's button at its end. Press the bar and the reply box opens around that button, which stays where it is, with the latest question and answer above it. The button's end never opens the conversation, even when there's nothing to press, so the same place never means two things. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Back to page, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
 - **What the bar says.** The step under way while Skink works. "Needs your answer", in orange, for a question. A dot is an answer you haven't seen.
 
-Done only puts Skink away here. A task is completed in the list, or from its conversation when it has no page.
+Back to page only puts Skink away here. A task is completed in the list, or from its conversation when it has no page.
 
 ## Shapes
 
@@ -290,7 +290,7 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 
 **The line never closes.** It goes round after its own tail with 9% of the way open, slowly around the page (20 seconds) and in 5.2 seconds round the button, which feels the same at that size. The tail thins out, and round the button it fades too. It rests while Skink waits for you. It's one line: as it leaves one place it comes at the other, in half a second, by the side nearest it, and nothing crosses the reply box. With Reduce Motion it stands still with its gap at the top. The ring for the keyboard is inside the button, closed and still, so the two can't be taken for each other.
 
-**Stopping with words in the box.** Escape stops Skink and keeps your words, also while it waits for your answer. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. While it waits, Deny and then Stop. In a narrow window with the conversation closed, the button is Stop whatever is in the box, and Done closes the conversation and keeps the question.
+**Stopping with words in the box.** Escape stops Skink and keeps your words, also while it waits for your answer. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. While it waits, Deny and then Stop. In a narrow window with the conversation closed, the button is Stop whatever is in the box, and Back to page closes the conversation and keeps the question.
 
 The button never changes under your finger. If it means something else by the time you let go, the press does nothing. Nor does one in the half second after it starts or ends being Stop: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
 
@@ -302,7 +302,7 @@ The button never changes under your finger. If it means something else by the ti
 
 **Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
 
-**Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
+**Permission.** It comes at the end of the conversation, right above the reply: what Skink wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls. Whenever some of it is still below, "More below" says so, right above the buttons and outside everything that scrolls, at any size of window or text. A long text or list gives up its room first, so what's asked stays in view. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
 **Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
 

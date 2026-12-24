@@ -6,6 +6,7 @@
 // asks, not the agent, and only it can count the answer as a yes.
 
 import type { ReactNode } from "react";
+import { QuestionScroll } from "./QuestionScroll.tsx";
 import type { ShareAsked } from "../src/wire/client.ts";
 
 // Everything it says is here. It has to stay true: a remembered thing can be
@@ -21,10 +22,10 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
   const { question, what } = words(asked.provider);
   return (
     <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
-      <div className="skink-permission-scroll" role="alert">
+      <QuestionScroll role="alert">
         <p>{question}</p>
         <p className="skink-share-what">{what}</p>
-      </div>
+      </QuestionScroll>
       <div className="skink-permission-actions">
         {yes}
         <button type="button" data-testid="share-no" className="skink-plain" onClick={onNo}>

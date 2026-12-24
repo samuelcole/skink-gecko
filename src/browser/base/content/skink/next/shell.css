@@ -1687,16 +1687,33 @@
   color: var(--ink);
 }
 
-/* If it still has to scroll, a line at the bottom says there's more. The
-   first layer moves with the words and covers the line at the end. */
+/* If it still has to scroll, a note under it says there's more. A long text
+   or a list of steps in it gives up its own room first, down to three lines,
+   so what's asked stays in view. */
 .skink-permission-scroll {
   flex: 1;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  background:
-    linear-gradient(var(--mat), var(--mat)) bottom / 100% 2px no-repeat local,
-    linear-gradient(var(--quiet), var(--quiet)) bottom / 100% 1px no-repeat scroll;
+}
+
+.skink-permission-scroll > *,
+.skink-ask > * {
+  flex: none;
+}
+
+.skink-permission-scroll > .skink-ask {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.skink-ask > [data-scrolls] {
+  flex: 0 1 auto;
+  min-height: 66px;
 }
 
 .skink-permission p {
@@ -1795,6 +1812,7 @@
 }
 
 .skink-permission .skink-ask-more {
+  flex: none;
   padding-block-start: 4px;
   border-block-start: 1px solid var(--line);
   color: var(--quiet);

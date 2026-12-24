@@ -479,7 +479,9 @@ while True:
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
-            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
+            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"},
+                         # What the real agent says about a page's button, if the test wrote it.
+                         "_meta": json.load(open(data + "/ask.json")) if os.path.exists(data + "/ask.json") else {}}})
         asking = True
     elif method == "session/cancel" and held is not None and not os.path.exists(data + "/slow-stop"):
         held = None
@@ -3152,9 +3154,58 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         check("add", "narrow-whats-next")
 
+    def test_the_row_over_a_conversation_beside_a_page(self):
+        """List, Show earlier and Back to page fit in a narrow window, whole,
+        and none of them moves when the earlier messages come and go."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><body>a")
+        url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        self.real_type(m, "[data-testid=composer-input]", "say hi" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length") == 1, "an answer")
+        row = lambda: m.execute_script("""
+            return ["to-list", "earlier", "put-away"].map(id => {
+              const button = document.querySelector(`[data-testid=${id}]`), range = document.createRange(), box = button.getBoundingClientRect();
+              range.selectNodeContents(button);
+              const words = range.getBoundingClientRect(), line = parseFloat(getComputedStyle(button).fontSize) * 1.9;
+              return {says: button.innerText.trim(), left: box.left, right: box.right, top: box.top, whole: words.left >= Math.max(0, box.left) - 1 && words.right <= Math.min(innerWidth, box.right) + 1, one: words.height < line};
+            });
+        """)
+        problems = []
+        for width in (390, 360, 320):
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                size, before = f"{width}px, text x{zoom}", row()
+                self.assertEqual([b["says"] for b in before], ["‹ List", "Show earlier", "Back to page"])
+                self.screenshot(m, f"{self._testMethodName}-{width}-{zoom}")
+                self.real_click(m, "[data-testid=earlier]")
+                time.sleep(0.8)
+                after = row()
+                self.assertEqual(after[1]["says"], "Hide earlier")
+                self.screenshot(m, f"{self._testMethodName}-{width}-{zoom}-earlier")
+                self.real_click(m, "[data-testid=earlier]")
+                time.sleep(0.8)
+                for buttons in (before, after):
+                    problems += [f"{size}: {b['says']!r} is cut off" for b in buttons if not b["whole"]]
+                    problems += [f"{size}: {b['says']!r} wraps" for b in buttons if not b["one"]]
+                    problems += [f"{size}: {a['says']!r} runs into {b['says']!r}" for a, b in zip(buttons, buttons[1:]) if a["right"] > b["left"] + 1]
+                problems += [f"{size}: {b['says']!r} moved {side} from {a[side]:.1f} to {b[side]:.1f}"
+                             for a, b in zip(before, after) for side in ("left", "right") if abs(a[side] - b[side]) > 1]
+                m.execute_script("window.browsingContext.textZoom = 1")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def test_a_narrow_window(self):
         """One thing at a time: the list, a conversation, or a page with a
-        bar under it that opens into the conversation. Done, Escape and a
+        bar under it that opens into the conversation. Back to page, Escape and a
         press on the page put Skink away, and that press does nothing else."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text(
@@ -6272,7 +6323,8 @@ class UINext(unittest.TestCase):
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
         self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
-        self.assertIn("More below", shown)
+        more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
+        self.assertEqual(more(), "More below")
         reach = js("""
             const question = document.querySelector("[data-testid=page-question]"), walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
             let node, last; while ((node = walk.nextNode())) if (node.data.includes("THE VERY END")) last = node;
@@ -6282,7 +6334,7 @@ class UINext(unittest.TestCase):
             const allow = document.querySelector("[data-testid=permission-allow]").getBoundingClientRect();
             return [!!hit && question.contains(hit), allow.bottom <= innerHeight && allow.top >= 0];
         """)
-        self.wait(lambda: "More below" not in question(), "nothing more to be below")
+        self.wait(lambda: not more(), "nothing more to be below")
         self.assertTrue(js("""
             const p = document.querySelector("[data-testid=page-question] p").getBoundingClientRect(), box = document.querySelector(".skink-permission-scroll").getBoundingClientRect();
             return p.top >= box.top - 1 && p.bottom <= box.bottom + 1;
@@ -9313,7 +9365,7 @@ class UINext(unittest.TestCase):
             return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "lookup");
         """), "the page to offer its tool")
         self.run_item(m, f"pages__127_0_0_1_{port}_page__lookup")
-        self.wait(lambda: f"use lookup on 127.0.0.1:{port}." in (m.execute_script(
+        self.wait(lambda: f"Skink wants to use lookup on 127.0.0.1:{port}." in (m.execute_script(
             "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
             "the prompt to name the page")
 
@@ -11213,6 +11265,137 @@ class UINext(unittest.TestCase):
         self.assertEqual(routes(), 1)
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
+
+    def says_whats_below(self, m, where, sizes, zooms=(1, 2)):
+        """A question never hides some of what it says without a word: what's
+        out of sight is measured against every box that cuts it off."""
+        problems = []
+        measure = lambda: m.execute_script("""
+            const question = document.querySelector("[data-testid=permission-prompt], [data-testid=share-question]");
+            const [yes, no] = question.querySelectorAll(".skink-permission-actions button"), note = question.querySelector("[data-testid=page-question-more]");
+            // How far down it's on show: to the end of the nearest box that ends first.
+            const shownTo = el => {
+                let end = innerHeight;
+                for (let at = el; at && at != document.documentElement; at = at.parentElement) {
+                    if (getComputedStyle(at).overflowY != "visible") end = Math.min(end, at.getBoundingClientRect().top + at.clientTop + at.clientHeight);
+                }
+                return end;
+            };
+            const onShow = el => {
+                const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 20), r.top + r.height / 2);
+                return r.height > 0 && r.top >= 0 && r.bottom <= shownTo(el.parentElement) + 1 && el.contains(hit);
+            };
+            let below = "";
+            const walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
+            for (let node; (node = walk.nextNode()); ) {
+                if (!node.data.trim() || node.parentElement.closest(".skink-permission-actions, [data-testid=page-question-more]")) continue;
+                const range = document.createRange(), end = shownTo(node.parentElement);
+                range.selectNodeContents(node);
+                if ([...range.getClientRects()].some(r => r.bottom > end + 4)) below ||= node.data.slice(0, 30);
+            }
+            const first = question.querySelector("p"), range = document.createRange();
+            range.selectNodeContents(first);
+            return {below, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
+                    first: range.getBoundingClientRect().bottom <= shownTo(first) + 1 && range.getBoundingClientRect().top >= first.closest(".skink-permission-scroll").getBoundingClientRect().top - 1};
+        """)
+        scroll = lambda to: m.execute_script("""
+            for (const el of document.querySelectorAll(".skink-permission-scroll, .skink-permission-scroll *")) el.scrollTop = arguments[0] ? el.scrollHeight : 0;
+        """, script_args=[to])
+        told = set()
+        for width, height in sizes:
+            for zoom in zooms:
+                self.look(m, width, height)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                scroll(False)
+                time.sleep(0.2)
+                size = f"{where} at {width} x {height}, text x{zoom}"
+                top = measure()
+                self.screenshot(m, f"{self._testMethodName}-{where}-{width}x{height}-{zoom}".replace(" ", "-"))
+                if bool(top["below"]) != ("ore below" in top["note"]):
+                    problems.append(f"{size}: below is {top['below']!r}, and the note says {top['note']!r}")
+                if zoom == 1 and not top["first"]:
+                    problems.append(f"{size}: what's asked isn't all on show")
+                told.add(bool(top["below"]))
+                scroll(True)
+                time.sleep(0.3)
+                end = measure()
+                if end["below"] or end["note"]:
+                    problems.append(f"{size}, at its end: below is {end['below']!r}, and the note says {end['note']!r}")
+                if not top["buttons"] or not end["buttons"]:
+                    problems.append(f"{size}: a button isn't all on show")
+                if top["at"] != end["at"]:
+                    problems.append(f"{size}: the buttons moved from {top['at']} to {end['at']}")
+                m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        return problems, told
+
+    MORE_BELOW_SIZES = ((390, 700), (390, 800), (390, 844), (900, 600), (1280, 800))
+
+    def test_a_question_says_when_theres_more(self):
+        """Nobody can allow words they haven't seen without being told there
+        are more, whatever Skink asks and however small the window is."""
+        page = lambda role, name, **more: {"role": role, "name": name, "under": "Write to us about the reading room, the garden or anything else in the building", **more}
+        agent = {"effect": "none", "why": "", "guess": ""}
+        write = {"do": "type", "text": "Hello,\n\n" + "The tap on the second floor drips all night. " * 15 + "THE VERY END", "page": page("textbox", "Message"), "agent": agent, "browser": {"alwaysAsks": []}}
+        press = lambda name, **says: {"do": "click", "page": page("button", name, empty=["Your name", "Your street", "Your town"] if says else []), "agent": {**agent, **says}, "browser": {"alwaysAsks": []}}
+        asks = {
+            "a long text": ({"kind": "actions", "steps": [write]}, True),
+            "a list": ({"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 9)]}, True),
+            "a payment": ({"kind": "actions", "steps": [press("Place order", effect="pays", why="You asked me to buy what's in the basket, and to have it sent to the library by Friday")]}, None),
+            "a step up": ({"kind": "level", "agent": {"why": "To fill in the booking form for the reading room, each Friday from now on"}}, None),
+            "a site's tool": (None, None),
+        }
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(self.enterContext(tempfile.TemporaryDirectory())))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {origin}/")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        problems = []
+        for where, (ask, long) in asks.items():
+            file = self.data_root / "ask.json"
+            file.unlink(missing_ok=True)
+            if ask:
+                ask["browser"] = {"origin": origin, "from": "guide", "to": "act_with_ok"}
+                file.write_text(json.dumps({"skink": {"ask": ask}}))
+            self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
+            self.assertEqual(m.execute_script("return !!document.querySelector('[data-testid=page-question], [data-testid=level-question]')"), bool(ask), where)
+            found, told = self.says_whats_below(m, where, self.MORE_BELOW_SIZES)
+            problems += found
+            if long:
+                self.assertIn(True, told, f"{where} has to be long enough to check this")
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: answered")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    def test_the_question_about_sharing_says_when_theres_more(self):
+        """The same, for the browser's own question."""
+        first, second = self.stand_in(), self.stand_in()
+        first.issues, second.issues = "first-key", "second-key"
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")
+        self.wait(lambda: "Noted." in m.execute_script("return document.getElementById('conversation-root').innerText"), "the first answer", 30)
+        self.use_otari(m, second)
+        self.real_type(m, "[data-testid=composer-input]", "And a wolf")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        problems, told = self.says_whats_below(m, "sharing", (*self.MORE_BELOW_SIZES, (390, 420)))
+        self.assertIn(True, told, "it has to be cut off somewhere to check this")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
 
     def test_another_choice_ends_the_question(self):
         """Choosing another AI, or signing out, while the question about
