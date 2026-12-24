@@ -71,6 +71,8 @@ const LocalAddresses = {
   names: new WeakMap(), // browser -> each name the person gave, and whether it led here at first
   passed: new WeakMap(), // browser -> the local sites it has shown, but for those a page went to by itself
 
+  began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
+
   /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
   opening(browser, href, given) {
     this.start();
@@ -217,7 +219,13 @@ const LocalAddresses = {
     if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
-    const persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
+    // Settled when the load begins: a press while it's under way, before a
+    // redirect or an answer, is about something else.
+    let persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
+    if (!loadInfo.redirectChainIncludingInternalRedirects.length && this.began.get(browser)?.id !== subject.channelId) {
+      this.began.set(browser, { id: subject.channelId, persons });
+    }
+    persons &&= this.began.get(browser)?.persons ?? true;
     const last = this.loads.get(browser);
     const load = persons ? null : last;
     const guarded = load && load.to !== uri.asciiHostPort && !this.staying(browser, uri);

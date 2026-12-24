@@ -5430,6 +5430,14 @@ class UINext(unittest.TestCase):
                     self.send_header("Location", sites[path[4:]])
                     self.end_headers()
                     return
+                if path.startswith("/late/"):  # sends on only when it's told to
+                    late.wait(30)
+                    self.send_response(302)
+                    self.send_header("Location", sites[path[6:]])
+                    self.end_headers()
+                    return
+                if path.startswith("/slowly/"):
+                    body += f"<a href='/late/{path[8:]}' style='position:fixed;inset:0 0 auto;height:60px'>Go</a>"
                 if path.startswith("/script/"):
                     body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
                 if path.startswith("/hop/"):  # by itself to another public site, which then goes there
@@ -5458,6 +5466,8 @@ class UINext(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body.encode())
 
+        late = threading.Event()
+        self.addCleanup(late.set)
         slow = threading.Event()
         slow.set()
         self.addCleanup(slow.set)
@@ -5683,6 +5693,41 @@ class UINext(unittest.TestCase):
             self.assertTrue(failed["failed"])
             self.assertNotIn("hasn't given it", failed["text"], "it was typed")
             self.assertNotIn((two, "/secret"), asked)
+
+        with self.subTest("a slow redirect"):
+            # Whose load it is was settled when it began. A press on the page
+            # while Skink's is under way doesn't make it the person's.
+            press = 'for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, %s, {button: 0, clickCount: 1}, {});'
+            for whose in ("Skink's", "a click", "typed"):
+                late.clear()
+                ask(go("http://shop.example.com/slowly/two"))
+                asked.clear()
+                if whose == "typed":
+                    self.open_as_person(m, "http://shop.example.com/late/two")
+                elif whose == "a click":
+                    on_page(press % "top + 20")
+                else:
+                    m.execute_async_script("""
+                        const done = arguments[0], page = window.skinkPaneHost.selected();
+                        const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                        SkinkAgent.localAddresses.acting(page);
+                        page.browsingContext.currentWindowGlobal.getActor("MarionetteCommands").executeScript(`
+                            document.notifyUserGestureActivation();
+                            document.querySelector("a").click();
+                        `, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+                    """)
+                self.wait(lambda: ("shop.example.com", "/late/two") in asked, f"the slow address, {whose}")
+                if whose == "Skink's":
+                    on_page(press % "y")
+                    time.sleep(1)
+                else:
+                    time.sleep(6)  # longer than Firefox counts a press for
+                late.set()
+                if whose == "Skink's":
+                    time.sleep(3)
+                    self.assertNotIn((two, "/secret"), asked)
+                else:
+                    self.wait(lambda: (two, "/secret") in asked, f"where it leads, {whose}")
 
         with self.subTest("after a crash"):
             # Skink opens the page again in a new pane, where it may do no more.
