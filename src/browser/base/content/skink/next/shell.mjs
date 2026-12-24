@@ -237,6 +237,7 @@ function address() {
     before: safe.scheme === "https" ? "" : `${safe.scheme}://`,
     site,
     path: safe.pathQueryRef === "/" ? "" : safe.pathQueryRef.slice(0, 2000),
+    rest: safe.pathQueryRef.slice(2000),
   };
 }
 const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
@@ -355,6 +356,14 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
   address,
+  // Whether a name ends like a site's: nytimes.com does, budget.xlsx doesn't.
+  knownSite(name) {
+    try {
+      return Services.eTLD.hasKnownPublicSuffixFromHost(name);
+    } catch {
+      return false;
+    }
+  },
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
@@ -362,17 +371,23 @@ const host = {
     render();
     notices.open(task);
   },
-  // The pages opened beside the list become the task's own.
-  adopt(task) {
+  // The pages opened beside the list become the task's own (`from` is null),
+  // or a task that had no session is known by it from now on.
+  adopt(from, task) {
     for (const b of panes.children) {
-      if (b.skinkTask === null) b.skinkTask = task;
+      if (b.skinkTask === from) b.skinkTask = task;
     }
-    if (front.has(null)) {
-      front.set(task, front.get(null));
+    if (front.has(from)) {
+      front.set(task, front.get(from));
       frontChanged(task);
     }
-    front.delete(null);
-    notices.adopt(task);
+    front.delete(from);
+    if (from !== null) {
+      if (paged.delete(from)) paged.add(task);
+      if (viewing === from) viewing = task;
+      if (drawn === from) drawn = task;
+    }
+    notices.adopt(from, task);
   },
   closeTask(task) {
     for (const b of [...panes.children].filter(b => b.skinkTask === task)) {
