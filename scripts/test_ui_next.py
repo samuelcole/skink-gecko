@@ -874,17 +874,22 @@ class LooksUp(StandIn):
 
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
-    opens a page, or says something."""
+    opens a page, calls a tool (its name and arguments), or says something. An
+    entry can be a function that makes one from the messages so far."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
             return super().do_POST()
         self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
+        if callable(step):
+            step = step(json.loads(self.server.requests[-1]["body"])["messages"])
         delta = {"content": step}
-        if step.startswith("http"):
+        if isinstance(step, str) and step.startswith("http"):
+            step = ("webpane_open", {"url": step})
+        if isinstance(step, tuple):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
-                                     "function": {"name": "pages__webpane_open", "arguments": json.dumps({"url": step})}}]}
+                                     "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
@@ -12360,6 +12365,44 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
+
+    def test_an_online_model_sees_a_long_page_in_one_look(self):
+        """It gets the whole outline at once, so it can press the last button on
+        a long page straight away. Only its newest look is sent again."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "long.html").write_text("<!doctype html><title>Trail list</title><h1>Trails</h1>" + "".join(
+            f"<p>Trail number {i}, with a view of the lake <button onclick=\"document.querySelector('h1').textContent = 'Saved {i}'\">Save trail {i}</button></p>"
+            for i in range(300)))
+        base = self.pages_server(folder, "trails.example.com")
+        looks = lambda messages: [m["content"] for m in messages if m["role"] == "tool" and "Save trail" in m["content"]]
+
+        def press_last(messages):
+            ref = re.search(r'"Save trail 299".*\[ref=(e\d+)\]', looks(messages)[-1])
+            return ("webpane_act", {"actions": [dict(ref=ref[1] if ref else "e1", do="click", why="You asked", happens="It is saved", effect="none")]})
+
+        server = self.stand_in(Scripted)
+        server.script = [f"{base}/long.html", ("webpane_snapshot", {}), press_last, ("webpane_snapshot", {}), "It's saved."]
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Save the last trail.")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", timeout=60)
+        self.assertIn("Save trail 299", m.execute_script("return document.querySelector('[data-testid=page-question]').innerText"))
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "It's saved.", "the answer", timeout=60)
+        sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        first, last = looks(sent[2]), looks(sent[-1])
+        self.assertEqual(len(first), 1)
+        self.assertIn("Save trail 0", first[0])
+        self.assertIn("Save trail 299", first[0], "the look was cut")
+        self.assertNotIn("Part 1 of", first[0])
+        self.assertEqual(len(last), 1, "an old look was sent again")
+        self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
