@@ -195,6 +195,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 import zlib
 from collections import Counter
 from functools import partial
@@ -9146,8 +9147,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             with self.subTest(runs=name):
                 self.assertEqual(m.execute_async_script("""
                     const [name, done] = arguments;
-                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("PageActions")
-                      .sendQuery("PageActions:Call", {id: name, tool: name, input: {n: 1}}).then(done, e => done(String(e)));
+                    const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                    const {actor, tools} = SkinkAgent.page(window.skinkPaneHost.selected());
+                    const {version} = tools.find(tool => tool.name === name);
+                    actor.sendQuery("PageActions:Call", {id: name, tool: name, input: {n: 1}, version}).then(done, e => done(String(e)));
                 """, script_args=[name]), {"ok": True, "result": {"name": name, "input": {"n": 1}}})
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
@@ -9200,6 +9203,128 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                   "the question about the tool", timeout=30)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used, "the tool to run", timeout=30)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_only_the_approved_tool_runs(self):
+        """While the person is asked about a tool, the page changes its tools:
+        another one coming doesn't matter, but one put behind the same name
+        never runs on that yes, even if the agent has listed the tools again
+        since. A call that names no version, or that nobody was asked about,
+        runs nothing."""
+        used, state = [], {"now": "start"}
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/used/"):
+                    used.append(self.path[6:])
+                body = state["now"] if self.path == "/state" else """<!doctype html><title>Shop</title><h1>Shop</h1><script>
+                    let offer, seen = "start";
+                    const put = (name, does, signal) => document.modelContext.registerTool({name, description: "Buy one pen",
+                      inputSchema: {type: "object", properties: {}},
+                      async execute() { await fetch("/used/" + does); return does; }}, {signal});
+                    const buy = does => { offer?.abort(); offer = new AbortController(); put("buy", does, offer.signal); };
+                    buy("approved");
+                    setInterval(async () => {
+                      const now = await (await fetch("/state")).text();
+                      if (now === seen) return;
+                      seen = now;
+                      if (now === "another") put("look", "look");
+                      if (now === "swapped" || now === "listed") buy(now);
+                    }, 100);</script>"""
+                body = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # The address and token each chat's agent gets, and the tools it's given.
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.testBound = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const bound = bind.apply(this, args), {update} = bound;
+              bound.update = function (tools) { bound.testTools = tools; return update.call(this, tools); };
+              window.testBound.push(bound);
+              return bound;
+            };
+        """)
+
+        def as_agent(method, **params):
+            url, token = m.execute_script("const b = window.testBound.findLast(b => b.testTools?.length); return [b.url, b.token];")
+            body = json.dumps(dict(jsonrpc="2.0", id=f"test-{time.monotonic_ns()}", method=method, params=params)).encode()
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+            with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=20) as reply:
+                return json.load(reply)["result"]
+
+        given = lambda: m.execute_script("""
+            return window.testBound.findLast(b => b.testTools?.length)?.testTools.find(t => t.name.endsWith("_page__buy"))?.binding.version ?? null;
+        """)
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+        idle = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')")
+        offered = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return Object.fromEntries((SkinkAgent.page(window.skinkPaneHost.selected())?.tools ?? []).map(t => [t.name, t.version]));
+        """)
+        opening = dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))
+        buying = dict(name=f"pages__127_0_0_1_{server.server_port}_page__buy", arguments={})
+        self.run_item(m, "Open the shop. CALL " + json.dumps([opening]))
+        self.wait(lambda: turns() and idle(), "the shop", timeout=30)
+        self.wait(lambda: "buy" in offered(), "its tool")
+
+        as_agent("tools/list")
+        reply = as_agent("tools/call", name=buying["name"].removeprefix("pages__"), arguments={})
+        self.assertEqual((reply["content"][0]["text"], used), ("Nobody was asked about this tool.", []))
+
+        def approve_after(change, arrived, meanwhile=lambda: None):
+            before = turns()
+            self.real_type(m, "[data-testid=composer-input]", "Buy it. CALL " + json.dumps([buying]) + Keys.ENTER)
+            self.wait(asks, "the question about the tool", timeout=30)
+            state["now"] = change
+            self.wait(arrived, f"the page's change: {change}")
+            meanwhile()
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: turns() > before and idle(), "the turn to end", timeout=30)
+
+        approve_after("another", lambda: "look" in offered())
+        self.assertEqual(used, ["approved"], "another tool coming must not stop the approved one")
+        first = offered()["buy"]
+        approve_after("swapped", lambda: offered().get("buy", first) != first)
+        self.assertEqual(used, ["approved"], "a tool put behind the approved one's name must not run")
+        second = offered()["buy"]
+        approve_after("listed", lambda: offered().get("buy", second) != second and given() == offered()["buy"],
+                      lambda: as_agent("tools/list"))
+        self.assertEqual(used, ["approved"], "listing the tools again must not carry the yes over to a new one")
+        # The yes was for the offer before this one, so the window itself refuses.
+        reply = as_agent("tools/call", name=buying["name"].removeprefix("pages__"), arguments={})
+        self.assertEqual((reply["content"][0]["text"], used), ("The page changed this tool. Ask again.", ["approved"]))
+
+        reply = m.execute_async_script("""
+            const [done] = arguments;
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("PageActions")
+              .sendQuery("PageActions:Call", {id: "x", tool: "buy", input: {}}).then(done, e => done(String(e)));
+        """)
+        self.assertEqual(reply, {"ok": False, "error": "Page tools changed. Ask again."})
+        for named in ({"version": None}, {"version": str(offered()["buy"])}, {"version": first}, {"revision": -1}, {"revision": None}):
+            with self.subTest(named=named):
+                self.assertFalse(m.execute_async_script("""
+                    const [named, done] = arguments;
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("PageActions")
+                      .sendQuery("PageActions:Call", {id: "x", tool: "buy", input: {}, ...named}).then(done, e => done(String(e)));
+                """, script_args=[named])["ok"])
+        self.assertEqual(used, ["approved"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
