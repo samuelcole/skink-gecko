@@ -9,6 +9,8 @@ const { searchAddress: s } = await import("data:text/javascript;base64," + sourc
 const o = "https://shop.example";
 assert.deepEqual(s(o + "/search?q=garden%20birds", "Garden  birds"), { path: "/search", key: "q" });
 assert.deepEqual(s(o + "/sch/i.html?_nkw=caf%C3%A9+cups&_sacat=0", "café cups"), { path: "/sch/i.html", key: "_nkw" });
+// A box called "q" says nothing about a word that starts with one.
+assert.deepEqual(s(o + "/search?q=quilts", "quilts"), { path: "/search", key: "q" });
 for (const [a, w] of [["/search?q=a%20ferns", "ferns"], ["/search/ferns?q=ferns", "ferns"], ["/s/%2566erns?q=ferns", "ferns"], ["/s/f-e-rns?q=ferns", "ferns"],
   ["/cafe/x?q=caf%C3%A9", "café"], ["/ana/search?q=Ana%20Silva", "Ana Silva"], ["/al/search?q=al%20green", "al green"], ["/search?q=ferns&was=ferns", "ferns"],
   ["/search?ferns=ferns", "ferns"], ["/search?q1=ferns", "ferns"], ["/search#q=ferns", "ferns"], ["/ferns", "ferns"],

@@ -49,13 +49,17 @@ export function searchAddress(address, words) {
   const wanted = fold(words);
   const keys = [...new Set([...url.searchParams].filter(([, value]) => fold(value) === wanted).map(([key]) => key))];
   if (!wanted || keys.length !== 1 || !/^[A-Za-z_][A-Za-z_-]{0,23}$/.test(keys[0])) return null;
-  for (const kept of [decoded(url.pathname), keys[0]]) {
+  const typed = wordsOf(words);
+  const holds = kept => {
     const parts = wordsOf(kept);
     const together = parts.join("");
-    // Even the start of one: "joan" at /jo/search. The agent takes short pieces
-    // like that, since /s and /en are common.
-    if (wordsOf(words).some(word => (word.length > 2 && together.includes(word)) || parts.some(part => word.startsWith(part)))) return null;
-  }
+    return typed.some(word => parts.includes(word) || (word.length > 2 && together.includes(word)));
+  };
+  const path = decoded(url.pathname);
+  // In the path, not even the start of one: "joan" at /jo/search. The agent takes
+  // short pieces like that, since /s and /en are common. A box called "q" is no
+  // such piece.
+  if (holds(path) || holds(keys[0]) || wordsOf(path).some(part => typed.some(word => word.startsWith(part)))) return null;
   return { path: url.pathname, key: keys[0] };
 }
 
@@ -85,6 +89,10 @@ export function learnSearches(window, learn) {
 function waitForAnswer(browser, site, words, learn) {
   waiting.get(browser)?.();
   let found = null;
+  const look = uri => {
+    const at = uri.schemeIs("https") && uri.prePath === site ? searchAddress(uri.spec, words) : null;
+    found = at && { ...at, address: uri.spec };
+  };
   const stop = () => {
     lazy.clearTimeout(timer);
     waiting.delete(browser);
@@ -111,8 +119,7 @@ function waitForAnswer(browser, site, words, learn) {
     onLocationChange(progress, request, uri, flags) {
       if (!progress.isTopLevel) return;
       if (flags & LOCATION_CHANGE_ERROR_PAGE) return stop();
-      const at = uri.schemeIs("https") && uri.prePath === site ? searchAddress(uri.spec, words) : null;
-      found = at && { ...at, address: uri.spec };
+      look(uri);
       // A page that answers without loading another one.
       if (found && flags & LOCATION_CHANGE_SAME_DOCUMENT) settle().catch(() => {});
     },
@@ -123,6 +130,10 @@ function waitForAnswer(browser, site, words, learn) {
   const timer = lazy.setTimeout(stop, ANSWER_MS);
   waiting.set(browser, stop);
   browser.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
+  // A page's own script runs before this hears of the search, so it may have
+  // changed its address already.
+  look(browser.currentURI);
+  if (found && !browser.webProgress.isLoadingDocument) settle().catch(() => {});
 }
 
 export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object) {
