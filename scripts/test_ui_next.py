@@ -2257,6 +2257,9 @@ class UINext(unittest.TestCase):
         self.assertIsNone(shown(), "no page, no address")
         self.run_item(m, f"open http://127.0.0.1:{port}/a.html?q=1")
         self.wait(lambda: shown() == f"http://127.0.0.1:{port}/a.html?q=1", "the page's address")
+        # The address is there while its page is still on the way.
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.filePath") == "/a.html", "the page itself")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Skink to be done opening it")
         go = lambda url: m.execute_script("""
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
                 { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
