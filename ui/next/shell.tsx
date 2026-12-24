@@ -1506,7 +1506,7 @@ function Conversation({
   const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   // With nothing to go on with, a press has it look at the page on show.
-  const canLook = page !== null && !canHandBack && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
+  const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
