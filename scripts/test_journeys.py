@@ -49,7 +49,10 @@ class Journeys(UINext):
             answers: [...document.querySelectorAll('[data-testid=turn-text]')].map(e => e.innerText),
             steps: [...document.querySelectorAll('[data-testid=tool-call]')].map(e => e.dataset.tool)}"""
         before = len(m.execute_script(turns)["answers"])
-        self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
+        if before:
+            self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
+        else:  # no chat yet: the list's own box starts one, which takes the open page
+            self.run_item(m, question)
 
         def done():
             now = m.execute_script(turns)
@@ -60,17 +63,28 @@ class Journeys(UINext):
         return now["answers"][-1], now["steps"]
 
     def highlight(self, m, passage):
-        """Whether the highlight on the page on show is around `passage`, and
-        whether the top of the passage can be seen."""
-        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
-        return self.ui_in_pane(m, tab, """
-            const box = document.getElementById("__skink_point")?.getBoundingClientRect();
-            const text = document.querySelector(arguments[0]).getBoundingClientRect();
-            return {
-              around: !!box && Math.abs(box.top - text.top) < 20 && Math.abs(box.bottom - text.bottom) < 20,
-              inView: text.top >= 0 && text.top < innerHeight - 40,
-            };
-        """, passage)
+        """The highlight on the page on show: the words it's on, whether they
+        are inside `passage`, and whether they can be seen. Only the browser
+        can see the highlight, so this asks as the browser."""
+        result = m.execute_async_script("""
+            const [passage, done] = arguments;
+            const page = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            page.getActor("MarionetteCommands").executeScript(`
+                const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
+                  .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
+                if (marks.rangeCount !== 1) return {words: "", inside: false, inView: false};
+                const range = marks.getRangeAt(0), box = range.getBoundingClientRect();
+                return {
+                  words: String(range),
+                  inside: !range.collapsed && !!document.querySelector(arguments[0])?.contains(range.commonAncestorContainer),
+                  inView: box.width > 0 && box.top >= 0 && box.top < innerHeight - 20,
+                };
+            `, [passage], {sandboxName: "system", newSandbox: true, timeout: 5000})
+              .then(value => done({value}), e => done({error: String(e)}));
+        """, script_args=[passage])
+        if "error" in result:
+            self.fail(f"reading the highlight failed: {result['error']}")
+        return result["value"]
 
     def test_walden(self):
         """With a chapter of Walden open, a question about it and a follow-up
@@ -95,8 +109,14 @@ class Journeys(UINext):
             still_reading(steps)
             self.assertTrue([s for s in steps if s.endswith("webpane_read")], f"{answer!r} after {steps}")
         with self.subTest("passage highlighted"):
-            self.wait(lambda: self.highlight(m, "#woods") == {"around": True, "inView": True},
-                      f"the passage, highlighted and in view, after {answer!r}")
+            def marked():
+                mark = self.highlight(m, "#woods")
+                return mark["inside"] and mark["inView"]
+            try:
+                self.wait(marked, "the passage, highlighted and in view")
+            except AssertionError as error:
+                self.fail(f"{error}: {self.highlight(m, '#woods')} after {answer!r}")
+            print("highlighted:", self.highlight(m, "#woods")["words"])
 
         answer, steps = self.ask(m, "Is he saying we should do more things, or fewer?")
         with self.subTest("follow-up"):
