@@ -2947,6 +2947,11 @@ class UINext(unittest.TestCase):
             }).observe(document.querySelector('.skink-pane-root'), {childList: true});
         """)
 
+    def columns_settled(self, m: Marionette) -> None:
+        """Until nothing is on its way to a new place."""
+        self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel') && !document.getAnimations().some(move => move.playState === 'running' && move.effect?.getTiming().duration === 300)"),
+                  "the columns to reach their places")
+
     def rows_settled(self, m: Marionette) -> None:
         self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "no copies left")
 
@@ -3850,6 +3855,7 @@ class UINext(unittest.TestCase):
             self.run_item(m, "say hi")
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+            self.columns_settled(m)
             open_no_page = measure()
             expected_list = clamp(170, 0.15, 216, width)
             expected_conversation = clamp(220, 0.2, 288, width)
@@ -3884,6 +3890,7 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", f"open {url}" + Keys.ENTER)
             self.wait(lambda: url in m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"),
                       f"{width}px: the page to exist")
+            self.columns_settled(m)
             open_with_page = measure()
             self.assertAlmostEqual(open_with_page["list"]["width"], expected_list, delta=1,
                                     msg=f"{width}px: the list's width beside a page")
@@ -5884,7 +5891,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              send: rect(document.querySelector('[data-testid=composer-send]')),
+              // It says Send only when there are words to send, so only its end is still.
+              send: (({left, top, width, height}) => ({ left: left + width, top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
@@ -5964,6 +5972,7 @@ class UINext(unittest.TestCase):
         # that's done avoids comparing a mid-run header against an idle one.
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"),
                   "the open item to stop running")
+        self.columns_settled(m)
         after_open = rects()
         self.screenshot(m, f"{self._testMethodName}-with-page")
         # Everything makes room for the page. While it's there, nothing moves.
@@ -6039,6 +6048,7 @@ class UINext(unittest.TestCase):
         # conversation's own node must all still be there.
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close")
+        self.columns_settled(m)
         after_close = rects()
         self.screenshot(m, f"{self._testMethodName}-page-closed")
         for key in ["list", "add", "go", "rowCheck", "conv", "reply", "send", "done"]:
