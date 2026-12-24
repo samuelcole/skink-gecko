@@ -192,7 +192,8 @@ Behind the same agent socket, `SkinkUIHost` binds one `SkinkPagesServer`
 registry per session (`session/new`/`session/load` above), offering only
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an
-HTTP 4xx/5xx response is an error, not a success) and the visible pane's own
+HTTP 4xx/5xx response is an error, not a success, and so is a local address
+the agent didn't mark `_meta.skink.typed`) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
 Tools are offered only while the pane is the shown one, and republished
