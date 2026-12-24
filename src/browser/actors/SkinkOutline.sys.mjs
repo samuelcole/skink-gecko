@@ -325,11 +325,11 @@ function clickableName(acc, element, R) {
   return !said || said.includes(seenWords) ? said || seenWords : `${said}: ${seenWords}`;
 }
 
-// A long number is the same one however it's spaced. No card has more digits,
-// and a pattern can hold only so many.
+// A long number is the same one however it's spaced. A pattern can hold
+// only so many digits, and a page can fill a field with more.
 function masker(value) {
   const digits = value.replace(new RegExp(SPACERS, "gu"), "");
-  return /^\d{12,19}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
+  return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
