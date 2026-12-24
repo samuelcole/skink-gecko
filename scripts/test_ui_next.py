@@ -679,6 +679,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   const cyclic = {}; cyclic.self = cyclic;
   got["cyclic schema"] = await answer(() => mc.registerTool(tool("s2", {inputSchema: cyclic})));
   got["bigint schema"] = await answer(() => mc.registerTool(tool("s3", {inputSchema: {n: 1n}})));
+  const long = {type: "object", description: "x".repeat(16000)};
+  got["long schema"] = await answer(() => mc.registerTool(tool("s5", {inputSchema: long})));
+  got["long label"] = await answer(() => mc.registerTool(tool("s6", {annotations: long})));
   got["schema says undefined"] = await answer(() => mc.registerTool(tool("s4", {inputSchema: {toJSON() {}}})));
   const reason = {why: "the page's own"};
   got.aborted = await answer(() => mc.registerTool(tool("a1"), {signal: AbortSignal.abort(reason)}), reason);
@@ -10917,6 +10920,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
             "pretend signal": ["TypeError", True],
             "false signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "long schema": ["QuotaExceededError", True], "long label": ["QuotaExceededError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
             "bad unregisterTool": "undefined", "assigned": True, "listening": "true", "again": "resolved",
@@ -11194,9 +11198,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(offered, "the shop's tools")
 
         # Used while the agent works: it neither acts there nor opens another page over it.
-        # The site's slow tool only reads, so it runs, and leaves time to use the page.
+        # The site's slow tool has started by then, so it finishes. It leaves time to use the page.
         def use_while_looking():
-            self.wait(lambda: "/used/look" in used, "the tool that only reads", timeout=30)
+            self.wait(lambda: "/used/look" in used, "the slow tool", timeout=30)
             click_page()
             looked.set()
 
@@ -11238,20 +11242,26 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                          (["/used/look"], base + "/popup", True), pages)
 
         # Used just after the yes: the site's own action is left, and Skink says which site.
-        done = send("Open the shop.", opening("/"))
-        self.wait(done, "the shop again", timeout=30)
-        self.wait(offered, "its tools")
-        used.clear()
-        done = send("Buy it.", tool("buy"))
-        allow(lambda: m.execute_script("""
-            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
-            for (const session of SkinkAgent.uses.keys())
-              SkinkAgent.uses.set(session, {at: Date.now() + 60000, input: "click", url: ""});"""))
-        self.wait(done, "the turn to end", timeout=30)
-        said = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1).innerText")
-        self.assertTrue(said.endswith("Skink left 127.0.0.1 to you."), said)
-        self.assertEqual(used, [])
-        self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "it can be handed back")
+        # The page says "look" only reads. That's its own word for it, so it's left too.
+        def use_at(when):
+            self.assertTrue(m.execute_script("""
+                const {uses} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs").SkinkAgent;
+                for (const session of [...uses.keys()]) uses.set(session, {at: arguments[0], input: "click", url: ""});
+                return uses.size;""", script_args=[when]), "a use to move")
+
+        for name in ("buy", "look"):
+            use_at(0)
+            done = send("Open the shop.", opening("/"))
+            self.wait(done, "the shop again", timeout=30)
+            self.wait(offered, "its tools")
+            used.clear()
+            done = send(f"Try {name}.", tool(name))
+            allow(lambda: use_at(int(time.time() * 1000) + 60000))
+            self.wait(done, "the turn to end", timeout=30)
+            said = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1).innerText")
+            self.assertTrue(said.endswith("Skink left 127.0.0.1 to you."), said)
+            self.assertEqual(used, [])
+            self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "it can be handed back")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_handing_the_page_back(self):
