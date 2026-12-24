@@ -10814,7 +10814,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.request(m, "answerShare", asked, True)()
             answer = reply()
             if end == "stop":
-                self.assertEqual(answer["result"], {"stopReason": "cancelled"})
+                self.assertEqual(answer["result"], {"stopReason": "cancelled", "_meta": {"skink": {"notSent": True}}})
             else:
                 self.assertIn("chose not to share", answer["error"]["message"])
         # Nor is one after another choice of where Skink's AI runs.
