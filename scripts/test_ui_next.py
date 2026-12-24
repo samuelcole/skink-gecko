@@ -2399,6 +2399,11 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "nowhere.exam" + Keys.ESCAPE)
         self.wait(lambda: not look()["here"], "Escape to leave the box")
         self.assertEqual((look()["value"], look()["at"]), ("", f"{site}/a.html"))
+        self.real_type(m, "[data-testid=add-input]", "Lunch" + Keys.ESCAPE)
+        self.wait(lambda: not look()["here"], "Escape to leave the box")
+        self.assertEqual(look()["value"], "Lunch", "a word stays")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 5)
+        leave()
         for keys, what in ((Keys.BACK_SPACE, "nothing"), (Keys.END + Keys.BACK_SPACE * 3, "a half-changed address"), (f"{site}/b.html", "another address")):
             self.real_type(m, "[data-testid=add-input]", keys)
             leave()

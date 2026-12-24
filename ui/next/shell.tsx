@@ -589,6 +589,8 @@ function Composer({
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Escape" && (showsAddress || fromAddressRef.current) && !event.nativeEvent.isComposing) {
       event.preventDefault();
+      // Asks for the address back, so what looks like half of one goes too.
+      if (/[.:/]/.test(draft)) keptRef.current = true;
       event.currentTarget.blur();
       return;
     }
