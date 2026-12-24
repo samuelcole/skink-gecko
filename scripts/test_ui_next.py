@@ -5283,7 +5283,15 @@ class UINext(unittest.TestCase):
             "return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror")
         for row, item, address in ((1, 0, down), (3, 3, refused)):
             go(row)
-            self.wait(failed, "the page that can't load")
+            try:
+                self.wait(failed, "the page that can't load")
+            except AssertionError as error:
+                self.screenshot(m, f"{self._testMethodName}-{item}")
+                raise AssertionError(f"{error}: {address}, " + json.dumps(m.execute_script("""
+                    const page = window.skinkPaneHost.selected();
+                    return {at: page?.currentURI.spec ?? null, document: page?.documentURI?.spec ?? null, loading: page?.webProgress?.isLoadingDocument ?? null,
+                            pages: window.skinkPaneHost.list(), open: document.querySelector("[data-open]")?.innerText ?? null,
+                            rows: [...document.querySelectorAll("[data-testid=item]")].map(r => r.innerText)};""")) + f", asked {asked}") from None
             asked.clear()
             self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
             self.wait(lambda: "/missing" in loads(), "Skink to try the page")
