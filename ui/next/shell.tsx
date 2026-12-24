@@ -576,6 +576,11 @@ function Composer({
   const keptRef = useRef(false); // some of the page's address is still in the draft
   const whole = wholeAddress(address);
   const showsAddress = changing && draft === "" && whole !== "";
+  // The page can change while its address is waiting to be typed over. The new
+  // one is selected too, or the words would be added to its end.
+  useLayoutEffect(() => {
+    if (showsAddress && document.activeElement === inputRef.current) inputRef.current?.select();
+  }, [whole]);
 
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
