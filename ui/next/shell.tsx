@@ -1067,7 +1067,8 @@ function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
 }
 
 /** The open task's fill behind the page's rounded corner, when its row is right
- * beside it. It can't be the row's own: the list is cut off where it scrolls. */
+ * beside it, and behind the list's scroll bar, on a Mac that always shows one.
+ * It can't be the row's own: the list is cut off where it scrolls. */
 function UnderPage() {
   const ref = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -1075,8 +1076,13 @@ function UnderPage() {
     const list = under.parentElement!.querySelector<HTMLElement>(".skink-list")!;
     const draw = () => {
       const row = list.querySelector("[data-open]")?.getBoundingClientRect();
-      const { top } = under.getBoundingClientRect();
-      const at = (y: number | undefined) => `${Math.min(10, Math.max(0, (y ?? top) - top))}px`;
+      // A notice above the list can push it down.
+      const { top } = list.getBoundingClientRect();
+      const high = list.clientHeight;
+      const at = (y: number | undefined) => `${Math.min(high, Math.max(0, (y ?? top) - top))}px`;
+      under.style.setProperty("--top", `${top - (under.offsetParent?.getBoundingClientRect().top ?? 0)}px`);
+      under.style.setProperty("--high", `${high}px`);
+      under.style.setProperty("--bar", `${list.offsetWidth - list.clientWidth}px`);
       under.style.setProperty("--from", at(row?.top));
       under.style.setProperty("--to", at(row?.bottom));
     };
