@@ -9765,7 +9765,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     note: document.querySelector(".skink-bar-note")?.textContent ?? null, row: document.querySelector("[data-testid=item-status]")?.textContent ?? null};
         """)
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        still = lambda: self.wait(lambda: look()["spiral"] != look()["around"], "the line in one place", timeout=5) or look()
+
+        def there_is(around):
+            self.wait(lambda: (look()["around"], look()["spiral"]) == (around, not around), f"the line to be {'around the page' if around else 'in the button'}")
+            return look()
+
+        def film(name):
+            """The move, a frame at a time: each picture, and how much is where."""
+            for i in range(6):
+                shot(f"{name}-move{i}")
 
         def take():
             m.execute_script("""
@@ -9778,6 +9786,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         for width in (1280, 390):
             with self.subTest(width=width):
+                # One in dark, the other in light.
+                m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[int(width == 1280)])
                 m.set_window_rect(width=width, height=800)
                 self.wait(lambda: m.execute_script("return innerWidth") == width, "the width")
                 self.slow.clear()
@@ -9794,8 +9804,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     shot(f"{width}-typed")
                     self.real_click(m, ".skink-work")
                 self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
-                self.wait(lambda: look()["around"], "the line around the page")
-                there = still()
+                there = there_is(True)
                 self.assertEqual((there["does"], there["name"], there["word"], there["spiral"], there["fits"]), ("stop", "Stop", "Stop", False, True), there)
                 self.assertEqual((there["off"], there["mat"]), ([5, 5, 5], False) if width == 1280 else ([-2, -2, -2], True), there)
                 shot(f"{width}-skink")
@@ -9806,8 +9815,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     self.assertEqual(look()["end"], there["end"], "the button stays where it is")
                     shot(f"{width}-skink-bar")
                     self.assertTrue(look()["note"], look())
-                take()
-                yours = still()
+                take() if width == 1280 else self.real_click(m, "#panes")
+                film(f"{width}-taken")
+                yours = there_is(False)
                 self.assertEqual((yours["does"], yours["spiral"], yours["around"], yours["end"]), ("stop", True, False, there["end"]), yours)
                 self.slow.set()
                 self.wait(lambda: idle() and look()["does"] == "back", "the page to be offered back", timeout=30)
@@ -9833,8 +9843,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     })();""")
                 self.real_click(m, ".skink-work")
                 self.wait(lambda: look()["around"], "Skink to take the page")
+                film(f"{width}-back")
                 self.wait(lambda: idle(), "the rest of the answer", timeout=60)
-                time.sleep(1)
+                there_is(False)
+                time.sleep(0.6)
                 over = look()
                 self.assertEqual((over["does"], over["spiral"], over["around"], over["end"]), ("rest", True, False, there["end"]), over)
                 shot(f"{width}-over")
