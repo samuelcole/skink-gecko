@@ -446,6 +446,7 @@ while True:
             task(status="running")
         if text.startswith(("say ", "ask ", "later ")) and not os.path.exists(data + "/go"):
             held = line
+            open(data + "/held", "w").close()
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
         if text.startswith("use "): use_tools(json.loads(text[4:]))
@@ -464,7 +465,7 @@ while True:
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
             "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
         asking = True
-    elif method == "session/cancel" and held is not None:
+    elif method == "session/cancel" and held is not None and not os.path.exists(data + "/slow-stop"):
         held = None
         task(status="cancelled", stopReason="cancelled")
         out(id=turn, result={"stopReason": "cancelled"})
@@ -2110,13 +2111,13 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        (self.data_root / "slow-stop").touch()
         self.run_item(m, "say slow")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Starting…",
                   "the work to start")
-        # "Starting…" shows before the message is sent, and Done until then has
-        # nothing to stop. The agent repeats a message once it has it.
-        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].some(t => t.innerText === 'say slow')"),
-                  "the message to reach the agent")
+        # Both this and the words show before the message is sent, and Complete
+        # has nothing to stop until then.
+        self.wait((self.data_root / "held").exists, "the message to reach the agent")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["done"], "the task, ticked, on the list")
         # This agent is slow to stop: longer than a ticked-off task takes to fade.
@@ -7746,6 +7747,7 @@ class UINext(unittest.TestCase):
             {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}, self.COMPLETED[0]]})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        (self.data_root / "slow-stop").touch()
         self.add_item(m, "say something")  # held: there's no "go"
         self.wait_memory(m, "failed", 30)  # its line moves the rows
         self.rows_settled(m)
