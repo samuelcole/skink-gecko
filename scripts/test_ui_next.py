@@ -4422,8 +4422,9 @@ class UINext(unittest.TestCase):
 
         # Left partway through a read, a page doesn't keep it on for the next one in its process.
         in_page("""window.windowGlobalChild.getActor("SkinkPage").receiveMessage({name: "Skink:Outline", data: {}}).catch(() => {});
-                   window.location.href = "/shop.html?again"; return true;""")
-        self.wait(lambda: in_page("return location.search") == "?again", "the next page")
+                   window.setTimeout(() => { window.location.href = "/shop.html?again"; }, 0); return true;""")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().currentURI.spec").endswith("?again"), "the next page")
+        time.sleep(1)
         self.wait(lambda: listening() is False, "accessibility off after a page that was left", timeout=60)
 
         # Too long to show at once: a list of parts, and a part from the same read.
