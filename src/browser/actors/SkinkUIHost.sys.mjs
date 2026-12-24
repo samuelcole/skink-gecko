@@ -637,7 +637,7 @@ export function connect(window) {
       `${seconds < 2 ? "just now" : seconds + " seconds ago"}, so it's theirs until they write again. ` +
       "Don't try this again, and don't open, highlight or change a page in this answer. You can still read the page and search. " +
       "Answer from what you already have, and tell the user why you stopped, for example: " +
-      "\"You're using this page, so I stopped opening others. Tell me to go on if you'd like more.\"", isError: true,
+      "\"You're using this page, so Skink stopped opening others. Say \u201Cgo on\u201D for more.\"", isError: true,
       structuredContent: { skink: "page_in_use" } }; // for skink-agent, which words the step
   }
 
