@@ -927,7 +927,7 @@ function completedNote({ finished_at, match }: Item): string {
 /** What a row says about its run. Nothing for an item nobody has run. */
 function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
   const id = item.identifier;
-  if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops working." : "Deleting…";
+  if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";

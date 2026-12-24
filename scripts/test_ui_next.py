@@ -3601,7 +3601,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
         cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Starting…",
-                 "Will be deleted once Skink stops working.", "This didn't work.", "Stopped.", "Ready"]
+                 "Will be deleted once Skink stops.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
             self.wait(lambda w=width: m.execute_script("return window.innerWidth") == w, f"{width}px")
@@ -7421,7 +7421,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(working())
         self.remove_item(m, "[data-testid=item]:nth-child(3)")
         # This agent is slow to stop, and the row says what it's waiting for.
-        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops working.", "the yes to count")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops.", "the yes to count")
         (self.data_root / "go").touch()
         self.wait(lambda: len(self.rows(m)) == 2, "it to go")
 
