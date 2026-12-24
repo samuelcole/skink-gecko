@@ -2127,6 +2127,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "")
         call = m.execute_script("return document.querySelector('[data-testid=tool-call]')?.dataset.permission")
         self.assertEqual(call, "replied", "the call that was left says why")
+        shown = m.execute_script("return getComputedStyle(document.querySelector('[data-testid=tool-call]'), '::after').content")
+        self.assertIn("you wrote instead", shown, "nothing failed")
 
     def test_a_reply_while_skink_works_is_sent_next(self):
         """Return while Skink is busy doesn't make you wait: the words go to

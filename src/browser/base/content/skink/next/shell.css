@@ -1487,12 +1487,16 @@
 }
 
 /* The agent's own words for a step already say how it went. */
-[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"], [data-permission="replied"])::after {
   content: " · didn’t work";
 }
 
 [data-testid="tool-call"][data-permission="denied"]::after {
   content: " · you said no";
+}
+
+[data-testid="tool-call"][data-permission="replied"]::after {
+  content: " · you wrote instead";
 }
 
 [data-testid="tool-call"][data-permission="expired"]::after {
