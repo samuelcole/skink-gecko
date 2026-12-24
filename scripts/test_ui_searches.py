@@ -198,20 +198,25 @@ class UISearches(UIPages):
                 else:
                     time.sleep(1.5)
                     self.assertNotIn(name, self.guides())
-        self.check_notes()
-        self.assertEqual(set(self.guides()), {name for name, (_, known) in SITES.items() if known})
-        requests = [json.loads(line) for line in self.sent.read_text().splitlines()]
-        told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
-        print("told:", json.dumps(told))
-        self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
+        # Each looks on its own, so one failure doesn't hide another's answer.
+        with self.subTest("the notes"):
+            self.check_notes()
+        with self.subTest("which searches"):
+            self.assertEqual(set(self.guides()), {name for name, (_, known) in SITES.items() if known})
+        with self.subTest("what the agent was told"):
+            requests = [json.loads(line) for line in self.sent.read_text().splitlines()]
+            told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
+            print("told:", json.dumps(told))
+            self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
         self.quit_app(m)
-        self.assertTrue(any(name.endswith("sent") for name in self.holding(["skink/site-guides"])), "this check can't see what was sent")
-        held = self.holding(PARTS)
-        self.assertTrue(any("places.sqlite" in path for path in held), "Firefox's history has them, so this check should see them")
-        print("typed words are in:", held)
-        # Firefox's own record of where the person went, in their own profile.
-        for path in held:
-            self.assertRegex(path, r"^profile/(places\.sqlite|favicons\.sqlite|formhistory\.sqlite|sessionstore|cache2/|\.?startupCache|SiteSecurityServiceState)", path)
+        with self.subTest("every other file"):
+            held = self.holding(PARTS)
+            print("typed words are in:", held)
+            self.assertTrue(any(name.endswith("sent") for name in self.holding(["skink/site-guides"])), "this check can't see what was sent")
+            self.assertTrue(any("places.sqlite" in path for path in held), "Firefox's history has them, so this check should see them")
+            # Firefox's own record of where the person went, in their own profile.
+            for path in held:
+                self.assertRegex(path, r"^profile/(places\.sqlite|favicons\.sqlite|formhistory\.sqlite|sessionstore|cache2/|\.?startupCache|SiteSecurityServiceState)", path)
 
     def test_a_private_window_teaches_nothing(self):
         m = self.open_shops()
