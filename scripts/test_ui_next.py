@@ -3955,7 +3955,8 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
         self.sign_in(m, server, "first-key")
         self.press_soon(m, "[data-testid=choice-connect]")
-        self.wait_agent_ready(m)
+        # Not wait_agent_ready: it still says "unavailable" until this is under way.
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
         self.assertEqual(self.said(m)["text"], "")
         self.assertEqual(js("return document.querySelector('[data-testid=add-input]').value"), "say hello")
 
