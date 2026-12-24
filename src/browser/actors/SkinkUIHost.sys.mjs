@@ -43,6 +43,7 @@ import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAg
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
+import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -968,7 +969,7 @@ export function connect(window) {
           if (toolCall) {
             const page = pageTools.get(toolCall.title);
             askedFor.set(toolCall.title, page?.documentId);
-            toolCall._meta = { skink: { page: page ? { site: page.site, tool: page.tool } : null } };
+            toolCall._meta = questionMeta(toolCall, page);
             text = JSON.stringify(parsed);
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);

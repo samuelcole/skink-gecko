@@ -91,6 +91,14 @@ export function refusal(step, now, approved) {
   return step.key === "Enter" && (now.enterAlwaysAsks || now.clickAlwaysAsks) ? "now_asks" : "";
 }
 
+/** What the window learns about a question besides the call itself. Only the
+ * agent's own click, type and level questions bring details: a page's tool or
+ * another server could otherwise word its own. */
+export function questionMeta({ title, _meta }, page) {
+  const ask = !page && ["pages__webpane_act", "pages__set_site_level"].includes(title) && _meta?.skink?.ask;
+  return { skink: { page: page ? { site: page.site, tool: page.tool } : null, ...(ask ? { ask } : {}) } };
+}
+
 /** The parent sends these, but a malformed step still does nothing. */
 export function validStep(step) {
   return step?.do === "click" || (step?.do === "type" && typeof step.text === "string") ||

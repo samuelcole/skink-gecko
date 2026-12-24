@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -41,4 +41,15 @@ test("nothing is typed into a private field, whoever said yes", () => {
 test("a malformed step does nothing", () => {
   for (const step of [null, {}, { do: "submit" }, { do: "type" }, { do: "press", key: "F5" }, { do: "press", key: "constructor" }]) assert.ok(!validStep(step), JSON.stringify(step));
   assert.ok(validStep({ do: "press", key: "Enter" }));
+});
+
+test("only the agent's own click, type and level questions bring their own details", () => {
+  const ask = { kind: "actions" }, page = { site: "shop.example", tool: "buy", documentId: 7 };
+  const from = (title, page) => questionMeta({ title, _meta: { skink: { ask, page: "forged" }, other: 1 } }, page);
+  for (const title of ["pages__webpane_act", "pages__set_site_level"]) assert.deepEqual(from(title), { skink: { page: null, ask } });
+  for (const title of ["shop__buy", "pages__webpane_act2", "other__webpane_act", "pages__webpane_open", undefined])
+    assert.deepEqual(from(title), { skink: { page: null } }, title);
+  // A page's tool never does, whatever it's called.
+  assert.deepEqual(from("pages__webpane_act", page), { skink: { page: { site: "shop.example", tool: "buy" } } });
+  assert.deepEqual(questionMeta({ title: "pages__webpane_act" }), { skink: { page: null } });
 });
