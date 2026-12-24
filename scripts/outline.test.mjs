@@ -422,6 +422,21 @@ test("one clean-up is asked for, a few seconds after the last read", () => {
   assert.equal(p.asked.length, 2, "the next read is let go of too");
 });
 
+test("a read that's still going isn't interrupted by the one before it", () => {
+  const p = pageProcess(), ask = () => p.asked.push(p.clock - 100_000);
+  p.free.reading(); p.on = true; p.wait(500);
+  p.free.reading(); p.free.done(ask); p.wait(9500);
+  assert.deepEqual(p.asked, []);
+  p.free.done(ask); p.wait(3000);
+  assert.deepEqual(p.asked, [13_000]);
+  // Nor by a clean-up that was planned before it began.
+  const q = pageProcess(), again = () => q.asked.push(q.clock - 100_000);
+  q.read(); q.wait(2000); q.free.reading(); q.wait(5000);
+  assert.deepEqual(q.asked, []);
+  q.free.done(again); q.wait(3000);
+  assert.deepEqual(q.asked, [10_000]);
+});
+
 test("never while the person is using the page", () => {
   const p = pageProcess();
   p.read();

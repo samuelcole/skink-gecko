@@ -30,6 +30,9 @@ function letGoOfAccessibility() {
   }
   return accessibility;
 }
+// Made here, so that what waits holds nothing of the page. The page may be
+// gone by then, but it's the process that is cleaned up.
+const cleanUp = utils => () => utils.pokeGC();
 
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
@@ -263,16 +266,14 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        // Kept from the start: the page may be gone by the time it's used, and
-        // it's the process that is cleaned up.
-        const utils = this.contentWindow.windowUtils;
+        const request = cleanUp(this.contentWindow.windowUtils);
         const accessibility = letGoOfAccessibility();
         accessibility.reading();
         try {
           const read = await readOutline(doc, { withRefs: false });
           return read && { outline: read.outline, stopped: read.stopped };
         } finally {
-          accessibility.done(() => utils.pokeGC());
+          accessibility.done(request);
         }
       }
       case "Skink:Targets":

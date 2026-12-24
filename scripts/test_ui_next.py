@@ -4408,8 +4408,14 @@ class UINext(unittest.TestCase):
             self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]$')
         for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words", "[ref="):
             self.assertNotIn(never, shop["text"])
-        # Firefox lets go at its own next clean-up; nothing here asks for one.
-        self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=90)
+        # A page this small gives Firefox no reason to clean up: Skink asks it to.
+        self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=60)
+
+        # Left partway through a read, a page doesn't keep it on for the next one in its process.
+        in_page("""window.windowGlobalChild.getActor("SkinkPage").receiveMessage({name: "Skink:Outline", data: {}}).catch(() => {});
+                   window.location.href = "/shop.html?again"; return true;""")
+        self.wait(lambda: in_page("return location.search") == "?again", "the next page")
+        self.wait(lambda: listening() is False, "accessibility off after a page that was left", timeout=60)
 
         # Too long to show at once: a list of parts, and a part from the same read.
         opened, index, part = ask([["webpane_open", {"url": base + "/long.html"}], ["webpane_snapshot", {}],

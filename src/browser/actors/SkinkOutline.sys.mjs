@@ -391,17 +391,18 @@ const MOST_ASKS = 3;
  * Firefox does in small pieces when the process is idle.
  *
  * Nothing is asked for if accessibility was on before the read: then it's
- * somebody else's.
+ * somebody else's. If they switched it on since, a clean-up can't switch it
+ * off, and after a few this stops asking.
  */
 export function letGo({ isOn, usedAt, now, later, cancel }) {
-  let ours = false, timer = null, asks = 0, ask = null;
+  let ours = false, reads = 0, timer = null, asks = 0, ask = null;
   const wait = ms => {
     timer = later(look, ms);
   };
   const look = () => {
     timer = null;
     if (!isOn() || asks === MOST_ASKS) {
-      ours = false; // off, or still on for somebody else
+      ours = false; // off, or somebody else's
       ask = null;
       return;
     }
@@ -419,11 +420,13 @@ export function letGo({ isOn, usedAt, now, later, cancel }) {
     /** Before a read, which switches accessibility on. */
     reading() {
       if (!isOn()) ours = true;
+      reads++;
+      if (timer) cancel(timer);
+      timer = null;
     },
     /** After it. `request` asks Firefox for the clean-up. */
     done(request) {
-      if (!ours) return;
-      if (timer) cancel(timer);
+      if (--reads || !ours) return;
       ask = request;
       asks = 0;
       wait(QUIET_MS);
@@ -444,8 +447,11 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
   const all = documents(document);
+  // Not the page's own timer, which stops if the page goes: a read that never
+  // ends would keep letGo() waiting.
+  const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
   for (let i = 0; i < 100 && unbuilt(all, service); i++) {
-    await new Promise(resolve => win.setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 5));
     root = service.getAccessibleFor(document);
   }
   if (!root) return null;
