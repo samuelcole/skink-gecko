@@ -52,7 +52,9 @@ export function searchAddress(address, words) {
   for (const kept of [decoded(url.pathname), keys[0]]) {
     const parts = wordsOf(kept);
     const together = parts.join("");
-    if (wordsOf(words).some(word => parts.includes(word) || (word.length > 2 && together.includes(word)))) return null;
+    // Even the start of one: "joan" at /jo/search. The agent takes short pieces
+    // like that, since /s and /en are common.
+    if (wordsOf(words).some(word => (word.length > 2 && together.includes(word)) || parts.some(part => word.startsWith(part)))) return null;
   }
   return { path: url.pathname, key: keys[0] };
 }
