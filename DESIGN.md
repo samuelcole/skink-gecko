@@ -286,7 +286,7 @@ Anything big gets a question of its own, with Allow once and Deny, and one line 
 - "This sends something." Also when a form is being sent and Skink didn't say what it does.
 - "This deletes something."
 - "Typing this may send it." For typed text with a new line in it.
-- "Skink can't tell what this does."
+- "Skink can't tell what this does." Its guess is under that, quietly: "Skink's guess: this confirms the payment."
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 
