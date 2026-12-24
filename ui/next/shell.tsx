@@ -797,13 +797,24 @@ function Row({
     return () => cancelAnimationFrame(raf);
   }, [open, narrow]);
 
-  // One that was just completed too, so its Undo is there to be seen, also
-  // when what's said under the list grows and takes some of its room.
+  // One that was just completed too, so its Undo is there to be seen. It stays
+  // so when what's said under the list grows and takes some of its room, but
+  // never pulls the list away from the open task or from where they scrolled.
   useEffect(() => {
     const row = rowRef.current;
     const box = row?.closest(".skink-list");
     if (!done || open || !row || !box) return;
-    const sized = new ResizeObserver(() => row.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    const show = () => row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const start = performance.now();
+    let height = 0;
+    const sized = new ResizeObserver(() => {
+      const top = box.getBoundingClientRect().top;
+      const at = row.getBoundingClientRect();
+      // On its way there for the first second, or there.
+      const there = performance.now() - start < 1000 || (at.top >= top - 1 && at.bottom <= top + height + 1);
+      if (height === 0 || (there && !box.querySelector("[data-open]"))) show();
+      height = box.clientHeight;
+    });
     sized.observe(box);
     return () => sized.disconnect();
   }, [done, open]);

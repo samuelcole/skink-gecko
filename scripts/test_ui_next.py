@@ -5845,6 +5845,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[-1]["name"] == "marrow", "a task of its own")
 
         # What's completed now can be found after a restart, under a long list too.
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Needs your answer", "it to ask, as this agent does")
+        self.real_click(m, "[data-testid=item]:nth-child(4) [data-testid=item-stop]")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "nothing running")
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[2]["state"] == "done", "completed")
