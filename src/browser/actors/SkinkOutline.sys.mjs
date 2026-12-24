@@ -293,14 +293,17 @@ export function readNode(acc, document, R, S, hidden = { values: [], all: [], ar
   }
   // From the node itself: a field in an embedded frame has no `element` here.
   const secret = secretField(node);
-  const value = secret || role === "link" || FLATTENED.has(role) ? "" : acc.value || "";
+  const value = secret || role === "link" || FLATTENED.has(role) ? "" : acc.value ||
+    // Firefox gives a date or time by its parts, and no value for the whole.
+    (["date", "time", "datetime-local"].includes(node?.type) && isField ? node.value : "");
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
   const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => node.ownerDocument.getElementById?.(id));
   const near = [node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
   const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
+  const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each
   // Said whether or not anything is typed there: only that it's withheld.
-  return { role, name, value: isPrivate ? "" : value, element, field: isField,
+  return { role, name, value: isPrivate ? "" : value, element, field: isField && !choices,
     states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : [])] };
 }
 

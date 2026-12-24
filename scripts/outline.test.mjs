@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
@@ -255,12 +256,34 @@ test("a value that won't be shown isn't read", () => {
   assert.equal(asked, 0);
 });
 
-test("a field Firefox has no role name for is still a field, never what's inside it", () => {
-  // Seen in the app: a password's computedARIARole is "", with its dots as text inside.
-  for (const doc of [here, framed]) {
-    const node = field("input", { type: "password" }, doc);
-    assert.equal(readAll(acc("", "Password", { DOMNode: node, kids: [leaf("\u2022\u2022\u2022\u2022")] })), '- textbox "Password" [private]');
+// What Firefox really returns for each kind of field, recorded in the app from
+// a page of made-up values. Guessed roles hid a leak: a password's is "".
+const recorded = JSON.parse(readFileSync(new URL("outline-fields.json", import.meta.url)));
+const real = (kind, doc = here) => {
+  const { role, aria, name, value, kids = [] } = recorded[kind];
+  const localName = ["textarea", "select"].includes(kind) ? kind : kind === "multiple" ? "select" : "input";
+  const values = { date: "2027-01-06", time: "09:30", "datetime-local": "2027-01-06T09:30" };
+  const type = { select: "select-one", multiple: "select-multiple", datalist: "text" }[kind] ?? kind;
+  const fake = a => acc(a.aria, a.name, { role: a.role, value: a.value, kids: (a.kids ?? []).map(fake) });
+  return acc(aria, name, { role, value, kids: kids.map(fake), DOMNode: field(localName, { type, value: values[kind] ?? value }, doc) });
+};
+
+test("every kind of field, as Firefox really describes it", () => {
+  for (const [kind, line] of Object.entries({
+    text: 'textbox "L-text" value="made-up"', search: 'searchbox "L-search" value="made-up"', email: 'textbox "L-email" value="made-up"',
+    password: 'textbox "L-password" [private]', number: 'spinbutton "L-number" value="42"', date: 'date "L-date" value="2027-01-06"',
+    time: 'time "L-time" value="09:30"', "datetime-local": 'datetime-local "L-datetime-local" value="2027-01-06T09:30"',
+    month: 'textbox "L-month" value="2027-01"', week: 'textbox "L-week" value="2027-W01"', color: 'button "L-color" value="20% red 40% green 60% blue"',
+    file: 'button "L-file Browse… No file selected."', range: 'slider "L-range" value="30"', submit: 'button "L-submit"',
+    textarea: 'textbox "L-textarea" value="made-up"', select: 'combobox "L-select" value="Two"', datalist: 'combobox "L-datalist" value="made-up"',
+  })) {
+    for (const doc of [here, framed]) assert.equal(readAll(real(kind, doc)), "- " + line, kind);
   }
-  assert.equal(readAll(acc("", "Pick-up day", { DOMNode: field("input", { type: "date" }), value: "2027-01-06", kids: [leaf("2027")] })),
-    '- date "Pick-up day" value="2027-01-06"');
+});
+
+test("a list of several choices shows them, unless it's private", () => {
+  const list = real("multiple");
+  assert.equal(readAll(list), '- listbox "L-multiple"\n  - option "One"\n  - option "Two"');
+  list.DOMNode = field("select", { type: "select-multiple", autocomplete: "cc-exp" });
+  assert.equal(readAll(list), '- listbox "L-multiple" [private]');
 });
