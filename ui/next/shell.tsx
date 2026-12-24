@@ -27,8 +27,8 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
-import { allowLabel, readAsk } from "./pageAsk.ts";
-import { PageQuestion } from "./PageQuestion.tsx";
+import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
+import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
@@ -433,6 +433,7 @@ function PermissionPrompt({
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
   const ask = readAsk(request.toolCall);
+  const level = readLevel(request.toolCall);
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -445,6 +446,8 @@ function PermissionPrompt({
       <div className="skink-permission-scroll">
         {ask ? (
           <PageQuestion ask={ask} />
+        ) : level ? (
+          <LevelQuestion ask={level} />
         ) : (
           <>
             <p role="alert">
@@ -463,7 +466,7 @@ function PermissionPrompt({
         )}
       </div>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : "Allow once"} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
           Deny
         </button>

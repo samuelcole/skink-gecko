@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentSays, allowLabel, heading, listed, moreBelow, readAsk, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
+import { agentSays, allowLabel, heading, listed, moreBelow, readAsk, readLevel, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -142,4 +142,12 @@ test("what can't be worded in full isn't worded at all", () => {
 test("a list says how many lines are still below", () => {
   assert.equal(moreBelow([44, 88, 132, 176], 88), 2);
   assert.equal(moreBelow([44, 88.6], 88), 0);
+});
+
+test("going further on a site names the site and both limits, or isn't worded", () => {
+  const level = (browser: object, kind = "level") => ({ _meta: { skink: { ask: { kind, browser, agent: { why: "You said “go on”" } } } } });
+  const fine = { origin: "https://fellside.example", from: "guide", to: "act_with_ok" };
+  assert.deepEqual(readLevel(level(fine)), { site: "fellside.example", from: "You drive", to: "Ask me first", why: "You said 'go on'" });
+  for (const wrong of [{ ...fine, to: "constructor" }, { ...fine, from: undefined }, { ...fine, origin: "https://a.example/b" }]) assert.equal(readLevel(level(wrong)), null);
+  assert.equal(readLevel(level(fine, "actions")), null);
 });

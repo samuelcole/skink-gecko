@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
-import { agentSays, heading, listed, moreBelow, sentence, warnings, type AskedStep, type PageAsk, type Part } from "./pageAsk.ts";
+import { agentSays, heading, listed, moreBelow, sentence, warnings, type AskedStep, type LevelAsk, type PageAsk, type Part } from "./pageAsk.ts";
 
 /** Someone else's words, kept apart from the window's: quoted, as plain text,
  * and unable to turn the words around them around. */
@@ -68,6 +68,22 @@ function StepList({ steps }: { steps: AskedStep[] }) {
         </p>
       )}
     </>
+  );
+}
+
+/** Skink asking to go further on a site. A yes lasts for this task. */
+export function LevelQuestion({ ask: { site, from, to, why } }: { ask: LevelAsk }) {
+  return (
+    <div data-testid="level-question" className="skink-ask">
+      <p role="alert">
+        In this task, Skink wants to go from “{from}” to “{to}” on {site}.
+      </p>
+      {why && (
+        <p className="skink-ask-says">
+          Skink's reason: <bdi>“{why}”</bdi>
+        </p>
+      )}
+    </div>
   );
 }
 

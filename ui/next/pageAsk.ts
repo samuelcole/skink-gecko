@@ -69,6 +69,25 @@ function readStep(value: unknown): AskedStep | null {
   };
 }
 
+export interface LevelAsk {
+  site: string;
+  from: string;
+  to: string;
+  why: string;
+}
+
+const LEVELS: Record<string, string> = { guide: "You drive", act_with_ok: "Ask me first", act_on_own: "Do it for me" };
+const SITE = /^https?:\/\/[^\s/]+$/;
+
+/** Skink asking to go further on a site in this task, or null. */
+export function readLevel(toolCall: unknown): LevelAsk | null {
+  const ask = record(record(record(record(toolCall)._meta).skink).ask);
+  const { origin, from, to } = record(ask.browser);
+  if (ask.kind !== "level" || typeof origin !== "string" || !SITE.test(origin)) return null;
+  if (typeof from !== "string" || typeof to !== "string" || !Object.hasOwn(LEVELS, from) || !Object.hasOwn(LEVELS, to)) return null;
+  return { site: origin.replace(/^https:\/\//, ""), from: LEVELS[from]!, to: LEVELS[to]!, why: plain(record(ask.agent).why) };
+}
+
 const asksAlone = (step: AskedStep) => step.effect !== "none" || step.alwaysAsks.length > 0;
 
 /** The question in a permission request's tool call, or null when it isn't one
@@ -76,7 +95,7 @@ const asksAlone = (step: AskedStep) => step.effect !== "none" || step.alwaysAsks
 export function readAsk(toolCall: unknown): PageAsk | null {
   const ask = record(record(record(record(toolCall)._meta).skink).ask);
   const { origin } = record(ask.browser);
-  if (ask.kind !== "actions" || typeof origin !== "string" || !/^https?:\/\/[^\s/]+$/.test(origin)) return null;
+  if (ask.kind !== "actions" || typeof origin !== "string" || !SITE.test(origin)) return null;
   if (!Array.isArray(ask.steps) || !ask.steps.length) return null;
   const steps = ask.steps.map(readStep);
   if (!steps.every(step => step !== null)) return null;
