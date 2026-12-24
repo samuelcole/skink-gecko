@@ -218,12 +218,24 @@ export class Memories {
   }
 
   /** The unsaved rows whose memory is still listed. One that was forgotten or
-   * reworded since is let go. */
+   * reworded since is let go. When there's no telling, it waits for another time. */
   async #stillThere(): Promise<MemoryRow[]> {
     const rows = this.#unsaved.splice(0);
-    const there = await Promise.all(rows.map(({ memory }) =>
-      this.#host.list(memory.content, null).then(page => !!page?.memories.some(one => one.id === memory.id), () => false)));
+    const there = await Promise.all(rows.map(({ memory }) => this.#listed(memory).catch(() => null)));
+    this.#unsaved.push(...rows.filter((_, i) => there[i] === null));
     return rows.filter((_, i) => there[i]);
+  }
+
+  /** Null when the list can't be read. Newer memories may have the same words,
+   * so it may not be on the first page. */
+  async #listed({ id, content }: Memory): Promise<boolean | null> {
+    for (let after: string | null = null; ;) {
+      const page: MemoryPage | null = await this.#host.list(content, after);
+      if (!page) return null;
+      if (page.memories.some(one => one.id === id)) return true;
+      after = page.memories.at(-1)?.id ?? null;
+      if (!page.more || after === null) return false;
+    }
   }
 
   async more(): Promise<void> {

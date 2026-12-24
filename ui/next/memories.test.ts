@@ -138,6 +138,46 @@ test("characters are counted as skink-memory counts them", async () => {
   assert.equal(state().rows[0]!.note, "");
 });
 
+test("unsaved words come back when many newer memories have the old words too", async () => {
+  const { memories, words, key } = setup({}, ["14", "13", "12", "11", "1"]);
+  memories.open();
+  await settled();
+  await memories.more();
+  await memories.more();
+  memories.edit(key(4));
+  memories.type(key(4), "Not saved yet");
+  memories.close();
+  memories.open();
+  await settled();
+  assert.ok(words().includes("Not saved yet"), words().join());
+});
+
+test("unsaved words wait when nobody can say whether their memory is still there", async () => {
+  let fails = false;
+  const all = [said("1"), said("2")];
+  const { memories, words, key } = setup({
+    list: async query => {
+      if (fails && query) throw new Error("away");
+      const found = all.filter(one => one.content.includes(query));
+      return { memories: found, total: found.length, more: false };
+    },
+  });
+  memories.open();
+  await settled();
+  memories.edit(key(0));
+  memories.type(key(0), "Not saved yet");
+  memories.close();
+  fails = true;
+  memories.open();
+  await settled();
+  assert.ok(!words().includes("Not saved yet"));
+  memories.close();
+  fails = false;
+  memories.open();
+  await settled();
+  assert.ok(words().includes("Not saved yet"), words().join());
+});
+
 test("forgetting can be undone until the list closes, and then nothing of it is left", async () => {
   const { memories, state, key } = setup();
   memories.open();
