@@ -872,6 +872,68 @@ test("a waiting reply is held if the model is loading when its turn comes", asyn
   assert.deepEqual([prompts(), back], [["a", "second"], []]);
 });
 
+test("a reply written while its task waits for a model is sent after that task, before the next one", async () => {
+  const { list, prompts, finish, back } = withBox([{ text: "a" }, { text: "b" }], "loading");
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  list.sendNext("i1", "one");
+  list.sendNext("i1", "two");
+  await settle();
+  assert.deepEqual([list.getSnapshot().next, prompts(), back], [{ i1: { text: "one\n\ntwo", first: false } }, [], []]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().next.i1!.first], [["a"], true]);
+  for (let i = 0; i < 2; i++) {
+    finish("ok");
+    await settle();
+  }
+  assert.deepEqual([prompts(), list.getSnapshot().next, back], [["a", "one\n\ntwo", "b"], {}, []]);
+});
+
+test("a reply waiting for a model goes back in the box if it's taken back, stopped, or no model comes", async () => {
+  for (const how of ["take back", "stop", "no model", "agent gone", "dispose"]) {
+    const answers: ((ready: boolean) => void)[] = [];
+    const { list, prompts, back } = withBox([{ text: "a" }], "loading", [], () => new Promise(resolve => answers.push(resolve)));
+    await list.start();
+    list.setModelState("failed", "model_missing");
+    void list.run("i1");
+    list.sendNext("i1", "more");
+    await settle();
+    if (how === "take back") list.takeBack("i1");
+    if (how === "stop") list.stop("i1");
+    if (how === "no model") answers[0]!(false);
+    if (how === "agent gone") list.releaseWaiting();
+    if (how === "dispose") list.dispose();
+    await settle();
+    assert.deepEqual([back, prompts()], [[["i1", "more", false]], []], how);
+    if (how !== "dispose") assert.deepEqual(list.getSnapshot().next, {}, how);
+    if (how === "take back") assert.deepEqual(list.getSnapshot().modelWaiting, ["i1"], "the task itself still waits");
+  }
+});
+
+test("a reply waiting for a model goes with its task to the next agent, for the model chosen since", async () => {
+  const first = withBox([{ text: "one" }], "loading", [], () => new Promise(() => {}));
+  await first.list.start();
+  first.list.setModelState("failed", "model_missing");
+  void first.list.run("i1");
+  first.list.sendNext("i1", "more");
+  first.list.chose(4);
+  const [held] = first.list.release();
+  first.list.dispose();
+  assert.deepEqual([first.back, held!.next!.text, held!.next!.choice], [[], "more", 4]);
+  const second = withBox([{ text: "one" }], "loading", [], undefined, -2);
+  await second.list.start();
+  second.list.take(held!);
+  second.list.setModelState("ready");
+  await settle();
+  second.finish("ok");
+  await settle();
+  assert.deepEqual(second.sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.choice]), [["one", 4], ["more", 4]]);
+  held!.giveUp();
+  assert.deepEqual(first.back, [["i1", "more", false]], "with no agent to go to, it's back in the box");
+});
+
 test("an answer that came while more was waiting is still news once that's stopped from the list", async () => {
   const { list, finish } = withBox([{ text: "a" }, { text: "b" }]);
   await list.start();

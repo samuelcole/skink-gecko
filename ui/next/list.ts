@@ -43,6 +43,14 @@ export interface ModelWaitingEntry {
   resolve(sent: Sent): void;
 }
 
+/** One of those on its way to another agent's list, with the reply written
+ * while it waited. */
+export interface HeldEntry extends ModelWaitingEntry {
+  next?: { text: string; choice: number };
+  /** There's no agent to take it after all: its words go back in the box. */
+  giveUp(): void;
+}
+
 /** Whether an item waits for the person: it's open, and Skink isn't on it,
  * about to be, or still waiting for the model (Skink's own to do). */
 export function needsYou(item: Item, state: ListState): boolean {
@@ -100,7 +108,8 @@ export class TaskList {
   #tickets = new Map<string, { giveUp(): void }>();
   // The same for what's in `next`, with what was in the line before it.
   // `answered`: the answer before it came while the item wasn't open.
-  #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean }>();
+  // `held`: its item still waits for the model, so it has no place yet.
+  #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean; held?: boolean }>();
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
@@ -158,16 +167,37 @@ export class TaskList {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     if (waiting.length) this.#set({ modelWaiting: [] });
-    for (const entry of waiting) entry.resolve(null);
+    for (const entry of waiting) {
+      this.takeBack(entry.id);
+      entry.resolve(null);
+    }
   }
 
   /** Hands over what's waiting for a model, for the list of a new agent to
    * run and settle: this one's agent has closed. */
-  release(): ModelWaitingEntry[] {
+  release(): HeldEntry[] {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
-    this.#set({ modelWaiting: [] });
-    return waiting;
+    const held = waiting.map(entry => {
+      const next = this.#next.get(entry.id);
+      this.#next.delete(entry.id);
+      return {
+        ...entry,
+        next: next && { text: next.text, choice: next.choice },
+        giveUp: () => {
+          if (next) this.returned?.(entry.id, next.text, false);
+          entry.resolve(null);
+        },
+      };
+    });
+    this.#set({ modelWaiting: [], next: this.#line() });
+    return held;
+  }
+
+  /** Runs what another agent's list was holding. */
+  take({ id, followUp, choice, resolve, next }: HeldEntry): void {
+    void this.run(id, followUp, choice).then(resolve);
+    if (next) this.sendNext(id, next.text, next.choice);
   }
 
   /** The model's state, at the start or from a later `_skink/model` push.
@@ -194,7 +224,10 @@ export class TaskList {
     const runErrors = { ...this.#state.runErrors };
     for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
     this.#set({ modelWaiting: [], runErrors });
-    for (const entry of waiting) entry.resolve(null);
+    for (const entry of waiting) {
+      this.takeBack(entry.id);
+      entry.resolve(null);
+    }
   }
 
   #startWaiting(): void {
@@ -205,6 +238,7 @@ export class TaskList {
     // them in the order they were asked to start.
     for (const entry of waiting) {
       void this.#enqueue(entry.id, entry.followUp, entry.choice).then(entry.resolve);
+      if (this.#next.get(entry.id)?.held) this.#lineUp(entry.id);
     }
   }
 
@@ -486,7 +520,12 @@ export class TaskList {
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
-    if (this.#modelMissing) for (const entry of this.#modelWaitingEntries) entry.choice = choice;
+    if (!this.#modelMissing) return;
+    for (const entry of this.#modelWaitingEntries) {
+      entry.choice = choice;
+      const next = this.#next.get(entry.id);
+      if (next) next.choice = choice;
+    }
   }
 
   #enqueue(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
@@ -505,17 +544,26 @@ export class TaskList {
     return Promise.race([turn, stopped]);
   }
 
-  /** Puts words for an item that Skink is busy with in the line. More of them
-   * join the ones already waiting, and are answered together. */
-  sendNext(id: string, text: string): void {
+  /** Puts words for an item that Skink is busy with in the line, or for one
+   * that waits for the model, to follow it. More of them join the ones already
+   * waiting, and are answered together. */
+  sendNext(id: string, text: string, choice = this.#choice): void {
     const waiting = this.#next.get(id);
     if (waiting) {
       waiting.text = `${waiting.text}\n\n${text}`;
       this.#set({ next: this.#line() });
       return;
     }
-    const entry = { text, choice: this.#choice, before: [...this.#tickets.values(), ...this.#next.values()] };
-    this.#next.set(id, entry);
+    const held = this.#state.modelWaiting.includes(id);
+    this.#next.set(id, { text, choice, before: [], held });
+    if (held) this.#set({ next: this.#line() });
+    else this.#lineUp(id);
+  }
+
+  #lineUp(id: string): void {
+    const entry = this.#next.get(id)!;
+    entry.held = false;
+    entry.before = [...this.#tickets.values(), ...this.#next.values()].filter(other => other !== entry);
     this.#set({ next: this.#line() });
     void this.#inTurn(async () => {
       if (this.#next.get(id) !== entry) return; // taken back
@@ -544,7 +592,7 @@ export class TaskList {
 
   #line(): ListState["next"] {
     const still = new Set<object>([...this.#tickets.values(), ...this.#next.values()]);
-    return Object.fromEntries([...this.#next].map(([id, { text, before }]) => [id, { text, first: !before.some(other => still.has(other)) }]));
+    return Object.fromEntries([...this.#next].map(([id, { text, before, held }]) => [id, { text, first: !held && !before.some(other => still.has(other)) }]));
   }
 
   /** One turn, once it's an item's place in the line. */

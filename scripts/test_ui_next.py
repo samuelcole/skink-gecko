@@ -3477,6 +3477,11 @@ class UINext(unittest.TestCase):
             == "Starts when the model has loaded.",
             "the item's own conversation, already open from Enter, to say it's waiting for the model",
         )
+        # A reply written meanwhile leaves the box, and follows its own task.
+        self.real_type(m, "[data-testid=composer-input]", "say And more." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=next-words]')?.innerText") == "say And more.",
+                  "the reply to wait in the conversation")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "")
         self.screenshot(m, f"{self._testMethodName}-waiting")
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return window.innerWidth") == 390, "window narrowed to 390px")
@@ -3541,8 +3546,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-ready")
         self.assertEqual(
             (self.data_root / "prompts.log").read_text().splitlines(),
-            ["say The answer.", "say second."],
-            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order",
+            ["say The answer.", "say And more.", "say second."],
+            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order, with the reply after its own",
         )
 
     def test_first_start_with_the_real_agent(self):
