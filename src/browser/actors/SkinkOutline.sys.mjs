@@ -14,6 +14,9 @@ const FLATTENED = new Set(["", "generic", "none", "presentation"]);
 // Firefox names these after everything inside them, which the lines below say
 // again, and joins it: a struck-out $9.99 with raised cents reads "$999".
 const NAMED_BY_CONTENT = new Set(["listitem", "row", "cell", "gridcell", "label", "paragraph", "term", "definition"]);
+// Roles whose name can come from everything inside them.
+const NAMED_FROM_INSIDE = new Set(["button", "checkbox", "columnheader", "heading", "link", "menuitem", "menuitemcheckbox",
+  "menuitemradio", "option", "radio", "rowheader", "switch", "tab", "tooltip", "treeitem"]);
 const TRACKING = new Set(["fbclid", "gclid", "gclsrc", "dclid", "msclkid", "yclid", "_ga", "ref_src", "spm",
   "mc_cid", "mc_eid", "igshid"]);
 
@@ -68,13 +71,13 @@ export function secretField(el) {
 }
 
 // Many card fields don't say so. A card number has its network's start and
-// length (Visa; Mastercard; American Express; Diners; JCB; Discover, UnionPay
-// and Maestro) and a check digit. The check alone would also hide one in ten
+// length (Visa; Mastercard; American Express; Diners; JCB; Discover, UnionPay,
+// RuPay and Maestro; Mir) and a check digit. The check alone would also hide one in ten
 // ISBNs, order numbers and tracking numbers.
-const CARD = /^(?:4(?:\d{12}|\d{15}|\d{18})|(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}|3[47]\d{13}|3(?:0[0-5]|[689]\d)\d{11}|35\d{14}|6\d{15,18}|5[06-8]\d{14,17})$/;
+const CARD = /^(?:4(?:\d{12}|\d{15}|\d{18})|(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}|3[47]\d{13}|3(?:0[0-5]|[689]\d)\d{11}|35\d{14}|6\d{15,18}|8[12]\d{14}|220[0-4]\d{12}|5[06-8]\d{14,17})$/;
 
 export function cardNumber(value) {
-  const digits = value.replace(/[\s./-]/g, "");
+  const digits = value.replace(/[\s./\p{Pd}\u2212]/gu, "");
   if (!CARD.test(digits)) return false;
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
@@ -129,7 +132,7 @@ export function formatTree(root, { read, children, pageUrl = "", firstRef = 1, l
     if (text) {
       return !name.trim() || name.trim() === parentName.trim() || emit(`${indent}- text ${quote(name)}`);
     }
-    if (FLATTENED.has(role)) return inside(depth, parentName);
+    if (FLATTENED.has(role)) return field || inside(depth, parentName);
     const shown = NAMED_BY_CONTENT.has(role) ? "" : name;
     const address = role === "link" && element?.href ? linkAddress(String(element.href), pageUrl) : "";
     const line = `${indent}- ${role}` + (shown ? ` ${quote(shown)}` : "") +
@@ -247,18 +250,20 @@ function* children(acc) {
  * the number in it. `values` are long enough to blank wherever they turn up.
  * Any of `all`, down to a security code, is blanked in a name built `around` one.
  */
-export function privateFields(document, found = { values: [], all: [], around: new Set() }, depth = 0) {
-  for (const el of document.querySelectorAll("input,select,textarea")) {
+export function privateFields(document, found = { values: new Set(), all: new Set(), around: new Set() }, depth = 0) {
+  // Components keep their fields in trees of their own, which a search of the page skips.
+  const trees = [document, ...(document.getConnectedShadowRoots?.() ?? [])];
+  for (const el of trees.flatMap(tree => [...tree.querySelectorAll("input,select,textarea")])) {
     if (!el.value || !(secretField(el) || cardNumber(el.value))) continue;
     const value = plain(el.value);
     if (!value) continue;
-    found.all.push(value);
-    if (value.length >= 6) found.values.push(value);
+    found.all.add(value);
+    if (value.length >= 6) found.values.add(value);
     for (let up = el.parentNode; up && !found.around.has(up); up = up.parentNode) found.around.add(up);
   }
   // contentDocument is null for a frame in another process.
   if (depth < 10) {
-    for (const frame of document.querySelectorAll("iframe,frame,object")) {
+    for (const frame of trees.flatMap(tree => [...tree.querySelectorAll("iframe,frame,object")])) {
       if (frame.contentDocument) privateFields(frame.contentDocument, found, depth + 1);
     }
   }
@@ -266,9 +271,9 @@ export function privateFields(document, found = { values: [], all: [], around: n
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
-export function readNode(acc, document, R, S, hidden = { values: [], all: [], around: new Set() }) {
+export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
   const shown = (text, values = hidden.values) =>
-    values.reduce((left, value) => left.replaceAll(value, "[private]"), values.length ? plain(text) : text);
+    [...values].reduce((left, value) => left.replaceAll(value, "[private]"), values.size ? plain(text) : text);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };
@@ -281,8 +286,9 @@ export function readNode(acc, document, R, S, hidden = { values: [], all: [], ar
   const element = node?.nodeType === 1 && node.ownerDocument === document ? node : undefined;
   // ARIA has no name for a password or a date field, so Firefox gives "".
   const isField = FIELDS.has(node?.localName);
-  const role = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole ||
-    (!isField ? "" : secretField(node) ? "textbox" : node.type || "textbox");
+  // A page can also call a field decoration. It's a field all the same.
+  const given = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole;
+  const role = isField && FLATTENED.has(given) ? (secretField(node) ? "textbox" : node.type || "textbox") : given;
   const bits = {}, extra = {};
   acc.getState(bits, extra);
   let level;
@@ -298,7 +304,7 @@ export function readNode(acc, document, R, S, hidden = { values: [], all: [], ar
     (["date", "time", "datetime-local"].includes(node?.type) && isField ? node.value : "");
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
   const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => node.ownerDocument.getElementById?.(id));
-  const near = [node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
+  const near = [NAMED_FROM_INSIDE.has(role) && node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
   const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each

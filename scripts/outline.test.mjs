@@ -181,7 +181,7 @@ test("a frame that can't be read says so", () => {
 test("a name that won't be shown isn't worked out: Firefox reads the whole subtree for it", () => {
   let asked = 0;
   const slow = role => ({ ...acc(role), get name() { asked++; return "x"; } });
-  assert.equal(readAll(acc("link", "Card 4111111111111111 on file"), { hidden: { values: ["4111111111111111"], all: ["4111111111111111"], around: new Set() } }), '- link "Card [private] on file"');
+  assert.equal(readAll(acc("link", "Card 4111111111111111 on file"), { hidden: { values: new Set(["4111111111111111"]), all: new Set(["4111111111111111"]), around: new Set() } }), '- link "Card [private] on file"');
   for (const role of ["row", "listitem", "generic", ""]) readAll(slow(role));
   assert.equal(asked, 0);
 });
@@ -220,7 +220,7 @@ test("a kept part says which page it's from, and that the page may have changed"
 test("ordinary long numbers stay readable, and card numbers don't", () => {
   // The card networks' published test numbers.
   for (const card of ["4111111111111111", "4222222222222", "5555555555554444", "2223003122003222", "378282246310005", "30569309025904",
-    "3530111333300000", "6011111111111117", "6200000000000005"]) assert.ok(cardNumber(card), card);
+    "3530111333300000", "8100000000000002", "2200000000000004", "4111\u20131111\u20131111\u20131111", "6011111111111117", "6200000000000005"]) assert.ok(cardNumber(card), card);
   let seed = 7;
   const digits = n => Array.from({ length: n }, () => (seed = (seed * 48271) % 2147483647) % 10).join("");
   const hidden = make => Array.from({ length: 20000 }, make).filter(cardNumber).length / 20000;
@@ -267,6 +267,29 @@ const real = (kind, doc = here) => {
   const fake = a => acc(a.aria, a.name, { role: a.role, value: a.value, kids: (a.kids ?? []).map(fake) });
   return acc(aria, name, { role, value, kids: kids.map(fake), DOMNode: field(localName, { type, value: values[kind] ?? value }, doc) });
 };
+
+test("calling a private field decoration doesn't open it", () => {
+  for (const role of ["none", "presentation", "generic"]) {
+    for (const node of [field("input", { type: "password" }), field("input", { type: "text", autocomplete: "cc-number" })]) {
+      assert.equal(readAll(acc(role, "Card", { DOMNode: node, value: "4111111111111111", kids: [leaf("4111111111111111")] })), '- textbox "Card" [private]', role);
+    }
+  }
+});
+
+test("a private field in a component's shadow tree is found too", () => {
+  const secret = field("input", { type: "password", value: "made-up-shadow", parentNode: null });
+  const none = { querySelectorAll: () => [] };
+  const shadow = { querySelectorAll: selector => selector.includes("iframe") ? [] : [secret] };
+  const hidden = privateFields({ ...none, getConnectedShadowRoots: () => [shadow] });
+  assert.equal(readAll(acc("button", "Copy made-up-shadow", {}), { hidden }), '- button "Copy [private]"');
+});
+
+test("a short private value isn't blanked in the name of a group around it", () => {
+  const group = field("fieldset", {}), secret = field("input", { type: "text", autocomplete: "cc-csc", value: "123", parentNode: group });
+  const hidden = privateFields({ querySelectorAll: selector => selector.includes("iframe") ? [] : [secret] });
+  assert.equal(readAll(acc("group", "Order 123", { DOMNode: group }), { hidden }), '- group "Order 123"');
+  assert.equal(readAll(acc("button", "Use 123", { DOMNode: group }), { hidden }), '- button "Use [private]"');
+});
 
 test("every kind of field, as Firefox really describes it", () => {
   for (const [kind, line] of Object.entries({
