@@ -89,6 +89,9 @@ function createFakeHost() {
     pushSignInNeeded(place: string, server: string | null) {
       deliver?.({ pane: "signInNeeded", args: [place, server] });
     },
+    pushAlreadyOpen() {
+      deliver?.({ pane: "alreadyOpen", args: [] });
+    },
   };
 }
 
@@ -201,6 +204,26 @@ test("open refused over a sign-in: where to sign in again comes with the message
     ["connecting"],
     ["unavailable", "Skink couldn’t sign in to Otari.", { place: "otari", server: "https://otari.example" }],
   ]);
+});
+
+test("open refused as another copy of Skink is open: that trying again helps comes with the message", async () => {
+  const fake = createFakeHost();
+  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
+  const phases: unknown[][] = [];
+  boot(wire, {
+    onPhase: (...phase) => phases.push(phase),
+    onReady: () => assert.fail("must not reach a session"),
+    onPermissionRequest: () => {},
+    onModelState: () => {},
+    onIncomingLink: () => {},
+  });
+  await tick();
+  fake.pushAlreadyOpen();
+  fake.rejectOpen(fake.channelId(), new Error("Skink is already open."));
+  await tick();
+  await tick();
+
+  assert.deepEqual(phases, [["connecting"], ["unavailable", "Skink is already open.", "tryAgain"]]);
 });
 
 test("open refused with no message (a generic local failure): no message reaches the phase either", async () => {

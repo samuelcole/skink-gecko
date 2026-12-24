@@ -118,7 +118,8 @@ conversation moves to one, only after a yes (see "Online models" below); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel`, `skink/items` (the to-do list) and `skink/suggestions` reach the agent, each
+`session/cancel`, `skink/items` (the to-do list), `skink/suggestions` and
+`skink/drafts` (words typed and not sent) reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
@@ -157,11 +158,12 @@ window only shows the question, and never as a system dialog. There are two:
 - Before a conversation goes to another provider, the host pushes
   `shareQuestion` (`{id, session, provider}`) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
-  `true` with the open question's own `id` is a yes. `session/cancel`, a
-  reply sent instead, `chooseProvider`, `close`, another question and the window
-  closing are all a no; the host pushes `shareQuestion` with `null` once it's
-  over. After the yes, the sign-in is checked again, and so is the
-  provider's own yes if it had one when the question came. A choice made after
+  `true` with the open question's own `id` is a yes. `session/cancel`,
+  `chooseProvider` and `settings.signOut` (as soon as they're asked for, even if
+  they then fail), `close`, another question and the window closing are all a no. For a reply written instead, the window sends
+  the no. The host pushes `shareQuestion` with `null` once it's over. After the
+  yes, the sign-in is checked again, and so is the provider's own yes if it
+  had one when the question came. A choice made after
   that counts from the next message. A message that never reached the agent is
   answered with `error.data.reason` `"not_sent"`, or, if it was stopped, with
   `_meta.skink.notSent`, so that the window gives the words back.
@@ -202,7 +204,8 @@ Behind the same agent socket, `SkinkUIHost` binds one `SkinkPagesServer`
 registry per session (`session/new`/`session/load` above), offering only
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an
-HTTP 4xx/5xx response is an error, not a success) and the visible pane's own
+HTTP 4xx/5xx response is an error, not a success, and so is a local address
+the agent didn't mark `_meta.skink.typed`) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
 Tools are offered only while the pane is the shown one, and republished
@@ -374,6 +377,7 @@ is `{channel, type, text}`.
 | `modelProgress` | `[text]` | Nemotron download progress. |
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
+| `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |

@@ -9,6 +9,8 @@
 
 const { InlineSpellChecker } = ChromeUtils.importESModule("resource://gre/modules/InlineSpellChecker.sys.mjs");
 
+const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+
 const SUGGESTIONS = 5;
 
 export function installMenu() {
@@ -81,10 +83,19 @@ export function installMenu() {
       ? [command("Cut", "cmd_cut"), copy(), command("Paste", "cmd_paste"), all()]
       : context.onTextInput ? [copy(), all()]
       : selectionInfo && !selectionInfo.docSelectionIsCollapsed ? [copy()] : [];
+    // The person's own move, wherever it leads. What the page does then isn't.
+    const go = move => () => {
+      SkinkAgent.localAddresses.moving(browser);
+      move();
+    };
     const page = [
-      item("Back", () => browser.goBack(), browser.canGoBack),
-      item("Forward", () => browser.goForward(), browser.canGoForward),
-      item("Reload", () => browser.reload()),
+      item("Back", go(() => browser.goBack()), browser.canGoBack),
+      item("Forward", go(() => browser.goForward()), browser.canGoForward),
+      // Marked as the person's, as Firefox marks going back and forward.
+      item("Reload", go(() => {
+        const history = browser.browsingContext?.sessionHistory;
+        history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
+      })),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
