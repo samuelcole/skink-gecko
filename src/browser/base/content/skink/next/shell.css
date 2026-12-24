@@ -454,6 +454,16 @@
   visibility: hidden;
 }
 
+/* A task with no page: the list has a third of the window. "What's next?", the
+   conversation and the reply are one column in the middle of the rest. */
+@media (min-width: 900px) {
+  :root[open]:not([beside]) {
+    --list-width: calc(100vw / 3);
+    --open-width: min(100vw - var(--list-width) - 96px, 800px);
+    --open-left: calc(var(--list-width) + (100vw - var(--list-width) - var(--open-width)) / 2);
+  }
+}
+
 /* A picture of the page from before can stand in for one that isn't ready to
    be seen (shell.mjs's cover). */
 :root stack#panes {
@@ -480,6 +490,13 @@
 }
 
 @media (min-width: 900px) {
+  /* Its words line up with the conversation's and the reply's. */
+  :root[open]:not([beside]) [data-testid="add"] {
+    left: var(--open-left);
+    width: var(--open-width);
+    padding-inline-start: 24px;
+  }
+
   :root:is([open], [pages]) [data-testid="add"] .skink-field {
     max-height: 72px;
   }
@@ -1519,8 +1536,8 @@
   background: var(--press);
 }
 
-/* With no page the conversation has the open space, at a size for reading,
-   and the reply is as wide as "What's next?" and lined up with it. */
+/* With no page the conversation has the room, at a size for reading. Its words
+   line up with those in "What's next?" and the reply. */
 :root[open]:not([beside]) .skink-conversation {
   padding: 8px 0 20px;
 }
@@ -1568,6 +1585,23 @@
 
 :root[open]:not([beside]) .skink-composer-buttons {
   padding: 0 14px 10px;
+}
+
+@media (min-width: 900px) {
+  :root[open]:not([beside]) :is(.skink-transcript li[data-testid="turn"], .skink-next) {
+    max-width: 680px;
+  }
+
+  :root[open]:not([beside]) :is([data-testid="turn-question"], [data-testid="next-words"]) {
+    font-size: 26px;
+    line-height: 34px;
+  }
+
+  :root[open]:not([beside]) .skink-answer,
+  :root[open]:not([beside]) .skink-pane-root .skink-answer h2 {
+    font-size: 17px;
+    line-height: 28px;
+  }
 }
 
 /* --- Where Skink's AI runs --------------------------------------------- */

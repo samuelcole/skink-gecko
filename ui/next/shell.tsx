@@ -20,7 +20,7 @@ import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
-import { boxArrives, boxGrows, boxTravels, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
+import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
@@ -450,6 +450,8 @@ interface PageAddress {
 interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
+  opens?(task: string | null): void;
+  columnsTravel?: () => () => void;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
 
@@ -1444,6 +1446,15 @@ function ListScreen({
     // From the middle to the top. A page has put it there already.
     motionRef.current = { middle, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words) : null };
   }
+  // The columns depend on whether the task has a page. The shell knows, and is
+  // told before the root says a task is open, or after it says none is, so it
+  // only draws them moving from one task to another.
+  useLayoutEffect(() => {
+    const host = paneHost();
+    if (host) host.columnsTravel = columnsTravel;
+    if (!conversationShown) document.documentElement.toggleAttribute("open", false);
+    host?.opens?.(conversationShown ? viewed : null);
+  }, [conversationShown, openId]);
   // A closed task's page goes a moment after it, and the middle is free then.
   const place = `${conversationShown} ${nothingOpen}`;
   useLayoutEffect(() => {

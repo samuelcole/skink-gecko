@@ -342,6 +342,7 @@ export function connect(window) {
 
   function learnItem(item) {
     if (typeof item?.identifier !== "string") return;
+    if (window.skinkPaneHost) window.skinkPaneHost.pageComes = pageComes;
     const key = "item:" + item.identifier;
     const session = typeof item.sessionId === "string" ? item.sessionId : null;
     // Its pages were opened before it had a session to keep them by.
@@ -396,16 +397,33 @@ export function connect(window) {
     saveAddress(record);
   }
 
-  // The item's page from before a restart, the first time the item is opened.
-  function bringBack(session) {
+  // The address of an item's page from before a restart, until it's opened.
+  function pageToBringBack(session) {
     const record = addresses.get(session);
     // A pane the agent was stopped in may have nothing in it.
     const browser = panes.get(session)?.browser;
-    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return;
+    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return null;
     const page = record.want === undefined ? record.saved : record.want;
-    const url = typeof page === "string" && parseWebUrl(page);
+    return (typeof page === "string" && parseWebUrl(page)) || null;
+  }
+
+  // Whether an item was started with the page beside the list, and nothing has
+  // changed since.
+  function startedWithPage(session) {
+    return session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page;
+  }
+
+  // Whether opening an item brings a page with it, so its place can be there first.
+  function pageComes(task) {
+    const session = nowAt(task);
+    return startedWithPage(session) || !!pageToBringBack(session);
+  }
+
+  // The item's page from before a restart, the first time the item is opened.
+  function bringBack(session) {
+    const url = pageToBringBack(session);
     if (!url) return;
-    record.opened = true;
+    addresses.get(session).opened = true;
     try {
       startLoad(ensurePane(session).browser, url.href);
     } catch {
@@ -1784,7 +1802,7 @@ export function connect(window) {
         if (place) {
           // Started with a page beside the list: that page is what it's about.
           // Not one opened there since.
-          if (session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page) adoptPage(null, session);
+          if (startedWithPage(session)) adoptPage(null, session);
           added = null;
           // Before it's viewed: a page that takes the front of the task on
           // show also takes the keyboard.

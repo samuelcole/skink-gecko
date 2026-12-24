@@ -33,30 +33,8 @@ const front = new Map();
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
 const coming = new Map();
-// The task the last render drew.
-let drawn = null;
-
-/* When a page opens beside a conversation that had the open space, or closes,
-   its box to type in eases to its new place, and the words and the page fade in.
-   Only drawing: everything is already where it belongs, so typing never waits.
-   Call it before the change, and what it returns after. */
-function replyTravels() {
-  const box = document.querySelector("[data-testid=composer]");
-  // In a narrow window it becomes the bar under the page, which moves by itself.
-  if (!box || matchMedia("(prefers-reduced-motion: reduce), (max-width: 899px)").matches) return null;
-  const from = box.getBoundingClientRect();
-  return () => {
-    const to = box.getBoundingClientRect();
-    const move = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
-    box.animate([
-      { width: `${from.width}px`, translate: `${from.left - to.left}px ${from.bottom - to.bottom}px` },
-      { width: `${to.width}px`, translate: "0 0" },
-    ], move);
-    for (const el of [document.querySelector("[data-testid=transcript]"), panes]) {
-      el?.animate([{ opacity: 0 }, { opacity: 1 }], move);
-    }
-  };
-}
+// The task the UI is changing to (null for none), until view() catches up.
+let opening;
 const closedPanes = new WeakMap(); // the pane each closed page was in
 
 /* While Skink opens a page, what the pane goes through isn't shown: nothing
@@ -312,6 +290,10 @@ function tellHolder() {
 // and whether #panes and the root's "pages" attribute say a page exists.
 // "beside" puts the open task's conversation in its own column on the right;
 // without it, the conversation has the space where a page would be.
+function hasPlace(task) {
+  return front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task));
+}
+
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
@@ -326,13 +308,12 @@ function render() {
   find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
   const root = document.documentElement;
-  const beside = any;
-  // Only for the task on show: another one's conversation is new, not moved.
-  const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
-  const travelled = moves ? replyTravels() : null;
+  // A task's columns are right from the start, so its rows move only once.
+  const beside = opening === undefined ? any : hasPlace(opening);
+  const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open");
+  const travelled = moves ? host.columnsTravel?.() : null;
   root.toggleAttribute("beside", beside);
   travelled?.();
-  drawn = viewing;
   tellAddress();
   tellHolder();
   if (prompting !== shown) {
@@ -433,9 +414,16 @@ const host = {
       return false;
     }
   },
+  // The UI opens a task, or closes the one it had, and draws it now. view()
+  // follows with its page.
+  opens(task) {
+    opening = task;
+    render();
+  },
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
+    if (task === opening) opening = undefined;
     shown = front.get(task) ?? null;
     render();
     notices.open(task);
@@ -457,7 +445,7 @@ const host = {
     }
     if (from !== null) {
       if (viewing === from) viewing = task;
-      if (drawn === from) drawn = task;
+      if (opening === from) opening = task;
     }
     notices.adopt(from, task);
   },

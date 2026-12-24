@@ -210,11 +210,13 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
 
-**The open space.** With nothing open, everything is in one column in the middle: "What's next?", your tasks under it and as wide as it is, then the suggestions. It's the same with no tasks, one or thirty. The box stays where it is, and the list scrolls under it. With a task open, the list is on the left, and the space holds the page, or a conversation that has no page.
+**The open space.** With nothing open, everything is in one column in the middle: "What's next?", your tasks under it and as wide as it is, then the suggestions. It's the same with no tasks, one or thirty. The box stays where it is, and the list scrolls under it. With a task open, the list is on the left, and the rest holds the page, or a conversation that has no page.
 
 **The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
 
-**A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
+**A conversation with no page** leaves the list a third of the window. "What's next?", the conversation and the reply are one column in the middle of the rest, up to 800 px wide, with 48 px or more on each side. Their edges line up, and so do their words. The type is larger, and no wider than is comfortable to read. It's all one surface, with no line or tint between the parts. When a page opens, the list, the address box and the conversation go to their places around it, and when the page closes they come back.
+
+**The page's place stays open while Skink goes from page to page.** It opens once, when the first page is on its way, and closes only if the answer ends with no page. The page from before stays in view, under its own address, until the next one has been drawn. If a page fails and there's nothing from before to show, the place is empty, in the window's own color, with the address of the page that's coming above it. There's no spinner and no error page. Close the page or complete the task, and the place goes at once. Use the page from before while the next one is on its way, and it stays: you have the page.
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
 
@@ -255,7 +257,7 @@ Two controls travel.
 
 "What's next?": when you press Go, the box rises and shrinks to become the address box, while the list and the conversation fade in. The box and your words shrink as one piece, without rewrapping. The words and the fill fade on the way, because the conversation has the words now.
 
-The reply: when a page opens beside a conversation that had none, the reply eases from the open space to its place on the right. The page fades in, and the words fade out of the middle and in on the right. What you've typed, and the cursor, stay as they were.
+The columns: when a page opens beside a conversation that had none, or closes, the address box and the reply ease to their new places. The page and the conversation's words fade in. In the list, each row gets narrower or wider. Words that sit in the same place stay as they are, and only the ones that wrap to another line fade. What you've typed, and the cursor, stay as they were.
 
 The list goes between the middle and the left column when a task opens or closes. Each row goes from the place it had to the one it gets, its old look fading into the new. The rows are in their new place at once, so a click or a key never waits. When a task closes, the list waits for its page to go. The memory line fades in and out, and the rows under it make room. In a narrow window the list is out of sight by then, so nothing travels.
 

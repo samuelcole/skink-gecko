@@ -90,6 +90,25 @@ function copyOf(row: HTMLElement): HTMLElement {
   return copy;
 }
 
+/** Each word of a copy, in a span of its own. */
+function words(copy: HTMLElement): HTMLElement[] {
+  const found: HTMLElement[] = [];
+  const texts: Text[] = [];
+  const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) texts.push(walk.currentNode as Text);
+  for (const text of texts) {
+    if (text.parentElement instanceof HTMLTextAreaElement) continue;
+    text.replaceWith(...text.data.split(/(\s+)/).filter(Boolean).map(part => {
+      if (/^\s/.test(part)) return part;
+      const word = document.createElement("span");
+      word.textContent = part;
+      found.push(word);
+      return word;
+    }));
+  }
+  return found;
+}
+
 /** What a list scrolls in: it isn't the same element in the middle as beside a page. */
 function scroller(list: HTMLElement): HTMLElement {
   let at: HTMLElement | null = list;
@@ -139,6 +158,36 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
     for (const way of ways) moves.push(copy.animate(way, { ...MOVE, fill: "both" }));
   };
   (list.closest(".skink-pane-root") ?? document.body).append(layer);
+  // A row that only got wider or narrower: what sits in the same place in it
+  // stays as it is, and only the words that wrap to another line change.
+  const rewrap = (a: RowSnap, b: RowSnap, x: number, y: number) => {
+    const back = document.createElement("div");
+    const { backgroundColor, borderRadius } = a.copy.style;
+    Object.assign(back.style, { position: "fixed", backgroundColor, borderRadius });
+    a.copy.style.backgroundColor = "transparent";
+    layer.append(back);
+    const box = ({ left, top, width, height }: DOMRect) => ({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+    moves.push(back.animate([box(b.rect), box(a.rect)], { ...MOVE, fill: "both" }));
+    put(b, [{ transform: "none" }, { transform: `translate(${-x}px, ${-y}px)` }]);
+    put(a, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }]);
+    b.copy.style.visibility = "hidden";
+    for (const part of b.copy.querySelectorAll<HTMLElement>("*")) part.style.visibility = "hidden";
+    const [was, now] = [b, a].map(({ copy }) => {
+      const from = copy.getBoundingClientRect();
+      return words(copy).map(word => {
+        const { left, top } = word.getBoundingClientRect();
+        return { word, left: left - from.left, top: top - from.top };
+      });
+    });
+    now!.forEach(({ word, left, top }, i) => {
+      const old = was![i];
+      if (old && old.word.textContent === word.textContent && Math.abs(old.left - left) < 1 && Math.abs(old.top - top) < 1) return;
+      moves.push(word.animate([{ opacity: 0 }, { opacity: 0, offset: 0.25 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
+      if (!old) return;
+      old.word.style.visibility = "visible";
+      moves.push(old.word.animate([{ opacity: 1 }, { opacity: 0, offset: 0.25 }, { opacity: 0 }], { ...MOVE, fill: "both" }));
+    });
+  };
   for (const [key, a] of after) {
     const b = before.get(key);
     if (!b) {
@@ -148,6 +197,10 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
     const x = b.rect.left - a.rect.left, y = b.rect.top - a.rect.top;
     if (b.size === a.size && b.rect.width === a.rect.width) {
       put(a, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }]);
+      continue;
+    }
+    if (b.size === a.size) {
+      rewrap(a, b, x, y);
       continue;
     }
     const scale = b.size / a.size;
@@ -169,4 +222,30 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
   };
   travelling.set(list, end);
   void Promise.allSettled(moves.map(move => move.finished)).then(end);
+}
+
+/** A page opening beside a conversation that had the space to itself, or
+ * closing: the list, the address box and the reply go to their new places, and
+ * the words and the page fade in. Call it before the change, and what it
+ * returns after. In a narrow window only one of them is ever in sight. */
+export function columnsTravel(): () => void {
+  if (still() || matchMedia("(max-width: 899px)").matches) return () => {};
+  const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`);
+  const list = at("list");
+  const rows = list && snapshotRows(list);
+  const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
+    const { left, bottom, width } = box.getBoundingClientRect();
+    return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
+  });
+  return () => {
+    for (const { box, left, bottom, width, start } of boxes) {
+      const to = box.getBoundingClientRect();
+      box.animate([
+        { width: `${width}px`, translate: `${left - to.left}px ${bottom - to.bottom}px`, paddingInlineStart: start },
+        { width: `${to.width}px`, translate: "0 0", paddingInlineStart: getComputedStyle(box).paddingInlineStart },
+      ], MOVE);
+    }
+    for (const part of [at("transcript"), document.getElementById("panes")]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+    if (list && rows) rowsTravel(list, rows);
+  };
 }
