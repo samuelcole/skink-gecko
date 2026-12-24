@@ -322,7 +322,7 @@ MODEL_STEP = 120
 # Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, threading, urllib.request
+import json, os, select, sys, threading, time, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -366,6 +366,16 @@ def use_tools(calls):
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
                 "_meta": {"skink": {"step": f"Did step {i}"}}})
+def act():
+    # One call that does several things: each update has the whole list so far.
+    call = f"tool-{n}"
+    done = [{"text": f"Clicked {i}", "status": "completed"} for i in range(3)]
+    say = lambda status, steps, **skink: update({"sessionUpdate": "tool_call_update", "status": status, "toolCallId": call,
+                                                 "_meta": {"skink": {"steps": steps, **skink}}})
+    update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": "pages__webpane_act", "toolCallId": call, "rawInput": {}})
+    say("in_progress", done[:2], step="Clicking 2")
+    while not os.path.exists(data + "/on"): time.sleep(0.05)
+    say("failed", done + [{"text": "Left 3 alone", "status": "skipped"}])
 sid = held = None
 asking = False
 # Unbuffered: select() can't see a second message that a buffer already took.
@@ -412,7 +422,8 @@ while True:
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
         if text.startswith("use "): use_tools(json.loads(text[4:]))
-        if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ")):
+        if text.startswith("act "): act()
+        if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -5948,6 +5959,21 @@ class UINext(unittest.TestCase):
                 self.assertFalse(alive(started()[0]), "the first agent outlived the reopen")
                 m.execute_script('window.stuckHost.request("close", [2]);')
                 self.wait(lambda: not alive(started()[1]), "the second agent to be stopped")
+
+    def test_each_thing_done_in_one_call_is_a_step(self):
+        """Skink can do several things on a page in one call. Each is a step:
+        the ones that worked fold, and what was left stays on show. While the
+        call is under way, what it's doing has a line of its own."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "act now")
+        self.wait(lambda: self.steps_on_show(m) == ["2 steps", "Clicking 2"], "what's done, and what's under way")
+        self.screenshot(m, f"{self._testMethodName}-under-way")
+        (self.data_root / "on").touch()
+        self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Left 3 alone"], "what was left, beside what worked")
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Clicked 0", "Clicked 1", "Clicked 2", "Left 3 alone"], "each step, once opened")
 
     def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
         """A scripted agent asks for permission. Enter sends the message, Deny
