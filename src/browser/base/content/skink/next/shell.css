@@ -442,6 +442,12 @@
   color: transparent;
 }
 
+/* Being changed, it keeps to its one line. */
+.skink-composer-input[data-address] {
+  white-space: pre;
+  overflow-x: hidden;
+}
+
 /* The site is what says where you are. A long path is cut first; a site too
    long for the box loses its start, because its owner is at the end. */
 .skink-address-site {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Markdown, onlyAddress } from "./markdown.ts";
+import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 
 const html = (text: string) => renderToStaticMarkup(createElement(Markdown, { text, onLink() {} }));
 
@@ -39,6 +39,20 @@ test("a link says where it goes, and only web addresses are links", () => {
     "https://user:pass@example.com/", "/relative"]) {
     assert.equal(html(`[words](${href})`), "<p>words</p>", href);
   }
+});
+
+test("an address typed on its own goes to a page, and anything else is words", () => {
+  for (const [typed, url] of [["nytimes.com", "https://nytimes.com/"], [" example.org:8080/a?b=1.2#c ", "https://example.org:8080/a?b=1.2#c"],
+    ["example.org?q=a.b", "https://example.org/?q=a.b"], ["http://localhost:3000", "http://localhost:3000/"]] as const) {
+    assert.equal(typedAddress(typed), url, typed);
+  }
+  for (const words of ["", "open nytimes.com", "3.5", "v1.5/2", "me@example.org", "note:this.that", "javascript:alert(1)", "https://user:pass@example.org/", "file:///etc/hosts"]) {
+    assert.equal(typedAddress(words), null, words);
+  }
+  const known = (name: string) => name.endsWith(".com");
+  assert.equal(typedAddress("nytimes.com", known), "https://nytimes.com/");
+  assert.equal(typedAddress("budget.xlsx", known), null, "a file's name");
+  assert.equal(typedAddress("https://budget.xlsx", known), "https://budget.xlsx/", "said to be an address");
 });
 
 test("words that are only an address, and nothing else", () => {

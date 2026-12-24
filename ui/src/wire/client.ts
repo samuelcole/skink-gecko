@@ -433,7 +433,10 @@ export class SkinkWireClient {
   // --- links --------------------------------------------------------------
 
   readonly links = {
-    open: (url: string): Promise<{ ok: true }> => this.request("link", url),
+    /** In the page of the item on show, or of the new one `task` names
+     * ("item:" and its id). */
+    open: (url: string, task?: string): Promise<{ ok: true }> =>
+      task === undefined ? this.request("link", url) : this.request("link", url, task),
     requestNext: (): Promise<void> => this.request("nextLink"),
     /** Pushed when a queued open-with URL is ready
      * (`pane:"incomingLink", args:<url>` — a bare string, not an array). */
