@@ -58,8 +58,9 @@ export function alwaysAsks(el, key) {
   return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
 }
 
-// Without marks that nobody sees, or that turn the words around them.
-const clean = text => plain(text ?? "").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
+// Without marks that nobody sees, or that turn the words around them, and
+// without the letters icon fonts draw their pictures with.
+const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
 // Cut where it has to be, and it shows.
 const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
@@ -187,6 +188,14 @@ export function emptyBeside(el, hidden) {
     plain(conceal(box.labels?.[0]?.innerText || box.getAttribute("aria-label") || box.placeholder || "", hidden)).slice(0, 60) || "a box with no name");
 }
 
+/** What a field without a name has in it, to tell it by. Nothing private. */
+export function holds(el, name, hidden) {
+  if (name || !["input", "select", "textarea"].includes(el?.localName) || secretField(el)) return "";
+  if (el.localName === "input" && !TEXT_TYPES.has(el.type) && !TIME_TYPES.has(el.type)) return "";
+  const value = (el.localName === "select" ? el.selectedOptions[0]?.label : el.value) ?? "";
+  return cardNumber(value) ? "" : cut(clean(conceal(value, hidden, hidden.all)), 40);
+}
+
 /** The words on the page around it, up to a few lines: what tells one "Remove" from another. */
 export function beside(el, hidden) {
   let words = "";
@@ -202,7 +211,8 @@ export function beside(el, hidden) {
 export async function targets(document, els) {
   const service = await tree(els);
   const hidden = privateFields(document);
-  return { targets: els.map(el => describe(el, service, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
+  const now = els.map(el => describe(el, service, hidden));
+  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */

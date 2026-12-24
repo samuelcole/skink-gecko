@@ -22,6 +22,8 @@ export interface AskedStep {
   alike: number;
   nth: number;
   near: string;
+  /** What a field without a name has in it. */
+  holds: string;
   /** Boxes beside a button that have nothing in them. */
   empty: string[];
   why: string;
@@ -74,6 +76,7 @@ function readStep(value: unknown): AskedStep | null {
     alike: count(page.alike),
     nth: count(page.nth),
     near: count(page.alike) > 1 ? plain(page.near) : "",
+    holds: plain(page.holds),
     empty: Array.isArray(page.empty) ? page.empty.map(plain).filter(Boolean).slice(0, 5) : [],
     why: plain(agent.why),
     effect: typeof agent.effect === "string" ? agent.effect : "unsure",
@@ -138,6 +141,7 @@ const ordinal = (n: number): string => {
  * same name, by its row, or else by its place among them. */
 const thing = (step: AskedStep): Part[] => {
   const kind = ROLES[step.role] ?? "something";
+  if (!step.name && step.holds) return [`${kind.replace(/^an? /, "the ")} that says `, { quote: step.holds }];
   const own: Part = step.name ? { quote: step.name } : `${kind} with no name`;
   if (step.alike < 2) return [own];
   if (step.near) return [own, " next to ", { quote: step.near }];

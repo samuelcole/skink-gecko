@@ -185,3 +185,8 @@ test("quote marks in what's typed can't end it", () => {
   assert.equal(longText(ask([{ text: trick }])), trick, "it's shown by itself, not in the sentence");
   assert.deepEqual(listed(ask([{ text: trick }, { text: "a" }]).steps[0]!).what, ["Type ", { quote: trick, own: true }]);
 });
+
+test("a field without a name is told by what it holds", () => {
+  const ask = readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "type", text: "10:00 AM", browser: { alwaysAsks: [] }, page: { role: "textbox", name: "", holds: "9:41 AM" }, agent: { why: "", effect: "none" } }] } } } })!;
+  assert.equal(sentence(ask).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join(""), "Skink wants to type “10:00 AM” in the field that says “9:41 AM” on fellside.example.");
+});

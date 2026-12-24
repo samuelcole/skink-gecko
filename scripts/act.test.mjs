@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -213,4 +213,21 @@ test("the count is right, however many there are", () => {
 
 test("a button whose row is another one by now isn't the same", () => {
   assert.ok(!same({ ...plain, near: "Camp stove" }, { ...plain, near: "Blue tent" }));
+});
+
+test("an icon font's letters are left out, and a name isn't said twice", () => {
+  assert.equal(shown(button("\ue8b5 Leave now \ue5c5"), { accName: "\ue8b5 Leave now \ue5c5" }).name, "Leave now");
+  assert.equal(shown(button("\ue8b5 Leave now \ue5c5"), { accName: "Leave now" }).name, "Leave now");
+});
+
+test("what a field without a name holds, unless it's private", () => {
+  const hidden = { values: new Set(), all: new Set(["4821"]), around: new Set() };
+  const field = (value, more = {}) => ({ localName: "input", type: "text", value, getAttribute: () => null, ...more });
+  assert.equal(holds(field("9:41 AM"), "", hidden), "9:41 AM");
+  assert.equal(holds(field("9:41 AM"), "Time", hidden), "", "a name is enough");
+  assert.equal(holds(field("made-up", { type: "password" }), "", hidden), "");
+  assert.equal(holds(field("4111 1111 1111 1111"), "", hidden), "");
+  assert.ok(!holds(field("code 4821"), "", hidden).includes("4821"));
+  assert.equal(holds({ localName: "select", selectedOptions: [{ label: "Leave now" }], getAttribute: () => null }, "", hidden), "Leave now");
+  assert.equal(holds(button("Next"), "", hidden), "");
 });
