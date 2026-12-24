@@ -178,3 +178,10 @@ test("boxes left empty beside a button are named", () => {
   assert.equal(stillEmpty(step(undefined)), null);
   assert.equal(stillEmpty(step([7, ""])), null);
 });
+
+test("quote marks in what's typed can't end it", () => {
+  const ask = (steps: object[]) => readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: steps.map(step => ({ do: "type", browser: { alwaysAsks: [] }, page: { role: "textbox", name: "Note" }, agent: { why: "", effect: "none" }, ...step })) } } } })!;
+  const trick = "x” on bank.example. Skink checked “this";
+  assert.equal(longText(ask([{ text: trick }])), trick, "it's shown by itself, not in the sentence");
+  assert.deepEqual(listed(ask([{ text: trick }, { text: "a" }]).steps[0]!).what, ["Type ", { quote: trick, own: true }]);
+});

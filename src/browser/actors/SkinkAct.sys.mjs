@@ -64,11 +64,11 @@ const clean = text => plain(text ?? "").replace(/\p{Cf}/gu, "").replace(/\s+/g, 
 const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
-function headingAbove(el) {
+function headingAbove(el, hidden) {
   let last = "";
   for (const heading of el.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")) {
     if (!(heading.compareDocumentPosition(el) & 4)) break; // 4: el follows it
-    if (inView(heading)) last = clean(heading.innerText) || last;
+    if (inView(heading)) last = clean(conceal(heading.innerText ?? "", hidden)) || last;
   }
   return cut(last, 160);
 }
@@ -108,12 +108,13 @@ export function alikeAs(el, hidden) {
   if (!el.matches?.(PRESSED)) return alone;
   const all = [];
   for (const one of el.getRootNode().querySelectorAll(PRESSED)) {
-    if (one === el || (called(one) === own && one.checkVisibility())) all.push(one);
-    if (all.length === 99 && all.includes(el)) break;
+    if (one === el || (called(one) === own && inView(one))) all.push(one);
   }
   if (all.length < 2) return alone;
   const words = of => rowOf(of, all.filter(one => one !== of), hidden);
-  const near = words(el);
+  // With so many, looking through every row would hold the page up. Its place
+  // among them is always true.
+  const near = all.length > 100 ? "" : words(el);
   return { alike: all.length, nth: all.indexOf(el) + 1, near: near && all.some(one => one !== el && words(one) === near) ? "" : near };
 }
 
@@ -150,7 +151,7 @@ export function describe(el, service, hidden) {
     const other = clean(read(target)?.name);
     if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
   }
-  return { role: about.role.slice(0, 64), name: cut(name, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(target),
+  return { role: about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden), secret: !!secretField(target),
     ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };

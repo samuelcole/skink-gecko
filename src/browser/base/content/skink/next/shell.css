@@ -1577,6 +1577,15 @@
   line-height: 17px;
 }
 
+/* What would be typed has a ground of its own, so nothing in it can pass for
+   the words around it. */
+.skink-ask-own,
+.skink-ask-text bdi {
+  background: var(--press);
+  box-decoration-break: clone;
+  border-radius: 3px;
+}
+
 /* A long text to be typed scrolls by itself, with room for the scroll bar. */
 .skink-ask-text {
   max-height: 212px;

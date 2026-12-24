@@ -8,7 +8,7 @@ import { agentSays, heading, listed, longSentence, longText, moreBelow, sentence
 /** Someone else's words, kept apart from the window's: quoted, as plain text,
  * and unable to turn the words around them around. */
 function Words({ parts }: { parts: Part[] }) {
-  return parts.map((part, index) => <Fragment key={index}>{typeof part === "string" ? part : <bdi>“{part.quote}”</bdi>}</Fragment>);
+  return parts.map((part, index) => <Fragment key={index}>{typeof part === "string" ? part : <bdi className={part.own ? "skink-ask-own" : undefined}>“{part.quote}”</bdi>}</Fragment>);
 }
 
 /** The AI's reason or guess, labeled as its own. */
@@ -122,7 +122,7 @@ export function LevelQuestion({ ask: { site, from, to, why } }: { ask: LevelAsk 
 export function PageQuestion({ ask }: { ask: PageAsk }) {
   const several = ask.steps.length > 1;
   const long = longText(ask);
-  const empty = several ? null : stillEmpty(ask.steps[0]);
+  const empty = stillEmpty({ empty: [...new Set(ask.steps.flatMap(step => step.empty))] });
   return (
     <div data-testid="page-question" className="skink-ask">
       <div role="alert">

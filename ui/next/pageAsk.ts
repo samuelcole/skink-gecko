@@ -7,7 +7,7 @@
  * pass for the window's own. */
 
 /** The window's own words, or someone else's to put in quotes. */
-export type Part = string | { quote: string };
+export type Part = string | { quote: string; /** Set apart, since it can hold quote marks. */ own?: boolean };
 
 export interface AskedStep {
   act: "click" | "type" | "press";
@@ -163,11 +163,13 @@ export function sentence({ site, steps: [step] }: PageAsk): Part[] {
   return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
-/** Text to be typed that won't fit in a line or two, or has lines of its own.
+/** Text to be typed that won't fit in a line or two, or has lines or quote
+ * marks of its own.
  * Then the question says where it goes first, and shows it below. */
 export const longText = ({ steps }: PageAsk): string | null => {
   const [step] = steps;
-  return steps.length === 1 && step!.act === "type" && (step!.text.length > 80 || /[\r\n]/.test(step!.text)) ? step!.text : null;
+  // Quote marks in it could seem to end it, and the rest to be Skink's own words.
+  return steps.length === 1 && step!.act === "type" && (step!.text.length > 80 || /[\r\n“”„‟"]/.test(step!.text)) ? step!.text : null;
 };
 
 /** What comes before a long text: "Skink wants to type this into “Message” on …:" */
@@ -181,7 +183,7 @@ export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do 
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
   if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
   const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
-  return { what: step.act === "type" ? ["Type ", { quote: step.text }] : [`Press ${keyName(step.key)}`], where };
+  return { what: step.act === "type" ? ["Type ", { quote: step.text, own: true }] : [`Press ${keyName(step.key)}`], where };
 }
 
 const CLAIMS: [string, string][] = [
@@ -214,7 +216,7 @@ export function warnings(step: AskedStep): string[] {
 
 /** What the person might have missed: only what's there to see, not whether it
  * matters. */
-export const stillEmpty = ({ empty }: AskedStep): Part[] | null =>
+export const stillEmpty = ({ empty }: Pick<AskedStep, "empty">): Part[] | null =>
   empty.length ? ["Still empty: ", ...empty.flatMap((name, index): Part[] => [...(index ? [", "] : []), { quote: name }]), "."] : null;
 
 /** At most about 80 characters, ending with a whole word. */

@@ -204,6 +204,13 @@ test("one of several buttons with the same name is told apart by its row", () =>
   assert.ok(alikeAs(long, hidden).near.length <= 80);
 });
 
+test("the count is right, however many there are", () => {
+  const hidden = { values: new Set(), all: new Set(), around: new Set() };
+  const root = tree({ body: true, kids: Array.from({ length: 150 }, (_, i) => ({ kids: ["Item " + i, { press: "Add" }] })) });
+  const all = root.querySelectorAll(); for (const el of all) el.getRootNode = () => root;
+  assert.deepEqual(alikeAs(all[119], hidden), { alike: 150, nth: 120, near: "" });
+});
+
 test("a button whose row is another one by now isn't the same", () => {
   assert.ok(!same({ ...plain, near: "Camp stove" }, { ...plain, near: "Blue tent" }));
 });
