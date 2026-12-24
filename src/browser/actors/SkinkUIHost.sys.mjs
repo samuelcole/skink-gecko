@@ -1837,6 +1837,9 @@ export function connect(window) {
 
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
   async function choose(place, address, number) {
+    // At once, not when the choice is complete: a download or a sign-in takes a
+    // while, and a yes meanwhile would still go to the AI being left.
+    endQuestion(false);
     // A cancelled one may still be closing its file or its sign-in.
     while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
     check(!modelJob);
@@ -1888,6 +1891,7 @@ export function connect(window) {
   let signingOut = null;
   async function signOut(provider, id) {
     check(!modelJob && !signingOut);
+    endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
     try {
       return await endSignIn(provider, id);
