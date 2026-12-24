@@ -130,7 +130,12 @@ class UISearches(UIPages):
         return m.execute_script("const b = window.skinkPaneHost.selected(); return b?.webProgress.isLoadingDocument ? '' : b?.contentTitle")
 
     def visit(self, m, name):
-        m.execute_script("window.skinkPaneHost.open(arguments[0])", script_args=[f"https://{name}.example/"])
+        # One page at a time: another opens behind the one on show.
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            for (const {tab} of host.list()) host.close(tab);
+            host.open(arguments[0], {window: true});
+        """, script_args=[f"https://{name}.example/"])
         self.wait(lambda: self.title(m) == "front" and m.execute_script("return window.skinkPaneHost.selected().currentURI.host") == f"{name}.example",
                   f"the front page of {name}")
 
@@ -152,7 +157,7 @@ class UISearches(UIPages):
 
     def guides(self):
         found = {}
-        for path in (self.data_root / "native/site-guides").glob("*.json"):
+        for path in (self.data_root / "service/native/site-guides").glob("*.json"):
             searches = json.loads(path.read_text())["searches"]
             found[re.fullmatch(r"https-(.+)\.example", path.stem)[1]] = [f"{s['path']}?{s['key']}={{words}}" for s in searches]
         return found
@@ -185,7 +190,7 @@ class UISearches(UIPages):
                     time.sleep(1.5)
                     self.assertNotIn(name, self.guides())
         # "Those notes never include what you type."
-        notes = [path.name + path.read_text() for path in (self.data_root / "native/site-guides").iterdir()]
+        notes = [path.name + path.read_text() for path in (self.data_root / "service/native/site-guides").iterdir()]
         self.assertTrue(notes)
         for word in PARTS:
             self.assertNotIn(word, "".join(notes).lower())
