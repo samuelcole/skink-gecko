@@ -10807,6 +10807,27 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertEqual(answer["result"], {"stopReason": "cancelled"})
             else:
                 self.assertIn("chose not to share", answer["error"]["message"])
+        # Nor is one after another choice of where Skink's AI runs.
+        self.sign_in(m, second, "second-key")
+        reply = self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        asked = m.execute_script("return window.onlineTest.asked.id")
+        self.assertEqual(self.request(m, "chooseProvider", "otari", second.api)(), {"value": True})
+        self.wait(lambda: not self.question(m), "the question to close")
+        self.request(m, "answerShare", asked, True)()
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        self.assertNotIn("Only with a yes", json.dumps([first.requests, second.requests]))
+        # Or when that yes was replaced from another window.
+        reply = self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.next.onlineYes",
+              JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
+        """, script_args=[first.api])
+        self.answer_question(m, True)
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        self.assertNotIn("Only with a yes", json.dumps([first.requests, second.requests]))
+        self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
         # Nor is one when the agent stops meanwhile.
         self.say(m, session, "Only with a yes")
         self.wait(lambda: self.question(m), "the question about sharing")

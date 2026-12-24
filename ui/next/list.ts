@@ -352,7 +352,12 @@ export class TaskList {
 
   #asked(items: Item[]): Item[] {
     const asks = this.#asks;
-    return asks ? items.map(item => (item.sessionId === asks.sessionId ? { ...item, status: "waiting" } : item)) : items;
+    if (!asks) return items;
+    return items.map(item => {
+      if (item.sessionId !== asks.sessionId || item.status === "waiting") return item;
+      asks.status = item.status; // its latest, for when the question is over
+      return { ...item, status: "waiting" };
+    });
   }
 
   refresh(): Promise<void> {

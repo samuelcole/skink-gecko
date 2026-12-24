@@ -4,8 +4,9 @@
 
 // Online providers: the saved sign-ins, the questions Skink asks before
 // anything goes to one, and the grant that starting one requires. Both UIs
-// use this module. The questions are Gecko's own prompts, over the window:
-// a page or the model can't draw or answer them.
+// use this module. The old UI's questions are Gecko's own prompts, over the
+// window. The new UI's are drawn in its window, and SkinkUIHost takes only an
+// answer from there: a page or the model can't draw or answer either.
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -180,13 +181,13 @@ export function checkGrant(grant) {
 
 // For the old UI only. It saves a choice of provider only after a yes, so
 // there the choice its document was opened with is the yes. It isn't one for
-// the new UI, which asks for itself.
+// the new UI, where the choice is made again.
 export function grantSavedChoice(target) {
   return grantFor(target);
 }
 
-// The new UI's questions. A yes given in the old UI doesn't count here: that
-// UI keeps no record of one that says so, and these keep their own.
+// The new UI's own yeses. One given in the old UI doesn't count here: that UI
+// keeps no record that says so.
 //
 // A route is {provider, destination, account, model, name}, as in the old UI.
 const YES_PREF = "skink.next.onlineYes";
@@ -213,10 +214,6 @@ export async function onlineRoute({ provider, destination, model }) {
   const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
   check(account);
   return { provider, destination: "OpenAI · " + account.label, account: account.id, model, name: model };
-}
-
-function stillSignedIn(route) {
-  if (route.provider === "Otari") check(gatewayIdentity(route.destination) === route.account);
 }
 
 // The grant that startAgent needs, or null without a yes to this provider and
@@ -272,9 +269,14 @@ export function saveChatRoute(session, route, byDefault = false) {
 // model needs no yes: they stay on this computer. `ask` shows the question
 // and answers true only for a yes to this very one.
 export async function agreeToShare(ask, session, route, byDefault = false) {
-  if (route.provider !== "Local" && await ask(session, route) !== true) return false;
-  // The sign-in can be replaced while the question is open.
-  stillSignedIn(route);
+  if (route.provider !== "Local") {
+    const chosen = agreedToUse(route);
+    if (await ask(session, route) !== true) return false;
+    // Another provider can be chosen, or the sign-in replaced, while the
+    // question is open, here or in another window.
+    check(sameAccount(await onlineRoute(route), route));
+    if (chosen && !agreedToUse(route)) return false;
+  }
   saveChatRoute(session, route, byDefault);
   return true;
 }

@@ -154,9 +154,10 @@ window only shows the question, and never as a system dialog. There are two:
   `shareQuestion` (`{id, session, provider}`) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
   `true` with the open question's own `id` is a yes. `session/cancel`, a
-  reply sent instead, `close`, another question and the window closing are all
-  a no; the host pushes `shareQuestion` with `null` once it's over. The
-  sign-in is checked again after the yes.
+  reply sent instead, `chooseProvider`, `close`, another question and the window
+  closing are all a no; the host pushes `shareQuestion` with `null` once it's
+  over. After the yes, the sign-in and the choice of provider are checked
+  again.
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks that question before a
   conversation moves to another provider, and returns `null` after a no. Moving to the local model never asks. Another model from

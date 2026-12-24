@@ -1198,8 +1198,8 @@ export function connect(window) {
   let questions = 0;
 
   // Asks in the conversation, and waits. Only an answer to this question's own
-  // number can be a yes. Stop, another question, the agent stopping and the
-  // window closing are all a no.
+  // number can be a yes. Stop, another question, choosing where Skink's AI runs,
+  // the agent stopping and the window closing are all a no.
   function askToShare(session, { provider }) {
     endQuestion(false);
     const { promise, resolve } = Promise.withResolvers();
@@ -1484,6 +1484,7 @@ export function connect(window) {
 
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
+    endQuestion(false); // it was about the one chosen before
     // Without an agent, the next "open" starts one with it.
     if (proc) defaultRoute = route;
     routes.set(modelJob.number, route);
@@ -1804,7 +1805,7 @@ export function connect(window) {
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
                 { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
           if (!started) {
-            emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server, true] });
+            if (attempt === token) emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server, true] });
             throw new Told("Skink needs your OK to use " + provider + ".");
           }
         } catch (error) {
