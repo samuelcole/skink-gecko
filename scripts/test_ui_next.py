@@ -170,7 +170,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   Only a release's notarized one will do: for any other, macOS puts a warning
   on the screen. The two about an update also need a later version's,
   SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized. The three with an
-  online model use that one too, if it's there.
+  online model use that one too, if it's there. test_a_forget_wins_and_survives
+  needs a service that knows of late messages, which release 4's doesn't.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
   messages and what fits the new one, never the memories looked up for
   the earlier ones (Mac only).
@@ -10118,7 +10119,6 @@ class UINext(unittest.TestCase):
             **{f"Forget the {what}.": f"The user asked to forget their {what}." for what in ("hats", "teapots", "boat")},
         }
         held, go = threading.Event(), threading.Event()
-        self.addCleanup(go.set)
 
         def judge(server):
             def answer(messages):
@@ -10150,9 +10150,12 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, first)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.addCleanup(go.set)  # before the app is stopped, which waits for it
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         self.download_memory(m, archive)
+        contract = next((self.data_root / "service/runtimes").rglob("site-packages/skink_memory/server.py")).read_text()
+        self.assertIn('"late"', contract, "this memory service is older than the agent: set SKINK_MEMORY_ARCHIVE_NEXT")
 
         def use(server):
             self.use_otari(m, server)
@@ -10178,6 +10181,8 @@ class UINext(unittest.TestCase):
                     look(json.loads(path.read_text()))
             return found
 
+        # What waits for an AI is asked about before the next message to it. So
+        # once that next one is kept, the ones before it have had their turn.
         def is_kept(typed, gone=False):
             self.wait(lambda: forgotten().get(facts[typed]) is gone, f"{typed!r}, forgotten: {gone}, in {forgotten()}", 60)
 
@@ -10219,9 +10224,10 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=item-stop]")
         self.wait(lambda: m.execute_script(
             "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to stop", 30)
-        self.assertFalse(forgotten()["The user collects teapots."], "stopped too late to check anything")
         first.hold = False
         go.set()
+        time.sleep(3)  # the answer that comes after Stop must not be what does it
+        self.assertIs(forgotten().get("The user collects teapots."), False, "done by the stopped request, so this checks nothing")
         self.ask_online(m, first, "I keep bees.")
         is_kept("I keep bees.")
         is_kept("I collect teapots.", gone=True)
