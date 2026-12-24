@@ -2271,7 +2271,7 @@ class UINext(unittest.TestCase):
             const b = document.querySelector(".skink-work").getBoundingClientRect(), c = document.querySelector("[data-testid=composer]").getBoundingClientRect();
             const all = [...document.querySelectorAll(".skink-work-round path")].filter(p => p.getAttribute("d"));
             const x = [], y = []; let long = 0;
-            for (const p of all) { long += p.matches(".skink-line-end") ? p.getTotalLength() / 2 - 2 : p.getTotalLength(); // an end is an outline const r = p.getBBox(), s = p.ownerSVGElement.getBoundingClientRect();
+            for (const p of all) { long += p.matches(".skink-line-end") ? p.getTotalLength() / 2 - 2 : p.getTotalLength(); const r = p.getBBox(), s = p.ownerSVGElement.getBoundingClientRect();
                 x.push(s.left + r.x, s.left + r.x + r.width); y.push(s.top + r.y, s.top + r.y + r.height); }
             return {off: [b.left - Math.min(...x), b.top - Math.min(...y), Math.max(...x) - b.right, Math.max(...y) - b.bottom].map(v => Math.round(v * 10) / 10),
                     inside: Math.max(...x) + 1 < c.right && Math.max(...y) + 1 < c.bottom, open: 1 - long / (2 * (b.width + b.height + 14) - (8 - 2 * Math.PI) * 11.5)};""")
@@ -2533,7 +2533,7 @@ class UINext(unittest.TestCase):
             window.look = () => {
                 const input = document.querySelector("[data-testid=add-input]"), going = [...document.querySelectorAll(".skink-travel-words")], asked = [...document.querySelectorAll("[data-testid=turn-question]")].filter(q => q.textContent === words);
                 const box = document.querySelector(".skink-travel:not(.skink-travel-words)") ?? document.querySelector("[data-testid=add]"), r = box.getBoundingClientRect();
-                const at = going[0]?.getBoundingClientRect(), row = [...document.querySelectorAll(".skink-rows-travel > .skink-item, .skink-rows:not(.skink-rows-travelling) [data-testid=item]")].find(i => i.textContent.includes(words))?.getBoundingClientRect();
+                const at = going[0]?.firstElementChild.getBoundingClientRect(), row = [...document.querySelectorAll(".skink-rows-travel > .skink-item, .skink-rows:not(.skink-rows-travelling) [data-testid=item]")].find(i => i.textContent.includes(words))?.getBoundingClientRect();
                 return {box: input.value === words ? see(input) : 0, going: going.map(see), asked: asked.map(see), ground: see(box), place: [r.left, r.top, r.width, r.height], words: at && [at.left, at.top], row: row && [row.left, row.top],
                         open: document.documentElement.hasAttribute("open"), t: performance.now()};
             };
@@ -3342,6 +3342,7 @@ class UINext(unittest.TestCase):
         # suggestion looks as it did.
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": False})
         self.wait(lambda: ghost() == alone, "the suggestion to look as it did")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-rows-travel')"), "the rows to be there")
 
         # Your own task is there, and a suggestion only nearly: in the same
         # columns, as faint as words may be.

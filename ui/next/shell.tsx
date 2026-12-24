@@ -922,6 +922,18 @@ function Composer({
 function useGrowing(ref: { current: HTMLElement | null }, on: boolean, words: string): void {
   const lastRef = useRef<{ width: number; height: number } | null>(null);
   const movingRef = useRef<Animation | null>(null);
+  // Its size also changes with the columns, and it grows from there next.
+  useEffect(() => {
+    const field = ref.current;
+    if (!field) return;
+    const sized = new ResizeObserver(() => {
+      if (movingRef.current?.playState === "running") return;
+      const { width, height } = field.getBoundingClientRect();
+      lastRef.current = { width, height };
+    });
+    sized.observe(field);
+    return () => sized.disconnect();
+  }, [ref]);
   useLayoutEffect(() => {
     const field = ref.current;
     if (!field) return;
