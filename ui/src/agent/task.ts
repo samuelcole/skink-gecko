@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, HandBack, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, HandBack, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -23,6 +23,10 @@ export interface ToolCallView {
   permission?: PermissionOutcome;
   /** What the call does, in the agent's words. Absent for a tool it has none for. */
   step?: string;
+  /** Not done, because the person was using the page. Its status is "failed". */
+  left?: boolean;
+  /** What a call that does several things has done so far, in order. */
+  steps?: StepPart[];
 }
 
 export interface TurnView {
@@ -219,12 +223,14 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  { permission, step }: { permission?: PermissionOutcome; step?: string } = {},
+  { permission, step, left, steps }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
     ...(status !== undefined ? { status } : {}),
     ...(permission !== undefined ? { permission } : {}),
     ...(step !== undefined ? { step } : {}),
+    ...(left === true ? { left } : {}),
+    ...(steps !== undefined ? { steps } : {}),
   }));
 }

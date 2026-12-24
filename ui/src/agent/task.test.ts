@@ -225,6 +225,25 @@ test("a _skink/task push with no waiting field leaves the view with no waiting k
   assert.equal("waiting" in view, false, "an absent waiting field must not become a present key set to undefined");
 });
 
+test("a step left to the person is marked, and a later update can't unmark it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_read", kind: "other", status: "pending" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, undefined);
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", _meta: { skink: { left: true } } } });
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, true);
+});
+
+test("each list of what a call has done replaces the one before it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_act", kind: "other", status: "pending" } });
+  const one = { text: "Clicked “Next”", status: "completed" };
+  const two = { text: "Left “Pay” alone", status: "skipped" };
+  for (const steps of [[one], [one, two]]) {
+    view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { skink: { steps } } } });
+  }
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" } });
+  assert.deepEqual(view.turns[0]!.toolCalls[0]!.steps, [one, two]);
+});
+
 test("the end of an answer can offer to hand the page back, for that turn only", () => {
   const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, handBack?: { page?: string; doing?: string }): AgentEvent =>
     ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } });
@@ -238,6 +257,12 @@ test("the end of an answer can offer to hand the page back, for that turn only",
     { question: "buy the lamp", text: "Not yet.\n\nSkink left shop.example to you.", toolCalls: [], handBack: { page: "shop_example" } },
     { question: "", text: "Bought.", toolCalls: [] },
   ]);
+});
+
+test("an offer to hand the page back can come without words", () => {
+  const say = (text: string, meta = {}): AgentEvent => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...meta } });
+  const { turns } = fold([say("It closes at eight."), say("", { _meta: { skink: { handBack: { doing: "Back to fellside.example" } } } })]);
+  assert.deepEqual(turns, [{ question: "", text: "It closes at eight.", toolCalls: [], handBack: { doing: "Back to fellside.example" } }]);
 });
 
 test("what's being taken up is said from the hand-back until a step or an answer", () => {

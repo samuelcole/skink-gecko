@@ -42,6 +42,7 @@ import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAg
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
+import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
@@ -101,6 +102,8 @@ function check(ok) {
 
 // An error whose message is written for the person to read.
 class Told extends Error {}
+// The agent itself wouldn't start, whichever model it was for.
+class NotStarted extends Error {}
 
 function sanitizeHostPort(hostPort) {
   const cleaned = String(hostPort).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -245,7 +248,9 @@ const WEBPANE_POINT = {
   description: "Show the user where something is on the page beside the chat: scroll to an exact passage and " +
     "highlight it. Changes nothing on the site.",
   inputSchema: { type: "object", properties: { text: { type: "string",
-    description: "A short exact passage, copied from what you read." } }, required: ["text"], additionalProperties: false },
+    description: "A short exact passage, copied from what you read." }, near: { type: "string",
+    description: "Only if that passage is on the page more than once: the exact heading or words just before the " +
+      "right one." } }, required: ["text"], additionalProperties: false },
   binding: { kind: "point" },
 };
 
@@ -730,6 +735,7 @@ export function connect(window) {
     if (typeof quote !== "string" || !quote.trim() || quote.length > MAX_PASSAGE) {
       return { text: "webpane_point requires a short passage as text.", isError: true };
     }
+    const near = typeof args.near === "string" ? args.near.slice(0, MAX_PASSAGE) : undefined;
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
@@ -737,15 +743,18 @@ export function connect(window) {
     if (busy) return busy;
     takePage(session);
     const at = Date.now();
-    const found = await askPage(global, "Skink:Point", { quote }, signal);
+    const found = await askPage(global, "Skink:Point", { quote, near }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
     if (!found) return { text: "The page isn't answering.", isError: true };
-    if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
+    if (!found.ok) {
+      return { text: (found.error || "That passage is not on this page.") +
+        (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
+    }
     // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, at };
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, near, at };
     return { text: "Highlighted." };
   }
 
@@ -757,7 +766,7 @@ export function connect(window) {
       if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
       if (webDocument(browser)?.global !== pointed.global || SkinkAgent.uses.get(pane.task)?.at > pointed.at) return;
-      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
+      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near }).catch(() => {});
     }));
   }
 
@@ -952,7 +961,8 @@ export function connect(window) {
   // tells whichever model the person chose, as the site's own words. The
   // address goes without its sign-in part, query or fragment, which can hold
   // what someone typed or a key. A title can still be the address, those parts
-  // and all, until the page sets its own, so they come out of it too.
+  // and all, until the page sets its own, so they come out of it too, written
+  // as they are in the address or decoded.
   // A page opened beside the list belongs to no chat yet.
   function openPage(session) {
     if (!session) return null;
@@ -963,9 +973,21 @@ export function connect(window) {
       // Both from the document itself, so that while another page loads they're
       // never one page's address with the other's title.
       const { documentURI: uri, documentTitle } = shown.global;
-      const kept = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
-        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), documentTitle || "");
-      return { host: uri.displayHostPort, path: uri.filePath, title: kept.replace(/\s+/g, " ").trim().slice(0, 200) };
+      const oneLine = text => text.replace(/\s+/g, " ");
+      // Letter by letter, so that a broken code doesn't keep the rest as it is.
+      const decoded = text => text.replace(/%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](%[89ab][0-9a-f]){2}|%f[0-7](%[89ab][0-9a-f]){3}/gi, codes => {
+        try {
+          return decodeURIComponent(codes);
+        } catch {
+          return codes;
+        }
+      });
+      const title = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
+        .filter(Boolean)
+        .flatMap(part => [part, decoded(part), decoded(part.replaceAll("+", " "))].map(oneLine))
+        .filter(part => part.trim().length > 1)
+        .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(documentTitle || ""));
+      return { host: uri.displayHostPort, path: uri.filePath, title: oneLine(title).trim().slice(0, 200) };
     } catch (error) {
       // Going away, or anything else: the chat goes on without it.
       console.error(error);
@@ -1203,7 +1225,7 @@ export function connect(window) {
       return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : {}) } };
     }
     if (method === "skink/items") {
-      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId"];
+      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     if (method === "skink/suggestions") {
@@ -1237,7 +1259,10 @@ export function connect(window) {
   async function startOnline(route, token, onSpawn) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
-    const options = { browserApprovals: false, memory: false, onSpawn, grant };
+    const start = gateway =>
+      startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
+        throw error?.name === "SkinkNotEnoughMemory" ? error : new NotStarted();
+      });
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
@@ -1246,13 +1271,13 @@ export function connect(window) {
         throw error;
       });
       if (attempt !== token) return null;
-      return { route, proc: await startAgent("--gateway", { api, model, key }, options) };
+      return { route, proc: await start({ api, model, key }) };
     }
     const service = await startChatGPT();
     try {
       check(service.account === route.account);
       const { model } = service.gateway;
-      const liveProc = await startAgent("--gateway", service.gateway, options);
+      const liveProc = await start(service.gateway);
       closeWith(service, liveProc);
       return { route: { ...route, model, name: service.modelName || model }, proc: liveProc, service };
     } catch (error) {
@@ -1421,6 +1446,14 @@ export function connect(window) {
     return route.provider + " · " + route.name;
   }
 
+  function closeAgent() {
+    if (!proc) return;
+    const [id, liveProc] = [channel, proc];
+    disconnectAgent();
+    liveProc.kill().catch(() => {});
+    emit({ channel: id, type: "close" });
+  }
+
   // A sign-in that was removed or replaced stops at once: the yes was for
   // the old one.
   const watchSignIns = {
@@ -1434,11 +1467,7 @@ export function connect(window) {
           return false;
         }
       };
-      if (!proc || (valid(defaultRoute) && valid(turn?.route))) return;
-      const [id, liveProc] = [channel, proc];
-      disconnectAgent();
-      liveProc.kill().catch(() => {});
-      emit({ channel: id, type: "close" });
+      if (!valid(defaultRoute) || !valid(turn?.route)) closeAgent();
     },
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
@@ -1651,7 +1680,7 @@ export function connect(window) {
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
   async function choose(place, address, number) {
     // A cancelled one may still be closing its file or its sign-in.
-    while (modelJob?.cancelled) await modelJob.ended.promise;
+    while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
     check(!modelJob);
     const job = modelJob = {
       number,
@@ -1674,6 +1703,70 @@ export function connect(window) {
       modelJobs.delete(job);
       job.ended.resolve();
     }
+  }
+
+  // Who is signed in, for the settings page. The AI in use is the saved
+  // choice, so this is right with no agent running too.
+  async function signedIn() {
+    const choice = Services.prefs.getStringPref("skink.agent.model", "");
+    let api = null;
+    try {
+      if (choice === "--gateway") api = savedGateway().api;
+    } catch {
+      // Nothing readable was saved.
+    }
+    const { ChatGPT, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const searches = searchServers();
+    return [
+      // Shown where it's served now. The sign-in keeps its own address.
+      ...[...savedGateways().keys()].reverse().map(id => ({ provider: "Otari", id, name: new URL(otariRequestApi(id)).host,
+        inUse: id === api, search: searches.includes(id) })),
+      ...(await ChatGPT.accounts()).filter(a => a.connected).map(({ id, label, active }) => ({ provider: "ChatGPT", id, name: label,
+        inUse: active && choice === "--chatgpt", search: false })),
+    ];
+  }
+
+  // Until it ends, choosing an AI waits: this would undo the choice.
+  let signingOut = null;
+  async function signOut(provider, id) {
+    check(!modelJob && !signingOut);
+    const ended = signingOut = Promise.withResolvers();
+    try {
+      return await endSignIn(provider, id);
+    } finally {
+      signingOut = null;
+      ended.resolve();
+    }
+  }
+
+  // Signed out already, as in another window. The choice may still name it.
+  function choiceNames(provider, id) {
+    const choice = Services.prefs.getStringPref("skink.agent.model", "");
+    try {
+      return provider === "Otari" ? choice === "--gateway" && savedGateway().api === id : choice === "--chatgpt";
+    } catch {
+      return false;
+    }
+  }
+
+  async function endSignIn(provider, id) {
+    const accounts = await signedIn();
+    const account = accounts.find(a => a.provider === provider && a.id === id);
+    const inUse = account ? account.inUse : !accounts.some(a => a.inUse) && choiceNames(provider, id);
+    const { ChatGPT, otariServices } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    let outcome = "gone";
+    if (account && provider === "Otari") {
+      outcome = await otariServices(() => {})("otari.disconnect", [id]);
+      if (outcome === "none") outcome = "gone";
+    } else if (account) outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
+    const lost = inUse && outcome !== "failed" && outcome !== "locked";
+    if (lost) {
+      // Or the next agent would only say that it can't open it.
+      Services.prefs.clearUserPref("skink.agent.model");
+      closeAgent(); // Otari's has closed by now: watchSignIns
+    }
+    return { outcome, lost };
   }
 
   async function installLocalModel(job) {
@@ -1783,10 +1876,18 @@ export function connect(window) {
         // refuse starting: that's the agent's own background load to
         // report, not this host's (the comment above). Only an online
         // provider can still refuse here, before anything is spawned.
-        let problem = provider ? "Could not open " + provider + ". Check your sign-in." : null;
+        let server = null;
+        // The window offers to sign in again there. It hears of that first.
+        const cantSignIn = () => {
+          emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server] });
+          return "Skink couldn’t sign in to " + provider + ".";
+        };
+        let problem = !!provider;
         try {
-          if (provider) online = await onlineRoute({ ...(provider === "Otari" ? asOtari(savedGateway()) : {}), provider });
-          if (online) problem = null;
+          const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
+          if (saved.destination) server = new URL(saved.destination).origin;
+          if (provider) online = await onlineRoute({ ...saved, provider });
+          if (online) problem = false;
         } catch {
           // Not signed in, or nothing readable was saved.
         }
@@ -1794,7 +1895,7 @@ export function connect(window) {
         if (problem) {
           attempt = null;
           channel = null;
-          throw new Error(problem);
+          throw new Error(cantSignIn());
         }
         // Resolves as soon as there is a process to stop, before it says it is ready.
         const { promise: spawned, resolve: onSpawn } = Promise.withResolvers();
@@ -1819,10 +1920,10 @@ export function connect(window) {
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
           // failure has none of those to give, so it throws empty.
-          throw new Error(error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
+          throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
-            : online ? "Could not open " + provider + ". Check your sign-in."
+            : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
@@ -1865,6 +1966,14 @@ export function connect(window) {
         const { provider, name, destination } = defaultRoute;
         return provider === "Local" ? "On " + destination.replace("This", "this") : provider + " · " + name;
       }
+
+      if (action === "settings.accounts") return signedIn();
+
+      if (action === "settings.signOut") return signOut(...args);
+
+      if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
+
+      if (action === "settings.makeDefaultBrowser") return void await ShellService.setDefaultBrowser(false);
 
       if (action === "otari.chatServers") return [...savedGateways().keys()].map(api => new URL(api).origin);
 
