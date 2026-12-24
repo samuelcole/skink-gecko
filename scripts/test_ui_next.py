@@ -6329,6 +6329,8 @@ class UINext(unittest.TestCase):
         if question():  # "Do it for me" isn't offered in this window, whatever was saved
             self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
             self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
+        time.sleep(0.6)  # A press right after the button changes isn't meant for Stop.
         self.wait(lambda: len(did) >= 2, "it to be under way", timeout=30)
         js("""window.stoppedAt = 0; document.addEventListener("click", e => { if (e.target.closest("[data-testid=item-stop]")) window.stoppedAt = Date.now(); }, {capture: true, once: true})""")
         self.real_click(m, "[data-testid=item-stop]")
@@ -6436,8 +6438,7 @@ class UINext(unittest.TestCase):
             self.wait(question, "the question", timeout=30)
 
         def press(name):
-            if name != "item-stop":
-                self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
             self.real_click(m, f"[data-testid={name}]")
 
         def gone(why):
@@ -6467,8 +6468,10 @@ class UINext(unittest.TestCase):
         gone("a message instead")
         self.wait(lambda: status() == "idle", "the answer", timeout=30)
         ask(0)
-        press("item-stop")
-        gone("Stop")
+        # The question has its own buttons, so there's no Stop: Escape stops.
+        self.assertFalse(js("return !!document.querySelector('[data-testid=item-stop]')"))
+        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        gone("Escape")
 
         ask(0)
         self.wait(lambda: any(outlined()), "the outline")
