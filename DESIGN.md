@@ -298,6 +298,8 @@ For half a second after it starts or ends being Stop, a press does nothing: it w
 
 **Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
+**Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
+
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
 
 - **You drive:** "You click and type. Skink points things out, and never touches the page."
@@ -331,7 +333,7 @@ Once a choice is made the list is back, with any download in it.
 
 Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
 
-**Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
+**Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there wherever Skink's AI runs, once you've chosen, and they never move "On this Mac".
 
 **When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. It never blames a sign-in that works, and what was typed stays.
 

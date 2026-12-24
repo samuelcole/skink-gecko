@@ -15,7 +15,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
     place: "otari",
     name: "Otari",
     needs: "Choose a server and sign in · No model download",
-    detail: "Your questions and page content go to the server you choose.",
+    detail: "Your questions, pages and what Skink remembers go to the server you choose.",
   },
   {
     place: "local",
@@ -27,7 +27,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
     place: "chatgpt",
     name: "ChatGPT",
     needs: "Sign in through your browser · Uses your ChatGPT plan",
-    detail: "Your questions and page content go to OpenAI.",
+    detail: "Your questions, pages and what Skink remembers go to OpenAI.",
   },
 ];
 

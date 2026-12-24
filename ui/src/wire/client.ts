@@ -305,6 +305,13 @@ class EventBus {
 
 export class SkinkWireError extends Error {}
 
+/** A question about sharing a conversation, by its own number. */
+export interface ShareAsked {
+  id: number;
+  session: string;
+  provider: string;
+}
+
 /**
  * The single implementation of the Skink UI wire. Everything else
  * (scripts/renderer/bridge.js and, through it, goose's renderer) is built
@@ -426,9 +433,15 @@ export class SkinkWireClient {
     onModelProgress: (handler: (text: string) => void): Unsubscribe =>
       this.on("modelProgress", args => handler((args as [string])[0])),
     /** Pushed just before `open` is refused because the saved sign-in is
-     * missing or no longer works (new UI only). */
-    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null) => void): Unsubscribe =>
-      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null]))),
+     * missing or no longer works, or, with `yes`, because the provider was
+     * never chosen in this UI (new UI only). */
+    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null, yes?: true) => void): Unsubscribe =>
+      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null, true?]))),
+    /** Pushed when a message waits for a yes to share its conversation, and
+     * with null once that's answered or over (new UI only). */
+    onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
+      this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
+    answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
   };
 
   // --- settings / app ----------------------------------------------------
