@@ -2401,7 +2401,7 @@ class UINext(unittest.TestCase):
         go.unlink()
         self.real_type(m, field, "say slow" + Keys.ENTER)
         self.wait(lambda: look()["busy"], "it to work")
-        self.real_type(m, field, "half")
+        self.real_type(m, field, "say half")
         self.wait(lambda: look()["does"] == "send", "Send on a phone too")
         time.sleep(0.6)
         self.screenshot(m, f"{self._testMethodName}-390")
@@ -2411,7 +2411,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-390-closed")
         self.real_click(m, ".skink-work")
         self.wait(lambda: not look()["busy"], "it to stop")
-        self.assertEqual(look()["box"], "half")
+        self.assertEqual(look()["box"], "say half")
 
         # Open again, Escape stops Skink first, and only then closes it.
         bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar")
