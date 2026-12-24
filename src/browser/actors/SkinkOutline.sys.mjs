@@ -379,6 +379,58 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
       ...(kind === R.ROLE_DOCUMENT && node !== document && !acc.firstChild && node && holds(node) ? ["what's inside isn't shown here"] : [])] };
 }
 
+const QUIET_MS = 3000;
+const LOOK_AGAIN_MS = 20_000;
+const MOST_ASKS = 3;
+
+/**
+ * Lets accessibility switch off again after reads. It stays on in the page's
+ * process, which slows the page, until Firefox next cleans up memory, and a
+ * small page can be a long time giving it a reason to. So once reading is over
+ * and the person isn't using the page, this asks for one clean-up, which
+ * Firefox does in small pieces when the process is idle.
+ *
+ * Nothing is asked for if accessibility was on before the read: then it's
+ * somebody else's.
+ */
+export function letGo({ isOn, usedAt, now, later, cancel }) {
+  let ours = false, timer = null, asks = 0, ask = null;
+  const wait = ms => {
+    timer = later(look, ms);
+  };
+  const look = () => {
+    timer = null;
+    if (!isOn() || asks === MOST_ASKS) {
+      ours = false; // off, or still on for somebody else
+      ask = null;
+      return;
+    }
+    const since = now() - usedAt();
+    if (since < QUIET_MS) return wait(QUIET_MS - since);
+    asks++;
+    try {
+      ask();
+    } catch (e) {
+      // Tried again below.
+    }
+    wait(LOOK_AGAIN_MS);
+  };
+  return {
+    /** Before a read, which switches accessibility on. */
+    reading() {
+      if (!isOn()) ours = true;
+    },
+    /** After it. `request` asks Firefox for the clean-up. */
+    done(request) {
+      if (!ours) return;
+      if (timer) cancel(timer);
+      ask = request;
+      asks = 0;
+      wait(QUIET_MS);
+    },
+  };
+}
+
 /**
  * Reads the document this actor belongs to. Accessibility is on in this
  * process only while the read runs, unless something else has it on: Firefox

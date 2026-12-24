@@ -18,6 +18,19 @@ function fold(s) {
     .replace(/\s+/g, " ");
 }
 
+// For every page in this process: accessibility is on or off for all of them.
+let usedAt = 0;
+let accessibility = null;
+function letGoOfAccessibility() {
+  if (!accessibility) {
+    const { letGo } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+    const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    accessibility = letGo({ isOn: () => Services.appinfo.accessibilityEnabled, usedAt: () => usedAt,
+      now: () => Date.now(), later: setTimeout, cancel: clearTimeout });
+  }
+  return accessibility;
+}
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
@@ -60,6 +73,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
+      usedAt = Date.now();
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
@@ -249,8 +263,17 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const read = await readOutline(doc, { withRefs: false });
-        return read && { outline: read.outline, stopped: read.stopped };
+        // Kept from the start: the page may be gone by the time it's used, and
+        // it's the process that is cleaned up.
+        const utils = this.contentWindow.windowUtils;
+        const accessibility = letGoOfAccessibility();
+        accessibility.reading();
+        try {
+          const read = await readOutline(doc, { withRefs: false });
+          return read && { outline: read.outline, stopped: read.stopped };
+        } finally {
+          accessibility.done(() => utils.pokeGC());
+        }
       }
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
