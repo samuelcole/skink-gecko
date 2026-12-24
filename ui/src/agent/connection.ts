@@ -78,11 +78,18 @@ export interface PromptParams {
   /** True only if the person typed all of it here. Memory is looked up and
    * saved only for these; anything else may carry a page's words. */
   typed?: boolean;
+  /** The person handed the page back, by pressing a button: the prompt isn't
+   * words of theirs, and the conversation shows none for it. */
+  handBack?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
 export interface PromptResult {
   stopReason: string;
+}
+
+export interface HandBack {
+  page?: string;
 }
 
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
@@ -96,7 +103,14 @@ export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
  * call's existing status alone (see ./task.ts). */
 export type SessionUpdate =
   | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
-  | { sessionUpdate: "agent_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "agent_message_chunk";
+      content: ChunkContent;
+      /** On the end of an answer that left a step because the person had the
+       * page: there's something to go on with once it's handed back. `page` is
+       * the site it was on, as a tool's name has it, for a step that needs it. */
+      _meta?: { skink?: { handBack?: HandBack } };
+    }
   | {
       sessionUpdate: "tool_call";
       toolCallId: string;
@@ -265,7 +279,7 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
 
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
  * the outcomes the wire defines, and `step` (what the call does, in plain
- * words) must be text. Either may be absent. */
+ * words) must be text. An answer's own may have `handBack`. Any may be absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -274,7 +288,9 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   if (!isRecord(skink)) return false;
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
-    (skink.step === undefined || typeof skink.step === "string")
+    (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.handBack === undefined ||
+      (isRecord(skink.handBack) && (skink.handBack.page === undefined || typeof skink.handBack.page === "string")))
   );
 }
 
@@ -288,8 +304,9 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
     case "user_message_chunk":
-    case "agent_message_chunk":
       return isContentLike(value.content);
+    case "agent_message_chunk":
+      return isContentLike(value.content) && hasValidSkinkMeta(value._meta);
     case "tool_call":
       return (
         typeof value.toolCallId === "string" &&

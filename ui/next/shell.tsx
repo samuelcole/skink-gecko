@@ -460,6 +460,29 @@ function usePageAddress(): PageAddress | null {
   return address;
 }
 
+/** Who has the page on show, and since when, as the shell knows it. Null
+ * without a page. */
+interface PageHolder {
+  who: "skink" | "you";
+  since: number;
+}
+
+function usePageHolder(): PageHolder | null {
+  const [holder, setHolder] = useState<PageHolder | null>(null);
+  useEffect(() => {
+    const host = (window as { skinkPaneHost?: { holder?(): PageHolder | null } }).skinkPaneHost;
+    setHolder(host?.holder?.() ?? null);
+    const told = (event: Event) => setHolder((event as CustomEvent<PageHolder | null>).detail);
+    window.addEventListener("skink-holder", told);
+    return () => window.removeEventListener("skink-holder", told);
+  }, []);
+  return holder;
+}
+
+/** A site as the names of its page's own tools have it (SkinkUIHost's
+ * sanitizeHostPort). */
+const toolSite = (site: string) => site.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
 function Composer({
   testId = "composer",
   label,
@@ -953,6 +976,10 @@ function Conversation({
   const [chosen, setUp] = useState<boolean | null>(null);
   const yours = onlyAddress(itemName(item)) !== null && view.turns.length < 2;
   const up = chosen ?? !yours;
+  const holder = usePageHolder();
+  // Only at rest, for the last answer, and while it can still be done.
+  const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
+  const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
@@ -1019,6 +1046,7 @@ function Conversation({
       data-testid="conversation"
       data-bar={bar ? (up ? "up" : "away") : undefined}
       data-earlier={earlier || undefined}
+      data-holder={holder?.who}
       aria-labelledby={headingId}
       onKeyDown={event => {
         if (event.key !== "Escape" || !bar || !up || event.nativeEvent.isComposing) return;
@@ -1029,6 +1057,22 @@ function Conversation({
       <h2 id={headingId} className="skink-visually-hidden">
         {itemName(item)}
       </h2>
+      {canHandBack && (
+        // Not drawn yet, so it's only for a screen reader.
+        <button
+          type="button"
+          data-testid="hand-back"
+          className="skink-visually-hidden"
+          tabIndex={-1}
+          title="Hand back the page"
+          aria-label="Hand back the page"
+          onClick={() => {
+            // This button goes.
+            sectionRef.current?.querySelector<HTMLElement>(away ? "[data-testid=bar]" : "[data-testid=composer-input]")?.focus();
+            void list.handBack(id);
+          }}
+        />
+      )}
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (

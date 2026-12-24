@@ -36,9 +36,13 @@ export interface ListState {
   runErrors: Record<string, string>;
 }
 
+/** Pressed, not written: "Hand back", by the page. */
+const HAND_BACK = Symbol("hand back");
+type FollowUp = string | typeof HAND_BACK;
+
 export interface ModelWaitingEntry {
   id: string;
-  followUp: string | undefined;
+  followUp: FollowUp | undefined;
   choice: number;
   resolve(sent: Sent): void;
 }
@@ -460,7 +464,7 @@ export class TaskList {
    * model already is left alone. While the model is still loading, this
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
-  run(id: string, followUp?: string, choice = this.#choice): Promise<Sent> {
+  run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
@@ -479,6 +483,12 @@ export class TaskList {
     return this.#enqueue(id, followUp, choice);
   }
 
+  /** Gives the page back to Skink, which goes on with what it left: see
+   * `TurnView.handBack`. */
+  handBack(id: string): Promise<Sent> {
+    return this.run(id, HAND_BACK);
+  }
+
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
   chose(choice: number): void {
@@ -486,7 +496,7 @@ export class TaskList {
     if (this.#modelMissing) for (const entry of this.#modelWaitingEntries) entry.choice = choice;
   }
 
-  #enqueue(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
+  #enqueue(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
     // Settles at Stop, not when its turn would have come.
     const ticket = { giveUp: () => {} };
     const stopped = new Promise<null>(resolve => {
@@ -545,21 +555,23 @@ export class TaskList {
   }
 
   /** One turn, once it's an item's place in the line. */
-  async #work(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
+  async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
     let prompted = false;
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
-      const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      const handBack = followUp === HAND_BACK;
+      // The words are for the model: the conversation doesn't show them.
+      const text = handBack ? "Handed back the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
       if (!item || !text) return;
       if (item.state !== "open") await this.#update(id, { state: "open" });
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
       prompted = !this.#client.closed;
-      const typed = followUp !== undefined || this.#typed.get(id) === text;
-      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
+      const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
+      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) });
     });
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.

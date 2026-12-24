@@ -224,3 +224,18 @@ test("a _skink/task push with no waiting field leaves the view with no waiting k
   assert.deepEqual(view, { identifier: "t1", status: "running", turns: [] });
   assert.equal("waiting" in view, false, "an absent waiting field must not become a present key set to undefined");
 });
+
+test("the end of an answer can offer to hand the page back, for that turn only", () => {
+  const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, handBack?: { page?: string }): AgentEvent =>
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } });
+  const { turns } = fold([
+    say("user_message_chunk", "buy the lamp"), say("agent_message_chunk", "Not yet."),
+    say("agent_message_chunk", "\n\nYou have the page.", { page: "shop_example" }),
+    // Handed back: a turn of its own, without words.
+    say("user_message_chunk", ""), say("agent_message_chunk", "Bought."),
+  ]);
+  assert.deepEqual(turns, [
+    { question: "buy the lamp", text: "Not yet.\n\nYou have the page.", toolCalls: [], handBack: { page: "shop_example" } },
+    { question: "", text: "Bought.", toolCalls: [] },
+  ]);
+});

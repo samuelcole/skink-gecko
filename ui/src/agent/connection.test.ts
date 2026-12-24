@@ -531,6 +531,19 @@ test("a tool call whose _meta.skink.step isn't text is dropped, not dispatched",
   assert.equal(client.droppedMessageCount, 2);
 });
 
+test("an answer's _meta.skink.handBack must be the shape this reads, or the push is dropped", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const offers: unknown[] = [];
+  client.onSessionUpdate((_, update) => offers.push(update.sessionUpdate === "agent_message_chunk" && update._meta?.skink?.handBack));
+  for (const handBack of [{}, { page: "shop_example" }, { page: 1 }, "yes"]) {
+    const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." }, _meta: { skink: { handBack } } };
+    fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update } }));
+  }
+  assert.deepEqual(offers, [{}, { page: "shop_example" }]);
+  assert.equal(client.droppedMessageCount, 2);
+});
+
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);

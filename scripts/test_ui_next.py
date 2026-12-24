@@ -131,6 +131,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_no_open_page_is_named_with_nothing_shown,
   test_the_open_page_is_named_and_updates_after_navigation: the local model is
   told which page is open beside its chat, and only then.
+- test_handing_the_page_back: the window knows who has the page, and handing it
+  back opens what Skink had left, also after a restart.
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
@@ -9331,6 +9333,71 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
                          (["/used/look"], base + "/popup", True), pages)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_handing_the_page_back(self):
+        """Who has the page, and that Skink goes on with what it left once it's handed back, also after a restart."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow", "next")]
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        holder = lambda: m.execute_script("return window.skinkPaneHost.holder()")
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        drawn = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.holder ?? null")
+        button = lambda: m.execute_script("return document.querySelector('[data-testid=hand-back]')?.getAttribute('aria-label') ?? null")
+        told = lambda: m.execute_script("return window.testHolders")
+        listen = lambda: m.execute_script("""
+            window.testHolders = [];
+            window.addEventListener("skink-holder", e => window.testHolders.push(e.detail?.who ?? null));
+        """)
+        texts = lambda name: m.execute_script(
+            "return [...document.querySelectorAll(`[data-testid=${arguments[0]}]`)].map(e => e.innerText)", script_args=[name])
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        self.assertIsNone(holder(), "there's no page yet")
+        listen()
+
+        self.run_item(m, "Compare them. CALL " + json.dumps(calls))
+        self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+        self.assertEqual((holder()["who"], drawn(), button()), ("skink", "skink", None))
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (let i = 0; i < 3; i++)
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+        self.wait(lambda: holder()["who"] == "you", "the page to be yours")
+        since = holder()["since"]
+        self.assertLess(abs(time.time() * 1000 - since), 5000)
+        self.assertIsNone(button(), "Skink is still answering")
+        self.slow.set()
+        self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-left")
+        stopped = "You have the page, so Skink stopped opening others."
+        self.assertTrue(texts("turn-text")[0].endswith(stopped), texts("turn-text"))
+        self.assertEqual((showing(), holder(), told(), button()),
+                         (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: showing() == f"{base}/slow.html" and button(), "the page and the offer after a restart", timeout=60)
+        self.assertEqual((holder()["who"], drawn()), ("you", "you"))
+        listen()
+        self.requests.clear()
+        m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
+        self.wait(lambda: idle() and len(texts("turn-text")) == 2, "the rest of the answer", timeout=60)
+        # The page that was left opens first, then the question is asked again.
+        opened = [r for r in self.requests if r.endswith(".html")]
+        self.assertEqual((opened[0], showing()), ("/next.html", f"{base}/next.html"), opened)
+        self.assertEqual((told(), button()), (["skink", "you"], None))
+        self.assertEqual(len(texts("turn-question")), 1, "pressing it isn't something you said")
+        self.assertNotIn("Handed back", texts("conversation")[0])
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
 
     def test_a_page_you_use_is_yours_until_you_write_again(self):
         """What the agent is told, and which input counts."""
