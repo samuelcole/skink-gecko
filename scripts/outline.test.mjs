@@ -388,6 +388,7 @@ test("a card number is hidden however it's spaced", () => {
   }
   assert.equal(readAll(leaf("Order 41111111"), { hidden }), '- text "Order 41111111"');
   assert.equal(readAll(leaf("Card 4111-1111-1111-1111"), { hidden: masks("4111\u20131111\u20131111\u20131111") }), '- text "Card [private]"');
+  assert.equal(readAll(leaf("PIN 1234 5678 9012 3456 7890 12"), { hidden: masks("1234567890123456789012") }), '- text "PIN [private]"', "a long one too");
   // A page can fill a password field with more digits than a pattern can hold.
   assert.equal(readAll(leaf("Hello"), { hidden: masks("7".repeat(30000)) }), '- text "Hello"');
 });
