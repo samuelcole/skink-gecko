@@ -179,7 +179,9 @@ const WEBPANE_POINT = {
   description: "Show the user where something is on the page beside the chat: scroll to an exact passage and " +
     "highlight it. Changes nothing on the site.",
   inputSchema: { type: "object", properties: { text: { type: "string",
-    description: "A short exact passage, copied from what you read." } }, required: ["text"], additionalProperties: false },
+    description: "A short exact passage, copied from what you read." }, near: { type: "string",
+    description: "Only if that passage is on the page more than once: the exact heading or words just before the " +
+      "right one." } }, required: ["text"], additionalProperties: false },
   binding: { kind: "point" },
 };
 
@@ -590,18 +592,22 @@ export function connect(window) {
     if (typeof quote !== "string" || !quote.trim() || quote.length > MAX_PASSAGE) {
       return { text: "webpane_point requires a short passage as text.", isError: true };
     }
+    const near = typeof args.near === "string" ? args.near.slice(0, MAX_PASSAGE) : undefined;
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
-    const found = await askPage(global, "Skink:Point", { quote }, signal);
+    const found = await askPage(global, "Skink:Point", { quote, near }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
     if (!found) return { text: "The page isn't answering.", isError: true };
-    if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
+    if (!found.ok) {
+      return { text: (found.error || "That passage is not on this page.") +
+        (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
+    }
     // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, near };
     return { text: "Highlighted." };
   }
 
@@ -613,7 +619,7 @@ export function connect(window) {
       if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
       if (webDocument(browser)?.global !== pointed.global) return;
-      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
+      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near }).catch(() => {});
     }));
   }
 
@@ -775,7 +781,8 @@ export function connect(window) {
   // tells whichever model the person chose, as the site's own words. The
   // address goes without its sign-in part, query or fragment, which can hold
   // what someone typed or a key. A title can still be the address, those parts
-  // and all, until the page sets its own, so they come out of it too.
+  // and all, until the page sets its own, so they come out of it too, written
+  // as they are in the address or decoded.
   // A page opened beside the list belongs to no chat yet.
   function openPage(session) {
     if (!session) return null;
@@ -786,9 +793,21 @@ export function connect(window) {
       // Both from the document itself, so that while another page loads they're
       // never one page's address with the other's title.
       const { documentURI: uri, documentTitle } = shown.global;
-      const kept = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
-        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), documentTitle || "");
-      return { host: uri.displayHostPort, path: uri.filePath, title: kept.replace(/\s+/g, " ").trim().slice(0, 200) };
+      const oneLine = text => text.replace(/\s+/g, " ");
+      // Letter by letter, so that a broken code doesn't keep the rest as it is.
+      const decoded = text => text.replace(/%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](%[89ab][0-9a-f]){2}|%f[0-7](%[89ab][0-9a-f]){3}/gi, codes => {
+        try {
+          return decodeURIComponent(codes);
+        } catch {
+          return codes;
+        }
+      });
+      const title = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
+        .filter(Boolean)
+        .flatMap(part => [part, decoded(part), decoded(part.replaceAll("+", " "))].map(oneLine))
+        .filter(part => part.trim().length > 1)
+        .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(documentTitle || ""));
+      return { host: uri.displayHostPort, path: uri.filePath, title: oneLine(title).trim().slice(0, 200) };
     } catch (error) {
       // Going away, or anything else: the chat goes on without it.
       console.error(error);
