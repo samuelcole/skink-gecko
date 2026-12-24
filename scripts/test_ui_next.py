@@ -3002,6 +3002,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.box_rect(m), p0, "the box moved for several tasks, narrow")
         self.assertGreaterEqual(m.execute_script("return document.querySelector('[data-testid=item]').getBoundingClientRect().top"), 10,
                                 "the list touches the window's top edge")
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=item]')].map(row => row.getBoundingClientRect().left)"), [0, 0, 0],
+                         "the circles line up with the box's edge, not further in")
         self.screenshot(m, f"{self._testMethodName}-3-tasks")
 
     def test_new_task_opens_the_box_fresh_over_a_page(self):

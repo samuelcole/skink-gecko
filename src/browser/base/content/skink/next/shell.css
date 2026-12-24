@@ -1859,6 +1859,11 @@
     & .skink-list[data-home] .skink-rows {
       position: static;
       width: auto;
+      padding: 0;
+      overflow: visible;
+    }
+
+    & .skink-list[data-empty] .skink-rows {
       padding-inline: 16px;
     }
 
