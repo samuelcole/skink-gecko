@@ -1299,8 +1299,11 @@ function ListScreen({
   // Half of the page's own address isn't words.
   const typed = address && !/\s/.test(draft) && addressOver(address, draft) ? "" : draft;
   useUnsent(agent?.client ?? null, { new: typed, items: together(list?.unsent() ?? {}, replies) }, saved => {
-    setDraft(current => putBack(saved.new, current));
-    setReplies(all => together(saved.items, all));
+    // At once: a window closing first would save the boxes as they were.
+    flushSync(() => {
+      setDraft(current => putBack(saved.new, current));
+      setReplies(all => together(saved.items, all));
+    });
   });
 
   // Enter before `list` exists queues the text, sent once it shows up
