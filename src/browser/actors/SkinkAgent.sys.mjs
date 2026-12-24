@@ -92,7 +92,10 @@ const LocalAddresses = {
 
   // Firefox's own answer, for an address written in numbers or as localhost.
   isLocal(uri) {
-    return Services.scriptSecurityManager.createContentPrincipal(uri, {}).isLoopbackHost ||
+    // It doesn't count this computer's own when written the IPv6 way, and
+    // nobody links to a site like that.
+    return uri.asciiHost.startsWith("::ffff:") ||
+      Services.scriptSecurityManager.createContentPrincipal(uri, {}).isLoopbackHost ||
       Services.io.hostnameIsLocalIPAddress(uri) || Services.io.hostnameIsSharedIPAddress(uri);
   },
   resolvesHere(channel) {
