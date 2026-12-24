@@ -6654,7 +6654,7 @@ class UINext(unittest.TestCase):
             before = len(turns())
             script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + url)) for url in urls])
             # Escaped, so that the person never typed what memory recalled, nor the
-        # address: the agent opens a typed one as it is, without what's added.
+            # address: the agent opens a typed one as it is, without what's added.
             self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp"))
             self.wait(lambda: len(turns()) > before, "the turn: " + words, timeout=45)
             # Saving follows the turn, and the next one waits for it.
