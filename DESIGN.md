@@ -290,7 +290,7 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 - **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
 - **Otherwise:** the spiral alone with no ground, and nothing to press.
 
-**Stopping with words in the box.** Escape stops Skink and keeps your words. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. Clear empties the box, which makes the button Stop again. In a narrow window with the conversation closed, the button is Stop whatever is in the box.
+**Stopping with words in the box.** Escape stops Skink and keeps your words. In a narrow window over a page, while Skink waits for your answer, it closes the conversation instead, and the question stays. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. Clear empties the box, which makes the button Stop again. In a narrow window with the conversation closed, the button is Stop whatever is in the box.
 
 The button never changes under your finger. If it means something else by the time you let go, the press does nothing. Nor does one in the half second after it starts or ends being Stop: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
 

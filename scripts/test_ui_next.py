@@ -2883,7 +2883,7 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: seen("composer-send") == [True], "Send")
                 time.sleep(0.4)
                 self.screenshot(m, f"{self._testMethodName}-{width}-up")
-                self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+                self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
                 self.wait(lambda: state() == "away" and ends()[0] == ends()[1] > 700, "Skink put away")
                 self.wait(lambda: seen("bar", "composer-send", "composer-input", "put-away") == [True, True, False, False], "only the bar, with the reply's button")
                 self.assertEqual(m.execute_script("return document.querySelector('.skink-bar-note').textContent"), "half a reply")
@@ -7749,7 +7749,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn before to end")
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)  # held: there's no "go"
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to work")
-        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
         self.wait(lambda: bar() == "away", "Skink put away")
         line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path')].map(p => p.getAttribute('d')).join()")
         before = line()

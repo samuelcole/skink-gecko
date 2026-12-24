@@ -774,8 +774,9 @@ function Composer({
       }}
       onKeyDown={event => {
         // Words in the box make its button Send, so this stops Skink as well.
-        // They stay.
-        if (event.key !== "Escape" || !busy || !onStop || event.nativeEvent.isComposing) return;
+        // They stay. Over a page in a narrow window it closes the conversation
+        // instead while there's a question: that isn't an answer to it.
+        if (event.key !== "Escape" || !busy || !onStop || bar?.news === "asks" || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.stopPropagation(); // in a narrow window it would also close the conversation
         onStop();
