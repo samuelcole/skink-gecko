@@ -760,9 +760,11 @@ export function connect(window) {
       const browser = panes.get(session)?.browser;
       const shown = window.skinkPaneHost?.selected() === browser && webDocument(browser);
       if (!shown) return null;
-      const { uri } = shown;
+      // Both from the document itself, so that while another page loads they're
+      // never one page's address with the other's title.
+      const { documentURI: uri, documentTitle } = shown.global;
       const kept = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
-        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), browser.contentTitle || "");
+        .filter(Boolean).reduce((title, part) => title.replaceAll(part, ""), documentTitle || "");
       return { host: uri.displayHostPort, path: uri.filePath, title: kept.replace(/\s+/g, " ").trim().slice(0, 200) };
     } catch (error) {
       // Going away, or anything else: the chat goes on without it.
