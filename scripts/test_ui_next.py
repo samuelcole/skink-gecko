@@ -11420,11 +11420,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         self.real_type(m, "[data-testid=composer-input]", "And on Friday?" + Keys.ENTER)
         self.wait(prompt, "the question again: a yes counts once", timeout=60)
+        self.assertIn(f"closing on {host}", prompt())
+        self.assertIn("Friday", prompt())
         self.assertEqual(ran(), ["Tuesday"])
         answers("permission-deny", "I didn't look.")
         self.assertEqual(ran(), ["Tuesday"], "after a no, the tool must not run")
-        self.assertNotIn("on Friday", json.dumps(sent()[-1]["messages"][-1]))
-        self.assertEqual(server.script, [])
+        self.assertEqual((server.script, len(sent())), ([], 5), "one request for each step, and no second try")
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
