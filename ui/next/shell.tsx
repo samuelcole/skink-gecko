@@ -900,6 +900,16 @@ function Row({
     return () => clearTimeout(timer);
   }, [done, busy, disabled, open, pointed, focused, id, list]);
 
+  // On a Mac, pressing a button or a circle with the mouse leaves the keyboard
+  // where it was. Whoever does that isn't using it here any more, and a task
+  // completed that way would never leave.
+  useEffect(() => {
+    if (!focused) return;
+    const pressed = () => setFocused(false);
+    window.addEventListener("pointerdown", pressed, true);
+    return () => window.removeEventListener("pointerdown", pressed, true);
+  }, [focused]);
+
   // A task becoming open, by a click, by Enter adding it or any other way,
   // eases its own row into view, moving as little as possible. So does a
   // narrow window made wide with a task open: the list was out of sight.
@@ -981,6 +991,7 @@ function Row({
       onFocus={event => setFocused(event.target.matches(":focus-visible"))}
       onBlur={() => setFocused(false)}
       onKeyDown={event => {
+        setFocused(true);
         if (event.key !== "Escape" || !asking) return;
         event.preventDefault();
         ask(false);
