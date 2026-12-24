@@ -5,12 +5,13 @@ import hashlib
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import app_place
 import e2e
+from test_journeys import Journeys
 from test_native import Native
 
 
@@ -26,6 +27,10 @@ CASES = {
     "native_recall": "Recall from fixture memory",
     "otari_oauth": "Connect search, query and disconnect",
     "otari_search": "Keep chat credentials separate from search",
+}
+# These run in the new UI (skink.ui.next); the others in the old one.
+NEW_UI_CASES = {
+    "walden": "Ask about the open page, and follow up",
 }
 
 
@@ -43,10 +48,15 @@ def digest(path):
 def journey(args, name):
     directory = args.output / name
     directory.mkdir()
-    e2e.args = SimpleNamespace(app=args.app, gguf=str(args.model), output=directory)
     method = "test_" + name
+    if name in NEW_UI_CASES:
+        Journeys.app_src, Journeys.model, Journeys.output = args.app, args.model, directory
+        case = Journeys(method)
+    else:
+        e2e.args = SimpleNamespace(app=args.app, gguf=str(args.model), output=directory)
+        case = Native(method)
     with (directory / "result.txt").open("w") as log:
-        result = unittest.TextTestRunner(stream=log, verbosity=2).run(Native(method))
+        result = unittest.TextTestRunner(stream=log, verbosity=2).run(case)
     shots = sorted(p.name for p in directory.glob("*.png") if p.stat().st_size)
     failures = []
     if not result.wasSuccessful() or result.skipped or result.expectedFailures:
@@ -54,7 +64,7 @@ def journey(args, name):
     if method + ".png" not in shots:
         failures.append("Missing final screenshot")
     record = {
-        "journey": CASES[name],
+        "journey": (CASES | NEW_UI_CASES)[name],
         "status": "failed" if failures else "passed",
         "problems": failures,
         "screenshots": shots,
@@ -82,7 +92,7 @@ def main():
     if args.output.resolve().is_relative_to(args.app):
         parser.error("keep the evidence directory outside the candidate app")
     args.output.mkdir(parents=True, mode=0o700)
-    with tempfile.TemporaryDirectory() as temp:
+    with app_place.folder() as temp:
         return run(args, Path(temp) / "Skink Gecko.app")
 
 
@@ -122,7 +132,7 @@ def run(args, snapshot):
     report["agent_sha256"] = digest(resources / "bin/skink-agent")
     report["browser_omni_sha256"] = digest(resources / "browser/omni.ja")
     save()
-    for name in CASES:
+    for name in CASES | NEW_UI_CASES:
         case = journey(args, name)
         report["cases"][name] = case
         save()

@@ -12,7 +12,6 @@ import shutil
 import signal
 import sys
 import subprocess
-import tempfile
 import threading
 import time
 import unittest
@@ -25,6 +24,7 @@ from marionette_driver.errors import JavascriptException, NoSuchWindowException
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import app_place
 import model_place
 
 MAC = sys.platform == "darwin"
@@ -444,7 +444,7 @@ class Site(SimpleHTTPRequestHandler):
 class Skink(unittest.TestCase):
     def setUp(self):
         # Windows can hold a stopped program's files open for a moment.
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=WINDOWS))).resolve()
+        self.root = Path(self.enterContext(app_place.folder(ignore_cleanup_errors=WINDOWS))).resolve()
         self.pages = self.root / "pages"
         self.pages.mkdir()
         self.downloads = self.root / "downloads"

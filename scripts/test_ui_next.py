@@ -219,6 +219,7 @@ from marionette_driver import errors
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import app_place
 import e2e
 import model_place
 import otari_stand_in as otari
@@ -674,6 +675,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   const cyclic = {}; cyclic.self = cyclic;
   got["cyclic schema"] = await answer(() => mc.registerTool(tool("s2", {inputSchema: cyclic})));
   got["bigint schema"] = await answer(() => mc.registerTool(tool("s3", {inputSchema: {n: 1n}})));
+  const long = {type: "object", description: "x".repeat(16000)};
+  got["long schema"] = await answer(() => mc.registerTool(tool("s5", {inputSchema: long})));
+  got["long label"] = await answer(() => mc.registerTool(tool("s6", {annotations: long})));
   got["schema says undefined"] = await answer(() => mc.registerTool(tool("s4", {inputSchema: {toJSON() {}}})));
   const reason = {why: "the page's own"};
   got.aborted = await answer(() => mc.registerTool(tool("a1"), {signal: AbortSignal.abort(reason)}), reason);
@@ -890,7 +894,7 @@ class UINext(unittest.TestCase):
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        root = Path(self.enterContext(app_place.folder())).resolve()
         self.root = root
         app = root / APP_NAME
         subprocess.run(
@@ -1013,7 +1017,7 @@ class UINext(unittest.TestCase):
         while time.monotonic() < deadline:
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
@@ -9135,8 +9139,10 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m) or route() == "Local", "the message to go to the local model")
         self.assertIsNone(self.question(m), "the local model needs no yes")
+        # macOS compiles the agent's graphics code the first time it loads any
+        # model: 30 seconds in a new virtual Mac, and under half a second after.
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "failed",
-                  "the file that isn't a model to fail")
+                  "the file that isn't a model to fail", 90)
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, second)
         self.wait(lambda: not choice_open() and not working() and "Otari" in self.model_line(m), "the second server again")
@@ -9950,21 +9956,33 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
 
         def windows():
-            return m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => [w.document.documentElement.getAttribute("windowtype"),
-                w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+            # A window that's still loading has no root element, so nothing says yet what kind it is.
+            found = []
+
+            def loaded():
+                found[:] = m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement &&
+                    [w.document.documentElement.getAttribute("windowtype"), w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+                return all(found)
+
+            self.wait(loaded, "every window to load")
+            return found
 
         kinds = lambda: [kind for kind, _ in windows()]
 
         def close_all(keep=("skink:app",)):
+            windows()  # once they've loaded, so that Skink's own is never mistaken for another
             m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
-                if (!arguments[0].includes(w.document.documentElement.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
+                if (!arguments[0].includes(w.document.documentElement?.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
             self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
 
         def find_skink():
             for handle in m.chrome_window_handles:
-                m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
-                    return True
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
             return False
 
         problems = []
@@ -10037,7 +10055,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             hidden.setTimeout(() => skink.close(), 0);
             hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
-        if find_skink():
+        deadline = time.monotonic() + 15
+        while not (found := find_skink()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
         else:
@@ -10171,7 +10192,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             for handle in m.chrome_window_handles:
                 try:
                     m.switch_to_window(handle)
-                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and showing():
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and showing():
                         return True
                 except errors.MarionetteException:
                     pass  # still opening or closing
@@ -10870,6 +10891,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
             "pretend signal": ["TypeError", True],
             "false signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "long schema": ["QuotaExceededError", True], "long label": ["QuotaExceededError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
             "bad unregisterTool": "undefined", "assigned": True, "listening": "true", "again": "resolved",
@@ -11152,12 +11174,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
         self.assertEqual((used, showing(), errors), ([], base + "/", []))
 
-        # Looking is fine.
-        click_page()
+        # The page says this one only looks. That's its own word for it, so it waits too.
         done = send("Look around.", tool("look"))
-        allow()
+        allow(click_page)
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look"])
+        self.assertEqual(used, [])
 
         # Asked for after using the page, another one opens.
         clicked = time.monotonic()
@@ -11173,7 +11194,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         done = send("Buy it.", tool("buy"))
         allow()
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look", "/used/buy"])
+        self.assertEqual(used, ["/used/buy"])
 
         # The click opened a page of its own: the one behind it is in use too.
         done = send("Open the one with a link.", opening("/link"))
@@ -11185,7 +11206,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, f"{self._testMethodName}-popup")
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
-                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
+                         (["/used/buy"], base + "/popup", True), pages)
 
 
 def alive(pid):
