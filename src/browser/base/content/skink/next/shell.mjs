@@ -368,6 +368,8 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
   address,
+  holder,
+  tellHolder,
   // Whether a name ends like a site's: nytimes.com does, budget.xlsx doesn't.
   knownSite(name) {
     try {
@@ -376,8 +378,6 @@ const host = {
       return false;
     }
   },
-  holder,
-  tellHolder,
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
