@@ -326,11 +326,13 @@ export class TaskList {
 
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
-  ask(text: string, stay = false): Promise<Sent> {
-    return this.#atOnce(() => this.#ask(text, stay));
+  /** `page`: the text is only a page's address, so there's nothing for Skink
+   * to do yet. It opens the page for the new item, before the item shows. */
+  ask(text: string, stay = false, page?: (id: string) => void): Promise<Sent> {
+    return this.#atOnce(() => this.#ask(text, stay, page));
   }
 
-  async #ask(text: string, stay: boolean): Promise<Sent> {
+  async #ask(text: string, stay: boolean, page?: (id: string) => void): Promise<Sent> {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
@@ -339,8 +341,9 @@ export class TaskList {
       this.#typed.set(id, clean);
     });
     if (added && this.#item(id)) {
+      page?.(id);
       if (!stay) void this.show(id);
-      void this.run(id);
+      if (!page) void this.run(id);
     }
     return added || null;
   }
