@@ -845,7 +845,7 @@
 
 /* Failures are in ink: orange means a task needs you. They can take several
    lines, so they have their own room, and the list starts below them. */
-.skink-status:is([data-state="closed"], [data-state="unavailable"]),
+.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]),
 .skink-error {
   position: static;
   flex: none;
@@ -854,8 +854,14 @@
   color: var(--ink);
 }
 
-:is(.skink-status:is([data-state="closed"], [data-state="unavailable"]), .skink-error) ~ .skink-list {
+:is(.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]), .skink-error) ~ .skink-list {
   margin-block-start: 0;
+}
+
+/* Its words line up with the message's, not its edge. */
+.skink-status button {
+  display: block;
+  margin-inline-start: -12px;
 }
 
 /* The task's own row says this in orange, so here it's only spoken, and shown
@@ -1718,6 +1724,10 @@
     & .skink-model:has(.skink-memory) {
       flex-wrap: wrap;
       padding-bottom: 8px;
+    }
+
+    & .skink-status {
+      padding-inline: var(--side);
     }
 
     & .skink-list {

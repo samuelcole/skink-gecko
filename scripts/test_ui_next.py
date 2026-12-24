@@ -87,6 +87,10 @@ The to-do list, with a scripted agent, needs no model either:
 - test_suggestions_are_offered_started_and_dismissed: with no model, the
   list offers suggestions; dismissing one starts nothing, and starting one
   makes it an ordinary item.
+- test_try_again_starts_it, test_a_failed_start_doesnt_blame_the_sign_in: the
+  same with Try again, and with Otari chosen.
+- test_a_sign_in_that_is_the_problem_says_so: with no sign-in for the chosen
+  provider, Sign in again opens the choice there.
 - test_the_agent_failing_to_start_says_what_to_do: an agent that exits
   immediately leaves the window saying, in plain words, that Skink
   couldn't start and what to do about it.
@@ -3892,6 +3896,109 @@ class UINext(unittest.TestCase):
                          "the message must still be there, readable, at a phone's own width")
         self.screenshot(m, f"{self._testMethodName}-unavailable-390")
 
+    # Doesn't start until there's a file named "well" beside its data.
+    UNWELL = "#!PYTHON -u\nimport os, sys\nif not os.path.exists('DATA/well'): sys.exit(1)\n"
+
+    def said(self, m):
+        return m.execute_script("""
+            const el = document.querySelector("[data-testid=agent-status]"), button = el?.querySelector("button");
+            return el && {state: el.dataset.state, text: el.textContent.trim(), retry: button?.getAttribute("aria-disabled") === "false"};
+        """) or {}
+
+    def test_try_again_starts_it(self):
+        """When Skink's AI can't start, Try again tries, says so when that
+        fails too, and what was typed stays through all of it."""
+        m = self.run_app(ui_next=True, agent=self.UNWELL + SCRIPTED_AGENT.split("\n", 1)[1])
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertEqual(self.said(m)["text"], "Skink’s AI couldn’t start, so your tasks can’t run yet. Try again")
+        self.real_type(m, "[data-testid=add-input]", "say hello")
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
+            self.real_click(m, "[data-testid=agent-retry]")
+            self.wait(lambda: self.said(m).get("retry") and "still" in self.said(m)["text"], "the second try to fail")
+            self.assertEqual(self.said(m)["text"], "Skink’s AI still can’t start. Download Skink again from meetskink.com. Your list will still be here. Try again")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+        (self.data_root / "well").touch()
+        self.real_type(m, "[data-testid=agent-retry]", Keys.ENTER)
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
+        self.assertEqual(self.said(m)["text"], "")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the keyboard in the box")
+        self.assertEqual(m.execute_script("return document.activeElement.value"), "say hello")
+
+    def test_a_failed_start_doesnt_blame_the_sign_in(self):
+        """With Otari chosen and signed in, and Skink's own agent unable to start."""
+        server = self.stand_in()
+        m = self.run_app(ui_next=True, agent=self.UNWELL)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.question(m) or self.said(m).get("state") == "unavailable", "a question or an answer")
+        if self.question(m):
+            self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait(lambda: self.said(m).get("retry"), "Try again")
+        self.assertIn("Skink’s AI", self.said(m)["text"])
+        self.assertNotIn("sign-in", self.said(m)["text"])
+        # Another choice starts over: only Try again failing suggests a download.
+        self.real_click(m, "[data-testid=agent-retry]")
+        self.wait(lambda: self.said(m).get("retry") and "still" in self.said(m)["text"], "the second try to fail")
+        server.issues = "first-key"
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.said(m).get("retry") and "couldn’t start" in self.said(m)["text"], "the first try with the new choice to fail")
+
+    def test_a_sign_in_that_is_the_problem_says_so(self):
+        """Sign in again opens the choice at that provider, at the server that
+        was in use, and what was typed stays."""
+        server, other = self.stand_in(), self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = lambda code: m.execute_script(code)
+        focused = lambda: js("return document.activeElement?.dataset.testid")
+        asking = lambda: js("return !!document.querySelector('[data-testid=choice]')?.open")
+
+        def starts_with(model):
+            js(f"""
+                window.before = true;
+                Services.prefs.setStringPref("skink.agent.model", "{model}");
+                Services.tm.dispatchToMainThread(() => window.location.reload());
+            """)
+            self.wait(lambda: js("return !window.before") and self.said(m).get("state") == "unavailable", "it to say it can't")
+            return self.said(m)["text"]
+
+        self.assertEqual(starts_with("--chatgpt"), "Skink couldn’t sign in to ChatGPT. Sign in again")
+        self.real_click(m, "[data-testid=agent-sign-in]")
+        self.wait(lambda: asking() and focused() == "choice-chatgpt", "the choice, at ChatGPT")
+        self.real_type(m, "[data-testid=choice-chatgpt]", Keys.ESCAPE)
+        self.wait(lambda: not asking(), "the choice to close")
+
+        self.sign_in(m, other, "other-key")
+        self.choose_in_old_ui(m, server)
+        self.assertEqual(starts_with("--gateway"), "Skink couldn’t sign in to Otari. Sign in again")
+        self.real_type(m, "[data-testid=add-input]", "say hello")
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: js("return window.innerWidth") == width, f"{width}px")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+            self.real_click(m, "[data-testid=agent-sign-in]")
+            self.wait(lambda: asking() and focused() == "choice-server", "the choice, at Otari's server")
+            self.assertEqual(js("return document.activeElement.value"), server.api.removesuffix("/v1"))
+            self.wait(lambda: js("return !document.getAnimations().some(a => a.playState === 'running')"), "the choice to settle")
+            self.screenshot(m, f"{self._testMethodName}-choice-{width}")
+            if width == 1280:
+                self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
+                self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
+        self.sign_in(m, server, "first-key")
+        self.press_soon(m, "[data-testid=choice-connect]")
+        # Not wait_agent_ready: it still says "unavailable" until this is under way.
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
+        self.assertEqual(self.said(m)["text"], "")
+        self.assertEqual(js("return document.querySelector('[data-testid=add-input]').value"), "say hello")
+
     def test_the_composer_works_before_the_agent_connects(self):
         """Before the agent has even connected (held here until a file
         appears, well before initialize() could ever be sent), the box is
@@ -7566,7 +7673,8 @@ class UINext(unittest.TestCase):
     def choose_in_old_ui(self, m, server):
         """What the old UI saves after a yes to its own question."""
         # The window's own start reads the choice too. If that were still under way, it would ask as well as the test's own.
-        self.wait_agent_ready(m)
+        # Some tests have an agent that can't start, so either end will do.
+        self.wait(lambda: (self.said(m) or {}).get("state") in ("ready", "unavailable"), "the window's own start to end", 90)
         m.execute_script("""
             Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
@@ -8454,7 +8562,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(there.log, [], "nothing goes out before the yes")
         self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using",
                              f"the search words go to https://{otari.NOW}/api/v1,")
-        self.wait(lambda: "didn’t accept your saved sign-in" in self.status(m), "the refusal")
+        self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.screenshot(m, "otari-refused")
         self.assertEqual((self.agents(), saved()), ([], before))
         there.sign_in(js, "old-key")
@@ -8567,7 +8675,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, SimpleNamespace(api=otari.SAVED))
         m = self.restart(m)
         self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
-        self.wait(lambda: "didn’t accept your saved sign-in" in self.status(m), "the refusal")
+        self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
@@ -9516,7 +9624,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.question(m), "Gecko's question")
         self.sign_in(m, first, "replaced-key")
         self.answer_question(m, True, "Use Otari?")
-        self.assertIn("Could not open Otari", opened()["error"])
+        self.assertEqual(opened()["error"], "Skink couldn’t sign in to Otari.")
         self.assertEqual(self.agents(), baseline)
 
         # A yes to another server, from another window, ends this one's.
