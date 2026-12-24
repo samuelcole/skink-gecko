@@ -40,6 +40,8 @@ The to-do list, with a scripted agent, needs no model either:
 - test_the_agent_reads_and_points_at_a_page: the agent reads the page and its
   passage is marked and in view, also when the item was in the background;
   a page that didn't open doesn't stay on show; steps are in the agent's words.
+- test_the_highlight_is_on_the_right_words: words that are on a page more than
+  once are marked only when it's clear which are meant.
 - test_the_highlight_stays_on_its_words: only the quoted words are marked, and
   the mark follows them as the page changes, under the page's own pop-ups.
   They're brought back into view until the person scrolls.
@@ -5257,6 +5259,72 @@ class UINext(unittest.TestCase):
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
 
+    def test_the_highlight_is_on_the_right_words(self):
+        """Words that are on a page more than once are marked only when it's
+        clear which are meant. Otherwise the agent is told, and nothing new
+        is marked."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prize = lambda id, name, who: f"<h2>{name}</h2><p>Winner</p><p id={id}>Harbor Glass</p><p>{who}</p>"
+        (folder / "prizes.html").write_text(
+            "<!doctype html><meta charset=utf-8><title>Prizes</title><style>"
+            ".reader{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style>"
+            "<nav>Best Cover, Best Story, Best Map, Best Hat</nav><h1>Prizes</h1>"
+            + prize("cover", "Best Cover", "Ada Brisk") + prize("story", "Best Story", "Jon Tarrow")
+            + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p class=reader>Tickets are $8.</p>"
+            "<p id=price>Tickets are $8.</p><p style='display:none'>Nine Bells</p><p>Bo Aster, Bo Aster</p>"
+            "<h3>Extra</h3><p>Kite Club</p><p>Extra</p><p>Kite Club</p><h2>Many</h2>" + "<i>zebra</i> " * 201)
+        url = self.pages_server(folder) + "/prizes.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        calls = [["webpane_open", {"url": url}], ["webpane_point", {"text": "Harbor Glass"}],
+                 ["webpane_point", {"text": "Harbor Glass", "near": "Best Story"}]]
+        self.run_item(m, "use " + json.dumps(calls))
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+        opened, unclear, clear = [json.loads(line) for line in used.read_text().splitlines()]
+        self.assertEqual([opened["failed"], unclear["failed"], clear["failed"]], [False, True, False], [opened, unclear, clear])
+        self.assertIn("more than once", unclear["text"])
+        self.assertIn("near", unclear["text"])
+
+        def run(code):
+            """`code` in the page as the browser: only it can ask for a mark, and see it."""
+            return m.execute_async_script("""
+                const [quote, near, ask, done] = arguments;
+                const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+                (async () => {
+                  const found = ask ? await global.getActor("SkinkPage").sendQuery("Skink:Point", {quote, near}) : {};
+                  const marked = await global.getActor("MarionetteCommands").executeScript(`
+                    const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
+                      .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
+                    if (marks.rangeCount !== 1) return null;
+                    const range = marks.getRangeAt(0);
+                    return [String(range), range.endContainer.parentElement.id];
+                  `, [], {sandboxName: "system", newSandbox: true, timeout: 5000});
+                  return [found.ok, !!found.many, marked];
+                })().then(done, e => done(String(e)));
+            """, script_args=code)
+        point = lambda quote, near=None: run([quote, near, True])
+        self.assertEqual(run([None, None, False])[2], ["Harbor Glass", "story"], "what the agent pointed at")
+
+        # There once: on its own, as a whole word, or where it can be seen.
+        self.assertEqual(point("Jon Tarrow")[:2], [True, False])
+        self.assertEqual(point("$8"), [True, False, ["$8", "price"]])
+        self.assertEqual(point("nine bells"), [True, False, ["Nine Bells", "map"]])
+        # What's just before it tells which, also when that has the words in it.
+        for near, id in (("Best Cover", "cover"), ("best story", "story"), ("Best Story Winner Harbor", "story")):
+            self.assertEqual(point("Harbor Glass", near), [True, False, ["Harbor Glass", id]], near)
+        self.assertEqual(point("Winner Harbor Glass", "Best Cover")[2][1], "cover")
+        # Nothing tells which: no hint, a wrong one, one that fits both, one that comes
+        # after, and a section or a name that only a menu has before the words.
+        self.assertEqual(point("$8")[0], True)
+        for near in (None, "", "Best Song", "Winner", "Winner Harbor Glass", "Jon Tarrow", "Best Map", "Best Hat"):
+            self.assertEqual(point("Harbor Glass", near), [False, True, ["$8", "price"]], near)
+        self.assertEqual(point("Bo Aster")[:2], [False, True])
+        self.assertEqual(point("Kite Club", "Extra")[:2], [False, True], "a heading doesn't settle a tie")
+        self.assertEqual(point("zebra", "Many")[:2], [False, True], "too many to check")
+
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "news.html").write_text("""<!doctype html><meta charset=utf-8><title>News</title><style>
@@ -8305,6 +8373,16 @@ class UINext(unittest.TestCase):
         body, message = sent("And here?")
         self.assertIn(f'A page is already open: {host}/rooms/quiet, "Quiet room"', message)
         self.assertNotIn("7702", body)
+
+        # Nor what's in the address, decoded, in a title that repeats it.
+        self.ui_in_pane(m, tab, """
+            history.pushState({}, '', '/rooms/find?q=red%20shoes+for%20two&n=100%&x=%C3%A9%C3#caf%C3%A9%20corner');
+            document.title = 'Find ' + ['?q=red shoes for two&n=100%&x=\\u00e9%C3', '?q=red shoes+for two&n=100%&x=\\u00e9%C3', location.search,
+              '#caf\u00e9 corner', location.hash].join(' | ') + ' end';""")
+        self.wait(lambda: title().endswith("end"), "the title that repeats its address")
+        body, message = sent("What about this?")
+        self.assertIn(f'A page is already open: {host}/rooms/find, "Find | | | | end"', message)
+        self.assertNotIn("shoes", body)
 
         # Closed: nothing is left of either page.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
