@@ -372,7 +372,9 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
     (["date", "time", "datetime-local"].includes(node?.type) && isField ? node.value : "");
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
   const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => (node.getRootNode?.() ?? node.ownerDocument).getElementById?.(id));
-  const near = [NAMED_FROM_INSIDE.has(role) && node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
+  // Not node.labels: Firefox searches the whole page for those, for each button.
+  const labelled = hidden.labelled ??= new Set([...hidden.around].filter(around => around.localName === "label").map(label => label.control));
+  const near = labelled.has(node) || [NAMED_FROM_INSIDE.has(role) && node, ...(labelledBy || [])].some(from => hidden.around.has(from));
   const name = label ? shown(label, hidden.all) : FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each

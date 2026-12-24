@@ -242,7 +242,10 @@ test("a private value doesn't show in a name built from the label around it, in 
     const inner = {}, frame = { contentDocument: { querySelectorAll: selector => selector.includes("iframe") ? [] : [secret] } };
     const label = field("label", {}, inner);
     const secret = field("input", { type: "password", value, parentNode: label }, inner);
-    const box = field("input", { type: "checkbox", labels: [label] }, inner);
+    const box = field("input", { type: "checkbox" }, inner);
+    label.control = box;
+    // Firefox searches the whole page for these, every time they're asked for.
+    Object.defineProperty(box, "labels", { get: () => assert.fail("asked for its labels") });
     const hidden = privateFields(doc);
     assert.equal(readAll(acc("checkbox", `Use ${value} next time`, { DOMNode: box }), { hidden }), '- checkbox "Use [private] next time"');
     // A short one is blanked only there, or it would eat prices and years.
