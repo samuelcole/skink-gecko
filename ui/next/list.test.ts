@@ -1154,6 +1154,58 @@ test("a reply to a found task puts it back on the list", async () => {
   assert.equal(list.getSnapshot().open, "i1");
 });
 
+test("a reply to a found task that waits for a model is sent, though the task isn't found or open any more", async () => {
+  const { list, items, prompts, finish } = withBox([{ text: "marrow", state: "archived", sessionId: "s9" }], "loading");
+  await list.start();
+  await list.find("marrow");
+  await list.show("i1");
+  const sent = list.run("i1", "and leeks?");
+  await list.show(null);
+  await list.find("");
+  await list.refresh();
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([prompts(), items[0]!.state], [["and leeks?"], "open"]);
+  finish("Yes.");
+  assert.equal(await sent, true);
+  // Completed and gone from the list again, nothing of it is left behind.
+  await list.tick("i1", true);
+  await list.archive("i1");
+  assert.equal(itemOf(list.getSnapshot(), "i1"), undefined);
+});
+
+test("a found task goes to the next agent as it was: open, with the reply that waited", async () => {
+  const seed = [{ text: "marrow", state: "archived" as const, sessionId: "s9" }];
+  const first = withBox(seed, "loading");
+  await first.list.start();
+  await first.list.find("marrow");
+  await first.list.show("i1");
+  void first.list.run("i1", "and leeks?");
+  const open = first.list.openItem();
+  const [held] = first.list.release();
+  first.list.dispose();
+
+  for (const reply of [false, true]) {
+    const next = withBox(seed);
+    await next.list.start();
+    void next.list.show("i1", open!);
+    await settle();
+    assert.equal(next.list.getSnapshot().open, "i1");
+    assert.equal(itemOf(next.list.getSnapshot(), "i1")?.text, "marrow");
+    assert.deepEqual(next.list.getSnapshot().items, [], "opening it doesn't put it back on the list");
+    if (!reply) continue;
+    next.list.take(held!);
+    await settle();
+    assert.deepEqual([next.prompts(), next.items[0]!.state, first.back], [["and leeks?"], "open", []]);
+  }
+  // Put back on the list meanwhile, it's the list's own that counts.
+  const later = withBox([{ text: "marrow, again", sessionId: "s9" }]);
+  await later.list.start();
+  await later.list.show("i1", open!);
+  assert.equal(later.list.getSnapshot().visiting, null);
+  assert.equal(itemOf(later.list.getSnapshot(), "i1")?.text, "marrow, again");
+});
+
 test("deleting a found task takes it out of what's found, and closes it", async () => {
   const { list, items } = fakeAgent([walden]);
   await list.start();
