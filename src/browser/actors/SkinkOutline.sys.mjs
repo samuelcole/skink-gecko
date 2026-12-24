@@ -250,9 +250,11 @@ function* children(acc) {
  * the number in it. `values` are long enough to blank wherever they turn up.
  * Any of `all`, down to a security code, is blanked in a name built `around` one.
  */
+const treesOf = document => [document, ...(document.getConnectedShadowRoots?.() ?? [])];
+
 export function privateFields(document, found = { values: new Set(), all: new Set(), around: new Set() }, depth = 0) {
   // Components keep their fields in trees of their own, which a search of the page skips.
-  const trees = [document, ...(document.getConnectedShadowRoots?.() ?? [])];
+  const trees = treesOf(document);
   for (const el of trees.flatMap(tree => [...tree.querySelectorAll("input,select,textarea")])) {
     if (!el.value || !(secretField(el) || cardNumber(el.value))) continue;
     const value = plain(el.value);
@@ -272,26 +274,63 @@ export function privateFields(document, found = { values: new Set(), all: new Se
 
 const holds = document => !!(document.body?.childElementCount || document.body?.textContent?.trim());
 
-/** Whether Firefox still has to build the tree of the page or a frame in it. */
-export function unbuilt(document, service, depth = 0) {
-  if (holds(document) && !service.getAccessibleFor(document)?.childCount) return true;
-  return depth < 10 && [...document.querySelectorAll("iframe,frame,object")]
-    .some(frame => frame.contentDocument && unbuilt(frame.contentDocument, service, depth + 1));
+/** The page, and the documents of the frames drawn in it, components' too. One
+ * that isn't drawn has no tree. Enough for any real page, not for a trap. */
+export function documents(document) {
+  const found = [document];
+  for (const one of found) {
+    for (const frame of treesOf(one).flatMap(tree => [...tree.querySelectorAll("iframe,frame,object")])) {
+      if (found.length >= 50) return found;
+      if (frame.contentDocument && frame.getClientRects().length) found.push(frame.contentDocument);
+    }
+  }
+  return found;
 }
 
+/** Whether Firefox still has to build the tree of any of them. */
+export function unbuilt(all, service) {
+  return all.some(document => holds(document) && !service.getAccessibleFor(document)?.childCount);
+}
+
+// What can be inside one thing to click without being a thing of its own.
+const INLINE = new Set([...FLATTENED, "strong", "emphasis", "code", "img", "image", "graphics-document", "graphics-symbol"]);
+const canClick = (acc, node) => node?.nodeType === 1 && (node.getAttribute("tabindex") !== null || acc.actionCount > 0);
+
 /** What to call a plain element that a page made into a button, as many
- * calendars do with their days. "" for any other, or a group of things to use. */
-function clickableName(acc, element) {
-  if (element.getAttribute("tabindex") === null && !acc.actionCount) return "";
-  if (element.childElementCount > 5 || element.querySelector?.("a,button,input,select,textarea,[tabindex],[role]")) return "";
-  const text = plain(element.getAttribute("aria-label") || element.textContent || "").trim();
-  return text.length <= 80 ? text : "";
+ * calendars do with their days. "" for any other, or a group of things to use.
+ * The words are those Firefox shows, so nothing hidden is among them. */
+function clickableName(acc, element, R) {
+  if (!canClick(acc, element)) return "";
+  let words = "", seen = 0;
+  const gather = parent => {
+    for (let kid = parent.firstChild; kid; kid = kid.nextSibling) {
+      if (++seen > 20 || words.length > 80) return false;
+      if (kid.role === R.ROLE_TEXT_LEAF || kid.role === R.ROLE_STATICTEXT) {
+        words += (kid.name || "") + " ";
+        continue;
+      }
+      const role = kid.computedARIARole, node = kid.DOMNode;
+      if (!INLINE.has(role) || FIELDS.has(node?.localName) || canClick(kid, node)) return false;
+      if (["img", "image"].includes(role)) words += (kid.name || "") + " ";
+      else if (!gather(kid)) return false;
+    }
+    return true;
+  };
+  if (!gather(acc)) return "";
+  const name = plain(element.getAttribute("aria-label") || words);
+  return name.length <= 80 ? name : "";
+}
+
+// A long number is the same one however it's spaced. Not kept: it may be a card's.
+function masker(value) {
+  const digits = value.replace(/[\s.-]/g, "");
+  return /^\d{12,}$/.test(digits) ? new RegExp([...digits].join("[\\s.-]*"), "g") : value;
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
   const shown = (text, values = hidden.values) =>
-    [...values].reduce((left, value) => left.replaceAll(value, "[private]"), values.size ? plain(text) : text);
+    [...values].reduce((left, value) => left.replaceAll(masker(value), "[private]"), values.size ? plain(text) : text);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };
@@ -306,7 +345,7 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
   const isField = FIELDS.has(node?.localName);
   // A page can also call a field decoration. It's a field all the same.
   const given = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole;
-  const label = !isField && given === "generic" && element ? clickableName(acc, element) : "";
+  const label = !isField && given === "generic" && element ? clickableName(acc, element, R) : "";
   const role = isField && FLATTENED.has(given) ? (secretField(node) ? "textbox" : node.type || "textbox") : label ? "clickable" : given;
   const bits = {}, extra = {};
   acc.getState(bits, extra);
@@ -322,14 +361,14 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
     // Firefox gives a date or time by its parts, and no value for the whole.
     (["date", "time", "datetime-local"].includes(node?.type) && isField ? node.value : "");
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
-  const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => node.ownerDocument.getElementById?.(id));
+  const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => (node.getRootNode?.() ?? node.ownerDocument).getElementById?.(id));
   const near = [NAMED_FROM_INSIDE.has(role) && node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
   const name = label ? shown(label, hidden.all) : FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each
   // Said whether or not anything is typed there: only that it's withheld.
   return { role, name, value: isPrivate ? "" : value, element,
-    field: (isField && !choices) || (!!label && !element.childElementCount),
+    field: (isField && !choices) || !!label, // a label already has every word inside
     states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : []),
       ...(kind === R.ROLE_DOCUMENT && node !== document && !acc.firstChild && node && holds(node) ? ["what's inside isn't shown here"] : [])] };
 }
@@ -346,7 +385,8 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   let root = service.getAccessibleFor(document);
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
-  for (let i = 0; i < 100 && unbuilt(document, service); i++) {
+  const all = documents(document);
+  for (let i = 0; i < 100 && unbuilt(all, service); i++) {
     await new Promise(resolve => win.setTimeout(resolve, 5));
     root = service.getAccessibleFor(document);
   }

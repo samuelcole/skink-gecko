@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { cardNumber, documents, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -312,35 +312,76 @@ test("a list of several choices shows them, unless it's private", () => {
 });
 
 test("a frame Firefox hasn't built yet is waited for, and said to be missing if it never is", () => {
-  const inner = { nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => [] };
-  const page = { nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => [{ contentDocument: inner }, { contentDocument: null }] };
-  const tree = new Map([[page, { childCount: 3 }], [inner, { childCount: 0 }]]);
-  const service = { getAccessibleFor: doc => tree.get(doc) };
-  assert.equal(unbuilt(page, service), true);
-  tree.set(inner, { childCount: 1 });
-  assert.equal(unbuilt(page, service), false);
+  const doc = (frames = [], shadows = []) => ({ nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => frames, getConnectedShadowRoots: () => shadows });
+  const frame = (contentDocument, boxes = 1) => ({ contentDocument, getClientRects: () => ({ length: boxes }) });
+  const inner = doc(), unseen = doc(), deep = doc();
+  const page = doc([frame(inner), frame(null), frame(unseen, 0)], [{ querySelectorAll: () => [frame(deep)] }]);
+  const all = documents(page);
+  assert.deepEqual(all, [page, inner, deep], "one that isn't drawn is never built, so it isn't waited for");
+  const built = new Map([[page, { childCount: 3 }], [inner, { childCount: 0 }], [deep, { childCount: 1 }]]);
+  const service = { getAccessibleFor: one => built.get(one) };
+  assert.equal(unbuilt(all, service), true);
+  built.set(inner, { childCount: 1 });
+  assert.equal(unbuilt(all, service), false);
+  built.delete(deep);
+  assert.equal(unbuilt(all, service), true, "a component's frame counts too");
+  built.set(deep, { childCount: 1 });
   inner.body.childElementCount = 0;
-  tree.set(inner, { childCount: 0 });
-  assert.equal(unbuilt(page, service), false, "an empty frame is just empty");
+  built.set(inner, { childCount: 0 });
+  assert.equal(unbuilt(all, service), false, "an empty frame is just empty");
   inner.body.childElementCount = 1;
   assert.equal(readAll(acc("document", "Account", { role: R.ROLE_DOCUMENT, DOMNode: inner })), '- document "Account" [what\'s inside isn\'t shown here]');
+  assert.ok(documents(doc(Array.from({ length: 5000 }, () => frame(doc())))).length <= 50, "a page of frames isn't searched for long");
 });
 
+// As Firefox links them.
+const tree = (role, name, kids, more = {}) => {
+  kids.forEach((kid, i) => { kid.nextSibling = kids[i + 1] ?? null; });
+  return acc(role, name, { kids, firstChild: kids[0] ?? null, ...more });
+};
+const plainOne = (attributes, kids, more) => tree("generic", "", kids, { DOMNode: field("span", attributes), ...more });
+const masks = (...values) => ({ values: new Set(values.filter(v => v.length >= 6)), all: new Set(values), around: new Set() });
+
 test("a plain element that works as a button says so, with its own name", () => {
-  const day = (attributes, text = "14", more = {}) => acc("generic", "", { kids: [leaf(text)], ...more,
-    DOMNode: { ...field("span", attributes), textContent: text, childElementCount: 0 } });
+  const day = (attributes, text = "14", more) => plainOne(attributes, text ? [leaf(text)] : [], more);
   assert.equal(readAll(day({ tabindex: "-1", "aria-label": "January 14, 2027" })), '- clickable "January 14, 2027"');
   assert.equal(readAll(day({ tabindex: "0" })), '- clickable "14"');
   assert.equal(readAll(day({}, "More", { actionCount: 1 })), '- clickable "More"');
-  // Plain text, a wrapper around a lot, and one with nothing to call it stay as they were.
+  assert.equal(readAll(plainOne({ tabindex: "0" }, [plainOne({}, [leaf("Save")]), tree("strong", "", [leaf("now")])])), '- clickable "Save now"');
+  // Plain text, a lot of it, and one with nothing to call it stay as they were.
   assert.equal(readAll(day({})), '- text "14"');
-  assert.equal(readAll(day({ tabindex: "0" }, "word ".repeat(40))), `- text "${"word ".repeat(40).trim()}"`.replace(/" *$/, '"'));
+  assert.match(readAll(day({ tabindex: "0" }, "word ".repeat(30))), /^- text "word/);
   assert.equal(readAll(day({ tabindex: "0" }, "")), "");
   // A group around other things to use isn't one thing to click.
-  const group = day({ tabindex: "-1" });
-  group.DOMNode.querySelector = selector => selector.includes("[tabindex]") ? {} : null;
-  assert.equal(readAll(group), '- text "14"');
-  // What a private field holds stays out of these names too.
-  const hidden = { values: new Set(), all: new Set(["hunter2"]), around: new Set() };
-  assert.equal(readAll(day({ tabindex: "0" }, "Copy hunter2"), { hidden }), '- clickable "Copy [private]"');
+  for (const inside of [tree("button", "Add", []), day({ tabindex: "-1" }), tree("heading", "Boots", []), tree("", "", [], { DOMNode: field("input", { type: "password" }) })]) {
+    assert.doesNotMatch(readAll(plainOne({ tabindex: "0", "aria-label": "Days" }, [leaf("A"), inside])), /clickable "Days"/);
+  }
+});
+
+test("a clickable's words come from what's shown, and stop early", () => {
+  let asked = 0;
+  const many = Array.from({ length: 500 }, () => ({ ...leaf("ab "), get name() { asked++; return "ab "; } }));
+  const node = plainOne({ tabindex: "0" }, many);
+  // The page's own text, hidden words and scripts included, is never read.
+  Object.defineProperty(node.DOMNode, "textContent", { get() { throw new Error("read the page's text"); } });
+  formatTree(node, { read: a => readNode(a, here, R, S), children: () => [], withRefs: false });
+  assert.ok(asked <= 30, `asked ${asked} times`);
+});
+
+test("a short private code stays out of a clickable, its children and a component's label", () => {
+  const hidden = masks("123");
+  assert.equal(readAll(plainOne({ tabindex: "0" }, [plainOne({}, [leaf("123")])]), { hidden }), '- clickable "[private]"');
+  // aria-labelledby inside a component names something only its own tree can find.
+  const label = {}, inside = { getElementById: id => id === "L" ? label : null };
+  const node = { ...field("button", { "aria-labelledby": "L" }), getRootNode: () => inside };
+  hidden.around.add(label);
+  assert.equal(readAll(acc("button", "CVC 123", { DOMNode: node }), { hidden }), '- button "CVC [private]"');
+});
+
+test("a card number is hidden however it's spaced", () => {
+  const hidden = masks("4111 1111 1111 1111");
+  for (const said of ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"]) {
+    assert.equal(readAll(leaf(`Card ${said} saved`), { hidden }), '- text "Card [private] saved"', said);
+  }
+  assert.equal(readAll(leaf("Order 41111111"), { hidden }), '- text "Order 41111111"');
 });
