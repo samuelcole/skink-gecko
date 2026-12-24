@@ -5395,6 +5395,155 @@ class UINext(unittest.TestCase):
         self.assertEqual(value("#p"), "")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_on_pages_as_they_really_are(self):
+        """At the usual limit: everything it would type is shown first, a
+        sign-in page's secrets are left to the person, a no lasts until they
+        write again, and a banner or a page that redraws itself never makes it
+        press the wrong thing."""
+        did = []
+        pages = {
+            "/form": "<h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send')\">Send it</button>",
+            "/sign-in": "<h1>Welcome back</h1><p>Sign in to continue</p><form method=post action=/did><label>Email or phone <input id=e name=e autocomplete=username></label>"
+                        "<label>Password <input id=p type=password name=p autocomplete=current-password></label><label>6-digit code <input id=c inputmode=numeric autocomplete=one-time-code></label>"
+                        "<label>Card number <input id=n autocomplete=cc-number></label><button>Sign in</button></form>",
+            "/banner": "<h1>Today</h1><button onclick=\"tell('more')\">Show more</button><div style='position:fixed;inset:0;background:#fffc'><p>We value your privacy</p>"
+                       "<button onclick=\"tell('accept all')\">Accept all</button><button onclick=\"tell('only needed')\">Only what's needed</button></div>",
+            # As a live page does: every row is made again, and they change places.
+            "/redraws": "<h1>Scores</h1><div id=r></div><script>let n = 0; const draw = () => { n++; const names = n % 2 ? ['Follow', 'Buy tickets'] : ['Buy tickets', 'Follow'];"
+                        "r.innerHTML = names.map(x => `<p><button onclick=\"tell('${x}')\">${x}</button></p>`).join(''); }; draw(); setInterval(draw, 700)</script>",
+        }
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><meta charset=utf-8><title>Made up</title><script>const tell = what => navigator.sendBeacon('/did', what)</script>" + pages.get(self.path, ""))
+
+            def do_POST(self):
+                did.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+                self.reply("<title>Sent</title>")
+
+            def reply(self, body):
+                body = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        question = lambda: js("return document.querySelector('[data-testid=page-question]')?.innerText")
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: js("return [...document.querySelectorAll('[data-testid=turn]')].map(t => t.innerText)")
+
+        def page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        def refs(*names):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            found = [re.search(rf'"{re.escape(name)}".*\[ref=(e\d+)\]', outline) for name in names]
+            self.assertTrue(all(found), outline)
+            return [ref[1] for ref in found]
+
+        def step(ref, do="click", **more):
+            return dict(dict(ref=ref, do=do, why="You asked for it", happens="It goes on", effect="none"), **more)
+
+        def send(words, *calls):
+            before = len(turns())
+            text = words + " CALL " + json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: question() or (len(turns()) > before and idle()), "a question or the end", timeout=30)
+
+        def answer(yes):
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not question() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.8)
+
+        visit = lambda path: send("Open it.", ("webpane_open", dict(url=origin + path)))
+
+        # All of it, line for line, before anything is typed. It can be read to the end.
+        visit("/form")
+        letter = "Hello,\n\nthe tap on the second floor has been dripping since Monday. " + "It drips all night. " * 40 + "\nThank you, THE VERY END"
+        send("Write it.", ("webpane_act", dict(actions=[step(refs("Message")[0], "type", text=letter)])))
+        shown = question()
+        self.screenshot(m, f"{self._testMethodName}-long")
+        flat = lambda text: re.sub(r"\s+", " ", text)
+        self.assertIn(flat(letter), flat(shown))
+        self.assertIn("in “Message”", flat(shown))
+        reach = js("""
+            const question = document.querySelector("[data-testid=page-question]"), walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
+            let node, last; while ((node = walk.nextNode())) if (node.data.includes("THE VERY END")) last = node;
+            const at = last.data.indexOf("THE VERY END"), range = document.createRange(); range.setStart(last, at); range.setEnd(last, at + 12);
+            last.parentElement.scrollIntoView({block: "end"});
+            const r = range.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const allow = document.querySelector("[data-testid=permission-allow]").getBoundingClientRect();
+            return [!!hit && question.contains(hit), allow.bottom <= innerHeight && allow.top >= 0];
+        """)
+        self.screenshot(m, f"{self._testMethodName}-long-end")
+        self.assertEqual(reach, [True, True], "the end can be read, and Allow stays in reach")
+        self.assertEqual(page("return document.getElementById('t').value"), "")
+        answer(True)
+        self.assertEqual(page("return document.getElementById('t').value"), letter)
+
+        # Its secrets are the person's, and it says so. The rest it can do.
+        visit("/sign-in")
+        email, secret, code, card = refs("Email or phone", "Password", "6-digit code", "Card number")
+        send("Sign me in.", ("webpane_act", dict(actions=[step(email, "type", text="reader@example.test"), step(secret, "type", text="made-up"),
+                                                          step(code, "type", text="123456"), step(card, "type", text="4111")])))
+        self.assertIsNone(question(), "nothing to say yes to")
+        said = flat(turns()[-1])
+        self.screenshot(m, f"{self._testMethodName}-sign-in")
+        self.assertIn("Skink never types passwords, codes or card numbers", said)
+        for name in ("Password", "6-digit code", "Card number"):
+            self.assertIn(f"“{name}”", said)
+        self.assertEqual(page("return ['e', 'p', 'c', 'n'].map(id => document.getElementById(id).value)"), ["", "", "", ""])
+        self.assertEqual(did, [])
+
+        # A no holds for whatever is tried next in that answer.
+        visit("/form")
+        press = step(refs("Send it")[0])
+        send("Go on.", ("webpane_act", dict(actions=[press])), ("webpane_act", dict(actions=[press])), ("set_site_level", dict(level="act_on_own", reason="to go on")))
+        answer(False)
+        self.assertIsNone(question())
+        self.assertEqual(did, [])
+
+        # What's under a banner isn't pressed, and neither is the banner.
+        visit("/banner")
+        send("Go on.", ("webpane_act", dict(actions=[step(refs("Show more")[0])])))
+        answer(True)
+        self.assertEqual(did, [])
+        self.screenshot(m, f"{self._testMethodName}-banner")
+        self.assertIn("Skink couldn't press “Show more”. Nothing was done.", flat(turns()[-1]))
+
+        # Its buttons are never the ones that were shown, and they swap places.
+        visit("/redraws")
+        for _ in range(4):
+            send("Go on.", ("webpane_act", dict(actions=[step(refs("Follow")[0])])))
+            if question():
+                answer(True)
+        self.assertNotIn("Buy tickets", did)
+        self.screenshot(m, f"{self._testMethodName}-redraws")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):
         """A yes is for the button that was shown. One that has changed since,
         moved to another page or been covered isn't pressed. And a form behind
