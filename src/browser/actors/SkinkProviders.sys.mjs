@@ -86,7 +86,7 @@ export async function chooseGateway(win) {
     "Which server should handle your chats?", apis, index)) return null;
   const api = apis[index.value];
   if (!Services.prompt.confirm(win, "Use Otari?",
-    "Skink will send messages, things Skink remembers, tool definitions and page content the agent reads to " +
+    "Skink will send messages, tool definitions and page content the agent reads to " +
     api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
   const models = await gatewayModels(win, api);
   const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
@@ -164,7 +164,7 @@ export function saveGateway({ api, model }) {
 
 export function confirmChatGPT(win) {
   return Services.prompt.confirm(win, "Use ChatGPT?",
-    "Skink will use your ChatGPT plan and send messages, things Skink remembers, tool definitions and page content the agent reads to OpenAI. " +
+    "Skink will use your ChatGPT plan and send messages, tool definitions and page content the agent reads to OpenAI. " +
     "This choice is saved until you change providers.");
 }
 

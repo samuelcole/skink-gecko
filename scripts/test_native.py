@@ -2276,7 +2276,7 @@ class Native(e2e.Skink):
         self.wait_js("chat disclosure", """
             const body = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("infoBody")).find(Boolean);
             return body?.checkVisibility() && body.textContent.includes(arguments[0]) &&
-                body.textContent.includes("messages, things Skink remembers, tool definitions and page content");
+                body.textContent.includes("messages, tool definitions and page content");
         """, self.url + "/api/v1")
         self.no_chat_contact()
         self.accept_dialog(cancel=True)
