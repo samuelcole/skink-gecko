@@ -233,10 +233,16 @@ function lineStays(scroll: HTMLElement | null): () => void {
   const { top } = scroll.getBoundingClientRect();
   // The first letter in sight: a paragraph can be longer than the view.
   const line = document.createRange();
-  const walk = document.createTreeWalker(scroll, NodeFilter.SHOW_TEXT);
+  // What's above the view is passed over whole, however long the conversation.
+  const walk = document.createTreeWalker(scroll, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, part => {
+    if (!(part instanceof Element)) return NodeFilter.FILTER_ACCEPT;
+    const box = part.getBoundingClientRect();
+    return box.height > 0 && box.bottom <= top + 1 ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+  });
   let found = false;
   while (!found && walk.nextNode()) {
     const text = walk.currentNode as Text;
+    if (!text.length) continue;
     line.selectNodeContents(text);
     if (line.getBoundingClientRect().bottom <= top + 1) continue;
     let from = 0, to = text.length - 1;
