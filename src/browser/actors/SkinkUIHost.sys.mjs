@@ -723,6 +723,14 @@ export function connect(window) {
     SkinkAgent.actedAt.set(pane.browser, Date.now());
     takePage(session);
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
+    // Stopped, or out of time: a step still on its way must not happen now.
+    if (!done) {
+      try {
+        shown.global.getActor("SkinkPage").sendAsyncMessage("Skink:ActStop", {});
+      } catch {
+        // The page is gone, and the step with it.
+      }
+    }
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.

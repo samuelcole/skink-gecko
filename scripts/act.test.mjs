@@ -5,7 +5,7 @@ import { test } from "node:test";
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
 const { beside, describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
-const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
+const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
 test("any difference in the target stops the step, and so does a missing fact", () => {
   assert.ok(same({ ...plain }, plain));
@@ -120,4 +120,50 @@ test("the words around a button come from the smallest part of the page that say
   assert.equal(beside(part("OK", part("Code 24681012 OK", body)), hidden), "Code [private] OK");
   assert.equal(beside(part("Go", part("x".repeat(401), body)), hidden), "Go", "too much says nothing about it");
   assert.equal(beside(null, hidden), "");
+});
+
+/** A page with one thing on it, as describe() reads it. */
+function shown(el, { headings = [], accName = "Next", more = {} } = {}) {
+  globalThis.Ci = { nsIAccessibleRole: {}, nsIAccessibleStates: {} };
+  const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 }, querySelectorAll: what => what.startsWith("h1") ? headings : [] };
+  const whole = part => Object.assign(part, { nodeType: 1, isConnected: true, ownerDocument: page, getRootNode: () => page, getAttribute: part.getAttribute ?? (() => null), form: null, matches: () => false, querySelector: () => null });
+  whole(el);
+  if (el.control) whole(el.control);
+  const names = new Map([[el, accName], [el.control, more.control]]);
+  return describe(el, { getAccessibleFor: x => ({ role: 1, computedARIARole: x.localName === "input" ? "checkbox" : "button", name: names.get(x) ?? "", DOMNode: x, getState() {} }) });
+}
+const button = (innerText, more = {}) => ({ localName: "button", type: "button", innerText, closest: () => null, ...more });
+
+test("a label is named with what it presses", () => {
+  const label = control => { const el = { localName: "label", innerText: "Remember me", control, closest: () => el }; return el; };
+  const box = () => ({ localName: "input", type: "checkbox", closest: () => null });
+  assert.equal(shown(label(box()), { accName: "Remember me", more: { control: "Remember me" } }).name, "Remember me");
+  assert.equal(shown(label(box()), { accName: "Remember me", more: { control: "Delete account" } }).name, "Remember me (Delete account)");
+});
+
+test("a field is named by the label people see", () => {
+  const field = { localName: "input", type: "text", labels: [{ innerText: "Card number", checkVisibility: () => true }], closest: () => null };
+  assert.equal(shown(field, { accName: "Email" }).name, "Card number (Email)");
+});
+
+test("a heading nobody sees doesn't stand in for the real one", () => {
+  const heading = (innerText, seen) => ({ innerText, compareDocumentPosition: () => 4, checkVisibility: how => seen || !(how?.visibilityProperty && how?.opacityProperty) });
+  assert.equal(shown(button("Next"), { headings: [heading("Checkout", true), heading("Safe page", false), heading("  ", true)] }).under, "Checkout");
+});
+
+test("marks nobody sees are left out of a name, and a cut shows", () => {
+  assert.equal(shown(button("Next"), { accName: "Ne\u200bxt\u202e\u{e0041}" }).name, "Next");
+  assert.ok(shown(button("Buy ".repeat(80)), { accName: "Go" }).name.startsWith("Buy Buy") && shown(button("Buy ".repeat(80)), { accName: "Go" }).name.includes("… (Go)"));
+});
+
+test("a link that goes somewhere else by now isn't the same", () => {
+  const link = href => ({ ...button("More"), localName: "a", href });
+  assert.ok(!same(shown(link("https://a.example/2")), shown(link("https://a.example/1"))));
+  assert.ok(same(shown(link("https://a.example/1")), shown(link("https://a.example/1"))));
+});
+
+test("a card number is never typed, whatever the field is called", () => {
+  const field = { ...plain, role: "textbox", name: "Reference" };
+  assert.equal(refusal({ do: "type", text: "4111 1111 1111 1111" }, field, true), "private");
+  assert.equal(refusal({ do: "type", text: "2027 01 14" }, field, true), "");
 });

@@ -5534,6 +5534,24 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-banner")
         self.assertIn("Skink couldn't press “Show more”. Nothing was done.", flat(turns()[-1]))
 
+        # Stop holds for a step that was already on its way.
+        visit("/form")
+        folder = self.data_root / "service/native/permissions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={}, acting=dict(ceiling=3, origins={origin: dict(ceiling=4, useAsDefault=True)}))))
+        os.replace(folder / "new", folder / "grants.json")
+        before = len(turns())
+        press = step(refs("Send it")[0])
+        self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[press] * 8))]) + Keys.ENTER)
+        self.wait(lambda: len(did) >= 2, "it to be under way", timeout=30)
+        self.real_click(m, "[data-testid=item-stop]")
+        pressed = len(did)
+        self.wait(lambda: idle() or js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "cancelled", "it to stop", timeout=30)
+        time.sleep(1.5)
+        self.assertEqual(len(did), pressed, "a press came after Stop")
+        did.clear()
+        (folder / "grants.json").unlink()
+
         # Its buttons are never the ones that were shown, and they swap places.
         visit("/redraws")
         for _ in range(4):

@@ -5,7 +5,7 @@
  * words, so they hold in any language. They began as goose's
  * (ui/src/webPaneAct.ts). */
 
-import { conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+import { cardNumber, conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
@@ -14,7 +14,7 @@ const TIME_TYPES = new Set(["date", "time", "datetime-local", "month", "week"]);
 // Pressing Enter in these doesn't send the form they're in.
 const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
-const FACTS = ["role", "name", "under", "secret", "clickAlwaysAsks", "enterAlwaysAsks"];
+const FACTS = ["role", "name", "under", "secret", "goes", "clickAlwaysAsks", "enterAlwaysAsks"];
 const SHOW_MS = 400;
 
 /** What a click on `el` really uses: the button around an icon, or the field a label is for. */
@@ -58,33 +58,52 @@ export function alwaysAsks(el, key) {
   return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
 }
 
+// Without marks that nobody sees, or that turn the words around them.
+const clean = text => plain(text ?? "").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
+// Cut where it has to be, and it shows.
+const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
+const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+
 function headingAbove(el) {
-  let last;
+  let last = "";
   for (const heading of el.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")) {
     if (!(heading.compareDocumentPosition(el) & 4)) break; // 4: el follows it
-    if (heading.checkVisibility()) last = heading;
+    if (inView(heading)) last = clean(heading.innerText) || last;
   }
-  return last ? last.innerText.replace(/\s+/g, " ").trim().slice(0, 160) : "";
+  return cut(last, 160);
 }
 
-// A page can label a button "Show details" and write "Buy for $40" on it. The
-// person sees what's written, so that comes first when the label leaves it out.
+// A page can label a button "Show details" and write "Buy for $40" on it, or
+// name a field one thing for a screen reader and another beside it. The person
+// sees what's written, so that comes first when the label leaves it out.
 function seen(el, name, hidden) {
-  if (["input", "select", "textarea"].includes(el.localName) || el.isContentEditable) return name;
-  const words = plain(conceal(el.innerText ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)).slice(0, 100);
-  return !/[\p{L}\p{N}]/u.test(words) || plain(name).toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
+  const field = ["input", "select", "textarea"].includes(el.localName);
+  if (el.isContentEditable) return name;
+  const text = field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
+  const words = cut(clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), 100);
+  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
 }
 
 /** The element as it is now, or null if it can't be used or described. */
 export function describe(el, service, hidden) {
   if (!el?.isConnected) return null;
-  const acc = service.getAccessibleFor(el);
-  if (!acc) return null;
   // These words reach the AI and the question, so they hide what the outline hides.
   hidden ??= privateFields(el.ownerDocument);
-  const { role, name } = readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates, hidden);
-  if (!role) return null;
-  return { role: role.slice(0, 64), name: seen(el, name, hidden).slice(0, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(used(el)),
+  const read = of => {
+    const acc = service.getAccessibleFor(of);
+    return acc && readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates, hidden);
+  };
+  const about = read(el);
+  if (!about?.role) return null;
+  let name = seen(el, clean(about.name), hidden);
+  // Pressing a label presses what it's for, which may go by another name.
+  const target = used(el);
+  if (el.localName === "label" && target !== el) {
+    const other = clean(read(target)?.name);
+    if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
+  }
+  return { role: about.role.slice(0, 64), name: cut(name, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(target),
+    goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
 }
 
@@ -124,9 +143,9 @@ export function beside(el, hidden) {
   for (let place = el; place && !place.matches("body,main,[role=main],html"); place = place.parentElement) {
     const said = plain(place.innerText ?? "").replace(/\s+/g, " ").trim();
     if (said.length > 400) break;
-    words = said;
+    words = conceal(said, hidden, hidden.around.has(place) ? hidden.all : undefined);
   }
-  return conceal(words, hidden);
+  return words;
 }
 
 /** What each of these is now. null for any that can't be used. Changes nothing. */
@@ -144,7 +163,8 @@ export function same(now, expect) {
 /** Why a step may not run on a target that is what it was, or "". */
 export function refusal(step, now, approved) {
   const types = step.do === "type" || (step.do === "press" && ["Space", "Backspace", "Delete"].includes(step.key));
-  if (types && now.secret) return "private";
+  // A field the site doesn't mark as one for cards can still ask for a card.
+  if (types && (now.secret || cardNumber(step.text ?? ""))) return "private";
   if (approved === true) return "";
   if (step.do === "type") return /[\r\n]/.test(step.text) ? "now_asks" : "";
   if (step.do === "click" || step.key === "Space") return now.clickAlwaysAsks ? "now_asks" : "";
@@ -231,11 +251,16 @@ function press(target, key) {
 }
 
 /** Replaces what a rich text box holds, as execCommand does for a page's own toolbar. */
-async function write(target, text) {
+async function write(target, text, acting) {
   const { ownerDocument: doc } = target;
   doc.getSelection().selectAllChildren(target);
   const plain = value => value.replace(/\s+/g, " ").trim();
-  doc.execCommand(text ? "insertText" : "delete", false, text);
+  acting(true);
+  try {
+    doc.execCommand(text ? "insertText" : "delete", false, text);
+  } finally {
+    acting(false); // what's typed from here on is the person's
+  }
   // Some editors take the text themselves and show it a moment later.
   for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await sleep(25);
   return plain(target.innerText) === plain(text);
@@ -243,10 +268,10 @@ async function write(target, text) {
 
 /**
  * Does one step. `taken()` says whether the person has used the page since it
- * began. Between the last look at the target and the action nothing is awaited,
+ * began, and `stopped()` whether nobody waits for it any more. Between the last look at the target and the action nothing is awaited,
  * so the page's own scripts can't run in between.
  */
-export async function act(el, step, { expect, approved, taken, acting }) {
+export async function act(el, step, { expect, approved, taken, acting, stopped = () => false }) {
   const no = reason => ({ ok: false, reason });
   if (!validStep(step)) return no("failed");
   if (!el?.isConnected) return no("stale");
@@ -257,6 +282,7 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   const service = await tree([el]);
   if (!el.isConnected || doc.defaultView !== win) return no("stale");
 
+  if (stopped()) return no("failed");
   if (taken()) return no("page_in_use");
   const check = () => {
     const now = describe(el, service);
@@ -288,7 +314,7 @@ export async function act(el, step, { expect, approved, taken, acting }) {
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.
     if (step.do === "type") {
-      if (target.isContentEditable) return await write(target, step.text) ? { ok: true } : no("failed");
+      if (target.isContentEditable) return await write(target, step.text, acting) ? { ok: true } : no("failed");
       if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && (TEXT_TYPES.has(target.type) || TIME_TYPES.has(target.type))))) return no("not_text");
       // Tried on a copy first: Firefox empties a date box given anything else.
       const copy = target.cloneNode();

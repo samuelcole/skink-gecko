@@ -296,10 +296,13 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:ActStep": {
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
-        const epoch = this.#inputEpoch;
+        const epoch = this.#inputEpoch, stops = this.#stops;
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, acting: on => { this.#acting = on; } }));
+          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
+      case "Skink:ActStop":
+        this.#stops++;
+        return null;
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
@@ -352,6 +355,7 @@ export class SkinkPageChild extends JSWindowActorChild {
   #refs = new Map();
   #outlined = new Map(); // ref -> element, from the latest webpane_snapshot
   #nextRef = 1;
+  #stops = 0; // steps begun before the last one are given up
   #inputEpoch = 0;
 
   #describe(el) {
