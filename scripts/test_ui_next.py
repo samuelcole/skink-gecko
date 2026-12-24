@@ -11669,6 +11669,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertEqual(shows, [url.removeprefix("http://") for url in urls if url.endswith(("/hours.html", "/next.html"))], "each page once, in order")
                 self.assertEqual(showing(), last)
 
+        # What a restart would bring back, for the task that starts with `text`.
+        saved = lambda text: next(i.get("page") or None for i in json.loads((self.data_root / "items.json").read_text()) if i["text"].startswith(text))
+
         with self.subTest("used while the next one loads"):
             self.slow.clear()
             self.slow_requests.clear()
@@ -11683,6 +11686,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(1)
             self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/hours.html", "/hours.html"))
             self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+            self.wait(lambda: saved("Try using it") == f"{base}/hours.html", f"the page that stayed to be the one saved, not {saved('Try using it')}")
 
         with self.subTest("another address typed while the next one loads"):
             self.slow.clear()
@@ -11696,6 +11700,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(1)
             self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/next.html", "/next.html"))
             self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+            self.wait(lambda: saved("Try going elsewhere") == f"{base}/next.html", f"the typed page to be the one saved, not {saved('Try going elsewhere')}")
 
         # What's under the cover gets no keys and asks nothing until it shows.
         with self.subTest("covered"):
@@ -11734,6 +11739,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.slow.set()
                 time.sleep(1)
                 self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('pages')"), "it stays closed")
+                self.assertIsNone(saved(f"Try {name}"), "a page that never came isn't saved")
 
         with self.subTest("completed while a page is coming"):
             self.slow.clear()
