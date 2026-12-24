@@ -161,12 +161,14 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   test_memory_with_only_an_online_model, test_memory_after_an_online_model,
   test_memory_downloads_by_itself, test_memory_download_interrupted,
   test_memory_after_an_update, test_memory_that_cannot_start,
+  test_a_password_saved_before_an_update_stays_here,
   test_memory_over_the_network,
   test_no_room_for_memory: the real memory
   service, from the archive at SKINK_MEMORY_ARCHIVE (skipped without it).
   Only a release's notarized one will do: for any other, macOS puts a warning
-  on the screen. The update also needs a later version's,
-  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized.
+  on the screen. The two about an update also need a later version's,
+  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized. The two with an
+  online model use that one too, if it's there.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
   messages and what fits the new one, never the memories looked up for
   the earlier ones (Mac only).
@@ -754,7 +756,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
 
 
 class StandIn(BaseHTTPRequestHandler):
-    """An Otari server that keeps every request and always answers "Noted."."""
+    """An Otari server that keeps every request and always answers "Noted.".
+    Asked by the memory service whether to keep a message, it says yes, as typed,
+    and that each word starting with "secret-" is a password."""
 
     def log_message(self, *args):
         pass
@@ -813,7 +817,11 @@ class StandIn(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, reason in (({"role": "assistant", "content": getattr(self.server, "says", "Noted.")}, None), ({}, "stop")):
+        says = getattr(self.server, "says", "Noted.")
+        if "You decide whether a message a person typed" in body:
+            asked = json.loads(body)["messages"][-1]["content"]
+            says = json.dumps({"keep": True, "facts": [], "secrets": re.findall(r"\bsecret-\w+", asked if isinstance(asked, str) else json.dumps(asked))})
+        for delta, reason in (({"role": "assistant", "content": says}, None), ({}, "stop")):
             chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -986,6 +994,8 @@ class UINext(unittest.TestCase):
             else:
                 if memory == Path(os.environ.get("SKINK_MEMORY_ARCHIVE", "")).resolve():
                     self.require_notarized(memory)
+                elif memory == Path(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT", "")).resolve():
+                    self.put_memory(memory)
                 self.name_memory(app, memory)
                 extra_prefs = {**self.NO_DOWNLOADS, **extra_prefs}
         prefs = {
@@ -8554,7 +8564,14 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
 
+    def this_memory(self) -> Path:
+        """The service the pinned agent is made for. An earlier release's
+        refuses what the agent asks it when the AI is an online one."""
+        return Path(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT") or os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+
     def download_memory(self, m: Marionette, archive: Path) -> None:
+        if archive != Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve():
+            return self.wait_memory(m, "installed", UNPACKED)  # run_app put it there
         self.wait_memory(m, "failed", 30)
         self.serve_memory(m, archive)
         self.real_click(m, "[data-testid=memory-retry]")
@@ -8576,7 +8593,7 @@ class UINext(unittest.TestCase):
         """Someone who never gets the local model has memory too: it
         downloads, keeps what they say, and the next chat is given it. The
         shipped agent and the real memory service."""
-        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        archive = self.this_memory()
         server = self.stand_in()
         server.issues = "first-key"
         m = self.run_app(ui_next=True, memory=archive)
@@ -8599,7 +8616,7 @@ class UINext(unittest.TestCase):
     def test_memory_after_an_online_model(self):
         """What someone tells Otari, the local model recalls after a change to
         it, in the same window and agent, with the open item still open."""
-        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        archive = self.this_memory()
         self.open_shop()
         server = self.stand_in()
         server.issues = "first-key"
@@ -8846,6 +8863,45 @@ class UINext(unittest.TestCase):
         self.assertTrue(self.recalls(m, "updated"), "nothing was recalled after the update")
 
     @REAL_MEMORY
+    @unittest.skipUnless(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs SKINK_MEMORY_ARCHIVE_NEXT, a later version's archive")
+    def test_a_password_saved_before_an_update_stays_here(self):
+        """An earlier version's service saved whatever was said, passwords too.
+        After the update no online AI gets those words, to answer with or to
+        judge with. The AI on this computer still has them. A new password
+        isn't saved at all. SKINK_MEMORY_ARCHIVE is the earlier version."""
+        before, now = (Path(os.environ[name]).resolve(strict=True) for name in ("SKINK_MEMORY_ARCHIVE", "SKINK_MEMORY_ARCHIVE_NEXT"))
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, scripted_model=True, memory=before)
+        self.wait_agent_ready(m)
+        self.download_memory(m, before)
+        self.ask_scripted(m, "The code for my front door is secret-9031.")
+        self.assertTrue(self.kept("secret-9031"), "the earlier version saved it")
+        self.quit_app(m)
+        self.name_memory(self.root / APP_NAME, now)
+        self.put_memory(now)
+
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", UNPACKED)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "I prefer cedar shelves by my front door.")
+        self.assertIn("cedar", self.ask_online(m, server, "What do I like by my front door?"), "memory works with an online AI")
+        self.ask_online(m, server, "The code for my front door is new.")
+        self.ask_online(m, server, "What is the code for my front door?")
+        self.ask_online(m, server, "The code for my back door is secret-4417.")
+        self.wait(lambda: any("You decide whether" in r["body"] and "secret-4417" in r["body"] for r in self.chats(server)), "that to be judged", 30)
+        (self.output / "password-online.json").write_text(json.dumps([r["body"] for r in self.chats(server)], indent=1))
+        self.assertFalse([r["body"] for r in self.chats(server) if "9031" in r["body"]], "an online AI was given the old password")
+        self.use_local(m)
+        self.run_item(m, "What is the code for my front door? SHOW")
+        self.wait(lambda: "secret-9031" in m.execute_script("return document.getElementById('conversation-root').innerText"),
+                  "the AI on this computer to be given it", 60)
+        self.assertFalse(self.kept("secret-4417"), "a new password was saved")
+
+    @REAL_MEMORY
     def test_memory_over_the_network(self):
         """The whole download as a person gets it, but from this Mac's own
         address: Firefox fetches it, macOS marks it, and it runs."""
@@ -8912,11 +8968,6 @@ class UINext(unittest.TestCase):
         archive = archive and Path(archive).resolve(strict=True)
         m = self.run_app(ui_next=True, model=True, memory=archive or "stand-in")
         self.wait_agent_ready(m)
-        if archive:
-            self.quit_app(m)
-            self.put_memory(archive)
-            m = self.run_app(ui_next=True, model=True, again=True)
-            self.wait_agent_ready(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_memory(m, "installed", UNPACKED)
 
