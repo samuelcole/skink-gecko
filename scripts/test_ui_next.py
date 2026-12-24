@@ -2413,6 +2413,19 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not look()["busy"], "it to stop")
         self.assertEqual(look()["box"], "half")
 
+        # Open again, Escape stops Skink first, and only then closes it.
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the conversation over the page")
+        time.sleep(0.6)
+        self.real_type(m, field, Keys.ENTER)
+        self.wait(lambda: look()["busy"], "it to work")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: not look()["busy"], "Escape to stop it")
+        self.assertEqual(bar(), "up", "the first Escape doesn't close it")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: bar() == "away", "the second to close it")
+
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't
         in use: no user name or password, the hint again with no page, and
@@ -11954,7 +11967,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertEqual((there["off"], there["mat"]), ([5, 5, 5], False) if width == 1280 else ([-2, -2, -2], True), there)
                 shot(f"{width}-skink")
                 if width == 390 and there["bar"] == "up":
-                    self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+                    self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
                     self.wait(lambda: look()["bar"] == "away", "Skink put away")
                     time.sleep(0.6)
                     self.assertEqual(look()["end"], there["end"], "the button stays where it is")
