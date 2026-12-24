@@ -1213,8 +1213,6 @@ export function connect(window) {
     return route.provider + " · " + route.name;
   }
 
-  // A sign-in that was removed or replaced stops at once: the yes was for
-  // the old one.
   function closeAgent() {
     if (!proc) return;
     const [id, liveProc] = [channel, proc];
@@ -1223,6 +1221,8 @@ export function connect(window) {
     emit({ channel: id, type: "close" });
   }
 
+  // A sign-in that was removed or replaced stops at once: the yes was for
+  // the old one.
   const watchSignIns = {
     observe() {
       if (registry) registry.update(computeTools(panes.get(registry.sessionId)));
