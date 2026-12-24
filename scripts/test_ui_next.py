@@ -9786,7 +9786,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # A page that scrolls itself doesn't take the page. A press on its scroll bar does.
         (folder / "hours.html").write_text("""<!doctype html><title>hours</title><p style='height:30000px'>Long.</p><script>
             addEventListener("scroll", () => fetch("/scrolled"), { once: true });
-            addEventListener("mousedown", () => fetch("/pressed"));
+            // A page hears a press on its own scroll bar too. That one is past what it lays out.
+            addEventListener("mousedown", e => fetch(e.clientX >= document.documentElement.clientWidth ? "/pressed-bar" : "/pressed-page"));
             setInterval(() => scrollBy(0, 2), 50);</script>""")
         self.slow.clear()
         self.slow_requests.clear()
@@ -9803,7 +9804,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: told() == ["skink", "you"], "the scroll bar to take the page")
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
-        self.assertNotIn("/pressed", self.requests, "the press was on the page, not the scroll bar")
+        self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
