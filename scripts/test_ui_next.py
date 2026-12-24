@@ -6929,6 +6929,14 @@ class UINext(unittest.TestCase):
         self.assertIn(f'A page is already open: {host}/rooms.html, "Reading rooms"', message)
         self.assertNotIn("hours.html", body)
 
+        # A site that changes page without loading one: its new address and title.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '/rooms/quiet?seat=7702'); document.title = 'Quiet room'")
+        self.wait(lambda: title() == "Quiet room", "the page's new title")
+        body, message = sent("And here?")
+        self.assertIn(f'A page is already open: {host}/rooms/quiet, "Quiet room"', message)
+        self.assertNotIn("7702", body)
+
         # Closed: nothing is left of either page.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not title(), "the page to close")
