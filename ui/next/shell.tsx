@@ -1067,10 +1067,10 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
     <li ref={rowRef} data-row={`s:${id}`} data-testid="suggestion" className="skink-suggestion">
       <fieldset disabled={disabled}>
         <legend className="skink-visually-hidden">Suggestion: {name}</legend>
-        <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => settle(() => list.accept(id))}>
+        <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} aria-describedby={reason ? `reason-${id}` : undefined} onClick={() => settle(() => list.accept(id))}>
           <span data-testid="suggestion-name">{name}</span>
           {reason && (
-            <small data-testid="suggestion-reason" className="skink-item-note">
+            <small id={`reason-${id}`} data-testid="suggestion-reason" className="skink-item-note">
               {reason}
             </small>
           )}

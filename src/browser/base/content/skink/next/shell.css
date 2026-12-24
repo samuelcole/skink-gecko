@@ -860,6 +860,11 @@
   color: var(--dismiss);
 }
 
+/* Why it's offered, on a line of its own. */
+.skink-suggestion small {
+  display: block;
+}
+
 .skink-suggestion svg {
   width: 10px;
   height: 10px;

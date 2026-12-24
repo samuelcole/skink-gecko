@@ -4177,6 +4177,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
                          "You mentioned this on Tuesday.")
+        self.assertEqual(m.execute_script("""
+            const reason = document.querySelector('[data-testid=suggestion-reason]'), button = reason.closest('button');
+            const name = button.querySelector('[data-testid=suggestion-name]');
+            return [reason.getBoundingClientRect().top >= name.getBoundingClientRect().bottom - 1,
+                    button.ariaDescribedByElements?.[0] === reason || button.getAttribute('aria-describedby') === reason.id];
+        """), [True, True], "the reason is under the name, and read out with it")
         self.assertEqual(self.rows(m), [], "dismissing adds nothing")
         self.assertFalse((self.data_root / "prompts.log").exists(), "nothing may run until it's started")
 
