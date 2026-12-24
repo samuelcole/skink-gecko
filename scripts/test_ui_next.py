@@ -11432,7 +11432,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 if take:
                     before = turns()
                     self.real_click(m, ".skink-work")
-                    self.wait(lambda: idle() and turns() == before + 1, "Skink to go on", timeout=60)
+                    # Its turn shows a moment before it's under way, so wait for its answer.
+                    answered = lambda: m.execute_script("return !!document.querySelector('[data-testid=turn]:last-child [data-testid=turn-text]')")
+                    self.wait(lambda: turns() == before + 1 and answered() and idle(), "Skink to go on", timeout=60)
 
     def test_a_page_you_use_is_yours_until_you_write_again(self):
         """What the agent is told, and which input counts."""
