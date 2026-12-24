@@ -292,7 +292,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held: unsentIn(heldRef.current) };
+  // Asked each time, since the next list takes them without a render here.
+  const held = useCallback(() => unsentIn(heldRef.current), []);
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1527,7 +1529,7 @@ function ListScreen({
   memoryHidden: boolean;
   replaceAgent: () => Promise<void>;
   /** Replies on their way from one agent to the next, by item id. */
-  held: Record<string, string>;
+  held: () => Record<string, string>;
   /** Changes on New Task (Command-T): the box takes the keyboard fresh,
    * rather than selecting a page's address the way a plain click would. */
   fresh: number | undefined;
@@ -1661,7 +1663,7 @@ function ListScreen({
   const address = usePageAddress();
   // Half of the page's own address isn't words.
   const typed = address && !/\s/.test(draft) && addressOver(address, draft) ? "" : draft;
-  useUnsent(agent?.client ?? null, { new: typed, items: together(held, together(list?.unsent() ?? {}, replies)) }, saved => {
+  useUnsent(agent?.client ?? null, { new: typed, items: together(held(), together(list?.unsent() ?? {}, replies)) }, saved => {
     // At once: a window closing first would save the boxes as they were.
     flushSync(() => {
       setDraft(current => putBack(saved.new, current));
