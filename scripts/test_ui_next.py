@@ -985,7 +985,7 @@ class UINext(unittest.TestCase):
         while time.monotonic() < deadline:
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
@@ -8657,21 +8657,33 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
 
         def windows():
-            return m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => [w.document.documentElement.getAttribute("windowtype"),
-                w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+            # A window that's still loading has no root element, so nothing says yet what kind it is.
+            found = []
+
+            def loaded():
+                found[:] = m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement &&
+                    [w.document.documentElement.getAttribute("windowtype"), w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+                return all(found)
+
+            self.wait(loaded, "every window to load")
+            return found
 
         kinds = lambda: [kind for kind, _ in windows()]
 
         def close_all(keep=("skink:app",)):
+            windows()  # once they've loaded, so that Skink's own is never mistaken for another
             m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
-                if (!arguments[0].includes(w.document.documentElement.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
+                if (!arguments[0].includes(w.document.documentElement?.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
             self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
 
         def find_skink():
             for handle in m.chrome_window_handles:
-                m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
-                    return True
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
             return False
 
         problems = []
@@ -8744,7 +8756,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             hidden.setTimeout(() => skink.close(), 0);
             hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
-        if find_skink():
+        deadline = time.monotonic() + 15
+        while not (found := find_skink()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
         else:
@@ -8860,7 +8875,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             for handle in m.chrome_window_handles:
                 try:
                     m.switch_to_window(handle)
-                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and asking():
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and asking():
                         return True
                 except errors.MarionetteException:
                     pass  # still opening or closing
