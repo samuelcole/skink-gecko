@@ -96,6 +96,7 @@ const pushedEvents = new Set([
   ...matchAll(parentSource, pushedEventPattern),
   ...matchAll(parentSource, /\bthis\.send\(\s*"([^"]+)"/g),
   ...serviceSources.flatMap(({ text }) => matchAll(text, pushedEventPattern)),
+  ...matchAll(hostSource, /\bemit\(\{\s*pane\s*:\s*"([^"]+)"/g),
 ]);
 
 function isKnownAction(name) {

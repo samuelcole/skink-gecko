@@ -1546,10 +1546,18 @@ export function connect(window) {
         // refuse starting: that's the agent's own background load to
         // report, not this host's (the comment above). Only an online
         // provider can still refuse here, before anything is spawned.
-        let problem = provider ? "Could not open " + provider + ". Check your sign-in." : null;
+        let server = null;
+        // The window offers to sign in again there. It hears of that first.
+        const cantSignIn = () => {
+          emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server] });
+          return "Skink couldn’t sign in to " + provider + ".";
+        };
+        let problem = !!provider;
         try {
-          if (provider) online = await onlineRoute({ ...(provider === "Otari" ? asOtari(savedGateway()) : {}), provider });
-          if (online) problem = null;
+          const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
+          if (saved.destination) server = new URL(saved.destination).origin;
+          if (provider) online = await onlineRoute({ ...saved, provider });
+          if (online) problem = false;
         } catch {
           // Not signed in, or nothing readable was saved.
         }
@@ -1557,7 +1565,7 @@ export function connect(window) {
         if (problem) {
           attempt = null;
           channel = null;
-          throw new Error(problem);
+          throw new Error(cantSignIn());
         }
         // Resolves as soon as there is a process to stop, before it says it is ready.
         const { promise: spawned, resolve: onSpawn } = Promise.withResolvers();
@@ -1582,10 +1590,10 @@ export function connect(window) {
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
           // failure has none of those to give, so it throws empty.
-          throw new Error(error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
+          throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
-            : online && !(error instanceof NotStarted) ? "Could not open " + provider + ". Check your sign-in."
+            : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
         }
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it

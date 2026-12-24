@@ -86,6 +86,9 @@ function createFakeHost() {
     pushIncomingLink(url: string) {
       deliver?.({ pane: "incomingLink", args: url });
     },
+    pushSignInNeeded(place: string, server: string | null) {
+      deliver?.({ pane: "signInNeeded", args: [place, server] });
+    },
   };
 }
 
@@ -175,6 +178,29 @@ test("open refused with a message: that message reaches the phase, and links sti
     ["unavailable", "Skink needs your OK to use Otari."],
   ]);
   assert.equal(fake.nextLinkCount, 1, "an unavailable agent must still arm the first link request");
+});
+
+test("open refused over a sign-in: where to sign in again comes with the message", async () => {
+  const fake = createFakeHost();
+  const wire = new SkinkWireClient(createInProcessTransport(fake.host));
+  const phases: unknown[][] = [];
+  boot(wire, {
+    onPhase: (...phase) => phases.push(phase),
+    onReady: () => assert.fail("must not reach a session"),
+    onPermissionRequest: () => {},
+    onModelState: () => {},
+    onIncomingLink: () => {},
+  });
+  await tick();
+  fake.pushSignInNeeded("otari", "https://otari.example");
+  fake.rejectOpen(fake.channelId(), new Error("Skink couldn’t sign in to Otari."));
+  await tick();
+  await tick();
+
+  assert.deepEqual(phases, [
+    ["connecting"],
+    ["unavailable", "Skink couldn’t sign in to Otari.", { place: "otari", server: "https://otari.example" }],
+  ]);
 });
 
 test("open refused with no message (a generic local failure): no message reaches the phase either", async () => {

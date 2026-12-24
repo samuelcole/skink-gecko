@@ -152,3 +152,20 @@ test("the server offered is the last one, and Otari's own is at its new address"
     assert.equal(offeredServer(["https://otari.ai", server]), server);
   }
 });
+
+test("signing in again opens the question at that place, until something is chosen or it's closed", async () => {
+  const { choice, calls } = setup();
+  const at = { place: "otari" as const, server: "https://otari.example" };
+  choice.change(at);
+  assert.deepEqual([choice.getSnapshot().asking, choice.at], [true, at]);
+  choice.cancel();
+  choice.change();
+  assert.equal(choice.at, null);
+  choice.cancel();
+  choice.change(at);
+  const chosen = choice.choose("otari", "https://typed.example");
+  calls[0].end.resolve(false);
+  await chosen;
+  // Asked again, at what was typed rather than where it first opened.
+  assert.deepEqual([choice.getSnapshot().asking, choice.at], [true, null]);
+});

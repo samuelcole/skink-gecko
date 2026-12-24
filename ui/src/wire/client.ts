@@ -405,6 +405,10 @@ export class SkinkWireClient {
     /** Pushed while installing the local model (`pane:"modelProgress", args:[text]`). */
     onModelProgress: (handler: (text: string) => void): Unsubscribe =>
       this.on("modelProgress", args => handler((args as [string])[0])),
+    /** Pushed just before `open` is refused because the saved sign-in is
+     * missing or no longer works (new UI only). */
+    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null) => void): Unsubscribe =>
+      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null]))),
   };
 
   // --- settings / app ----------------------------------------------------

@@ -283,6 +283,8 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 
 **Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
 
+**When Skink's AI can't start,** a line above the list says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. It never blames a sign-in that works, and what was typed stays.
+
 **Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
 
 **The picture while Skink opens** is the only illustration, and it shows only while Skink is really loading. It's never held on screen for effect.
