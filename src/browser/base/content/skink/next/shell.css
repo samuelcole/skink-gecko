@@ -778,6 +778,8 @@
   --between: clamp(8px, 15vw - 204px, 12px);
   display: flex;
   flex-wrap: wrap;
+  align-items: start;
+  align-content: start;
   column-gap: var(--between);
   margin-inline: -24px -6px;
   opacity: 0;
@@ -788,6 +790,55 @@
   flex: 1 1 0;
   max-width: 24px;
   margin-inline-end: calc(-1 * var(--between));
+}
+
+/* Remove's question takes the place of what was there: each word is held to the
+   width of the one before it, so Keep is under a pointer that pressed Remove.
+   Delete is wider than Edit, and grows to the left. */
+.skink-in-place {
+  position: relative;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.skink-held {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-in-place button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  min-width: 100%;
+  text-align: start;
+}
+
+/* One that was just completed says so beside its Undo, with nothing to point
+   at first. */
+.skink-item[data-state="done"] .skink-item-second {
+  display: flex;
+  column-gap: 12px;
+}
+
+.skink-item[data-state="done"] .skink-item-note {
+  padding: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions {
+  margin: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions::before {
+  display: none;
+}
+
+.skink-pane-root .skink-found-heading {
+  margin: 12px 0 4px;
+  padding-inline-start: 10px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: inherit;
 }
 
 /* Why something failed stays on show, so there they go under it. */
@@ -810,15 +861,15 @@
   text-underline-offset: 2px;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions {
   opacity: 1;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions button {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions button {
   pointer-events: auto;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
   visibility: hidden;
 }
 
@@ -985,7 +1036,7 @@
 }
 
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
-:root .skink-list[data-home] .skink-item:not([data-state="done"]) .skink-item-name {
+:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
   color: var(--ink);
   font-weight: 500;
 }
@@ -1012,8 +1063,9 @@
     }
 
     /* The status, and what a row can do, are at its right end. Why something
-       failed is too long for that, and stays under the name. */
-    & .skink-item-body:not(:has(.skink-item-note-full)) {
+       failed is too long for that, and stays under the name. So do the words
+       a completed task was found by. */
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) fit-content(55%);
       align-items: start;
@@ -1024,7 +1076,7 @@
       font-size: 13px;
     }
 
-    & .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-second {
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-second {
       line-height: 24px;
       text-align: end;
     }
@@ -1038,12 +1090,22 @@
       margin-inline: 0;
     }
 
-    & .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-actions {
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-actions {
       justify-content: flex-end;
     }
 
     & .skink-item-actions::before {
       content: none;
+    }
+
+    & .skink-item[data-state="done"] .skink-item-second {
+      justify-content: flex-end;
+    }
+
+    & .skink-found-heading {
+      margin-block-start: 18px;
+      padding-inline-start: 24px;
+      font-size: 13px;
     }
 
     & .skink-row-memory {
@@ -1930,11 +1992,16 @@
     display: none;
   }
 
-  :is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+  :is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
     visibility: visible;
   }
 
-  .skink-pane-root .skink-item-actions button {
+  .skink-item[data-state="done"] .skink-item-actions {
+    margin-inline-start: auto;
+  }
+
+  .skink-pane-root .skink-item-actions button,
+  .skink-in-place {
     min-height: 24px;
     pointer-events: auto;
   }
@@ -2096,6 +2163,11 @@
       top: 2px;
       width: 4px;
       height: 8px;
+    }
+
+    & .skink-pane-root .skink-found-heading {
+      padding-inline-start: 17px;
+      font-size: 13px;
     }
 
     & .skink-item-mark {

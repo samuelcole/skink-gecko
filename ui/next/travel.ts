@@ -111,7 +111,7 @@ function words(copy: HTMLElement): HTMLElement[] {
 }
 
 /** What a list scrolls in: it isn't the same element in the middle as beside a page. */
-function scroller(list: HTMLElement): HTMLElement {
+export function scroller(list: HTMLElement): HTMLElement {
   let at: HTMLElement | null = list;
   while (at && !/auto|scroll/.test(getComputedStyle(at).overflowY)) at = at.parentElement;
   return at ?? document.documentElement;
@@ -221,8 +221,14 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
     moves.forEach(move => move.cancel());
     layer.remove();
     list.classList.remove("skink-rows-travelling");
+    window.removeEventListener("pointerdown", end, true);
+    window.removeEventListener("resize", end);
   };
   travelling.set(list, end);
+  // The copies don't change, so what a press does, or where a new size puts
+  // the rows, would be out of sight until they've gone.
+  window.addEventListener("pointerdown", end, true);
+  window.addEventListener("resize", end);
   void Promise.allSettled(moves.map(move => move.finished)).then(end);
 }
 
