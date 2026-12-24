@@ -30,13 +30,14 @@ let shown = null;
 let viewing = null;
 const find = createFind();
 const front = new Map();
-// Tasks that have had a page: their conversation stays beside it, also after it closes.
-const paged = new Set();
+// The page Skink is opening for a task, or last tried to, until its answer ends.
+// Its place stays open that long, whatever happens to the pages in between.
+const coming = new Map();
 // The task the last render drew.
 let drawn = null;
 
-/* When a page opens beside a conversation that had the open space, its box to
-   type in eases to its place on the right, and the words and the page fade in.
+/* When a page opens beside a conversation that had the open space, or closes,
+   its box to type in eases to its new place, and the words and the page fade in.
    Only drawing: everything is already where it belongs, so typing never waits.
    Call it before the change, and what it returns after. */
 function replyTravels() {
@@ -57,6 +58,48 @@ function replyTravels() {
   };
 }
 const closedPanes = new WeakMap(); // the pane each closed page was in
+
+/* While Skink opens a page, what the pane goes through isn't shown: nothing
+   yet, a page that isn't there, or a new one that hasn't painted. A picture of
+   the page from before stands in for it, or, without one, the empty mat. It's
+   the background of #panes, so a click on it reaches no page. */
+const PICTURE = "skink-page-before";
+const isBlank = b => !b.currentURI || b.currentURI.spec === "about:blank";
+
+function cover(b) {
+  if (b.skinkCovered) return;
+  b.skinkCovered = true;
+  render();
+}
+
+function uncover(b) {
+  if (!b.skinkCovered) return;
+  b.skinkCovered = false;
+  render();
+}
+
+function drawCover() {
+  const covered = !!shown?.skinkCovered;
+  for (const b of panes.children) {
+    b.style.opacity = b === shown && covered ? "0" : "";
+    b.style.pointerEvents = b === shown && covered ? "none" : "";
+  }
+  const picture = covered ? shown.skinkPicture : null;
+  document.mozSetImageElement(PICTURE, picture ?? null);
+  panes.style.backgroundImage = picture ? `-moz-element(#${PICTURE})` : "";
+}
+
+// The page a pane has just gone to is shown once it has painted, if it's there.
+async function showOncePainted(b) {
+  const page = b.browsingContext?.currentWindowGlobal;
+  let there = false;
+  try {
+    there = await page.getActor("SkinkPage").sendQuery("Skink:Painted");
+  } catch {
+    // Gone, or not a web page: the end of the hold shows what's there.
+  }
+  if (there && b.skinkHeld && b.browsingContext?.currentWindowGlobal === page) uncover(b);
+}
 const notices = createNotices({
   viewing: () => viewing,
   focusPage: () => shown?.focus(),
@@ -115,6 +158,10 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       // A page that failed to load isn't one to come back to.
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
         if (!b.skinkHeld) landed(b, uri);
+      }
+      if (webProgress.isTopLevel && b.skinkHeld && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+        cover(b);
+        if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
       }
       if (webProgress.isTopLevel && b === shown) tellAddress();
     },
@@ -221,10 +268,13 @@ window.addEventListener("DOMWindowClose", e => {
 
 /* The address of the page on show, for the box above it. It comes from the
    browser, never from the page: where the page really is, not where it's going,
-   without a user name or password. https:// goes without saying. */
+   without a user name or password. https:// goes without saying. A picture of
+   the page from before has that page's address. Only an empty place has the
+   address of what's coming. */
 function address() {
-  const uri = shown?.currentURI;
-  if (!uri || uri.spec === "about:blank") return null;
+  const empty = !shown || isBlank(shown) || (shown.skinkCovered && !shown.skinkPicture);
+  const uri = empty ? coming.get(viewing) : shown.skinkCovered ? shown.skinkPictureOf : shown.currentURI;
+  if (!uri) return null;
   const safe = Services.io.createExposableURI(uri);
   let site = "";
   try {
@@ -244,7 +294,7 @@ const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", 
 
 /* Who has the page on show, Skink or the person, and since when. Null without
    a page, or beside no task. SkinkUIHost decides (holderOf). */
-const holder = () => (shown && viewing !== null && host.holderOf?.(viewing)) || null;
+const holder = () => ((shown || coming.has(viewing)) && viewing !== null && host.holderOf?.(viewing)) || null;
 let toldHolder = null;
 function tellHolder() {
   const now = holder();
@@ -265,15 +315,15 @@ function render() {
     b.docShellIsActive = on;
     b.renderLayers = on;
   }
-  const any = !!shown;
+  const any = !!shown || coming.has(viewing);
+  drawCover();
   panes.hidden = !any;
   find.follow(shown);
   document.documentElement.toggleAttribute("pages", any);
-  if (any && viewing !== null) paged.add(viewing);
   const root = document.documentElement;
-  const beside = any || paged.has(viewing);
+  const beside = any;
   // Only for the task on show: another one's conversation is new, not moved.
-  const moves = beside && !root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
+  const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
   const travelled = moves ? replyTravels() : null;
   root.toggleAttribute("beside", beside);
   travelled?.();
@@ -396,8 +446,11 @@ const host = {
       frontChanged(task);
     }
     front.delete(from);
+    if (coming.has(from)) {
+      coming.set(task, coming.get(from));
+      coming.delete(from);
+    }
     if (from !== null) {
-      if (paged.delete(from)) paged.add(task);
       if (viewing === from) viewing = task;
       if (drawn === from) drawn = task;
     }
@@ -408,7 +461,7 @@ const host = {
       host.close(String(b.browserId));
     }
     front.delete(task);
-    paged.delete(task);
+    if (coming.delete(task)) render();
     notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {
@@ -433,11 +486,42 @@ const host = {
   // later hold on the same page takes over from this one.
   hold(b) {
     const held = (b.skinkHeld = {});
+    if (isBlank(b)) cover(b);
     return good => {
       if (b.skinkHeld !== held) return;
       b.skinkHeld = null;
       if (good) landed(b, b.currentURI);
+      uncover(b);
+      b.skinkPicture = b.skinkPictureOf = null;
     };
+  },
+  // Skink is opening a page for a task: its place opens now and stays until noneComing().
+  expect(task, uri) {
+    coming.set(task, uri);
+    render();
+  },
+  noneComing() {
+    if (!coming.size) return;
+    coming.clear();
+    render();
+  },
+  // Keeps how a pane looks now, for while the next page isn't ready to be seen.
+  async picture(b) {
+    if (b !== shown || b.skinkCovered || isBlank(b)) return;
+    const page = b.browsingContext?.currentWindowGlobal;
+    const of = b.currentURI;
+    try {
+      const bitmap = await page.drawSnapshot(null, window.devicePixelRatio, "white");
+      if (b.browsingContext?.currentWindowGlobal !== page) return bitmap.close();
+      const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("bitmaprenderer").transferFromImageBitmap(bitmap);
+      b.skinkPicture = canvas;
+      b.skinkPictureOf = of;
+    } catch {
+      // The empty mat stands in for it.
+    }
   },
   // The agent's page comes to the front of the panes, without raising the window.
   reveal(b) {
@@ -445,7 +529,9 @@ const host = {
       show(b);
     }
   },
-  close(id) {
+  // `failed`: nothing was there, and Skink may try another. Anyone else who
+  // closes a task's last page closes its place too.
+  close(id, { failed = false } = {}) {
     const b = host.find(id);
     if (b.skinkChat) {
       b.skinkChat.stop();
@@ -464,6 +550,7 @@ const host = {
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
     if (shown === b) shown = front.get(viewing) ?? null;
+    if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
     if (typing) shown?.focus();
   },

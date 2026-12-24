@@ -451,6 +451,7 @@ export function connect(window) {
       },
       userActed() {
         // SkinkAgent keeps how the page was last used; inUse() asks it.
+        this.onUse?.();
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -563,7 +564,7 @@ export function connect(window) {
     if (index < 0) {
       failing = session;
       try {
-        window.skinkPaneHost.close(String(browser.browserId));
+        window.skinkPaneHost.close(String(browser.browserId), { failed: true });
       } finally {
         failing = null;
       }
@@ -685,6 +686,7 @@ export function connect(window) {
 
   function endTurn() {
     turn = null;
+    window.skinkPaneHost?.noneComing();
     tellHolder();
   }
 
@@ -709,13 +711,33 @@ export function connect(window) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
+    window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
     const settle = window.skinkPaneHost.hold(browser);
     let there;
+    // Used while the next page is still on its way: the one on show stays.
+    const before = browser.browsingContext?.currentWindowGlobal;
+    const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
+    let taken = null;
+    pane.onUse = () => {
+      if (taken || !stillBefore() || !(taken = inUse(session))) return;
+      browser.stop();
+    };
     try {
-      const { there: found, ...reply } = await visit(session, pane, url, signal);
+      await window.skinkPaneHost.picture(browser);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (taken && stillBefore()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
+      const { there: found, ...reply } = await visit(session, pane, url, signal, () => taken && stillBefore());
+      if (taken && stillBefore()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
       there = found;
       return reply;
     } finally {
+      pane.onUse = null;
       if (there === undefined) isThere(browser).then(settle, () => settle(false));
       else settle(there);
     }
@@ -723,7 +745,7 @@ export function connect(window) {
 
   // Opens the page for openPane(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
-  async function visit(session, pane, url, signal) {
+  async function visit(session, pane, url, signal, kept) {
     let browser, before, within;
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
@@ -733,6 +755,7 @@ export function connect(window) {
       return { text: "The page pane isn't ready.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
+    if (kept()) return {};
     if (!browser.isConnected || pane.browser !== browser) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
