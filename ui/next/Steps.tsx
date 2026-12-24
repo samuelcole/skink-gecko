@@ -15,8 +15,9 @@ function Step({ call }: { call: ToolCallView }) {
 }
 
 /** What Skink did, under its answer. More than one step that worked, with any
- * failed tries before them, is one line that opens. The rest is always on show. */
-export function Steps({ calls }: { calls: ToolCallView[] }) {
+ * failed tries before them, is one line that opens. The rest is always on show.
+ * `doing` is what it's taking up again, before its first step. */
+export function Steps({ calls, doing }: { calls: ToolCallView[]; doing?: string }) {
   const [open, setOpen] = useState(false);
   const list = useId();
   const all = eachStep(calls);
@@ -39,6 +40,7 @@ export function Steps({ calls }: { calls: ToolCallView[] }) {
         </>
       )}
       <ul>
+        {doing && <li data-testid="doing">{doing}</li>}
         {(folds ? shown : all).map(call => (
           <Step key={call.id} call={call} />
         ))}

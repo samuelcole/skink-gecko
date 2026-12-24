@@ -128,6 +128,11 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
+- test_no_open_page_is_named_with_nothing_shown,
+  test_the_open_page_is_named_and_updates_after_navigation: the local model is
+  told which page is open beside its chat, and only then.
+- test_handing_the_page_back: the window knows who has the page, and handing it
+  back opens what Skink had left, also after a restart.
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
@@ -6941,6 +6946,200 @@ class UINext(unittest.TestCase):
                             f"the request wasn't kept: {[r['content'] for r in records]}")
             self.assertNotEqual(after.strip(" ."), "cedar")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_no_open_page_is_named_with_nothing_shown(self):
+        """With no page open beside the chat, the local model's prompt
+        doesn't claim one is. A message that is exactly "REPORT_PROMPT"
+        makes the scripted model (memory.cpp) echo back the real prompt
+        Session::turn() built, hint() included."""
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.run_item(m, "REPORT_PROMPT")
+        self.wait(lambda: len(said()) > 0, "the echoed prompt")
+        self.assertIn("Today is", said()[-1], "the note that would name a page isn't there at all")
+        self.assertNotIn("A page is already open", said()[-1], said()[-1])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_open_page_is_named_and_updates_after_navigation(self):
+        """The local model's prompt names the page already open beside the
+        chat, by host and title, and the current one once it's navigated —
+        never a page that's since been replaced. Fails on main, which never
+        tells the model a page is open at all."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "first.html").write_text("<!doctype html><title>First Page</title><p>one")
+        (folder / "second.html").write_text("<!doctype html><title>Second Page</title><p>two")
+        (folder / "broken.html").write_text("""<!doctype html><title>Broken Tool</title><p>three<script>
+            document.modelContext.registerTool({name: 'hours', description: 'Opening hours \\ud83d',
+                inputSchema: {type: 'object', properties: {}}, async execute() { return 'ok'; }});</script>""")
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_port}"
+        first, second = f"http://{host}/first.html", f"http://{host}/second.html"
+
+        # Launched with the page already open beside the list, as a delivered
+        # link would leave it. The first item opened takes it.
+        m = self.run_app(ui_next=True, scripted_model=True, url=first)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == first,
+                   "the pane to show the first page")
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script(
+            "const el = document.querySelector('[data-testid=add-input]'); return !!el && !el.disabled;"),
+            "the list's box to be enabled alongside the opened page")
+        said = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def report():
+            before = len(said())
+            if before:  # the same item, whose page it is
+                self.real_type(m, "[data-testid=composer-input]", "REPORT_PROMPT" + Keys.ENTER)
+            else:
+                self.run_item(m, "REPORT_PROMPT")
+            self.wait(lambda: len(said()) > before, "the echoed prompt")
+            return said()[-1]
+
+        prompt = report()
+        self.assertIn(host, prompt, prompt)
+        self.assertIn("First Page", prompt, prompt)
+
+        # Navigated: the next turn names the new page, not the one it replaced.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[second])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page",
+                   "the second page")
+        prompt = report()
+        self.assertIn("Second Page", prompt, prompt)
+        self.assertNotIn("First Page", prompt, prompt)
+
+        # Half an emoji, which a page can have in its title, doesn't stop the chat.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.title = 'Third \\\\ud83d Page \\ud83d'")
+        self.wait(lambda: "Third" in m.execute_script("return window.skinkPaneHost.selected().contentTitle"), "the new title")
+        prompt = report()
+        self.assertIn("Third", prompt, prompt)
+        # Nor does half of one in what a page says about its own tool.
+        go = lambda url: m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[url])
+        go(f"http://{host}/broken.html")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;""") == 1, "the page to offer its tool")
+        prompt = report()
+        self.assertIn("Broken Tool", prompt, prompt)
+        go(second)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page", "the second page again")
+
+        # Another item is never told of this one's page.
+        shown = len(self.rows(m))
+        self.add_item(m, "REPORT_PROMPT")
+        self.wait(lambda: len(self.rows(m)) == shown + 1, "the second item")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the second item to finish")
+        self.real_click(m, f"[data-testid=item]:nth-child({shown + 1}) [data-testid=item-open]")
+        self.wait(lambda: len(said()) == 1, "the second item's own conversation")
+        self.assertIn("Today is", said()[-1])
+        self.assertNotIn("A page is already open", said()[-1], said()[-1])
+
+        # Nor is an item told of a page that didn't load.
+        self.real_click(m, f"[data-testid=item]:nth-child({shown}) [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Second Page",
+                   "the first item's page again")
+        with socket.socket() as gone:
+            gone.bind(("127.0.0.1", 0))
+            closed = f"http://127.0.0.1:{gone.getsockname()[1]}/"
+        go(closed)
+        self.wait(lambda: m.execute_script("""
+            return window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.documentURI.spec""").startswith("about:neterror"),
+                   "the page that says it couldn't load")
+        prompt = report()
+        self.assertIn("Today is", prompt)
+        self.assertNotIn("A page is already open", prompt, prompt)
+
+    def test_an_online_turn_learns_only_that_a_page_is_open(self):
+        """The browser offers the open page to every agent turn; the agent tells
+        an online model only that a page is open. So this checks both halves
+        for the same message: this chat's own tools/list named the page, and
+        what's sent to the provider says one is open, without its address or
+        title."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "page.html").write_text("<!doctype html><title>Secret Page Title</title><p>hello")
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_port}"
+        url = f"http://{host}/page.html"
+
+        gateway = self.stand_in()
+        # Launched local-first (no gateway prefs yet), same as restart():
+        # the shell must not attempt Otari before the sign-in below exists,
+        # or onlineRoute()'s gatewayIdentity() check fails it immediately.
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        composer = "[data-testid=add-input]"
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
+                   "the shell without a choice")
+        self.sign_in(m, gateway, "test-key")
+        # Keep what each tools/list says about the open page.
+        m.execute_script("""
+            const { SkinkPagesServer } = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.skinkTestOffered = [];
+            SkinkPagesServer.bindRegistry = function(registry, frame, openPage) {
+                return bind.call(this, registry, frame, () => {
+                    const page = openPage();
+                    SkinkPagesServer.skinkTestOffered.push(page);
+                    return page;
+                });
+            };
+        """)
+        offered = lambda: m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.skinkTestOffered;""")
+        # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
+        # saved yes for this exact account skips the dialog, which nothing
+        # here could otherwise click.
+        m.execute_script("""
+            const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const account = gatewayIdentity(arguments[0]);
+            Services.prefs.setStringPref("skink.next.onlineYes",
+                JSON.stringify({provider: "Otari", destination: arguments[0], account}));
+            window.__skinkRestartMarker = true;
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            Services.prefs.setStringPref("skink.agent.model", "--gateway");
+            Services.tm.dispatchToMainThread(() => window.location.reload());
+        """, script_args=[gateway.api])
+        self.wait(lambda: m.execute_script(
+            f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
+            "the shell to reload with the Otari choice")
+        self.wait_agent_ready(m)
+        # Arrives as a link from outside does, so the chat started next takes
+        # it. A page from skinkPaneHost.open() belongs to no chat.
+        m.execute_script("""
+            const { skinkLinks } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.pending.push(arguments[0]);
+            links.ready();
+        """, script_args=[url])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Secret Page Title",
+                   "the page beside the list")
+        self.assertEqual(gateway.requests, [], "nothing should have been asked yet")
+        self.run_item(m, "What does this page say?")
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length") == 1, "the answer")
+
+        self.assertIn({"host": host, "title": "Secret Page Title"}, offered(),
+                      "the page was never offered to this chat, so the check below would prove nothing")
+        self.assertTrue(any("What does this page say?" in r["body"] for r in gateway.requests), "the message went elsewhere")
+        self.assertTrue(any("A page is open beside this chat" in r["body"] for r in gateway.requests), "it wasn't told that a page is open")
+        for request in gateway.requests:
+            for private in (host, "Secret Page Title", "page.html"):
+                self.assertNotIn(private, request["body"], request["body"])
+
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
         starting."""
@@ -9351,7 +9550,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
-        used = []
+        used, looked = [], threading.Event()
 
         class Shop(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -9363,6 +9562,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 tool = lambda name, more: (f"document.modelContext.registerTool({{name: '{name}', description: '{name}',"
                                            f"inputSchema: {{type: 'object', properties: {{}}}}, {more}"
                                            f"async execute() {{ await fetch('/used/{name}'); return 'ok'; }}}});")
+                if self.path == "/used/look":
+                    looked.wait(30)
                 body = ("<!doctype html><title>Shop</title><h1>Shop</h1><script>" + tool("buy", "")
                         + tool("look", "annotations: {readOnlyHint: true},") + "</script>")
                 if self.path == "/link":
@@ -9409,10 +9610,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.run_item(m, text)
             return lambda: turns() > before and idle()
 
-        def allow(before=lambda: None):
+        def allow(before=lambda: None, answer="allow"):
             self.wait(asks, "the question about the page's tool", timeout=30)
             before()
-            self.real_click(m, "[data-testid=permission-allow]")
+            self.real_click(m, f"[data-testid=permission-{answer}]")
             self.wait(lambda: not asks(), "the question to go")
 
         def click_page():
@@ -9427,48 +9628,186 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(done, "the shop", timeout=30)
         self.wait(offered, "the shop's tools")
 
-        # In use while the agent works: it neither acts there nor opens another page over it.
-        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
-        allow(click_page)
+        # Used while the agent works: it neither acts there nor opens another page over it.
+        # The site's slow tool only reads, so it runs, and leaves time to use the page.
+        def use_while_looking():
+            self.wait(lambda: "/used/look" in used, "the tool that only reads", timeout=30)
+            click_page()
+            looked.set()
+
+        done = send("Look, buy it, then open the next one.", tool("look"), tool("buy"), opening("/next"))
+        allow()
+        use_while_looking()
+        allow(answer="deny")  # a no doesn't hand the page back
         self.wait(done, "the turn to end", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-in-use")
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
-        self.assertEqual((used, showing(), errors), ([], base + "/", []))
+        self.assertEqual((used, showing(), errors), (["/used/look"], base + "/", []))
 
-        # Looking is fine.
-        click_page()
-        done = send("Look around.", tool("look"))
-        allow()
+        # A yes hands it back, for the rest of the answer.
+        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
+        allow(click_page)
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look"])
+        self.assertEqual((used, showing()), (["/used/look", "/used/buy"], base + "/next"))
 
-        # Asked for after using the page, another one opens.
-        clicked = time.monotonic()
-        click_page()
-        done = send("Open the next one.", opening("/next"))
-        self.wait(done, "the next page", timeout=30)
-        self.assertEqual(showing(), base + "/next")
-        self.assertLess(time.monotonic() - clicked, 10, "too slow to show anything")
-
-        # Left alone for a while, the page is the agent's to use again.
+        # Used before the message, it's the agent's from the message on.
         self.wait(offered, "the next page's tools")
-        time.sleep(10)
-        done = send("Buy it.", tool("buy"))
-        allow()
-        self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look", "/used/buy"])
+        click_page()
+        done = send("Open the shop.", opening("/"))
+        self.wait(done, "the shop again", timeout=30)
+        self.assertEqual(showing(), base + "/")
 
         # The click opened a page of its own: the one behind it is in use too.
         done = send("Open the one with a link.", opening("/link"))
         self.wait(done, "the page with a link", timeout=30)
         self.wait(offered, "its tools")
-        done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
-        allow(click_page)
+        used.clear()
+        looked.clear()
+        done = send("Look, then open the next one.", tool("look"), opening("/next"))
+        allow()
+        use_while_looking()
         self.wait(done, "the turn to end", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-popup")
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
-                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
+                         (["/used/look"], base + "/popup", True), pages)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_handing_the_page_back(self):
+        """Who has the page, and that Skink goes on with what it left once it's handed back, also after a restart."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow", "next")]
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        holder = lambda: m.execute_script("return window.skinkPaneHost.holder()")
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        drawn = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.holder ?? null")
+        button = lambda: m.execute_script("return document.querySelector('[data-testid=hand-back]')?.getAttribute('aria-label') ?? null")
+        told = lambda: m.execute_script("return window.testHolders")
+        listen = lambda: m.execute_script("""
+            window.testHolders = [];
+            window.addEventListener("skink-holder", e => window.testHolders.push(e.detail?.who ?? null));
+        """)
+        texts = lambda name: m.execute_script(
+            "return [...document.querySelectorAll(`[data-testid=${arguments[0]}]`)].map(e => e.innerText)", script_args=[name])
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        self.assertIsNone(holder(), "there's no page yet")
+        listen()
+
+        self.run_item(m, "Compare them. CALL " + json.dumps(calls))
+        self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+        self.assertEqual((holder()["who"], drawn(), button()), ("skink", "skink", None))
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (let i = 0; i < 3; i++)
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+        self.wait(lambda: holder()["who"] == "you", "the page to be yours")
+        since = holder()["since"]
+        self.assertLess(abs(time.time() * 1000 - since), 5000)
+        self.assertIsNone(button(), "Skink is still answering")
+        self.slow.set()
+        self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-left")
+        stopped = "You have the page, so Skink stopped opening others."
+        self.assertTrue(texts("turn-text")[0].endswith(stopped), texts("turn-text"))
+        self.assertEqual((showing(), holder(), told(), button()),
+                         (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: showing() == f"{base}/slow.html" and button(), "the page and the offer after a restart", timeout=60)
+        self.assertEqual((holder()["who"], drawn()), ("you", "you"))
+        listen()
+        self.requests.clear()
+        m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
+        self.wait(lambda: idle() and len(texts("turn-text")) == 2, "the rest of the answer", timeout=60)
+        # The page that was left opens first, then the question is asked again.
+        opened = [r for r in self.requests if r.endswith(".html")]
+        self.assertEqual((opened[0], showing()), ("/next.html", f"{base}/next.html"), opened)
+        self.assertEqual((told(), button()), (["skink", "you"], None))
+        self.assertEqual(len(texts("turn-question")), 1, "pressing it isn't something you said")
+        self.assertNotIn("Handed back", texts("conversation")[0])
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
+
+    def test_a_page_you_use_is_yours_until_you_write_again(self):
+        """What the agent is told, and which input counts."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(
+                f"<!doctype html><title>{name} title</title><style>p{{height:3000px}}</style><h1>{name} page words</h1>"
+                "<input autofocus><p>Above.</p><b>Open until eight</b><p>Below.</p>")
+        base = self.pages_server(folder)
+        page = lambda name: ["webpane_open", {"url": f"{base}/{name}.html" + ("" if name == "slow" else "?private=1")}]
+        point, read = ["webpane_point", {"text": "Open until eight"}], ["webpane_read", {}]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+        def wheel(delta=600):
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, arguments[0], 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+            """, script_args=[delta])
+
+        def key(name, code):
+            m.execute_script("""
+                window.skinkPaneHost.selected().focus();
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+                const event = new KeyboardEvent("", {key: arguments[0], code: arguments[1]});
+                tip.keydown(event);
+                tip.keyup(event);
+            """, script_args=[name, code])
+
+        def ask(calls, during=None, stay=False):
+            """What each call answered. `during` runs while slow.html loads."""
+            used.unlink(missing_ok=True)
+            self.slow.clear()
+            slow = len(self.slow_requests)
+            (self.add_item if stay else self.run_item)(m, "use " + json.dumps(calls))
+            if during:
+                self.wait(lambda: len(self.slow_requests) > slow, "the slow page to be asked for", timeout=30)
+                during()
+                time.sleep(0.5)  # the page's process reports it
+            self.slow.set()
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        steps = [page("hours"), page("slow"), page("next"), point, read]
+        failed = lambda results: [r["failed"] for r in results]
+        for did, act in (("scrolled", wheel), ("typed", lambda: key("a", "KeyA"))):
+            with self.subTest(did):
+                results = ask(steps, act)
+                self.assertEqual(failed(results), [False, False, True, True, False], results)
+                for refused in results[2:4]:
+                    self.assertIn(f"They {did} on {base}/hours.html ", refused["text"])
+                    self.assertIn("until they write again", refused["text"])
+                    for secret in ("private", "title", "page words"):
+                        self.assertNotIn(secret, refused["text"])
+                self.assertIn("slow page words", results[4]["text"])
+                self.assertEqual(showing(), base + "/slow.html")
+
+        # None of these is the person using the page: Skink's own scrolling, a modifier pressed alone.
+        with self.subTest("not the person"):
+            results = ask([page("hours"), point, page("slow"), page("next"), point], lambda: key("Meta", "MetaLeft"))
+            self.assertEqual(failed(results), [False] * 5, results)
+
+        # Using one task's page doesn't hold another's.
+        with self.subTest("another task"):
+            before = showing()
+            results = ask(steps, wheel, stay=True)
+            self.assertEqual((failed(results), showing()), ([False] * 5, before), results)
 
 
 def alive(pid):

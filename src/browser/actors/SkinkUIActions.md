@@ -68,7 +68,11 @@ skink-agent process per shell window, started (and read) with
 off, so the agent itself asks before every site-tool call. The local model gets
 the memory service, and the host turns memory on before the agent starts; an online model starts with `memory` off. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
-as `_meta.skinkTyped`), and only those are looked up and saved. The host answers
+as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+`session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
+page back by pressing a button, so that the agent goes on with what it left. Who
+has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
+or null, and a `skink-holder` event whenever that changes. The host answers
 the agent's `_skink/recalled` itself. `memory.getState` answers
 with `{enabled, install}`, and downloads this release's service if the local model
 is there and the service isn't; the shell asks every second during a download.
@@ -189,8 +193,11 @@ tool is still offered. The last question about that name must also have been
 for this document and this offer (`version`), and the page's side checks the
 offer again. So a navigation, or another tool put behind the same name while
 a permission prompt is open, can't use the approval. A change to the page's
-other tools doesn't matter. No other page tool exists here: no reads, no
-snapshots, no clicks, no linked sites.
+other tools doesn't matter. While a web page is on show beside the
+chat, each `tools/list` reply also names it, as `_meta.skink.openPage`
+(`{host, title}`, the site's own words). The agent tells the local model, and
+tells an online one only that a page is open. No other page tool exists here: no
+reads, no snapshots, no clicks, no linked sites.
 
 ## Actions
 
