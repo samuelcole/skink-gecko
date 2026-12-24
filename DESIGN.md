@@ -210,7 +210,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
 
-**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. With nothing open at all — no conversation, no page — it holds "What's next?", with your tasks under it, exactly as wide as the box, then the suggestions after them, whatever the list holds: none, one or thirty. Opening a task, or a conversation that has no page, takes the open space instead.
+**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. With nothing open at all, no conversation and no page, it holds "What's next?", with your tasks under it, exactly as wide as the box, then the suggestions after them, whatever the list holds: none, one or thirty. Opening a task, or a conversation that has no page, takes the open space instead.
 
 **The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
 
@@ -218,7 +218,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
 
-**Controls never move,** with the two exceptions under Motion. "What's next?" keeps the same place with nothing open, whether the list under it is empty, has one task or has thirty; the list scrolls there, never the box. Go has a place of its own, held open while it's hidden. So does the one button that is Send, Working and Stop. A status, or a row's buttons on hover, fits in a second line every row already has.
+**Controls never move,** with the exceptions under Motion. "What's next?" keeps the same place with nothing open, whether the list under it is empty, has one task or has thirty; the list scrolls there, never the box. Go has a place of its own, held open while it's hidden. So does the one button that is Send, Working and Stop. A status, or a row's buttons on hover, fits in a second line every row already has. Skink's own AI is the one exception to this that isn't a travel: it's in the box's own footer with nothing open, the window's left corner once something is, one or the other at once, not eased between them.
 
 ### Narrow windows
 
@@ -233,7 +233,7 @@ Done only puts Skink away here. A task is completed in the list, or from its con
 
 ## Shapes
 
-Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page and the notices on top of it cast a shadow.
+Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page, the notices on top of it, and "What's next?" over a page on Command-T, cast a shadow.
 
 ## Motion
 
@@ -247,13 +247,15 @@ Two controls travel.
 
 The reply: when a page opens beside a conversation that had none, the reply eases from the open space to its place on the right. The page fades in, and the words fade out of the middle and in on the right. What you've typed, and the cursor, stay as they were.
 
+The list's own rows ease too, opening a task and closing it again. Each row goes from where it was to where it is; one that crossed from the middle's bigger look to the column's, or back, grows or shrinks into its new place while it fades in, with a copy of its old self fading out behind it, rather than swap at once. The row you opened eases into view if it wasn't already. A row that arrives, such as the memory line starting to have something to say, fades in where it lands; one that leaves, such as that line once there's nothing left to say, fades out keeping its last words on screen, and the rows that were under it ease up rather than jump. None of this holds up a click or the keyboard: the real rows are already where they end up throughout, and only a drawing copy is still easing.
+
 ## Components
 
-**What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works. With nothing open — no conversation, no page — it's always on top of the list, in the same place whether the list is empty, has one task or has thirty, which scrolls under it instead. Your tasks come first, in their usual look; a line about memory, when there's something to say about it, sits under them with no check circle of its own, since it isn't a task; suggestions come last, and look pressable, with a fill, only when there's nothing of your own on the list yet — otherwise they're as quiet as any other row.
+**What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works. With nothing open, no conversation and no page, it's always on top of the list, in the same place whether the list is empty, has one task or has thirty, which scrolls under it instead. Skink's own AI is in the box's own footer then, bottom-left under the words, with room kept clear on the right for Go and whatever joins it there later. Your tasks come first, bigger and in ink, a touch heavier than the list elsewhere, with a status at the row's own right instead of under the name; a line about memory, when there's something to say about it, sits under them with no check circle of its own, since it isn't a task; suggestions come last, and look pressable, with a fill, only when there's nothing of your own on the list yet, otherwise they're as quiet as any other row.
 
 **The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 
-**A new task (Command-T)** shows the same box in the same place, with the list still there. Suggestions stay in the list.
+**A new task (Command-T)** shows the same box in the same place, with the list still there. Suggestions stay in the list. Over a page, it instead opens the box to its own full shape, with a shadow, as if it sat on the page; the list stays in the left column the whole time. Escape, or Command-T again, puts it back as the address. Whatever you've typed stays, never erased.
 
 **Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it.
 
