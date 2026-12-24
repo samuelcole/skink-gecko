@@ -131,7 +131,8 @@ export class Settings {
     if (!result?.lost) return;
     this.#host.lost();
     this.#asks = true;
-    // What's left to know has to be read before the question covers it.
+    // What's left to know is read before the question covers it, or the next
+    // time if the page is closed already.
     if (!this.#state.open) this.#askNow();
     else if (!note) this.close();
   }

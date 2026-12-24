@@ -37,7 +37,7 @@ export function SettingsScreen({ settings, ai, busy, change }: { settings: Setti
     const signedIn = state.accounts?.filter(account => account.provider === provider) ?? [];
     const note = state.notes[provider];
     if (!signedIn.length) {
-      return [<Line key={provider} id={provider.toLowerCase()} name={provider} note={note}>{note ? "" : state.accounts ? "Not signed in" : state.unread ? "Skink couldn’t check this sign-in." : ""}</Line>];
+      return [<Line key={provider} id={provider.toLowerCase()} name={provider} note={note}>{note ? "" : state.unread ? "Skink couldn’t check this sign-in." : state.accounts ? "Not signed in" : ""}</Line>];
     }
     return signedIn.map((account, index) => (
       <Line
