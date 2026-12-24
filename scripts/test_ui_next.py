@@ -223,6 +223,7 @@ from marionette_driver import errors
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import app_place
 import e2e
 import model_place
 import otari_stand_in as otari
@@ -912,7 +913,7 @@ class UINext(unittest.TestCase):
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        root = Path(self.enterContext(app_place.folder())).resolve()
         self.root = root
         app = root / APP_NAME
         subprocess.run(

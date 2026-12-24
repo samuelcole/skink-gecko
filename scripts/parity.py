@@ -5,11 +5,11 @@ import hashlib
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import app_place
 import e2e
 from test_journeys import Journeys
 from test_native import Native
@@ -92,7 +92,7 @@ def main():
     if args.output.resolve().is_relative_to(args.app):
         parser.error("keep the evidence directory outside the candidate app")
     args.output.mkdir(parents=True, mode=0o700)
-    with tempfile.TemporaryDirectory() as temp:
+    with app_place.folder() as temp:
         return run(args, Path(temp) / "Skink Gecko.app")
 
 
