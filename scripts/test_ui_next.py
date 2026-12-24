@@ -2929,9 +2929,14 @@ class UINext(unittest.TestCase):
             act()
             self.wait(lambda: m.execute_script("return !!window.held"), f"{label}: the rows on their way")
             drawn = m.execute_script(copies)
+            self.assertEqual(m.execute_script("return [...document.querySelectorAll('.skink-rows-travel > *')].filter(row => getComputedStyle(row).listStyleType !== 'none').length"), 0,
+                             f"{label}: a copy has a bullet")
+            # Completing a task changes the color of its name just before.
+            if label == "closing":
+                before, drawn = ([row[:5] + row[6:] for row in rows] for rows in (before, drawn))
             for row in before:
                 self.assertIn(row, drawn, f"{label}: a row doesn't start as and where it was")
-            self.assertNotEqual(m.execute_script(real), before, f"{label}: the rows themselves are in place already")
+            self.assertNotEqual([row[1:4] for row in m.execute_script(real)], [row[1:4] for row in before], f"{label}: the rows themselves are in place already")
             for at in (75, 150):
                 m.execute_script("for (const move of window.held) move.currentTime = arguments[0]", script_args=[at])
                 self.screenshot(m, f"{self._testMethodName}-{label}-{at}")
@@ -3048,6 +3053,8 @@ class UINext(unittest.TestCase):
         new_task()
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
                   "the box to take the keyboard")
+        grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
+        self.wait(grown, "the box at its size")
         state = box_state()
         # What a person actually sees first: the box grew into its own full
         # shape, with a shadow, over the page, before any attribute this is
@@ -3066,6 +3073,8 @@ class UINext(unittest.TestCase):
         new_task()
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=add]').hasAttribute('data-over')"),
                   "Command-T again closes it")
+        self.wait(grown, "the box back to one line")
+        self.assertEqual(box_state()["height"], before_height)
         state = box_state()
         self.assertEqual(state["value"], "notes about it", "words typed over the page, kept")
         self.assertEqual(state["shadow"], before_shadow, "the slim address line's shadow is back")
@@ -3178,7 +3187,7 @@ class UINext(unittest.TestCase):
             };
         """)
         self.assertIsNotNone(row, "a memory row once there's something to say")
-        self.assertEqual(row["tag"], "LI", "a real row in the list")
+        self.assertEqual(row["tag"], "li", "a real row in the list")
         self.assertFalse(row["hasCheckbox"], "never a task: no check circle")
         self.assertIn("Try again", row["text"])
         self.assertEqual(row["fill"], "rgba(0, 0, 0, 0)", "never filled")

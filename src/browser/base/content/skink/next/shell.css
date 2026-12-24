@@ -396,6 +396,11 @@
 
 .skink-pane-root .skink-box-foot button {
   padding-block: 4px;
+  color: var(--quiet);
+}
+
+.skink-pane-root .skink-box-foot button:hover {
+  color: var(--ink);
 }
 
 [data-testid="add"] .skink-main {
@@ -978,6 +983,10 @@
       padding: 8px 54px 8px 52px;
       font-size: 14px;
       line-height: 20px;
+    }
+
+    &[data-empty] .skink-row-memory {
+      padding-inline-start: 24px;
     }
 
     & .skink-item + .skink-row-memory,

@@ -133,7 +133,7 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
   const moves: Animation[] = [];
   const put = ({ copy, rect }: RowSnap, ...ways: Keyframe[][]) => {
     Object.assign(copy.style, {
-      position: "fixed", inset: "auto", margin: "0", left: `${rect.left}px`, top: `${rect.top}px`, transformOrigin: "0 0",
+      position: "fixed", inset: "auto", margin: "0", listStyle: "none", left: `${rect.left}px`, top: `${rect.top}px`, transformOrigin: "0 0",
     });
     layer.append(copy);
     for (const way of ways) moves.push(copy.animate(way, { ...MOVE, fill: "both" }));
