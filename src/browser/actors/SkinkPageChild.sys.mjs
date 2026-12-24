@@ -249,8 +249,22 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const read = await readOutline(doc, { withRefs: false });
-        return read && { outline: read.outline, stopped: read.stopped };
+        const read = await readOutline(doc, { firstRef: this.#nextRef });
+        if (!read) return null;
+        // Never used again: a ref from an older read finds nothing, not something else.
+        this.#nextRef += read.refs.size;
+        this.#outlined = read.refs;
+        return { outline: read.outline, stopped: read.stopped };
+      }
+      case "Skink:ActTargets": {
+        const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        return targets(doc, data.map(ref => this.#outlined.get(ref)));
+      }
+      case "Skink:ActStep": {
+        const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        const epoch = this.#inputEpoch;
+        return act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+          taken: () => this.#inputEpoch !== epoch, acting: on => { this.#acting = on; } });
       }
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
@@ -302,6 +316,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   #refs = new Map();
+  #outlined = new Map(); // ref -> element, from the latest webpane_snapshot
+  #nextRef = 1;
   #inputEpoch = 0;
 
   #describe(el) {

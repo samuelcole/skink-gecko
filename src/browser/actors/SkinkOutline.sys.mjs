@@ -332,11 +332,15 @@ function masker(value) {
   return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
 }
 
+/** `text` without the private values: the long ones, or those in `values`. */
+export function conceal(text, hidden, values = hidden.values) {
+  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
+  return [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+}
+
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
-  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  const shown = (text, values = hidden.values) =>
-    [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+  const shown = (text, values) => conceal(text, hidden, values);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };

@@ -67,6 +67,7 @@ export const SkinkAgent = {
   pages: new WeakMap(),
   lastInput: 0,
   usedAt: new WeakMap(), // the last input in each page
+  actedAt: new WeakMap(), // when Skink last clicked or typed in each page
   agentActingUntil: 0,
   lastChoices: null,
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */

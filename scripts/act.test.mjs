@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { describe, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -52,4 +52,21 @@ test("only the agent's own click, type and level questions bring their own detai
   // A page's tool never does, whatever it's called.
   assert.deepEqual(from("pages__webpane_act", page), { skink: { page: { site: "shop.example", tool: "buy" } } });
   assert.deepEqual(questionMeta({ title: "pages__webpane_act" }), { skink: { page: null } });
+});
+
+test("a private value stays out of what a question calls a target", () => {
+  globalThis.Ci = { nsIAccessibleRole: {}, nsIAccessibleStates: {} };
+  const code = { localName: "input", type: "text", value: "9315", getAttribute: name => name === "autocomplete" ? "cc-csc" : null };
+  const pin = { localName: "input", type: "password", value: "24681012", getAttribute: () => null };
+  const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 },
+    querySelectorAll: what => what.startsWith("input") ? [code, pin] : what.startsWith("h1") ? [heading] : [] };
+  const heading = { compareDocumentPosition: () => 4, checkVisibility: () => true, innerText: "Welcome 24681012" };
+  const label = { parentNode: page };
+  code.parentNode = label;
+  const box = { nodeType: 1, localName: "input", type: "checkbox", isConnected: true, ownerDocument: page, labels: [label], getRootNode: () => page,
+    getAttribute: () => null, closest: () => null, form: null };
+  code.checkVisibility = pin.checkVisibility = () => false;
+  const service = { getAccessibleFor: el => el === box ? { role: 1, computedARIARole: "checkbox", name: "Use 9315 next time", DOMNode: box, getState() {} } : null };
+  const { name, under } = describe(box, service);
+  assert.deepEqual([name, under], ["Use [private] next time", "Welcome [private]"]);
 });

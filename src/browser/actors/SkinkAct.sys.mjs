@@ -5,7 +5,7 @@
  * words, so they hold in any language. They began as goose's
  * (ui/src/webPaneAct.ts). */
 
-import { readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+import { conceal, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
@@ -68,14 +68,30 @@ function headingAbove(el) {
 }
 
 /** The element as it is now, or null if it can't be used or described. */
-export function describe(el, service) {
+export function describe(el, service, hidden) {
   if (!el?.isConnected) return null;
   const acc = service.getAccessibleFor(el);
   if (!acc) return null;
-  const { role, name } = readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates);
+  // These words reach the AI and the question, so they hide what the outline hides.
+  hidden ??= privateFields(el.ownerDocument);
+  const { role, name } = readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates, hidden);
   if (!role) return null;
-  return { role: role.slice(0, 64), name: name.slice(0, 256), under: headingAbove(el), secret: !!secretField(used(el)),
+  return { role: role.slice(0, 64), name: name.slice(0, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(used(el)),
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
+}
+
+// Accessibility is off between looks, and Firefox builds its tree just after it's asked for.
+async function tree(els, win) {
+  const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+  for (let i = 0; i < 100 && els.some(el => el?.isConnected && !service.getAccessibleFor(el)); i++) await new Promise(resolve => win.setTimeout(resolve, 5));
+  return service;
+}
+
+/** What each of these is now. null for any that can't be used. Changes nothing. */
+export async function targets(document, els) {
+  const service = await tree(els, document.defaultView);
+  const hidden = privateFields(document);
+  return els.map(el => describe(el, service, hidden));
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */
@@ -193,11 +209,10 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   if (!validStep(step)) return no("failed");
   if (!el?.isConnected) return no("stale");
   const doc = el.ownerDocument, win = doc.defaultView;
-  const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
   el.scrollIntoView({ block: "center", behavior: "instant" });
   el.animate([{ outline: "3px solid #f5a623" }, { outline: "3px solid #f5a623" }], SHOW_MS);
   await new Promise(resolve => win.setTimeout(resolve, SHOW_MS));
-  for (let i = 0; i < 100 && !service.getAccessibleFor(el); i++) await new Promise(resolve => win.setTimeout(resolve, 5));
+  const service = await tree([el], win);
 
   if (taken()) return no("page_in_use");
   const check = () => {

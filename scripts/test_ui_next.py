@@ -4214,8 +4214,8 @@ class UINext(unittest.TestCase):
         self.assertRegex(shop["text"], r'checkbox "Keep me signed in" \[checked=false\] \[required\]')
         # Every private field is named, the ones in the frame too, and none says more.
         for name in ("Password", "Card", "Shown", "Expiry", "Number", "Inner", "Inner card"):
-            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]$')
-        for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words", "[ref="):
+            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]( \[ref=e\d+\])?$')
+        for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words"):
             self.assertNotIn(never, shop["text"])
         # Firefox lets go at its own next clean-up; nothing here asks for one.
         self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=90)
@@ -4257,6 +4257,135 @@ class UINext(unittest.TestCase):
         time.sleep(3)
         self.assertTrue(listening(), "a read must not switch off somebody's screen reader")
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_clicks_and_types_within_the_limits(self):
+        """The whole way from a model's call to the page: what's allowed, what
+        asks and what's refused, at each limit, in the shipped agent's code."""
+        posted = []
+
+        class Library(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><title>Library</title><h1>Your visit</h1><button onclick='n.value++'>Next</button>"
+                           "<output id=n></output><label>Search <input id=q></label>"
+                           "<form method=post><button>Place hold</button></form>")
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                posted.append(self.path)
+                self.reply("<!doctype html><title>Held</title><h1>On hold</h1><label>Password <input id=p type=password></label>")
+
+            def reply(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Library))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before, text = len(said()), words + " CALL " + json.dumps(calls)
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        def answer(yes):
+            before = len(said())
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        def page(message, data=None):
+            return m.execute_async_script("""
+                const [message, data, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data).then(done, e => done(String(e)));
+            """, [message, data or {}])
+
+        def act(name, do="click", **more):
+            """The call a model would make after reading the page."""
+            outline = page("Skink:Outline")["outline"]
+            ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(ref, outline)
+            return dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                dict(ref=ref[1], do=do, why="To carry on", happens="It goes on", effect="none"), **more)]))
+
+        def value(selector):
+            return m.execute_async_script("""
+                const [selector, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript("return document.querySelector(arguments[0]).value", [selector], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [selector])
+
+        def limit(level):
+            """What the person chose for this site, as it's saved. None is the usual, Ask me first."""
+            folder = self.data_root / "service/native/permissions"
+            folder.mkdir(parents=True, exist_ok=True)
+            acting = dict(ceiling=3, origins={origin: level} if level else {})
+            (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={}, acting=acting)))
+            os.replace(folder / "new", folder / "grants.json")
+
+        # Ask me first: a no does nothing, a yes does it once.
+        ask("Open it.", dict(name="pages__webpane_open", arguments=dict(url=origin + "/")))
+        ask("Go on.", act("Next"))
+        self.assertTrue(asks(), said())
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        answer(False)
+        self.assertEqual(value("#n"), "")
+        ask("Go on.", act("Next"))
+        self.assertEqual(value("#n"), "", "it clicked before the answer")
+        answer(True)
+        self.assertEqual(value("#n"), "1")
+
+        # You drive: refused, without a question.
+        limit(dict(ceiling=1, useAsDefault=False))
+        ask("Go on.", act("Next"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#n"), "1")
+
+        # Do it for me: done without a question, except what sends a form.
+        limit(dict(ceiling=4, useAsDefault=True))
+        ask("Go on.", act("Next"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#n"), "2")
+        ask("Look for ferns.", act("Search", "type", text="ferns"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#q"), "ferns")
+
+        # The person is in the page: Skink stays off it.
+        page("Skink:SimUser")
+        ask("Go on.", act("Next"))
+        self.assertEqual(value("#n"), "2")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return !SkinkAgent.holds();
+        """), "the page to be free again")
+
+        ask("Hold it.", act("Place hold"))
+        self.assertTrue(asks(), "a form that sends must ask, whatever the person allows")
+        self.assertEqual(posted, [])
+        answer(True)
+        self.wait(lambda: posted == ["/"], "the form to be sent")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Held", "the next page")
+
+        # Never into a password field, and no question about it either.
+        ask("Sign in.", act("Password", "type", text="made-up"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#p"), "")
 
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
