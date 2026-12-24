@@ -1732,7 +1732,7 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.add_item(m, "say The cafe closes at six.")
         self.add_item(m, "say Later.")
-        self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "progress on the row")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Starting…", "progress on the row")
         self.wait(lambda: self.rows(m)[1]["status"] == "Waiting for its turn…", "the second item to wait")
         self.screenshot(m, f"{self._testMethodName}-working")
         (self.data_root / "go").touch()
@@ -1796,7 +1796,7 @@ class UINext(unittest.TestCase):
         box = "[data-testid=composer-input]"
         label = lambda: m.execute_script("return document.querySelector('[data-testid=composer-done]')?.innerText")
         places = lambda: m.execute_script("""
-            return ["[data-testid=composer-done]", ".skink-work"].map(each => {
+            return ["[data-testid=composer-done]", ".skink-work .skink-line"].map(each => {
               const {left, top, width, height} = document.querySelector(each).getBoundingClientRect();
               return [left, top, width, height].map(Math.round);
             });
@@ -1993,9 +1993,9 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.run_item(m, "say slow")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Working…",
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Starting…",
                   "the work to start")
-        # "Working…" shows before the message is sent, and Done until then has
+        # "Starting…" shows before the message is sent, and Done until then has
         # nothing to stop. The agent repeats a message once it has it.
         self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].some(t => t.innerText === 'say slow')"),
                   "the message to reach the agent")
@@ -2102,7 +2102,7 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         first = lambda: next(row for row in self.rows(m) if row["name"] == "say one")
         self.run_item(m, "say one")
-        self.wait(lambda: first()["status"] == "Working…", "it to work")
+        self.wait(lambda: first()["status"] == "Starting…", "it to work")
         self.run_item(m, "ask me")  # A question, which holds the line once its turn comes.
         press = """
             const row = [...document.querySelectorAll("[data-testid=item]")].find(r => r.querySelector("[data-testid=item-open]").textContent === "say one");
@@ -2126,38 +2126,45 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
     def test_one_button_sends_works_and_stops(self):
-        """Send, Working and Stop are one button that never moves. Its line is
-        drawn only while Skink works, and Stop ends the task, also while a
-        question waits for an answer."""
+        """Send and Stop are one button. Its right end and Skink's spiral never
+        move, and the spiral moves only while Skink works. Stop ends the
+        task, also while a question waits for an answer."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        line = lambda: m.execute_script("return document.querySelector('.skink-work .skink-line path').getAttribute('d')")
         read = lambda: m.execute_script("""
-            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect();
-            return {word: b.querySelector("[data-on]")?.textContent, name: b.getAttribute("aria-label"), test: b.dataset.testid,
-                    hidden: b.querySelector(".skink-work-words").getAttribute("aria-hidden"), line: !!b.querySelector(".skink-line path").getAttribute("d"),
-                    shown: getComputedStyle(b).visibility === "visible", at: [r.left, r.top, r.width, r.height]};
+            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect(), mark = b.querySelector(".skink-line").getBoundingClientRect();
+            return {word: b.querySelector("[data-on]")?.textContent ?? "", name: b.getAttribute("aria-label"), test: b.dataset.testid,
+                    hidden: b.querySelector(".skink-work-words").getAttribute("aria-hidden"), can: !b.disabled, does: b.dataset.does,
+                    at: [r.right, r.top, r.height, mark.left, mark.top].map(Math.round)};
         """)
+
+        def moves():
+            before = line()
+            time.sleep(0.4)
+            return line() != before
+
         self.run_item(m, "say slow")
-        self.wait(lambda: read()["word"] == "Working", "the button to say Working")
-        self.wait(lambda: read()["line"], "the line to be drawn while it works")
+        self.wait(lambda: read()["word"] == "Stop", "the button to say Stop at once")
+        self.wait(moves, "the spiral to move while it works")
         at = read()["at"]
-        # One name, not all three words.
+        # One name, not both words.
         self.assertEqual((read()["name"], read()["hidden"]), ("Stop", "true"))
         self.screenshot(m, f"{self._testMethodName}-working")
-        self.wait(lambda: read()["word"] == "Stop", "the button to say Stop")
-        self.assertTrue(read()["line"], "the line goes on while it works")
         (self.data_root / "go").touch()
-        self.wait(lambda: not read()["shown"], "the button to go when the answer is there")
-        self.assertFalse(read()["line"], "no line when nothing works")
+        self.wait(lambda: read()["does"] == "rest", "nothing to press when the answer is there")
+        self.assertEqual((read()["word"], read()["can"], read()["at"]), ("", False, at))
+        self.wait(lambda: not moves(), "the spiral to finish its round and rest", timeout=8)
+        self.assertTrue(line(), "the spiral stays")
         self.real_type(m, "[data-testid=composer-input]", "ask me")
-        self.wait(lambda: read()["shown"], "Send to show")
-        self.assertEqual((read()["word"], read()["shown"], read()["at"]), ("Send", True, at), "Send, in the same place")
+        self.wait(lambda: read()["does"] == "send", "Send to show")
+        self.assertEqual((read()["word"], read()["can"], read()["at"]), ("Send", True, at), "Send, in the same place")
         self.assertEqual((read()["name"], read()["hidden"]), ("Send", "true"))
         time.sleep(0.6)  # A press right after the work ends was meant for Stop.
         self.real_click(m, "[data-testid=composer-send]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        self.wait(lambda: not read()["line"], "the line to stop while Skink waits for an answer")
+        self.wait(lambda: not moves(), "the spiral to stop while Skink waits for an answer", timeout=8)
         self.assertEqual((read()["word"], read()["at"]), ("Stop", at))
         self.screenshot(m, f"{self._testMethodName}-asking")
         time.sleep(0.6)  # A press right after Send isn't meant for Stop.
@@ -2187,19 +2194,16 @@ class UINext(unittest.TestCase):
         self.assertEqual(draft(), "say later", "that press must not send")
         self.real_click(m, "[data-testid=composer-send]")
         self.wait(lambda: draft() == "", "a later press to send")
-        # With Reduce Motion the line holds still, so the word has to say it.
-        self.wait(lambda: not read()["shown"], "it to finish")
+        # With Reduce Motion the spiral holds still, and the word says it.
+        self.wait(lambda: read()["does"] == "rest", "it to finish")
         m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
         self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
         (self.data_root / "go").unlink()
         time.sleep(0.6)
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
-        self.wait(lambda: read()["word"] == "Working", "the button to say Working under Reduce Motion")
-        line = "return document.querySelector('.skink-work .skink-line path').getAttribute('d')"
-        first = m.execute_script(line)
-        self.assertTrue(first, "the line, holding still")
-        self.wait(lambda: read()["word"] == "Stop", "and then Stop")
-        self.assertEqual(m.execute_script(line), first)
+        self.wait(lambda: read()["word"] == "Stop", "the button to say Stop under Reduce Motion")
+        self.assertTrue(line(), "the spiral, holding still")
+        self.assertFalse(moves())
         (self.data_root / "go").touch()
 
     def test_the_address_above_the_page(self):
@@ -2329,10 +2333,10 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         look = lambda: m.execute_script(self.PAGE)
         self.run_item(m, "say slow")
-        self.wait(lambda: look()["rows"] == ["Working…"], "it to work")
+        self.wait(lambda: look()["rows"] == ["Starting…"], "it to work")
         self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
         self.wait(lambda: look()["at"] == f"{site}/a.html", "the page, meanwhile")
-        self.assertEqual(look()["rows"], ["Working…", ""])
+        self.assertEqual(look()["rows"], ["Starting…", ""])
         self.wait(lambda: any(i.get("page") == f"{site}/a.html" for i in json.loads((self.data_root / "items.json").read_text())), "its page to be kept")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
@@ -2361,7 +2365,7 @@ class UINext(unittest.TestCase):
         look = lambda: m.execute_script(self.PAGE)
         beside = lambda url: m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[url])
         self.add_item(m, "say slow")  # so the others wait, with no conversation yet
-        self.wait(lambda: look()["rows"] == ["Working…"], "it to work")
+        self.wait(lambda: look()["rows"] == ["Starting…"], "it to work")
         self.add_item(m, "Lunch")
         beside(f"{site}/a.html")
         self.wait(lambda: look()["at"] == f"{site}/a.html", "a page beside the list")
@@ -2643,7 +2647,7 @@ class UINext(unittest.TestCase):
         """)
         self.add_item(m, "say The cafe closes at six.")
         self.add_item(m, "ask me")
-        self.wait(lambda: self.rows(m)[0]["status"] == "Working…", "the first to start")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Starting…", "the first to start")
         self.assertEqual(marks(), [None, None], "Skink is on one, and the other waits its turn")
         self.assertEqual(lefts()[0], lefts()[1], "both names must start aligned before any mark")
         self.screenshot(m, f"{self._testMethodName}-working")
@@ -2825,7 +2829,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "say Nor this.")
         problems += everywhere(m, "refused")
         self.assertEqual(problems, [], "\n".join(map(str, problems)))
-        for expected in (("Stopped.", "Try again", "Edit", "Remove"), ("This didn't ", "Try again", "Edit", "Remove"), ("Working…", "Stop", "Edit", "Remove")):
+        for expected in (("Stopped.", "Try again", "Edit", "Remove"), ("This didn't ", "Try again", "Edit", "Remove"), ("Starting…", "Stop", "Edit", "Remove")):
             self.assertIn(expected, seen, f"never looked at: {seen}")
     def test_a_rows_fixed_status_is_never_cut(self):
         """A fixed status, one of a short, known set of sentences, must
@@ -2844,7 +2848,7 @@ class UINext(unittest.TestCase):
         # status line carries the class a fixed status actually gets.
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Working…",
+        cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Starting…",
                  "Will be removed when Skink finishes its current task.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
@@ -2970,7 +2974,7 @@ class UINext(unittest.TestCase):
         # Done, with an empty reply box: closes the conversation outright
         # (there's nothing left to look at), so nothing is marked. A
         # status-text check would also pass vacuously on a row that has
-        # no status text at all yet (None != "Working…" is still true), so
+        # no status text at all yet (None != "Starting…" is still true), so
         # waits on the row's own Stop button going away instead — its
         # absence is the real, positive signal that the run has ended.
         self.wait(lambda: not m.execute_script(
@@ -3804,7 +3808,7 @@ class UINext(unittest.TestCase):
         self.run_item(m, "say This never runs either.")
         self.wait(
             lambda: (m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") or "")
-            not in ("", "Working…"),
+            not in ("", "Starting…"),
             "the message to appear once something was actually asked for",
         )
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
@@ -4003,7 +4007,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "a conversation to reply in")
         go.unlink()
         self.add_item(m, "say Second.")
-        self.wait(lambda: self.rows(m)[1]["status"] == "Working…", "another item to keep Skink busy")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Starting…", "another item to keep Skink busy")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         box = "[data-testid=composer-input]"
         value = f"return document.querySelector('{box}')?.value"
@@ -5352,7 +5356,7 @@ class UINext(unittest.TestCase):
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.wait(lambda: ready_state(tab) == "complete", "the page to finish its own load")
         # Settled, not just loaded: the "open" message is itself a run, so
-        # task-status briefly reads "Working…" — comparing rects only once
+        # task-status briefly reads "Starting…" — comparing rects only once
         # that's done avoids comparing a mid-run header against an idle one.
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"),
                   "the open item to stop running")
@@ -6082,7 +6086,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to work")
         self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
         self.wait(lambda: bar() == "away", "Skink put away")
-        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-outline path')].map(p => p.getAttribute('d')).join()")
+        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path')].map(p => p.getAttribute('d')).join()")
         before = line()
         self.wait(lambda: line() != before, "the spiral to move while it works")
         (self.data_root / "die").touch()
@@ -6647,7 +6651,7 @@ class UINext(unittest.TestCase):
     @REAL_MEMORY
     def test_nothing_is_refused_while_memory_starts(self):
         """The agent can't take a message, open a chat or remove an item while
-        its memory service starts. Each waits, and says "Working"."""
+        its memory service starts. Each waits, and says "Starting…"."""
         self.open_shop()
         archive = Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True) if "SKINK_MEMORY_ARCHIVE_NEXT" in os.environ else None
         if not archive:
@@ -6667,7 +6671,7 @@ class UINext(unittest.TestCase):
         started = time.monotonic()
         self.run_item(m, "I prefer cedar bookshelves over walnut ones. CALL []")
         self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
-        self.wait(lambda: self.rows(m)[-1]["status"].startswith("Working"), "it to say it's working")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Starting…", "it to say it's starting")
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.real_click(m, "[data-testid=item]:nth-of-type(1) [data-testid=item-remove]")
         self.assertEqual(self.memory_line(m)[0], "checking", "and this")
@@ -6717,7 +6721,7 @@ class UINext(unittest.TestCase):
         facts = lambda: [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
         self.wait(lambda: len(facts()) == 4, "the four local ones to be done", 90)
         self.assertEqual(facts(), [f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks", "pine shelves")])
-        self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
+        self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Starting" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
         self.assertEqual(len(self.chats(server)), 1)
         self.assertIn("Name a flower", self.chats(server)[0]["body"])
         for wood in ("birch", "maple", "oak", "pine"):
