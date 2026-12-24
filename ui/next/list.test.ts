@@ -261,6 +261,56 @@ test("an item stopped before its chat exists is never sent", async () => {
   assert.equal(list.getSnapshot().running, null);
 });
 
+test("words the browser kept from the agent come back as never sent", async () => {
+  const { list, refused } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  refused.set("kept back", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+  refused.set("went wrong", { code: -32603, message: "No.", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i1", "kept back"), null);
+  assert.equal(list.getSnapshot().runErrors["i1"], "Not sent.");
+  assert.equal(await list.run("i1", "went wrong"), false);
+});
+
+test("what the browser asks about is on show until its run is over", async () => {
+  const { list, finish } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  assert.equal(list.getSnapshot().asking, null);
+  list.asks("s1");
+  assert.equal(list.getSnapshot().asking?.text, "send this");
+  list.asks(null);
+  assert.equal(list.getSnapshot().asking?.text, "send this", "no gap after a yes");
+  finish("Done.");
+  await ran;
+  assert.equal(list.getSnapshot().asking, null);
+});
+
+test("words asked about come back when Skink's AI closes meanwhile", async () => {
+  const { list, die } = fakeAgent([{ text: "a", sessionId: "s1" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  list.asks("s1");
+  die();
+  assert.equal(await ran, null);
+  assert.equal(list.getSnapshot().asking, null);
+});
+
+test("an item the browser asks about waits for the person, until that's over", async () => {
+  const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
+  await list.refresh();
+  const statuses = () => list.getSnapshot().items!.map(item => item.status);
+  const before = statuses();
+  list.asks(list.getSnapshot().items![0]!.sessionId!);
+  assert.equal(statuses()[0], "waiting");
+  assert.equal(statuses()[1], before[1]);
+  await list.refresh();
+  assert.equal(statuses()[0], "waiting", "a new read of the list doesn't end the question");
+  list.asks(null);
+  assert.deepEqual(statuses(), before);
+});
+
 test("a follow-up stopped while waiting stays stopped when another is queued after it", async () => {
   const { list, finish, prompts } = fakeAgent([{ text: "long" }, { text: "b" }]);
   await list.start();
