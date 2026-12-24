@@ -3131,7 +3131,17 @@ class UINext(unittest.TestCase):
         """)
         middle = look()
         self.assertEqual([middle[k] for k in ("names", "inBox", "asWide", "left")], [1, True, True, False], middle)
+        def eased(label):
+            self.wait(lambda: m.execute_script("return !!window.held"), f"the rows on their way, {label}")
+            m.execute_script("for (const move of window.held) move.finish()")
+            self.rows_settled(m)
+
+        self.wait_memory(m, "failed", 30)  # its line moves nothing from here on
+        self.rows_settled(m)
+        middle = look()
+        self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[url])
+        eased("as the page opens")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
         self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('open')"), "the page has a task")
         beside = look()
@@ -3148,8 +3158,10 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-over")
         self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
         self.wait(lambda: look()["height"] < 40, "one line again")
+        self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
+        eased("as the page closes")
         self.wait(lambda: look() == middle, "everything back where it was")
 
     def test_no_memory_row_with_an_online_model(self):
