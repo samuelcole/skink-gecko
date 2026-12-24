@@ -1,0 +1,341 @@
+"""Rendered check for what pages get from the new UI's window (skink.ui.next).
+
+Same app, helpers and arguments as test_ui_next.py; needs no model:
+
+- test_a_form_offers_earlier_entries: a field offers what was typed there
+  before, by keyboard and by mouse, and an entry can be deleted.
+- test_a_form_offers_saved_passwords: a sign-in form offers the saved names,
+  fills in the one chosen, can delete one, and offers nothing that leads
+  nowhere.
+- test_an_unencrypted_sign_in_warns: its warning is on the list, and its link
+  opens a page beside the task.
+- test_the_list_goes_with_its_page: it closes when another page or task comes to
+  the front, even if its page won't close it, and a page that isn't on show
+  can't open one.
+- test_a_download_whose_page_closed: its notice still goes to the task it's from.
+"""
+
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from marionette_driver.marionette import Marionette
+
+from test_ui_next import SCRIPTED_AGENT, UINext, executable, take_option
+
+
+class UIPages(UINext):
+    def list_shown(self, m: Marionette):
+        """The words on each row of the open list, or None."""
+        return m.execute_script("""
+            const popup = document.getElementById("PopupAutoComplete");
+            if (popup?.state !== "open") return null;
+            return [...popup.richlistbox.children].filter(r => !r.collapsed && r.getBoundingClientRect().height)
+              .map(r => r.querySelector("autocomplete-row-item")?.label || r.getAttribute("ac-label") || r.textContent.trim());
+        """)
+
+    def click_page(self, m: Marionette, selector: str) -> None:
+        """A real click on something in the page on show."""
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        x, y = self.ui_in_pane(m, tab, """
+            const r = document.querySelector(arguments[0]).getBoundingClientRect();
+            return [r.x + r.width / 2, r.y + r.height / 2];""", selector)
+        m.execute_script("""
+            const {x, y} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousemove", "mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button: 0, clickCount: 1}, {});
+        """, script_args=[x, y])
+        self.clicked_at = y
+
+    def press(self, m: Marionette, *keys: str) -> None:
+        """Real keys, to whatever has the keyboard."""
+        m.execute_script("""
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no keyboard");
+            const codes = {ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9};
+            for (const key of arguments[0]) {
+              const event = new KeyboardEvent("", {key, keyCode: codes[key] ?? key.toUpperCase().charCodeAt(0)});
+              tip.keydown(event);
+              tip.keyup(event);
+            }
+        """, script_args=[list(keys)])
+
+    def value(self, m: Marionette, selector: str) -> str:
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        return self.ui_in_pane(m, tab, "return document.querySelector(arguments[0]).value", selector)
+
+    def click_row(self, m: Marionette, index: int, part: str = None) -> None:
+        """A real click on a row of the list, or on its own button."""
+        def mouse(*types: str):
+            """Where the mouse is over what's to be clicked, or None while the
+            list isn't under its field yet: it counts as open before that. A
+            row's button shows only once the mouse is on the row."""
+            return m.execute_script("""
+                const [index, part, below, types] = arguments;
+                const popup = document.getElementById("PopupAutoComplete");
+                const pane = window.skinkPaneHost.selected().getBoundingClientRect();
+                if (popup.getBoundingClientRect().top < pane.top + below) return null;
+                const row = popup.richlistbox.children[index].querySelector("autocomplete-row-item");
+                const el = part ? row.shadowRoot.querySelector(part) : row;
+                const r = el.getBoundingClientRect();
+                for (const type of types)
+                  window.synthesizeMouseEvent(type, r.x + r.width / 2, r.y + r.height / 2, {button: 0, clickCount: 1}, {});
+                return getComputedStyle(el).visibility;
+            """, script_args=[index, part, self.clicked_at, list(types)])
+
+        self.wait(lambda: mouse("mousemove") == "visible", "the row under the mouse")
+        mouse("mousedown", "mouseup")
+
+    def open_list(self, m: Marionette, selector: str) -> None:
+        """Click an empty field, then Down for its list, unless the click opened it."""
+        self.click_page(m, selector)
+        time.sleep(0.5)
+        for _ in range(10):
+            if self.list_shown(m):
+                return
+            self.press(m, "ArrowDown")
+            time.sleep(1)
+        self.fail(f"no list under {selector}")
+
+    def confirm(self, m: Marionette) -> None:
+        """Press the first button of Firefox's "Delete this?" question."""
+        find = """[...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("commonDialog")).find(Boolean)"""
+        self.wait(lambda: m.execute_script(f"return !!{find}?._buttons"), "the question")
+        m.execute_script(f"{find}.acceptDialog()")
+
+    form_page = b"""<!doctype html><title>form</title><style>input{display:block;margin:12px;width:260px;font:16px sans-serif}</style>
+        <form action="/sent"><input id=city name=city><button>Send</button></form>
+        <input id=fruit list=fruits><datalist id=fruits><option>Apple<option>Pear</datalist>"""
+    login_page = b"""<!doctype html><title>login</title><style>input{display:block;margin:12px;width:260px;font:16px sans-serif}</style>
+        <form action="/sent"><input id=user name=user autocomplete=username><input id=pass name=pass type=password><button>Sign in</button></form>"""
+
+    # Marionette turns saved passwords off.
+    login_prefs = {"signon.rememberSignons": True, "signon.autofillForms": True}
+
+    def serve(self, **pages: bytes) -> str:
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = pages.get(self.path.strip("/").split("?")[0], b"<!doctype html><title>sent</title><h1>Sent</h1>")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def remember(self, m: Marionette, field: str, *values: str) -> None:
+        problem = m.execute_async_script("""
+            const [field, values, done] = arguments;
+            const {FormHistory} = ChromeUtils.importESModule("resource://gre/modules/FormHistory.sys.mjs");
+            FormHistory.update(values.map(value => ({op: "add", fieldname: field, value}))).then(() => done(null), e => done(String(e)));
+        """, script_args=[field, list(values)])
+        self.assertIsNone(problem)
+
+    def remembered(self, m: Marionette, field: str) -> list:
+        return sorted(m.execute_async_script("""
+            const [field, done] = arguments;
+            const {FormHistory} = ChromeUtils.importESModule("resource://gre/modules/FormHistory.sys.mjs");
+            FormHistory.search(["value"], {fieldname: field}).then(all => done(all.map(r => r.value)), e => done([String(e)]));
+        """, script_args=[field]))
+
+    def on(self, m: Marionette, title: str) -> None:
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == title, f"the {title} page")
+
+    def test_a_form_offers_earlier_entries(self):
+        url = self.serve(form=self.form_page)
+        m = self.run_app(ui_next=True, url=f"{url}/form")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.on(m, "form")
+        self.remember(m, "city", "Lisbon", "Lima", "Oslo")
+        self.open_list(m, "#city")
+        self.assertEqual(sorted(self.list_shown(m)), ["Lima", "Lisbon", "Oslo"])
+        self.press(m, "L")
+        self.wait(lambda: sorted(self.list_shown(m) or []) == ["Lima", "Lisbon"], "the earlier entries")
+        # Right under its field, inside the page.
+        place = m.execute_script("""
+            const p = document.getElementById("PopupAutoComplete").getOuterScreenRect();
+            const b = window.skinkPaneHost.selected().getBoundingClientRect();
+            return {left: p.left - window.mozInnerScreenX - b.left, top: p.top - window.mozInnerScreenY - b.top, width: p.width, page: b.width};
+        """)
+        self.assertTrue(0 <= place["left"] <= 40 and 20 <= place["top"] <= 80 and place["width"] <= place["page"], place)
+        self.press(m, "ArrowDown", "Enter")
+        self.wait(lambda: self.value(m, "#city") in ("Lima", "Lisbon"), "the one chosen by keyboard")
+        self.assertIsNone(self.list_shown(m))
+        # The mouse, and a site's own suggestions.
+        self.open_list(m, "#fruit")
+        self.press(m, "P")
+        self.wait(lambda: self.list_shown(m), "the site's own suggestions")
+        self.assertIn("Pear", self.list_shown(m))
+        row = self.list_shown(m).index("Pear")
+        self.click_row(m, row)
+        self.wait(lambda: self.value(m, "#fruit") == "Pear", "the one clicked")
+        # An entry nobody wants any more.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('#city').value = ''; document.activeElement.blur()")
+        self.open_list(m, "#city")
+        self.press(m, "O")
+        self.wait(lambda: self.list_shown(m) == ["Oslo"], "the entry to delete")
+        self.click_row(m, 0, ".secondary-action")
+        self.wait(lambda: "Oslo" not in self.remembered(m, "city"), "the entry to be deleted")
+        self.assertEqual(self.remembered(m, "city"), ["Lima", "Lisbon"])
+        # Sending a form remembers it.
+        self.ui_in_pane(m, tab, "const c = document.querySelector('#city'); c.value = ''; c.focus()")
+        self.press(m, *"Quito")
+        self.wait(lambda: self.list_shown(m) is None, "the list, which covers the button, to close")
+        self.click_page(m, "button")
+        self.on(m, "sent")
+        self.wait(lambda: "Quito" in self.remembered(m, "city"), "the entry to be remembered")
+
+    def save_logins(self, m: Marionette, origin: str, *names: str) -> None:
+        problem = m.execute_async_script("""
+            const [origin, names, done] = arguments;
+            const make = name => { const l = Cc["@mozilla.org/login-manager/loginInfo;1"].createInstance(Ci.nsILoginInfo);
+              l.init(origin, origin, null, name, "fixture-" + name, "user", "pass"); return l; };
+            Services.logins.addLogins(names.map(make)).then(() => done(null), e => done(String(e)));
+        """, script_args=[origin, list(names)])
+        self.assertIsNone(problem)
+
+    def test_a_form_offers_saved_passwords(self):
+        url = self.serve(login=self.login_page, start=b"<!doctype html><title>start</title>")
+        m = self.run_app(ui_next=True, url=f"{url}/start", extra_prefs=self.login_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.on(m, "start")
+        self.save_logins(m, url, "ada", "grace")
+        m.execute_script("window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})})", script_args=[f"{url}/login"])
+        self.on(m, "login")
+        self.click_page(m, "#user")
+        self.wait(lambda: self.list_shown(m), "the saved names")
+        self.assertEqual(sorted(self.list_shown(m)), ["ada", "grace"], "and nothing that leads nowhere")
+        row = self.list_shown(m).index("grace")
+        self.click_row(m, row)
+        self.wait(lambda: self.value(m, "#pass") == "fixture-grace", "the password")
+        self.assertEqual(self.value(m, "#user"), "grace")
+        # A saved name's own menu: delete works, and there's no Edit, which would do nothing.
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "for (const i of document.querySelectorAll('input')) i.value = ''; document.activeElement.blur()")
+        self.click_page(m, "#user")
+        self.wait(lambda: self.list_shown(m), "the saved names again")
+        self.click_row(m, self.list_shown(m).index("ada"), ".secondary-action")
+        menu = """[...document.querySelectorAll("#PopupAutoComplete > menupopup > menuitem")].filter(i => i.getBoundingClientRect().height)"""
+        self.wait(lambda: m.execute_script(f"return {menu}.length"), "the name's menu")
+        self.assertEqual(m.execute_script(f"return {menu}.map(i => i.label)"), ["Delete this password"])
+        m.execute_script(f"{menu}[0].doCommand()")
+        self.confirm(m)
+        names = lambda: m.execute_async_script("const done = arguments[0]; Services.logins.getAllLogins().then(l => done(l.map(x => x.username)))")
+        self.wait(lambda: names() == ["grace"], "the password to be deleted")
+
+    def test_an_unencrypted_sign_in_warns(self):
+        url = self.serve(login=self.login_page)
+        # Firefox trusts 127.0.0.1 itself, so the page needs a name.
+        port = url.rsplit(":", 1)[1]
+        m = self.run_app(ui_next=True, url=f"http://signin.test:{port}/login", extra_prefs={
+            **self.login_prefs, "network.dns.localDomains": "signin.test", "dom.security.https_first": False,
+            "app.support.baseURL": f"{url}/help/"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.on(m, "login")
+        task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+        self.click_page(m, "#pass")
+        self.wait(lambda: self.list_shown(m), "the warning")
+        self.click_row(m, 0)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().currentURI.spec") == f"{url}/help/insecure-password", "what the warning links to")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().skinkTask"), task)
+        self.assertEqual(len(m.execute_script("return window.skinkPaneHost.list()")), 2, "the sign-in page is still there")
+        # Clicks and keys in a page are noted without an error.
+        self.assertNotIn("userActed", (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
+
+    def test_the_list_goes_with_its_page(self):
+        url = self.serve(form=self.form_page, other=b"<!doctype html><title>other</title><h1>Other</h1>")
+        m = self.run_app(ui_next=True, url=f"{url}/form")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.on(m, "form")
+        self.remember(m, "city", "Lisbon", "Lima")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.open_list(m, "#city")
+        # As when the agent opens a page: nobody clicked, so nothing else closes it.
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[f"{url}/other"])
+        self.on(m, "other")
+        self.assertIsNone(self.list_shown(m), "not over another page")
+        # A page behind it can't put one up, whatever its own process says.
+        ask = """
+            const b = window.skinkPaneHost.find(arguments[0]);
+            b.browsingContext.currentWindowGlobal.getActor("AutoComplete").showPopupWithResults({
+              rect: {left: 450, top: 40, width: 200, height: 20}, dir: "ltr", isDarkBackground: false, selectedIndex: -1,
+              inputElementIdentifier: null, results: [{value: "from a page", label: "from a page", comment: "", style: "", image: ""}]});
+        """
+        m.execute_script(ask, script_args=[tab])
+        time.sleep(1)
+        self.assertIsNone(self.list_shown(m), "only the page on show has one")
+        self.click_page(m, "h1")
+        m.execute_script(ask, script_args=[m.execute_script("return String(window.skinkPaneHost.selected().browserId)")])
+        self.wait(lambda: self.list_shown(m), "the same request, from the page on show")
+        # Nor leave one behind over another task: this one has no field, so its page never closes it.
+        task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+        m.execute_script("window.skinkPaneHost.view('another task')")
+        self.assertIsNone(self.list_shown(m), "not over another task")
+        m.execute_script("window.skinkPaneHost.view(arguments[0])", script_args=[task])
+        # And it works again when the page is back.
+        m.execute_script("window.skinkPaneHost.focus(arguments[0])", script_args=[tab])
+        self.open_list(m, "#city")
+        # Another task chosen from the list, which leaves the keyboard where it was.
+        m.execute_script("window.skinkPaneHost.view('another task')")
+        time.sleep(1)
+        self.assertIsNone(self.list_shown(m), "not over another task")
+        m.execute_script("window.skinkPaneHost.view(arguments[0])", script_args=[task])
+        self.open_list(m, "#city")
+        # A page that closes takes it along.
+        m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
+        self.wait(lambda: self.list_shown(m) is None, "the list to go with its page")
+
+    def test_a_download_whose_page_closed(self):
+        url, go = self.serve_notice_pages()
+        go.set()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.on(m, "files")
+        # The page closes as the server answers. Sooner, and there's no download;
+        # later, and Firefox has already listed it.
+        task = m.execute_script("""
+            const pane = window.skinkPaneHost.selected();
+            Services.obs.addObserver(function closing(channel) {
+              if (!channel.QueryInterface(Ci.nsIHttpChannel).URI.spec.endsWith("now.txt")) return;
+              Services.obs.removeObserver(closing, "http-on-examine-response");
+              Services.tm.dispatchToMainThread(() => window.skinkPaneHost.close(String(pane.browserId)));
+            }, "http-on-examine-response");
+            return pane.skinkTask;
+        """)
+        self.download(m, "now")
+        self.wait(lambda: self.notices(m), "the line, on its own task")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list()"), [], "its page is gone")
+        m.execute_script("window.skinkPaneHost.view('another task')")
+        self.assertEqual(self.notices(m), [], "not on another task")
+        m.execute_script("window.skinkPaneHost.view(arguments[0])", script_args=[task])
+        self.assertEqual(self.notices(m), ["now.txt downloaded to Saved here."])
+
+
+def load_tests(loader, tests, pattern):
+    """Only this file's own checks, not the ones UINext brings along."""
+    return unittest.TestSuite(UIPages(name) for name in loader.getTestCaseNames(UIPages) if name in UIPages.__dict__)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    UIPages.app_src = Path(sys.argv[1])
+    if not executable(UIPages.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+    output, rest = take_option(sys.argv[2:], "--output")
+    UIPages.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    UIPages.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_ui_pages", *rest], verbosity=2)

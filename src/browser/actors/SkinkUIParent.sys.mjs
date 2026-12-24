@@ -5,7 +5,7 @@
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, checkGrant, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
+import { LOCAL_ROUTE, OTARI_PREF, checkGrant, checkMovedSignIn, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
   gatewayIdentity, gatewayModels, grantSavedChoice, saveGateway, savedGateway, savedGateways,
 } from "resource:///actors/SkinkProviders.sys.mjs";
 
@@ -76,35 +76,43 @@ export function modelPath() {
   return PathUtils.join(paths().dir, "models", MODEL);
 }
 
+// The pinned download, or a check's own small stand-in, which is read only
+// with a test data root.
+function modelFile() {
+  const test = paths().testRoot && Services.env.get("SKINK_TEST_MODEL");
+  return test ? JSON.parse(test) : { url: URL_BASE + MODEL, bytes: BYTES, sha256: SHA256 };
+}
+
 async function cachedModel() {
   const path = modelPath();
-  return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === BYTES;
+  return await IOUtils.exists(path) && (await IOUtils.stat(path)).size === modelFile().bytes;
 }
 
 // Throws unless the installed model is there and is the one Skink ships for.
 export async function verifyLocalModel() {
-  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === SHA256);
+  check(await cachedModel() && await IOUtils.computeHexDigest(modelPath(), "sha256") === modelFile().sha256);
 }
 
-async function installModel(job, replace) {
+export async function installModel(job, replace) {
+  const { url, bytes, sha256 } = modelFile();
   const path = modelPath();
   const folder = PathUtils.parent(path);
   if (!replace && await cachedModel()) {
     job.progress("Checking Nemotron…");
-    if (await IOUtils.computeHexDigest(path, "sha256") === SHA256) return path;
+    if (await IOUtils.computeHexDigest(path, "sha256") === sha256) return path;
     return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
   }
   await IOUtils.makeDirectory(folder, { permissions: 0o700 });
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
   directory.initWithPath(folder);
-  if (directory.diskSpaceAvailable < BYTES) {
+  if (directory.diskSpaceAvailable < bytes) {
     return { error: `Free up 5.1 GB on ${DEVICE} and try again.` };
   }
   const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
   const temp = await IOUtils.createUniqueFile(folder, MODEL + ".part", 0o600);
   try {
     const source = {
-      url: URL_BASE + MODEL,
+      url,
       isPrivate: true,
       adjustChannel(channel) {
         channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS;
@@ -115,13 +123,16 @@ async function installModel(job, replace) {
     if (job.cancelled) return false;
     let last = -1;
     download.onchange = () => {
-      const percent = Math.floor(100 * download.currentBytes / BYTES);
+      const percent = Math.floor(100 * download.currentBytes / bytes);
       if (percent !== last && !job.cancelled) job.progress("Downloading " + percent + "%");
       last = percent;
     };
     await download.start();
     if (job.cancelled) return false;
-    if ((await IOUtils.stat(temp)).size !== BYTES || download.saver.getSha256HashHex() !== SHA256) {
+    const { size } = await IOUtils.stat(temp);
+    // Firefox counts a connection that closes early as a finished download.
+    if (size < bytes) throw new Error("The model download ended early");
+    if (size !== bytes || download.saver.getSha256HashHex() !== sha256) {
       return { error: "Nemotron failed verification. Please download it again." };
     }
     if (job.cancelled) return false;
@@ -155,7 +166,7 @@ export function modelMissingMessage() {
 }
 
 // Subprocess passes exactly these and nothing of the app's own environment.
-function agentEnvironment(testRoot, home) {
+export function agentEnvironment(testRoot, home) {
   if (!WINDOWS) return { HOME: testRoot || home, PATH: "/usr/bin:/bin" };
   // Windows can't open a socket without SystemRoot, and finds the home folder by USERPROFILE, not HOME.
   const SystemRoot = Services.env.get("SystemRoot");
@@ -164,7 +175,7 @@ function agentEnvironment(testRoot, home) {
 }
 
 // The memory runtime's folder. Windows limits a whole path to 260 characters, and the runtime's are long.
-const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
+export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
   const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;
@@ -207,6 +218,9 @@ export async function startAgent(model, gateway, options = {}) {
     const ready = "skink-agent 0.2.0\n";
     let line = await proc.stdout.readString(ready.length);
     if (line === ready) return proc;
+    // Another copy of Skink has the list, so this one can't.
+    if (line === "skink-agent in use")
+      throw Object.assign(new Error("Skink is already open"), { name: "SkinkInUse" });
     while (line.startsWith("skink-agent memory") && !line.includes("\n") && line.length < 80) {
       const more = await proc.stdout.readString();
       if (!more) break;
@@ -1173,6 +1187,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     this.gateway = {api, model, account:gatewayIdentity(api)};
     const { secret, key } = gatewayCredentials(api);
     this.watchGateways(win, api, secret);
+    await checkMovedSignIn(win, api);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
     return startAgent("--gateway", { api, model, key }, {
       grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
@@ -1715,7 +1730,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               check(this.setup && !this.reloading);
               saveGateway(selection);
               return await win.skinkChooseProvider("--gateway");
-            } catch {
+            } catch (error) {
+              if (error.name === "SkinkSignInRefused") return { error: error.message, signInAgain: error.api };
               return { error: "Could not connect to Otari. Check your sign-in and connection, then try again." };
             }
           }
@@ -1759,6 +1775,8 @@ export class SkinkUIParent extends JSWindowActorParent {
           this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
             : error.name === "ChatGPTPortBusy"
             ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            : error.name === "SkinkSignInRefused"
+            ? { error: error.message, signInAgain: error.api }
             : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"

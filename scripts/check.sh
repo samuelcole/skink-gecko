@@ -21,14 +21,30 @@ if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
   expect "name" "$(plist CFBundleName)" "Skink Gecko"
+  # An older Mac then says so itself, rather than opening a window that can't work.
+  expect "oldest macOS" "$(plist LSMinimumSystemVersion)" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../macos.txt")"
+  memory="$(dirname "$app")/Skink-Memory.zip"; [ -f "$memory" ] || memory=
+  if ! python3 "$(dirname "${BASH_SOURCE[0]}")/check-macos.py" "$app" ${memory:+"$memory"}; then fail=1; fi
   # A default-link-handler candidate declares http and https; Launch Services
   # infers "web browser" from exactly this (no separate category key).
   urltypes=$(plist "CFBundleURLTypes" 2>/dev/null)
-  if echo "$urltypes" | grep -qx '[[:space:]]*http' && echo "$urltypes" | grep -qx '[[:space:]]*https'; then
+  # No pipe into grep -q here or below: it exits at the first match, which can kill the writer, and pipefail would count that as missing.
+  if grep -qx '[[:space:]]*http' <<<"$urltypes" && grep -qx '[[:space:]]*https' <<<"$urltypes"; then
     echo "ok   Info.plist declares http and https URL types"
   else
     echo "FAIL Info.plist is missing a http or https CFBundleURLTypes entry"; fail=1
   fi
+  # Firefox's own list takes over people's JSON, WebM, SVG, JavaScript and CSS files as soon as the app is installed.
+  if python3 - "$app/Contents/Info.plist" <<'PY'
+import plistlib, sys
+types = plistlib.load(open(sys.argv[1], "rb")).get("CFBundleDocumentTypes", [])
+# Claimed by its extension, a type that other apps only claim more broadly ("any text") moves here at any rank but None.
+wrong = [t["CFBundleTypeName"] for t in types if t.get("LSHandlerRank") not in ("Alternate", "None")
+         or t["LSHandlerRank"] != "None" and {"json", "webm"} & set(t.get("CFBundleTypeExtensions", []))]
+sys.exit(f"these take over files: {wrong}" if wrong or not types else 0)
+PY
+  then echo "ok   Info.plist leaves files with the apps that open them"
+  else echo "FAIL Info.plist takes over kinds of files that another app opens"; fail=1; fi
 else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
   expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p' | tr -d '\r')" "Skink Gecko"
@@ -37,7 +53,7 @@ fi
 # a separate artifact from the app this script otherwise checks) needs its
 # own MimeType to be offered as a browser (xdg-settings, "Open With").
 desktop=$(sed -n '/cat > "\$root\/usr\/share\/applications\/skink-gecko.desktop" <<.EOF./,/^EOF$/p' "$(dirname "${BASH_SOURCE[0]}")/package-linux.sh")
-if echo "$desktop" | grep -q "^Exec=skink-gecko %u$"; then
+if grep -q "^Exec=skink-gecko %u$" <<<"$desktop"; then
   echo "ok   package-linux.sh's skink-gecko.desktop Exec takes one URL (%u)"
 else
   echo "FAIL package-linux.sh's skink-gecko.desktop Exec doesn't take a URL (%u)"; fail=1
@@ -56,7 +72,7 @@ if [ -d "$app/Contents" ] || [ -n "$windows" ]; then profile="Skink Gecko"; else
 expect "data folder" "$(ini Profile)" "$profile"
 expect "single-instance name" "$(ini RemotingName)" "skink-default"
 # The data folder and single-instance name are compiled into the binary too; it must not carry Firefox's.
-carries() { if [ -n "$windows" ]; then grep -aqF "$profile" "$exe"; else strings "$exe" 2>/dev/null | grep -qxF "$profile"; fi; }
+carries() { if [ -n "$windows" ]; then grep -aqF "$profile" "$exe"; else strings "$exe" 2>/dev/null | grep -xF "$profile" >/dev/null; fi; }
 if carries; then echo "ok   binary carries the Skink data folder"; else echo "FAIL binary doesn't carry the Skink data folder"; fail=1; fi
 # Fluent needs every file a window links: one missing file leaves every string in the window blank, Firefox's too.
 skink_xhtml=$(unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/skink.xhtml 2>/dev/null)
@@ -118,7 +134,7 @@ if [ -n "$windows" ]; then
   fi
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
-for asset in actors/SkinkObserve.sys.mjs actors/SkinkProviders.sys.mjs actors/SkinkServices.sys.mjs actors/SkinkUpdate.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
+for asset in actors/SkinkMenus.sys.mjs actors/SkinkObserve.sys.mjs actors/SkinkProviders.sys.mjs actors/SkinkServices.sys.mjs actors/SkinkUpdate.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do
   if has "$res/browser/omni.ja" "$asset"; then
     echo "ok   packaged $asset"
   else

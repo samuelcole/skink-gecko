@@ -46,25 +46,18 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `pane.point`, `permissions.load` and `permissions.save`; every
-other action still rejects with `"<action>" is not available in the new UI yet`.
-Here, `pane.point` is a click on a quotation the shell shows under an answer, not the
-old UI's own click-to-point-by-ref: `target` is `{text, url?, site?}` (`ref` is never
-sent). It marks the page already on show if its address matches `url` (ignoring the
-query and fragment), or whose host matches `site` when there's no `url`; otherwise, with
-a `url`, it opens that address in the session's own pane first, through the same path
-and safety rules as `webpane_open`, then marks it, never into another session's pane.
-Without a `url`, a host that doesn't match leaves it unmarked (`{ok:false,
-reason:"cantOpen"}`), same as an address that doesn't open, as does a redirect that
-lands the opened address on another host than the one the quotation was saved on.
-Unlike `webpane_point`, a click requires the saved words to still be whole on the
-page, not only found in part: `{ok:false, reason:"notFound"}` otherwise, with nothing
-marked. It runs with no agent connection and asks for no permission; a later call for
-the same session, that session's own "pane.place" going false, or "pane.close",
-cancels one still loading (`{ok:false, reason:"stale"}`), so nothing is marked late on
-a page nobody asked about. The agent's own `webpane_open`/`webpane_point` for the same
-session's page are told the same way (`"The page changed..."`) when a click's own open
-or mark lands first and moves the page out from under them.
+`pane.place`, `pane.close`, `pane.point`, `chooseProvider`, `cancelModel`, `chatModel`,
+`otari.chatServers`, `permissions.load` and `permissions.save`; every other action
+still rejects with `"<action>" is not available in the new UI yet`.
+Here `pane.point` is a click on a passage under an answer, and its `target` is
+`{text, url?, site?}`. If the task's page is the passage's (the same address
+without "?" and "#", or the same site when it has no `url`), the words are marked
+there. Otherwise `url` is opened in the task's own pane first. Nothing is marked,
+and the last mark stays, unless all the words are there (`"notFound"`) and it's
+clear which are meant (`"many"`). A page that doesn't open, or leads to another
+site, is `"cantOpen"`. A later click in the task, or leaving the task, ends one
+that's still loading with `"stale"`. The person asked for it, so it needs no
+agent and no question, and the page is theirs afterwards, as after any click in it.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
 short-lived `--setup` process — never through this host's own, much smaller
@@ -72,17 +65,41 @@ agent socket (`open`/`send`/`close`), which only ever talks to the live chat
 agent.
 `scripts/check-ui-actions.mjs` checks that each action the host serves (by
 an `action === "x"` literal, the only form it allows) is one `SkinkUIParent`
-handles.
+handles, apart from these, which are for the new UI's settings page and which
+the old UI doesn't have:
+
+| Action | Args | Result | Notes |
+| --- | --- | --- | --- |
+| `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
+| `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.isDefaultBrowser` | — | `boolean` | |
+| `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
 
 `config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
-service, so it reports `localMemory: false`.
+settings, so it reports `localMemory: false`.
 
 `open`/`send`/`close` run the host's own, much smaller agent socket: one
 skink-agent process per shell window, started (and read) with
-`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals` and
-`memory` both off, so the agent itself asks before every site-tool call and
-never touches local memory, and `backgroundLoad` on for a local model only
+`SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals`
+off, so the agent itself asks before every site-tool call. The local model gets
+the memory service, and the host turns memory on before the agent starts; an online model starts with `memory` off. The bundle says
+which prompts were typed in this window (`typed` on `session/prompt`, passed on
+as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+`session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
+page back by pressing a button, so that the agent goes on with what it left. Who
+has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
+or null, and a `skink-holder` event whenever that changes. As it ends an answer
+the agent asks the page server `skink/page_used`: whether the person has used
+the page since their message. If so, the page can be handed back. The host answers
+the agent's `_skink/recalled` itself. `memory.getState` answers
+with `{enabled, install}`, and downloads this release's service if the local model
+is there and the service isn't; the shell asks every second during a download.
+`install.state` is `installing`, `checking` (the agent is starting the
+service, and the host holds chats, messages and removals until it has), `installed`, `failed` (with `reason: "room"` when
+the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
+which the shell replaces once no task is running.
+`memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
 at once instead of waiting for the local model to load, and reports the
@@ -107,7 +124,8 @@ questions (see the module's own comment at the top of this file); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel` and `skink/items` (the to-do list) reach the agent, each
+`session/cancel`, `skink/items` (the to-do list), `skink/suggestions` and
+`skink/drafts` (words typed and not sent) reach the agent, each
 rebuilt from only the fields that method needs rather than whatever else
 the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
@@ -135,6 +153,11 @@ answer counts only for that document.
 `SkinkProviders.sys.mjs`'s questions, which are Gecko's own prompts over the
 window. There are two:
 
+- `chooseProvider` needs no question: the person has just chosen that provider
+  in Skink's window. It records the yes itself (`saveYes`) once the choice is
+  complete, not if it was stopped. If Otari's server isn't the one whose
+  address was on the screen, it asks "Use Otari?" first, and that answer counts
+  at once.
 - `open` asks "Use Otari?" or "Use ChatGPT?" before it starts the agent with
   that provider. `startAgent` refuses an online provider without the grant
   that a yes returns. The latest yes is kept in `skink.next.onlineYes` with
@@ -144,15 +167,19 @@ window. There are two:
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks "Share this
   conversation?" before a conversation moves to another provider, and returns
-  `null` after a no. Moving to the local model, or to another model from the
-  same provider, doesn't ask.
+  `null` after a no. Moving to the local model never asks. Another model from
+  the same provider and account doesn't either, as long as there's a record of
+  which model had the conversation, or none has had it yet.
 
 The chosen model is kept per conversation in the old UI's own record
 (`skink.chatRoute.<session>`), so a conversation moved to the local model in
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
-old UI writes the record without it. `session/prompt` reads the record every
+old UI writes the record without it. `byDefault` means the conversation wasn't
+moved: it went to the model for everything, and goes with that one when it
+changes, after a question if that's another provider or account. `session/prompt` reads the record every
 time and asks first if it names an online provider without that yes, or if the
-sign-in was replaced since. With ChatGPT as the default, a change of its active
+sign-in was replaced since. Without a record it asks before going online,
+unless no model has had the conversation yet. With ChatGPT as the default, a change of its active
 account is noticed at the next prompt, which is refused until Skink is reopened
 and asks about the new one. After a no, the prompt gets a JSON-RPC error and
 nothing is sent. The bundle can't name a route: the host rebuilds the prompt,
@@ -182,9 +209,16 @@ Tools are offered only while the pane is the shown one, and republished
 whenever it reports, navigates, or is shown or hidden. Every dispatch
 re-checks, immediately before running it, that the pane is connected and
 shown, that the document is the one the tool was listed from, and that the
-tool is still offered, so a navigation or a tool change while a permission
-prompt is open can't reach the page. No other page tool exists here: no
-reads, no snapshots, no clicks, no linked sites.
+tool is still offered. The last question about that name must also have been
+for this document and this offer (`version`), and the page's side checks the
+offer again. So a navigation, or another tool put behind the same name while
+a permission prompt is open, can't use the approval. A change to the page's
+other tools doesn't matter. While a web page is on show beside the chat, each
+`tools/list` reply also names it, as `_meta.skink.openPage`
+(`{host, path, title}`, the site's own words, without the address's sign-in
+part, query or fragment). The agent tells the model the person chose: the local
+one, or an online one that can search and read pages. No other page tool exists
+here: no reads, no snapshots, no clicks, no linked sites.
 
 ## Actions
 
@@ -198,14 +232,14 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. A third is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
-| `setupError` | — | `string` | Last provider-start failure, or `""`. |
+| `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
@@ -258,7 +292,7 @@ All but `relay.active` (see below) take `session` as their first argument.
 | `pane.prepare` | `origin`, `ref`, `batchId` | `boolean` | Highlights the next queued action's target. |
 | `pane.act` | `origin`, `step`, `batchId` | `{ok:true} \| {ok:false, reason}` | `step` must match the prepared action exactly. |
 | `pane.navigation` | — | `{url, text}` | |
-| `pane.point` | `target` (`{ref} \| {text}` for the old UI; `{text, url?, site?}` for the new UI's own host, above), `origin` | `{ok:true} \| {ok:false, reason}` | |
+| `pane.point` | `target` (`{ref} \| {text}`; the new UI's is above), `origin` | `{ok:true} \| {ok:false, reason}` | |
 | `pane.callTool` | `binding`, `id`, `name`, `input` | `{text, isError?}` | Requires a current permissions check; `binding` must match the page's current tool binding. |
 
 `PageInfo` is `{url, title, canGoBack, status?, shown?}`.
@@ -335,8 +369,10 @@ is `{channel, type, text}`.
 | Pane | Args | Notes |
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
-| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. |
+| `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
+| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. New UI only. |
+| `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |

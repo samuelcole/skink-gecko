@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, Passage, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, HandBack, Passage, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -23,9 +23,11 @@ export interface ToolCallView {
   permission?: PermissionOutcome;
   /** What the call does, in the agent's words. Absent for a tool it has none for. */
   step?: string;
-  /** A quotation this call (webpane_point) marked on the page, read from
-   * the live document by the agent — never typed by the model. Shown as a
-   * button under the turn's own answer; see turnPassages below. */
+  /** Not done, because the person was using the page. Its status is "failed". */
+  left?: boolean;
+  /** What a call that does several things has done so far, in order. */
+  steps?: StepPart[];
+  /** The page's own words that it marked. */
   passage?: Passage;
 }
 
@@ -34,6 +36,8 @@ export interface TurnView {
   text: string;
   toolCalls: ToolCallView[];
   stopReason?: string;
+  /** The answer left a step to the person, and it can be taken up again. */
+  handBack?: HandBack;
 }
 
 export interface TaskView {
@@ -60,6 +64,15 @@ export type AgentEvent = { kind: "update"; update: SessionUpdate } | { kind: "ta
 
 export function initialTaskView(): TaskView {
   return { identifier: "", status: "idle", turns: [] };
+}
+
+/** What Skink is taking up again once the page is handed back ("Opening
+ * oakhill.example"), until its first step or words say so themselves. A turn
+ * with no words of the person's is one that began that way. */
+export function takingUp({ status, turns }: TaskView): string | undefined {
+  const last = turns.at(-1);
+  if (status !== "running" || !last || last.question || last.text || last.toolCalls.length > 0) return undefined;
+  return turns.at(-2)?.handBack?.doing;
 }
 
 export function reduceTask(view: TaskView, event: AgentEvent): TaskView {
@@ -100,7 +113,7 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
     case "user_message_chunk":
       return applyChunk(view, update.content, appendUserChunk);
     case "agent_message_chunk":
-      return applyChunk(view, update.content, appendAgentChunk);
+      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink?.handBack));
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
@@ -154,11 +167,12 @@ function appendUserChunk(turns: TurnView[], text: string): TurnView[] {
   return copy;
 }
 
-function appendAgentChunk(turns: TurnView[], text: string): TurnView[] {
-  if (turns.length === 0) return [{ ...emptyTurn(), text }];
+function appendAgentChunk(turns: TurnView[], text: string, handBack?: HandBack): TurnView[] {
+  const offer = handBack ? { handBack } : {};
+  if (turns.length === 0) return [{ ...emptyTurn(), text, ...offer }];
   const last = turns[turns.length - 1]!;
   const copy = turns.slice();
-  copy[copy.length - 1] = { ...last, text: last.text + text };
+  copy[copy.length - 1] = { ...last, text: last.text + text, ...offer };
   return copy;
 }
 
@@ -211,30 +225,26 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  { permission, step, passage }: { permission?: PermissionOutcome; step?: string; passage?: Passage } = {},
+  { permission, step, left, steps, passage }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
     ...(status !== undefined ? { status } : {}),
     ...(permission !== undefined ? { permission } : {}),
     ...(step !== undefined ? { step } : {}),
+    ...(left === true ? { left } : {}),
+    ...(steps !== undefined ? { steps } : {}),
     ...(passage !== undefined ? { passage } : {}),
   }));
 }
 
-/** Every passage a turn's own tool calls marked, in the order their calls
- * completed, with an exact repeat (the same text, site and url) shown only
- * once — a retried call can mark the same quotation again. What Turn (in
- * shell.tsx) renders a button for, under the turn's own answer. */
+/** The passages an answer pointed at, in order, each shown once: a call that
+ * was tried again can mark the same words. */
 export function turnPassages(turn: TurnView): Passage[] {
-  const seen = new Set<string>();
-  const out: Passage[] = [];
-  for (const call of turn.toolCalls) {
-    if (!call.passage) continue;
-    const key = JSON.stringify([call.passage.text, call.passage.site ?? "", call.passage.url ?? ""]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(call.passage);
+  const seen = new Map<string, Passage>();
+  for (const { passage } of turn.toolCalls) {
+    const key = passage && JSON.stringify([passage.text, passage.site, passage.url]);
+    if (key && !seen.has(key)) seen.set(key, passage);
   }
-  return out;
+  return [...seen.values()];
 }

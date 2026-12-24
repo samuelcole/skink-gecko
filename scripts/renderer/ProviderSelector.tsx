@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Cloud, Laptop, Globe } from 'lucide-react';
-import { HOSTED_OTARI_ADDRESS } from '../../skink/otari/otariAddress';
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS } from '../../skink/otari/otariAddress';
 import { Button } from '../ui/button';
 
 const mac = window.electron.platform === 'darwin';
@@ -31,6 +31,8 @@ export default function ProviderSelector() {
   const [hasOtari, setHasOtari] = useState<boolean | null>(null);
   const [address, setAddress] = useState(HOSTED_OTARI_ADDRESS);
   const [chatServers, setChatServers] = useState<string[]>([]);
+  // Otari refused the saved key: offer sign-in beside it, for the same server.
+  const [signInAgain, setSignInAgain] = useState(false);
   const otariButton = useRef<HTMLButtonElement>(null);
   const api = window.electron.otari;
 
@@ -56,6 +58,14 @@ export default function ProviderSelector() {
     }
   }
 
+  function showProblem(problem: string | {error?: string; signInAgain?: string}) {
+    if (typeof problem === 'string') return setError(problem);
+    setError(problem.error || '');
+    if (!problem.signInAgain) return;
+    setAddress(problem.signInAgain);
+    setSignInAgain(true);
+  }
+
   const [cached, setCached] = useState(false);
   const [progress, setProgress] = useState('');
   useEffect(() => {
@@ -66,7 +76,7 @@ export default function ProviderSelector() {
     refreshOtari().catch(() => setError('Could not load Otari sign-ins.'));
     window.electron.modelCached().then(setCached).catch(() => {});
 
-    window.electron.setupError().then(setError).catch(() => {});
+    window.electron.setupError().then(showProblem).catch(() => {});
     return window.electron.on('modelProgress', ([text]) => setProgress(text));
   }, []);
 
@@ -75,11 +85,19 @@ export default function ProviderSelector() {
     setError('');
     try {
       if (disconnect) {
-        if (await api.disconnect(disconnect) === 'failed') setError('Could not disconnect Otari. Try again later.');
+        const result = await api.disconnect(disconnect);
+        if (result === 'failed') setError('Could not disconnect Otari. Try again later.');
+        else if (result === 'locked') setError('Unlock credential storage and try again.');
+        else {
+          if (result === 'unrevoked') setError("Otari is disconnected, but its key couldn't be revoked. You can revoke it in Otari.");
+          setSignInAgain(false);
+          setAddress(HOSTED_OTARI_ADDRESS);
+        }
       } else {
         const result = await api.connectChat(address.trim());
         if (result === 'failed') setError('Could not sign in. Check the Otari server address and try again.');
         if (result === 'locked') setError('Unlock credential storage and try again.');
+        if (result === 'connected') setSignInAgain(false);
       }
       await refreshOtari();
     } catch {
@@ -98,7 +116,7 @@ export default function ProviderSelector() {
       const result = await window.electron.chooseProvider(id, id === 'chatgpt' ? account : undefined);
       if (result === true) return;
       if (result?.damaged) setCached(false);
-      if (result?.error) setError(result.error);
+      if (result?.error) showProblem(result);
     } catch {
       setError('Could not switch providers. Please try again.');
     }
@@ -114,18 +132,19 @@ export default function ProviderSelector() {
           <Globe size={24} aria-hidden />
           <h2 className="text-lg font-medium">Otari</h2>
           <p className="text-sm text-text-muted flex-1" id="otari-info">
-            {chatServers.length ? 'Signed in to Otari. Your web search settings are unchanged.' :
+            {signInAgain ? 'Your saved sign-in wasn’t accepted.' : chatServers.length ? 'Signed in to Otari. Your web search settings are unchanged.' :
               hasOtari ? 'Web search sign-in doesn’t switch your chat provider.' :
               'Sign in without a download. Web search stays the same.'}
             {' '}Confirm the server before Skink requests models or sends messages, tool definitions or page content.
           </p>
           <div className="flex flex-col gap-3">
-            {hasOtari === false && (
+            {(hasOtari === false || signInAgain) && (
               <label className="flex flex-1 flex-col gap-1 text-sm">
                 Otari server
                 <input id="otari-chat-address" type="url" value={address} disabled={!!busy}
                   className="min-w-0 rounded-lg border border-border-default bg-transparent px-3 py-2"
                   onChange={event => setAddress(event.target.value)} />
+                <span className="text-text-muted">EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</span>
               </label>
             )}
             <Button ref={otariButton} disabled={!!busy || hasOtari === null || (!hasOtari && !address.trim())}
@@ -133,6 +152,11 @@ export default function ProviderSelector() {
               {busy === 'signin' ? 'Signing in…' : busy === 'otari' ? 'Connecting…' :
                 hasOtari ? 'Use saved Otari' : 'Sign in to Otari'}
             </Button>
+            {hasOtari && signInAgain && (
+              <Button variant="outline" disabled={!!busy || !address.trim()} onClick={() => updateSignIn()}>
+                Sign in to Otari again
+              </Button>
+            )}
             {busy === 'signin' && <Button onClick={() => api.cancelConnect()}>Cancel</Button>}
             {chatServers.map(server => (
               <Button key={server} variant="ghost" disabled={!!busy} className="h-auto whitespace-normal break-all" onClick={() => updateSignIn(server)}>

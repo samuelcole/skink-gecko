@@ -10,6 +10,7 @@
 import { SkinkWireError, type SkinkWireClient } from "../src/wire/client.ts";
 import { AcpClient, readModelState, type ModelState, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
 import { createChannelTransport, type ChannelTransport } from "../src/agent/channelTransport.ts";
+import type { SignIn } from "./choice.ts";
 
 export type ConnectionPhase = "connecting" | "ready" | "unavailable" | "closed";
 
@@ -18,12 +19,14 @@ export interface BootCallbacks {
    * phase change. "unavailable" carries a readable `message` only when
    * opening the channel was refused with one (SkinkUIHost's own words, for
    * something the person can act on); an initialize failure or any other
-   * transport trouble carries none, leaving shell.tsx's own CANT_START. */
-  onPhase(phase: ConnectionPhase, message?: string): void;
+   * transport trouble carries none, leaving shell.tsx's own CANT_START.
+   * `helps` comes with it when signing in again, or only trying again, is
+   * what helps. */
+  onPhase(phase: ConnectionPhase, message?: string, helps?: SignIn | "tryAgain"): void;
   /** Called exactly once, the moment the phase first becomes "ready", with
-   * the model's own starting state (read from `initialize`'s result; never
+   * the channel's number and the model's own starting state (read from `initialize`'s result; never
    * waited on — "ready" here means the agent, not the model). */
-  onReady(client: AcpClient, model: ModelState): void;
+  onReady(client: AcpClient, model: ModelState, channel: number): void;
   /** Every `_skink/model` push the agent sends once it's ready, in arrival
    * order, starting after the one `onReady` already carried. */
   onModelState(state: ModelState): void;
@@ -54,10 +57,20 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
   let stopPermission: Unsubscribe | undefined;
   let stopModel: Unsubscribe | undefined;
 
+  // Pushed before "open" is refused, so it's here by then.
+  let helps: SignIn | "tryAgain" | undefined;
+  const stopSignIn = wire.providers.onSignInNeeded((place, server) => {
+    helps = { place, server };
+  });
+  const stopAlreadyOpen = wire.providers.onAlreadyOpen(() => {
+    helps = "tryAgain";
+  });
+
   function setPhase(next: ConnectionPhase, message?: string): void {
     if (disposed) return;
     phase = next;
-    callbacks.onPhase(next, message);
+    if (next === "unavailable" && helps) callbacks.onPhase(next, message, helps);
+    else callbacks.onPhase(next, message);
   }
 
   // A plain function call, rather than reading `phase` directly, so
@@ -110,7 +123,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       setPhase("ready");
       if (disposed) return;
       readyModelCaptured = true;
-      callbacks.onReady(client, latestModel ?? readModelState(result));
+      callbacks.onReady(client, latestModel ?? readModelState(result), channel.id);
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no
@@ -137,6 +150,8 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       if (disposed) return;
       disposed = true;
       stopIncoming();
+      stopSignIn();
+      stopAlreadyOpen();
       stopPermission?.();
       stopModel?.();
       transport?.close();

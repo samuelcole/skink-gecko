@@ -1,0 +1,36 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* Firefox's find bar, over the page's top right corner. Fixed, so opening it
+   moves nothing. No wider than the page, unless the page is too narrow to use it. */
+#panes { anchor-name: --page; }
+findbar#find {
+  position: fixed;
+  z-index: 10;
+  inset: anchor(--page top, 0px) anchor(--page right, 0px) auto auto;
+  box-sizing: border-box;
+  width: max(min(320px, 100vw - 16px), min(420px, anchor-size(--page width, 100vw) - 16px));
+  margin: 8px;
+  padding: 6px;
+  color: var(--ink, CanvasText);
+  background: var(--mat, Canvas);
+  border: 1px solid var(--edge, ThreeDShadow);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+#find .findbar-container {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+}
+#find [anonid="findbar-textbox-wrapper"] { flex: 1 1 220px; min-width: 0; }
+#find .findbar-textbox { flex: 1; width: auto; min-width: 0; }
+#find .findbar-textbox:focus { outline-color: var(--focus, AccentColor); }
+/* Firefox flashes it yellow the first time, which here looks like a fault. */
+#find .findbar-textbox[flash="true"] { background-color: var(--toolbar-field-background-color-focus); }
+#find .findbar-label { margin: 0; }
+#find .findbar-closebutton { align-self: flex-start; }
+/* Only finding: no options to set. */
+#find :is(.findbar-highlight, .findbar-case-sensitive, .findbar-match-diacritics, .findbar-entire-word) { display: none; }

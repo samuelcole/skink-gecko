@@ -9,8 +9,14 @@
 // web Origin is refused even with a valid token - a page reaching the
 // loopback port always sends one, and only the agent holds a token.
 
+// Half of a surrogate pair, from a page's own words or from cutting them short,
+// is written as an escape the agent can't read, and the whole reply is lost.
+// Every escape is matched, so that a backslash in the text stays one.
+const wellFormed = text => text.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g,
+  (escape, what) => (what.length > 1 ? "\\ufffd" : escape));
+
 function json(status, body, extra = {}) {
-  const bytes = body == null ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body));
+  const bytes = body == null ? new Uint8Array() : new TextEncoder().encode(wellFormed(JSON.stringify(body)));
   return { status, bytes, headers: { "Content-Type": "application/json", ...extra } };
 }
 
@@ -215,13 +221,15 @@ async function handle(method, path, headers, body) {
   switch (msg.method) {
     case "ping":
       return reply({});
-    case "tools/list":
+    case "tools/list": {
       binding.unlisted = null;
       binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
+      const openPage = binding.openPage?.();
       return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
-      })) });
+      })), ...(openPage?.host && { _meta: { skink: { openPage } } }) });
+    }
     case "tools/call": {
       const key = `${token}:${msg.id}`;
       const controller = new AbortController();
@@ -239,6 +247,10 @@ async function handle(method, path, headers, body) {
         inflight.delete(key);
       }
     }
+    // Whether the person has used the page on show since the message being
+    // answered. The agent asks as it ends an answer, to offer to go on.
+    case "skink/page_used":
+      return reply({ used: binding.pageUsed?.() === true });
     default:
       return json(200, {
         jsonrpc: "2.0",
@@ -250,12 +262,12 @@ async function handle(method, path, headers, body) {
 
 export const SkinkPagesServer = {
   // A chat can open its first pane before there is a tab to bind.
-  bindRegistry(registry, frame) {
+  bindRegistry(registry, frame, openPage, pageUsed) {
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
     const binding = {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      registry, frame, tools: [], listed: new Map(), streams: new Set(),
+      registry, frame, openPage, pageUsed, tools: [], listed: new Map(), streams: new Set(),
       cleanup() {
         for (const stream of this.streams) {
           try { stream.close(); } catch { /* client already disconnected */ }

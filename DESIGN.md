@@ -210,23 +210,46 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
 
-**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. It holds "What's next?", with the suggestions under it on first start, or a conversation that has no page.
+**The open space.** With nothing open, everything is in one column in the middle: "What's next?", your tasks under it and as wide as it is, then the suggestions. It's the same with no tasks, one or thirty. The box stays where it is, and the list scrolls under it. With a task open, the list is on the left, and the space holds the page, or a conversation that has no page.
 
-**The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
+**The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
 **A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
 
-**Controls never move,** with the two exceptions under Motion. Go, Send and Stop each have a place of their own, held open while they're hidden. A status, or a row's buttons on hover, fits in a second line every row already has.
+**Controls never move,** with the exceptions under Motion. Go has a place of its own, held open while it's hidden. The reply's button keeps its right end and its spiral where they are, and opens to the left for a word. A status, or a row's buttons on hover, fits in a second line every row already has. The name of the AI is in the box with nothing open, and in the window's corner beside a task.
+
+### Narrow windows
+
+Under 900px there's one thing at a time, and everything Skink has works here too, down to a phone's width. Things to press are at least 44px.
+
+- **The list** has the whole window. "What's next?" is at the bottom, by your thumb.
+- **A conversation with no page** has the whole window, with "‹ List" above it. A dot there means another task wants you.
+- **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, what Skink is doing, and the reply's button at its end. Press the bar and the reply box opens around that button, which stays where it is, with the latest question and answer above it. The button's end never opens the conversation, even when there's nothing to press, so the same place never means two things. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Done, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
+- **What the bar says.** The step under way while Skink works. "Needs your answer", in orange, for a question. A dot is an answer you haven't seen.
+
+Done only puts Skink away here. A task is completed in the list, or from its conversation when it has no page.
 
 ## Shapes
 
-Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page and the notices on top of it cast a shadow.
+Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page and what's on top of it cast a shadow: notices, and the box while you type a new task there.
 
 ## Motion
 
 Everything that moves uses the same easing: a spring with stiffness 400 and damping 40, about 0.3 seconds. Use the curve above where a spring isn't available. Under Reduce Motion, changes are instant.
+
+**The line.** Skink has one drawing: a small spiral, a single line. There's only ever one, it is Skink, and where it is tells you where Skink is.
+
+- **In the reply's button, still:** Skink is at rest.
+- **In the button, winding:** Skink is working in the conversation. Its inner end lets go and winds back in, every four seconds.
+- **Around the page:** Skink has the page. The spiral has left the button, where a square now stands for Stop.
+
+It's never decoration: not around a box, not beside a name. While it moves it's one line shared between two places: what has left the button is what's now around the page. It unwinds in the button, outer end first, turning toward the page, while the line starts at the nearest point of the page's edge and wraps both ways. Nothing is drawn between the two. Taking the page back is the reverse. This one move takes half a second, with the same easing, because at 0.3 seconds you can't see the two halves as one.
+
+In a wide window the line runs in the gap beside the page, 4px from its edge, over the top and down both sides, and off the bottom as the page does. Nothing moves. In a narrow window the page is edge to edge while it's yours. While Skink has it, a mat covers its outer 6px, like the mat around a print, and the line runs in the mat. The page itself doesn't move and isn't laid out again, so what you touch is still under your finger.
+
+Under Reduce Motion the line is simply in the other place, and the spiral holds still.
 
 Two controls travel.
 
@@ -234,23 +257,71 @@ Two controls travel.
 
 The reply: when a page opens beside a conversation that had none, the reply eases from the open space to its place on the right. The page fades in, and the words fade out of the middle and in on the right. What you've typed, and the cursor, stay as they were.
 
+The list goes between the middle and the left column when a task opens or closes. Each row goes from the place it had to the one it gets, its old look fading into the new. The rows are in their new place at once, so a click or a key never waits. When a task closes, the list waits for its page to go. The memory line fades in and out, and the rows under it make room. In a narrow window the list is out of sight by then, so nothing travels.
+
 ## Components
 
-**What's next?** is a real text box, with the question as its hint. The hint is visible here and nowhere else. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works.
+**What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works. The name of the AI is at the bottom left, inside the box, and a press on it changes the AI.
 
-**A new task (Command-T)** shows the same box in the same place, with the list still there. Suggestions stay in the list.
+**The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 
-**Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it.
+**A new task (Command-T)** with a page open brings the box back to its full size, on top of the page. The list stays on the left. Escape, Command-T again, or going to the page puts the address back, and keeps the words you typed. With no page open, it puts the keyboard in the box.
 
-**The list.** Each task has a circle, its name, and a line for its status. A task that began as an address is named by the address until the page loads, then by the page's title. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. Finished tasks are filled in and struck through.
+**Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it. With tasks on the list, they're small, gray and have no fill there either.
+
+**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed.
+
+**Complete, reopen, delete.** The words for a task are Complete and Completed everywhere, never Finish, Finished or Done. Completing one goes back to the list at once. Its circle is filled in and its name struck through, and it says "Completed" with Undo beside it, on show without pointing at it. After five seconds it leaves the list, but not while you're pointing at it or it has the keyboard. Remove asks first, on every task that has it and in the same line: Delete, or Keep. Keep is exactly where Remove was, so a second press changes nothing, and Skink goes on working until you say Delete. A row is as tall when it asks as before.
+
+**Finding a completed task.** The box finds them too. When you pause, the ones with those words in their name or in what was said come up under your tasks, below a quiet "Completed". Each has the day, and the words that matched if its name doesn't have them: Completed 2 Dec · Skink said "…marrow of life…". The row has no fill and its name no line through it: they're here to be read. Pointing at one offers Reopen and Remove. Clicking it opens the conversation, and Close leaves it completed. Return still starts a new task. The drawing is `mockups/window/find-completed.html`.
 
 **The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
 
-**The reply** is one field with Done at its left. Stop shows while Skink works. When you type, Send appears and Done becomes Clear.
+Under the answer is what Skink did, in small quiet type. Steps that worked fold into one line, "Searched the web and opened 3 pages", which opens to show each one. A failed try folds with them once a later one did the same thing. What stays on its own line is a failure nothing made up for, or that isn't clearly made up for, a step you said no to, one that got no answer, one left to you, and the one under way. When Skink does several things on a page in one go, each is a step of its own.
 
-**Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
+**The reply** is one field with Complete at its left, which completes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. It's Close on a completed task too. The field grows with your words, then scrolls.
 
-**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. The selected choice is marked by its fill alone, like the open task in the list; using the keyboard adds the focus ring. The heading stays in the same place from step to step.
+**The reply's button** does one thing at a time, and Skink's spiral is in it.
+
+- **Words in the box:** filled, "Send" beside the spiral.
+- **Skink working, or waiting for your answer:** "Stop", beside the spiral, or the square while Skink has the page.
+- **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
+- **Otherwise:** the spiral alone with no ground, and nothing to press.
+
+For half a second after it starts or ends being Stop, a press does nothing: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
+
+**Who has the page.** Use the page while Skink works and it's yours: the line comes back to the button. No sentence says so; screen readers hear "You have the page" and "Skink has the page". When it's handed back, Skink goes on with what it left. On a phone the conversation closes, so you see the page.
+
+**What Skink is doing** is said in the words of its step, "Opening oakhill.example", in the task's row and in the bar of a narrow window. Before the first step it's "Starting…". Never "Working".
+
+**Return while Skink works** doesn't wait for you to notice it's done. Your words go to the end of the conversation in quiet ink, with "Skink answers this next" and Take back under them. They turn to ink when Skink gets to them. A task still waiting for its model takes a reply the same way, and it's sent right after the task. Nothing you wrote is lost: words that can't be sent go back in the box.
+
+**Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
+
+**Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
+
+**How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
+
+- **You drive:** "You click and type. Skink points things out, and never touches the page."
+- **Ask me first**, where every site starts: "Skink shows you what it wants to do on the page, and waits for your OK."
+- **Do it for me:** "Skink clicks and types without asking. It still asks before paying, posting, sending or deleting, when it can tell. It can miss one."
+
+With a page open, a quiet line sits right above the reply: "On fellside.example · Ask me first". Pressing it opens the slider above it, so the line, the reply and Stop never move. A long site name loses its start, not its end, because the end says whose site it is. When Skink asks something, the slider opens with the question and stays open until it's answered, so Allow and Deny don't move either. With the conversation hidden, the step is at the right end of the address, and Stop is beside the icon that brings the conversation back. With no page there's no line. In settings, "Every site you haven't set" comes first, and it can only be You drive or Ask me first; under it are the sites that differ.
+
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes, and Skink's reason is labeled as its own.
+
+Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
+
+- "This pays for something."
+- "This posts something."
+- "This sends something." Also when a form is being sent and Skink didn't say what it does.
+- "This deletes something."
+- "Typing this may send it." For typed text with a new line in it.
+- "Skink can't tell what this does." Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+
+If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
+
+**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. The selected choice is marked by its fill alone, like the open task in the list. Until there is one, nothing is filled: the first only has the focus ring, for the keyboard. The heading stays in the same place from step to step.
 
 Not now and Escape both leave, and everything comes back as it was, the page included. The keyboard stays inside while it's up, and screen readers hear a dialog. It fades in and out.
 
@@ -260,7 +331,11 @@ If a sign-in fails, the question stays, or comes back, at the step where it can 
 
 Once a choice is made the list is back, with any download in it.
 
-Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT". The model's name belongs on the screen where you change it.
+Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
+
+**Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
+
+**When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 
 **Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
 

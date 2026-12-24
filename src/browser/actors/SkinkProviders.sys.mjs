@@ -27,6 +27,37 @@ export function savedGateways() {
   }
 }
 
+// The Otari servers signed in for web search, the latest first. One used only
+// for chats doesn't count. With any here, searches go to Otari and nowhere
+// else, even when they fail: the same rule as the old UI's.
+export function searchServers() {
+  try {
+    return JSON.parse(Services.prefs.getStringPref(OTARI_PREF, "[]"))
+      .filter(entry => entry?.[1] && entry[1].provider !== "chat").map(([api]) => api).reverse();
+  } catch {
+    return [];
+  }
+}
+
+// Whichever model a conversation uses, its searches go to one place. Said so
+// that it stays true if the person changes that later. The server named is the
+// one the search service uses: the latest whose key can be read.
+function whereSearchesGo() {
+  const servers = searchServers();
+  const readable = servers.find(api => {
+    try {
+      return gatewayCredentials(api).key;
+    } catch {
+      return false;
+    }
+  });
+  return servers.length
+    ? " When Skink looks something up, the search words go to " + requestApi(readable ?? servers[0]) +
+      ", or to another search service if you sign out there."
+    : " When Skink looks something up, the search words go to a separate web search service, " +
+      "or to Otari if you sign in to it for web search.";
+}
+
 // A replacement sign-in at the same URL needs its own sharing decision.
 export function gatewayIdentity(api) {
   const secret = savedGateways().get(api)?.secret;
@@ -62,15 +93,55 @@ export async function chooseGateway(win) {
   return { api, model: model.id };
 }
 
+// Otari's own API moved, and a key saved before that may not work where it is
+// now. Then the person hears so and can sign in again; the key stays saved.
+export const SIGN_IN_AGAIN = "Otari didn’t accept your saved sign-in. Sign in to Otari again. " +
+  "If your account is on Otari’s EU server, use https://eu.api.otari.ai.";
+const REFUSED = [401, 403, 421];
+
+function requestApi(api) {
+  return ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs").otariRequestApi(api);
+}
+
+function signInRefused(api) {
+  const error = new Error(SIGN_IN_AGAIN);
+  error.name = "SkinkSignInRefused";
+  error.api = api;
+  return error;
+}
+
+// Throws only when a moved sign-in is plainly refused. With no connection, or
+// any other answer, the chat goes on and reports its own errors.
+export async function checkMovedSignIn(win, api) {
+  if (requestApi(api) === api) return;
+  const { key } = gatewayCredentials(api);
+  const controller = new win.AbortController();
+  const timer = win.setTimeout(() => controller.abort(), 5000);
+  let status = 0;
+  try {
+    ({ status } = await fetch(requestApi(api) + "/models", {
+      headers: { Authorization: "Bearer " + key }, credentials: "omit",
+      redirect: "error", signal: controller.signal,
+    }));
+  } catch {
+    // Not an answer.
+  } finally {
+    win.clearTimeout(timer);
+  }
+  if (REFUSED.includes(status)) throw signInRefused(api);
+}
+
 export async function gatewayModels(win, api) {
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(api + "/models", {
+    const response = await fetch(requestApi(api) + "/models", {
       headers: { Authorization: "Bearer " + key }, credentials: "omit",
       redirect: "error", signal: controller.signal,
     });
+    if (requestApi(api) !== api && REFUSED.includes(response.status)) throw signInRefused(api);
+    if ([401, 403].includes(response.status)) throw new DOMException("The sign-in was refused", "NotAllowedError");
     check(response.ok);
     const { data } = await response.json();
     const models = data.filter(m => typeof m?.id === "string" && !m.id.includes(key) && /^[!-~]{1,256}$/.test(m.id) &&
@@ -97,12 +168,17 @@ export function confirmChatGPT(win) {
     "This choice is saved until you change providers.");
 }
 
-export function confirmShare(win, { name, destination }) {
+// Where a route's messages go now. Its destination stays the address the
+// sign-in has, which chats and a yes are kept under.
+const serverFor = ({ provider, destination }) => provider === "Otari" ? requestApi(destination) : destination;
+
+export function confirmShare(win, route, searches = "") {
   return Services.prompt.confirm(win, "Share this conversation?",
-    "Switch this chat to " + name + " at " + destination + "? " +
+    "Switch this chat to " + route.name + " at " + serverFor(route) + "? " +
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
-    "including any page content or tool results in them. The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, saved memories and credentials stay private.");
+    "including any page content or tool results in them. Replies may include things Skink remembered. " +
+    "The new provider also receives tool definitions " +
+    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private." + searches);
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
@@ -175,16 +251,24 @@ export function agreeToUse(win, route) {
   if (!sameAccount(yes, route)) {
     const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
     if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
-      "When you run a to-do item or send a message, Skink will send it to " + route.destination + using +
-      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads. " +
+      "When you run a to-do item or send a message, Skink will send it to " + serverFor(route) + using +
+      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads." +
+      whereSearchesGo() + " " +
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;
     // The sign-in can be replaced while the question is open.
-    stillSignedIn(route);
-    const { provider, destination, account } = route;
-    Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
+    saveYes(route);
   }
   return grantFor(route);
+}
+
+// Records the yes without a question. Only for a provider the person has just
+// chosen in Skink's own window, whose screen says where their questions and
+// page content go.
+export function saveYes(route) {
+  stillSignedIn(route);
+  const { provider, destination, account } = route;
+  Services.prefs.setStringPref(YES_PREF, JSON.stringify({ provider, destination, account }));
 }
 
 // The model this conversation was switched to, or null if it never was. Both
@@ -198,19 +282,26 @@ export function chatRoute(session) {
   const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
   const record = JSON.parse(cipher.decryptString(saved));
   check(record.session === session && record.route?.provider);
-  return { route: record.route, agreed: record.agreed === true };
+  return { route: record.route, agreed: record.agreed === true, byDefault: record.byDefault === true };
 }
 
-export function saveChatRoute(session, route) {
+export function forgetChatRoute(session) {
+  Services.prefs.clearUserPref(CHAT_ROUTE_PREF + session);
+}
+
+// `byDefault`: the conversation wasn't switched. It went to `route` because
+// that was the model for everything, so a change of that one moves it too.
+export function saveChatRoute(session, route, byDefault = false) {
   const cipher = Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
   Services.prefs.setStringPref(CHAT_ROUTE_PREF + session,
-    cipher.encryptString(JSON.stringify({ session, route, agreed: true })));
+    cipher.encryptString(JSON.stringify({ session, route, agreed: true, byDefault })));
 }
 
-// Asks before this conversation's earlier messages go to `route`.
-export function agreeToShare(win, session, route) {
-  if (!confirmShare(win, route)) return false;
+// Asks before this conversation's earlier messages go to `route`. The local
+// model needs no yes: they stay on this computer.
+export function agreeToShare(win, session, route, byDefault = false) {
+  if (route.provider !== "Local" && !confirmShare(win, route, whereSearchesGo())) return false;
   stillSignedIn(route);
-  saveChatRoute(session, route);
+  saveChatRoute(session, route, byDefault);
   return true;
 }

@@ -3,7 +3,9 @@
 
 export const LOCAL_OTARI_ADDRESS = 'http://localhost:8000';
 /** Mozilla's hosted Otari, used when none runs on this computer. */
-export const HOSTED_OTARI_ADDRESS = 'https://otari.ai';
+export const HOSTED_OTARI_ADDRESS = 'https://api.otari.ai';
+/** Where accounts on Mozilla's EU servers sign in. Their keys work nowhere else. */
+export const HOSTED_OTARI_EU_ADDRESS = 'https://eu.api.otari.ai';
 export const DEFAULT_OTARI_CLIENT_ID = 'skink';
 
 export type OtariApiPrefix = '/api/v1' | '/v1';
@@ -68,15 +70,29 @@ export function parseOtariAddress(input: string): ParsedOtariAddress {
   return { ok: true, origin: url.origin, prefix };
 }
 
+/**
+ * Where requests to a saved API go. Otari's own API moved from otari.ai, which
+ * now answers 404, to api.otari.ai. A sign-in saved for otari.ai keeps that
+ * address, because its key, permissions and chats are all kept under it; only
+ * its requests move. Every other server is used exactly as it was entered.
+ * skink-agent does the same for chat (`gatewayRequestApi`).
+ */
+export function otariRequestApi(api: string): string {
+  return api === 'https://otari.ai/api/v1' || api === 'https://otari.ai/v1'
+    ? `${HOSTED_OTARI_ADDRESS}/api/v1`
+    : api;
+}
+
 export function otariEndpoints(origin: string, prefix: OtariApiPrefix): OtariEndpoints {
   const api = `${origin}${prefix}`;
+  const requests = otariRequestApi(api);
   return {
     api,
-    models: `${api}/models`,
-    chatCompletions: `${api}/chat/completions`,
-    authorize: `${api}/oauth/apps/authorize`,
-    token: `${api}/oauth/apps/token`,
-    revoke: `${api}/oauth/apps/revoke`,
+    models: `${requests}/models`,
+    chatCompletions: `${requests}/chat/completions`,
+    authorize: `${requests}/oauth/apps/authorize`,
+    token: `${requests}/oauth/apps/token`,
+    revoke: `${requests}/oauth/apps/revoke`,
   };
 }
 

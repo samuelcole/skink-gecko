@@ -2,12 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { parseOtariAddress } from "skink/otari/otariAddress";
-import { registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
+import { otariEndpoints, otariRequestApi, parseOtariAddress } from "skink/otari/otariAddress";
+import { dropOtariKey, registerOtariIpc, OTARI_IPC } from "skink/otari/otariMain";
 import { registerWebSearchIpc, WEB_SEARCH_IPC } from "skink/search/searchMain";
 
 const PREF = "skink.otari.providers";
 const cipher = () => Cc["@mozilla.org/security/sdr;1"].getService(Ci.nsISecretDecoderRing);
+// Behind a primary password that hasn't been given. The keys are there.
+function locked() {
+  const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
+  return token.hasPassword && !token.isLoggedIn;
+}
 function records() {
   return new Map(JSON.parse(Services.prefs.getStringPref(PREF, "[]")));
 }
@@ -23,7 +28,7 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
       } catch {
         // A locked key still selects Otari. Never send this query elsewhere.
       }
-      return { provider: record.provider, key: null };
+      return { provider: record.provider, key: null, unreadable: locked() ? "locked" : "damaged" };
     },
     set(api, {provider, key, manageUrl}) {
       const data = records();
@@ -35,7 +40,8 @@ export function otariKeys(encrypt = value => cipher().encryptString(value)) {
           // Cancelling the primary password prompt must not reroute searches.
         }
       }
-      if (provider === "chat" && !secret) return;
+      // A new key that can't be saved never replaces one that is.
+      if (!secret && (provider === "chat" || (key && data.get(api)?.secret))) return;
       data.delete(api);
       data.set(api, {provider, secret});
       Services.prefs.setStringPref(PREF, JSON.stringify([...data]));
@@ -73,14 +79,29 @@ export function otariServices(open) {
       if (!parsed.ok) return "failed";
       // Bare addresses normally probe /models. That must wait for chat consent.
       address = parsed.origin + (parsed.prefix || "/api/v1");
-      if (records().has(address)) return "failed";
     }
+    // Otari may refuse a key saved before its API moved. Signing in again keeps
+    // that record's address, so the chats kept under it stay. The old key goes
+    // only once the new one is saved.
+    const old = provider === "chat" && otariRequestApi(address) !== address ? records().get(address) : null;
+    if (old) {
+      try {
+        cipher().encryptString("check"); // or a locked store would lose both keys
+      } catch {
+        return "locked";
+      }
+    } else if (provider === "chat" && records().has(address)) return "failed";
     const result = await handlers.get(OTARI_IPC.connect)(null, address, "skink");
     if (!result.ok) return result.reason === "cancelled" ? "cancelled" : "failed";
-    if (records().has(result.api)) return "failed";
-    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, provider);
-    const info = await handlers.get(OTARI_IPC.keyInfo)(null, result.api);
-    return info.revocable ? "connected" : "locked";
+    // A new key that isn't kept would go on working at Otari, unseen.
+    const drop = why => {
+      const { origin, prefix } = parseOtariAddress(result.api);
+      void dropOtariKey(otariEndpoints(origin, prefix), result.key);
+      return why;
+    };
+    if (!old && records().has(result.api)) return drop("failed");
+    await handlers.get(OTARI_IPC.saved)(null, result.api, result.key, old?.provider ?? provider);
+    return keys.get(result.api)?.key === result.key ? "connected" : drop("locked");
   }
   return (action, args) => {
     if (action === "otari.searchServers") return keys.saved();

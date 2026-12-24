@@ -26,6 +26,30 @@ function namesItself(text: string, url: URL): boolean {
   return !/\s/.test(text) && (webUrl(text) ?? webUrl(`https://${text}`))?.host === url.host;
 }
 
+/** The address, when that's all the words are: typed on its own, or after
+ * "open". Skink-agent opens both. A plain number ("3.5") is not one, though a
+ * browser would read it as 3.0.0.5. */
+export function onlyAddress(words: string): string | null {
+  const text = words.trim().replace(/^open\s+/i, "");
+  if (!text || /\s/.test(text)) return null;
+  const url = webUrl(text) ?? (/^[^/:@]+\.[^/:@.\d][^/:@.]*(\/|$)/.test(text) ? webUrl(`https://${text}`) : null);
+  return url?.href ?? null;
+}
+
+/** The same for an address typed on its own, which may name a port. "open"
+ * before it is a request, for Skink. Without http:// it has to end like a
+ * site's name, by Firefox's own list: budget.xlsx is words. */
+export function typedAddress(
+  words: string,
+  known = (name: string): boolean => (globalThis as { skinkPaneHost?: { knownSite?(name: string): boolean } }).skinkPaneHost?.knownSite?.(name) ?? true,
+): string | null {
+  const text = words.trim();
+  if (!text || /\s/.test(text)) return null;
+  const bare = /^[^/:@?#]+\.[^/:@.?#\d][^/:@.?#]*(:\d+)?([/?#]|$)/.test(text);
+  const site = bare ? webUrl(`https://${text}`) : null;
+  return (webUrl(text) ?? (site && known(site.hostname) ? site : null))?.href ?? null;
+}
+
 type OnLink = (url: string) => void;
 
 function children(tokens: Token[] | undefined, onLink: OnLink): ReactNode[] {

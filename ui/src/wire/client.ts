@@ -131,6 +131,26 @@ export interface ChatModelsResult {
  * `skinkChooseProvider`, outside this actor's contract, so it stays unknown. */
 export type ChooseProviderResult = boolean | { error: string } | unknown;
 
+/** Someone signed in, as the new UI's settings show it. `id` is for signing
+ * out, `name` for showing. */
+export interface SignedInAccount {
+  provider: "Otari" | "ChatGPT";
+  id: string;
+  name: string;
+  /** Skink's AI runs with it. */
+  inUse: boolean;
+  /** Skink's web searches go to it. */
+  search: boolean;
+}
+/** "unrevoked": signed out here, though its key may still work. "gone": it was
+ * signed out already, as in another window. "locked" and "failed": still
+ * signed in. */
+export interface SignOutResult {
+  outcome: "revoked" | "unrevoked" | "gone" | "failed" | "locked";
+  /** Skink's AI ran with it, so there's none now. */
+  lost: boolean;
+}
+
 export interface AppProxy {
   url: string;
   secret: string;
@@ -194,11 +214,10 @@ export type ActOutcome =
   | { ok: true }
   | { ok: false; reason: "stale" | "changed" | "disabled" | "not_text" | "covered" | "unfocused" | "unfocusable" | "now_asks" | "failed" };
 
-// The old UI only ever sends {ref} or {text}; the new UI's own host also
-// takes a quotation's own site and/or address (a click on the quotation
-// button the shell shows under an answer, never the old UI's click-to-point).
+// The old UI sends {ref} or {text}. The new one sends a passage kept with an
+// answer: its words, and the site and address it has.
 export type PointTarget = { ref: string } | { text: string; url?: string; site?: string };
-export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" | "cantOpen" };
+export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" | "many" | "cantOpen" };
 
 /** A pushed `pane.event` payload. `type` selects which optional fields are
  * present; unknown fields on a new type are still delivered. */
@@ -381,8 +400,8 @@ export class SkinkWireClient {
 
   readonly providers = {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
-    chooseProvider: (provider: "local" | "chatgpt" | "otari", account?: string): Promise<ChooseProviderResult> =>
-      this.request("chooseProvider", provider, account),
+    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number): Promise<ChooseProviderResult> =>
+      this.request("chooseProvider", provider, accountOrServer, number),
     /** Reloads the window into setup, so a success may never be answered. */
     resetProvider: (): Promise<unknown> => this.request("resetProvider"),
     chatGPTAccounts: (): Promise<unknown[]> => this.request("chatGPTAccounts"),
@@ -390,9 +409,10 @@ export class SkinkWireClient {
     signOutChatGPT: (id: string): Promise<unknown> => this.request("signOutChatGPT", id),
     modelCached: (): Promise<boolean> => this.request("modelCached"),
     cancelModel: (): Promise<unknown> => this.request("cancelModel"),
-    setupError: (): Promise<string> => this.request("setupError"),
+    setupError: (): Promise<string | { error: string; signInAgain: string }> => this.request("setupError"),
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
-    chatModel: (session: string): Promise<string> => this.request("chatModel", session),
+    /** Without a session, what new conversations use (new UI only). */
+    chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>
@@ -407,6 +427,14 @@ export class SkinkWireClient {
     /** Pushed while installing the local model (`pane:"modelProgress", args:[text]`). */
     onModelProgress: (handler: (text: string) => void): Unsubscribe =>
       this.on("modelProgress", args => handler((args as [string])[0])),
+    /** Pushed just before `open` is refused because the saved sign-in is
+     * missing or no longer works (new UI only). */
+    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null) => void): Unsubscribe =>
+      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null]))),
+    /** Pushed just before `open` is refused because another copy of Skink
+     * is open (new UI only). */
+    onAlreadyOpen: (handler: () => void): Unsubscribe =>
+      this.on("alreadyOpen", () => handler()),
   };
 
   // --- settings / app ----------------------------------------------------
@@ -435,7 +463,10 @@ export class SkinkWireClient {
   // --- links --------------------------------------------------------------
 
   readonly links = {
-    open: (url: string): Promise<{ ok: true }> => this.request("link", url),
+    /** In the page of the item on show, or of the new one `task` names
+     * ("item:" and its id). */
+    open: (url: string, task?: string): Promise<{ ok: true }> =>
+      task === undefined ? this.request("link", url) : this.request("link", url, task),
     requestNext: (): Promise<void> => this.request("nextLink"),
     /** Pushed when a queued open-with URL is ready
      * (`pane:"incomingLink", args:<url>` — a bare string, not an array). */
@@ -444,6 +475,16 @@ export class SkinkWireClient {
   };
 
   // --- permissions ----------------------------------------------------------
+
+  /** The new UI's settings page. */
+  readonly page = {
+    accounts: (): Promise<SignedInAccount[]> => this.request("settings.accounts"),
+    signOut: (provider: SignedInAccount["provider"], id: string): Promise<SignOutResult> =>
+      this.request("settings.signOut", provider, id),
+    isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
+    /** The system may ask the person first, so this can finish before it's so. */
+    makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),
+  };
 
   readonly permissions = {
     load: (): Promise<PermissionsPolicy | null> => this.request("permissions.load"),

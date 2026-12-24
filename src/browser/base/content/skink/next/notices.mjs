@@ -26,8 +26,9 @@ function html(name, text = "") {
  * @param {object} shell
  * @param {() => ?string} shell.viewing the task on show, or null for none
  * @param {() => void} shell.focusPage where the keyboard goes when the line it was in leaves
+ * @param {(page: ?BrowsingContext) => ?Element} shell.paneOf the pane a page is in, or was in when it closed
  */
-export function createNotices({ viewing, focusPage }) {
+export function createNotices({ viewing, focusPage, paneOf }) {
   const area = html("div");
   area.id = "notices";
   area.setAttribute("role", "status");
@@ -124,7 +125,7 @@ export function createNotices({ viewing, focusPage }) {
       if (before.has(d)) {
         return;
       }
-      pages.set(d, BrowsingContext.get(d.source.browsingContextId)?.top.embedderElement);
+      pages.set(d, paneOf(BrowsingContext.get(d.source.browsingContextId)?.top));
       this.onDownloadChanged(d);
     },
     onDownloadChanged(d) {
@@ -152,9 +153,9 @@ export function createNotices({ viewing, focusPage }) {
   return {
     add,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
-    adopt(task) {
+    adopt(from, task) {
       for (const n of notices) {
-        if (n.task === null) n.task = task;
+        if (n.task === from) n.task = task;
       }
       update();
     },

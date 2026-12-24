@@ -16,13 +16,13 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import app_place
 import test_ui_next as harness
 
 MODULE = 'ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs")'
@@ -48,14 +48,16 @@ class Update(unittest.TestCase):
     newer: Path
     output: Path
 
+    NO_DOWNLOADS = harness.UINext.NO_DOWNLOADS
     run_app = harness.UINext.run_app
+    launch = harness.UINext.launch  # run_app's own
     stop = harness.UINext.stop
     wait = harness.UINext.wait
     screenshot = harness.UINext.screenshot
     shot_pixels = harness.UINext.shot_pixels
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = Path(self.enterContext(app_place.folder())).resolve()
         self.requests = []
         self.releases = []
         self.files = {}
@@ -105,7 +107,7 @@ class Update(unittest.TestCase):
         folder.mkdir()
         return clone(source, folder / "Skink Gecko.app")
 
-    def launch(self, ui_next=False):
+    def open_app(self, ui_next=False):
         m = self.run_app(ui_next)
         m.timeout.script = 120
         m.execute_script("Services.prefs.setStringPref('skink.update.feed', arguments[0])",
@@ -148,7 +150,7 @@ class Update(unittest.TestCase):
     def test_stages_a_newer_signed_build_and_installs_it_on_quit(self):
         app = self.installed(self.older)
         self.publish(build_of(self.newer), self.newer)
-        m = self.launch()
+        m = self.open_app()
         self.assertEqual(self.check(m, app), {"state": "ready", "build": build_of(self.newer), "error": None})
         self.assertEqual(build_of(app), build_of(self.older), "nothing may change before the app quits")
         pid, log = m.execute_script("""
@@ -174,7 +176,7 @@ class Update(unittest.TestCase):
         opener = self.root / "open"
         opener.write_text(f'#!/bin/sh\nprintf %s "$1" > "{opened}.part" && mv "{opened}.part" "{opened}"\n')
         opener.chmod(0o755)
-        m = self.launch()
+        m = self.open_app()
         self.assertEqual(self.check(m, app)["state"], "ready")
         # The real restart(), with the app's windows open: they close before the quit is confirmed.
         pid = m.execute_script("""
@@ -195,7 +197,7 @@ class Update(unittest.TestCase):
         opener = self.root / "open"
         opener.write_text(f'#!/bin/sh\ntouch "{opened}"\n')
         opener.chmod(0o755)
-        m = self.launch()
+        m = self.open_app()
         self.assertEqual(self.check(m, app)["state"], "ready")
         asked = m.execute_script("""
             window.testUpdater.opener = arguments[0];
@@ -234,14 +236,14 @@ class Update(unittest.TestCase):
         self.publish(99, self.newer, draft=True)
         self.releases.append({"tag_name": "build-98", "draft": False, "assets": []})
         self.releases.append({"tag_name": "nightly-97", "draft": False, "assets": self.releases[0]["assets"]})
-        m = self.launch()
+        m = self.open_app()
         self.assertEqual(self.check(m, app), {"state": "idle", "error": None})
         self.assertEqual(self.requests, ["/releases"], "nothing may be downloaded")
 
     def test_refuses_an_older_signed_build_offered_as_newer(self):
         app = self.installed(self.newer)
         self.publish(99, self.older)
-        m = self.launch()
+        m = self.open_app()
         status = self.check(m, app)
         self.assertEqual(status["state"], "idle")
         self.assertIn(f"build {build_of(self.older)}", status["error"])
@@ -249,7 +251,7 @@ class Update(unittest.TestCase):
     def test_refuses_a_changed_or_differently_signed_build(self):
         app = self.installed(self.older)
         build = build_of(self.newer)
-        m = self.launch()
+        m = self.open_app()
         for name, expected in (("tampered", "signature"), ("adhoc", "signature")):
             with self.subTest(name):
                 folder = self.root / name
@@ -273,7 +275,7 @@ class Update(unittest.TestCase):
     def test_refuses_skinks_own_build_when_the_running_app_has_another_team(self):
         app = self.installed(self.older)
         self.publish(build_of(self.newer), self.newer)
-        m = self.launch()
+        m = self.open_app()
         shown = subprocess.run(["codesign", "-dv", str(self.older)], capture_output=True, text=True, check=True).stderr
         team = next(line.split("=", 1)[1] for line in shown.splitlines() if line.startswith("TeamIdentifier="))
         result = m.execute_async_script(f"""
@@ -293,7 +295,7 @@ class Update(unittest.TestCase):
 
     def test_asks_nobody_when_off_or_unsigned(self):
         self.publish(build_of(self.newer), self.newer)
-        m = self.launch()
+        m = self.open_app()
         unsigned = self.root / "unsigned"
         unsigned.mkdir()
         dev = clone(self.app_src, unsigned / "Skink Gecko.app")
@@ -308,13 +310,13 @@ class Update(unittest.TestCase):
         self.publish(build_of(self.newer), self.newer)
         app.chmod(0o555)
         self.addCleanup(app.chmod, 0o755)
-        m = self.launch()
+        m = self.open_app()
         self.assertEqual(self.check(m, app)["state"], "unwritable")
         self.assertEqual(self.requests, ["/releases"], "it must not download what it can't install")
 
     def test_installer_failures_leave_the_app_as_it_was(self):
         app = self.installed(self.older)
-        m = self.launch()
+        m = self.open_app()
         bad = clone(self.newer, self.root / "bad.app")
         (bad / "Contents/Resources/extra.txt").write_text("changed after staging")
         opened = self.root / "opened"
@@ -359,7 +361,7 @@ class Update(unittest.TestCase):
 
     def test_startup_keeps_a_good_staged_update_and_schedules_the_check(self):
         app = self.installed(self.older)
-        m = self.launch()
+        m = self.open_app()
         folder = Path(m.execute_script("return PathUtils.join(PathUtils.localProfileDir, 'skink-updates')"))
         good = build_of(self.newer)
         for name, source in ((f"build-{good}", self.newer), ("build-99", self.newer),
@@ -381,7 +383,7 @@ class Update(unittest.TestCase):
     def test_the_daily_timer_runs_the_check(self):
         app = self.installed(self.older)
         self.publish(build_of(self.newer), self.newer)
-        m = self.launch()
+        m = self.open_app()
         m.execute_async_script(f"""
             const [app, done] = arguments;
             const updater = window.testUpdater = new ({MODULE}.Updater)(app);
@@ -399,12 +401,12 @@ class Update(unittest.TestCase):
     def test_refuses_a_build_skink_signed_but_apple_did_not_notarize(self):
         app = self.installed(self.older)
         self.publish(99, Path(os.environ["SKINK_UNNOTARIZED_APP"]))
-        status = self.check(self.launch(), app)
+        status = self.check(self.open_app(), app)
         self.assertEqual(status["state"], "idle")
         self.assertIn("macOS doesn't accept it", status["error"])
 
     def test_new_ui_offers_a_restart(self):
-        m = self.launch(ui_next=True)
+        m = self.open_app(ui_next=True)
         self.assertIsNone(m.execute_script("return document.getElementById('skink-update')"))
         m.execute_script(f"{MODULE}.SkinkUpdate.set({{state: 'unwritable', build: 9}})")
         self.assertIn("Applications", m.execute_script("return document.getElementById('skink-update').textContent"))

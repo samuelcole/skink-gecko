@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
-import { HOSTED_OTARI_ADDRESS } from '../../../skink/otari/otariAddress';
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS } from '../../../skink/otari/otariAddress';
 
 export default function OtariSearch() {
   const api = window.electron.otari;
@@ -31,9 +31,10 @@ export default function OtariSearch() {
     setError('');
     try {
       if (saved?.length) {
-        if (await api.disconnect(saved[0]) === 'failed') {
-          setError('Otari could not revoke the key. Try again when the server is available.');
-        }
+        const result = await api.disconnect(saved[0]);
+        if (result === 'failed') setError('Otari could not revoke the key. Try again when the server is available.');
+        if (result === 'locked') setError('Unlock credential storage and try again.');
+        if (result === 'unrevoked') setError("Otari is disconnected, but its key couldn't be revoked. You can revoke it in Otari.");
       } else {
         const result = reuse ? await api.useChatForSearch(chatServer) : await api.connectSearch(address.trim());
         if (result === 'connected') setChatServer('');
@@ -64,6 +65,7 @@ export default function OtariSearch() {
             <input id="otari-search-address" type="url" value={address} disabled={busy}
               className="rounded-lg border border-border-default bg-transparent px-3 py-2"
               onChange={event => setAddress(event.target.value)} />
+            <span className="text-text-muted">EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</span>
           </label>
         )}
         <Button disabled={busy || !saved || (!saved.length && !address.trim())} onClick={change}>

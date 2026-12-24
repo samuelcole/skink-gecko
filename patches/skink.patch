@@ -2,12 +2,14 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,17 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,19 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
 +    "SkinkAgent.sys.mjs",
++    "SkinkMenus.sys.mjs",
 +    "SkinkObserve.sys.mjs",
++    "SkinkOutline.sys.mjs",
 +    "SkinkPageChild.sys.mjs",
 +    "SkinkPageParent.sys.mjs",
 +    "SkinkPagesServer.sys.mjs",
@@ -48,14 +50,13 @@ index 769a943bea..b04b5979b8 100644
 diff --git a/browser/base/content/browser-menubar.js b/browser/base/content/browser-menubar.js
 --- a/browser/base/content/browser-menubar.js
 +++ b/browser/base/content/browser-menubar.js
-@@ -12,6 +12,18 @@
+@@ -12,6 +12,17 @@
          // == edit-menu ==
          case "menu_preferences":
          case "menu_settings":
 +          // Skink's window has no menu bar, so macOS shows the hidden window's.
 +          if (
 +            Services.prefs.getBoolPref("skink.app.enabled", false) &&
-+            !Services.prefs.getBoolPref("skink.ui.next", false) &&
 +            document.documentElement.getAttribute("windowtype") !=
 +              "navigator:browser"
 +          ) {
@@ -67,6 +68,22 @@ diff --git a/browser/base/content/browser-menubar.js b/browser/base/content/brow
            openPreferences(undefined);
            break;
  
+diff --git a/browser/base/content/nonbrowser-mac.js b/browser/base/content/nonbrowser-mac.js
+--- a/browser/base/content/nonbrowser-mac.js
++++ b/browser/base/content/nonbrowser-mac.js
+@@ -114,6 +114,12 @@
+       }
+     }
+ 
++    if (Services.prefs.getBoolPref("skink.app.enabled", false)) {
++      ChromeUtils.importESModule(
++        "resource:///actors/SkinkMenus.sys.mjs"
++      ).skinkMenus(window);
++    }
++
+     // These windows include their own copy of the browser window's menu bar
+     // and key elements, and their native menu bar takes its shortcuts from
+     // these key elements.
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
@@ -86,7 +103,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  return skinkWindows.get(win);
 +}
 +
-+function openSkinkWindow() {
++export function openSkinkWindow() {
 +  let win = Services.wm.getMostRecentWindow("skink:app");
 +  if (win) {
 +    win.focus();
@@ -95,7 +112,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
-+  // skink.ui.next: the new UI's own bundle, off by default.
++  // skink.ui.next: the new UI's own bundle. Off opens the old UI.
 +  const url = Services.prefs.getBoolPref("skink.ui.next", false)
 +    ? "chrome://browser/content/skink/next/shell.xhtml"
 +    : "chrome://browser/content/skink/skink.xhtml";
@@ -424,3 +441,103 @@ index 1b30273..386a5fe 100644
  bottom-links-terms = Terms of Use
  bottom-links-privacy = Privacy Notice
  
+diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+--- a/browser/app/macbuild/Contents/Info.plist.in
++++ b/browser/app/macbuild/Contents/Info.plist.in
+@@ -25,26 +25,22 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+-			<key>CFBundleTypeExtensions</key>
+-			<array>
+-				<string>json</string>
+-			</array>
+ 			<key>CFBundleTypeIconFile</key>
+ 			<string>document.icns</string>
+-			<key>CFBundleTypeMIMETypes</key>
+-			<array>
+-				<string>application/json</string>
+-			</array>
+ 			<key>CFBundleTypeName</key>
+-			<string>JSON File</string>
+-			<key>CFBundleTypeOSTypes</key>
++			<string>Text</string>
++			<key>LSItemContentTypes</key>
+ 			<array>
+-				<string>TEXT</string>
++				<string>public.text</string>
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -89,6 +85,8 @@
+ 			<string>Viewer</string>
+ 			<key>NSDocumentClass</key>
+ 			<string>BrowserDocument</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -112,6 +110,8 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -133,6 +133,8 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -150,6 +152,8 @@
+ 			<string>HTML5 Audio (Ogg)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -166,6 +170,8 @@
+ 			<string>HTML5 Video (Ogg)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -182,6 +188,8 @@
+ 			<string>HTML5 Video (WebM)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>None</string>
+ 		</dict>
+ 	</array>
+ 	<key>CFBundleExecutable</key>
+@@ -255,7 +263,7 @@
+ 	<key>LSFileQuarantineEnabled</key>
+ 	<true/>
+ 	<key>LSMinimumSystemVersion</key>
+-	<string>10.15.0</string>
++	<string>14.0</string>
+   <key>NSSupportsAutomaticGraphicsSwitching</key>
+   <true/>
+   <key>NSRequiresAquaSystemAppearance</key>

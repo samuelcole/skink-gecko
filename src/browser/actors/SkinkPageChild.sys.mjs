@@ -18,6 +18,25 @@ function fold(s) {
     .replace(/\s+/g, " ");
 }
 
+// How many letters before the words "near" can end.
+const NEAR = 100;
+
+// For every page in this process: accessibility is on or off for all of them.
+let usedAt = 0;
+let accessibility = null;
+function letGoOfAccessibility() {
+  if (!accessibility) {
+    const { letGo } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+    const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    accessibility = letGo({ isOn: () => Services.appinfo.accessibilityEnabled, usedAt: () => usedAt,
+      now: () => Date.now(), later: setTimeout, cancel: clearTimeout });
+  }
+  return accessibility;
+}
+// Made here, so that what waits holds nothing of the page. The page may be
+// gone by then, but it's the process that is cleaned up.
+const cleanUp = utils => () => utils.pokeGC();
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
@@ -58,8 +77,11 @@ export class SkinkPageChild extends JSWindowActorChild {
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    // Pressed alone, as when switching apps, these do nothing in the page.
+    if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
+      usedAt = Date.now();
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
@@ -247,6 +269,18 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":
         return this.#snapshot(data.first);
+      case "Skink:Outline": {
+        const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+        const request = cleanUp(this.contentWindow.windowUtils);
+        const accessibility = letGoOfAccessibility();
+        accessibility.reading();
+        try {
+          const read = await readOutline(doc, { withRefs: false });
+          return read && { outline: read.outline, stopped: read.stopped };
+        } finally {
+          accessibility.done(request);
+        }
+      }
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
@@ -259,7 +293,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
-        return this.#point(data.quote, { requireWhole: data.requireWhole });
+        return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);
       case "Skink:SimUser": {
@@ -416,42 +450,43 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  #point(quote, { requireWhole = false } = {}) {
+  /**
+   * `whole` in the answer: `quote`, all of it, is one run of words on the page.
+   * With `requireWhole`, nothing is marked unless it is. A failure leaves the
+   * last mark as it was.
+   */
+  #point(quote, { near, requireWhole = false }) {
     const doc = this.document;
-    // Firefox's own find-in-page mark: it moves with the text, sits under
-    // whatever covers the text, and a page can't see or change it. Looked
-    // up before the passage is even found, so a failed point can clear it.
-    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
-      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
-    const fail = error => {
-      // An earlier mark, on different words, must not stay (nor keep
-      // scrolling back to itself): this failure is its own, not a reason
-      // to leave the last successful point showing.
-      controller.getSelection(Ci.nsISelectionController.SELECTION_FIND).removeAllRanges();
-      this.contentWindow.clearInterval(this.#watch);
-      return { ok: false, error };
-    };
     if (!q || !doc.body || !has(doc.body)) {
-      return fail("That passage is not on this page. Quote a shorter exact run of words.");
+      return { ok: false, error: "That passage is not on this page. Quote a shorter exact run of words." };
     }
-    let el = doc.body;
-    for (let next; (next = [...el.children].find(has)); ) {
-      el = next;
+    const found = this.#places(q, near);
+    if (found.count > 1 && !found.range) {
+      // The wrong one marked is worse than none.
+      return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
+        "Quote a longer exact run of words that is there only once." };
     }
-    const { range, exact } = this.#words(el, q);
-    // Whether `quote` whole, "…"/"..." included, is one continuous run on
-    // the page: a heading and the paragraph after it still count, but
-    // words a model added past a real break don't, even when the words
-    // found above are still a shorter part of the page on their own.
-    const whole = exact && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
-    // A click retracing a saved passage needs it whole again, exactly as
-    // it was when saved; the agent's own webpane_point still marks what it
-    // can and leaves wholeness to its own caller.
+    const whole = !!found.range && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
     if (requireWhole && !whole) {
-      return fail("That passage is not on this page. Quote a shorter exact run of words.");
+      return { ok: false, error: "That passage is not on this page as it was." };
     }
+    let el = found.range?.commonAncestorContainer ?? doc.body;
+    if (el.nodeType !== 1) el = el.parentElement;
+    let range = found.range;
+    if (!range) {
+      // Shown in a way its letters don't tell: all of the smallest part that has it.
+      for (let next; (next = [...el.children].find(has)); ) {
+        el = next;
+      }
+      range = doc.createRange();
+      range.selectNodeContents(el);
+    }
+    // Firefox's own find-in-page mark: it moves with the text, sits under
+    // whatever covers the text, and a page can't see or change it.
+    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
+      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
     const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
     mark.removeAllRanges();
     mark.addRange(range);
@@ -461,37 +496,107 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    // Read here and now, not by the host re-reading the pane afterward:
-    // the person may have moved on by the time a reply gets there.
+    // The address is read with the words: the person may have moved on by the
+    // time the answer gets there.
     return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec, whole };
   }
 
-  /** The folded words `q` in `el`, whatever elements and spaces they run across; `exact: false` and all of `el` if they can't be told apart. */
-  #words(el, q) {
+  /**
+   * Where the folded words `q` are, whatever elements and spaces they run
+   * across: how many times, and the range of the one meant, if that can be told.
+   * It's the only one, or the one that follows `near`, such as its heading,
+   * more closely than any other does.
+   */
+  #places(q, near) {
     const doc = this.document;
     const { NodeFilter } = this.contentWindow;
-    const range = doc.createRange();
-    const from = [];
+    // For each letter that isn't a space: its text, and where in it.
+    const nodes = [], offsets = [];
+    const folded = new Map();
     let text = "";
-    const walk = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const walk = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
     for (let node; (node = walk.nextNode()); ) {
       if (!node.parentElement.checkVisibility({ visibilityProperty: true })) continue;
-      for (let i = 0; i < node.length; i++) {
-        const letter = fold(node.data[i]).trim();
+      const { data } = node;
+      for (let i = 0; i < data.length; i++) {
+        let letter = folded.get(data[i]);
+        if (letter === undefined) folded.set(data[i], (letter = fold(data[i]).trim()));
         text += letter;
-        for (let n = 0; n < letter.length; n++) from.push([node, i]);
+        for (let n = 0; n < letter.length; n++) {
+          nodes.push(node);
+          offsets.push(i);
+        }
       }
     }
-    const letters = q.replace(/ /g, "");
-    const at = text.indexOf(letters);
-    if (at < 0) {
-      range.selectNodeContents(el);
-      return { range, exact: false };
+    const all = words => {
+      const letters = words.replace(/ /g, "");
+      const starts = [];
+      for (let at = letters ? text.indexOf(letters) : -1; at >= 0; at = text.indexOf(letters, at + 1)) starts.push(at);
+      return { starts, length: letters.length };
+    };
+    const found = all(q);
+    const last = start => start + found.length - 1;
+    // The ones to choose from: those that pass, if any does.
+    let places = found.starts;
+    const prefer = test => {
+      if (places.length > 1) {
+        const passed = places.filter(test);
+        if (passed.length) places = passed;
+      }
+    };
+    // "$8" isn't in "$85". Not asked of writing that has no spaces between words.
+    const inWord = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+    const joined = (one, other) => !!other && inWord.test(one) && inWord.test(other);
+    const letterAt = (at, by = 0) => nodes[at].data[offsets[at] + by];
+    prefer(start => !joined(letterAt(start), letterAt(start, -1)) && !joined(letterAt(last(start)), letterAt(last(start), 1)));
+    // Too many to look at each one, and not words that point at anything.
+    if (places.length > 200) return { count: places.length, range: null };
+    prefer(start => this.#shown(nodes[start].parentElement));
+    let one = places.length === 1 ? places[0] : null;
+    if (one === null && places.length && near) {
+      const beside = all(fold(String(near)).trim());
+      const closest = starts => {
+        let best = null;
+        let least = Infinity;
+        let next = 0;
+        for (const place of places) {
+          while (next < starts.length && starts[next] <= place) next++;
+          // The words may be part of `near` themselves.
+          const gap = next ? Math.max(0, place - (starts[next - 1] + beside.length)) : Infinity;
+          if (gap > NEAR || gap > least) continue;
+          best = gap < least ? place : null;
+          least = gap;
+        }
+        return best;
+      };
+      // A menu can name every section on the page, right above the first one.
+      const isIn = (start, what) => nodes[start].parentElement.closest(what);
+      const starts = beside.starts.filter(start => !isIn(start, "nav,[role=navigation]"));
+      one = closest(starts);
+      // If it's a heading somewhere, that has to agree.
+      const headings = starts.filter(start => isIn(start, "h1,h2,h3,h4,h5,h6,[role=heading]"));
+      if (headings.length && closest(headings) !== one) one = null;
     }
-    const [last, end] = from[at + letters.length - 1];
-    range.setStart(...from[at]);
-    range.setEnd(last, end + 1);
-    return { range, exact: true };
+    if (one === null) return { count: places.length, range: null };
+    const range = doc.createRange();
+    range.setStart(nodes[one], offsets[one]);
+    range.setEnd(nodes[last(one)], offsets[last(one)] + 1);
+    return { count: places.length, range };
+  }
+
+  /** Whether `el` can be seen once it's scrolled to: not a copy kept only for screen readers, or off to the side. */
+  #shown(el) {
+    const win = this.contentWindow;
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    const rightToLeft = win.getComputedStyle(this.document.documentElement).direction === "rtl";
+    if (!rightToLeft && el.getBoundingClientRect().right + win.scrollX <= 0) return false;
+    for (let part = el; part && part !== this.document.body; part = part.parentElement) {
+      const { width, height } = part.getBoundingClientRect();
+      if (width > 1 && height > 1) continue;
+      const { display, overflow } = win.getComputedStyle(part);
+      if (display !== "contents" && display !== "inline" && overflow !== "visible") return false;
+    }
+    return true;
   }
 
   #watch = 0;
