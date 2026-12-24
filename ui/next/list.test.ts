@@ -907,6 +907,18 @@ test("a waiting reply belongs to the model chosen when it was written", async ()
   assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.choice), [7, 7, 8]);
 });
 
+test("an address on its own adds a task and its page, and gives Skink nothing to do", async () => {
+  let asked = 0;
+  const { list, items, methods } = fakeAgent([], "failed", [], async () => { asked++; return false; });
+  list.setModelState("failed", "model_missing");
+  await list.start();
+  const pages: string[] = [];
+  assert.equal(await list.ask("example.org", false, id => { pages.push(id); }), true);
+  await settle();
+  assert.deepEqual([pages, items[0]!.text, list.getSnapshot().open], [["i1"], "example.org", "i1"]);
+  assert.deepEqual([asked, methods(), list.getSnapshot().modelWaiting], [0, [], []], "no question, no chat");
+});
+
 test("only words typed in this window count as typed", async () => {
   const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }], "ready", ["Skink's idea"]);
   const typed = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.typed]);
