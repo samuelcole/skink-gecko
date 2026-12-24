@@ -1,6 +1,8 @@
 """Tests app_place.folder() with stand-in files: starts no app. Run it with python3."""
+import contextlib
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,7 +22,7 @@ class Place(unittest.TestCase):
         base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
         tempfile.tempdir = str(base)
-        self.first, self.second = base / "skink-app-1", base / "skink-app-2"
+        self.first, self.second = base / "skink-app-01", base / "skink-app-02"
 
     def other(self):
         """Another run, which holds a place until it's told to end."""
@@ -37,7 +39,7 @@ class Place(unittest.TestCase):
                 sealed = Path(path, "Skink Gecko.app/Contents")
                 sealed.mkdir(parents=True)
                 (sealed / "changed").touch()
-                sealed.chmod(0o500)
+                sealed.chmod(0o300)
             self.assertFalse(self.first.exists())
 
     def test_two_at_once_never_share(self):
@@ -71,6 +73,19 @@ class Place(unittest.TestCase):
         with app_place.folder() as path:
             self.assertEqual(path, str(self.second))
         self.assertTrue(program.exists())
+
+    def test_no_name_is_the_start_of_another(self):
+        with contextlib.ExitStack() as held:
+            names = [held.enter_context(app_place.folder()) for _ in range(12)]
+        self.assertEqual([(a, b) for a in names for b in names if a != b and b.startswith(a)], [])
+
+    def test_a_place_that_cannot_be_emptied_is_passed_over(self):
+        self.first.mkdir()
+        (self.first / "kept").touch()
+        os.chflags(self.first / "kept", stat.UF_IMMUTABLE)
+        self.addCleanup(os.chflags, self.first / "kept", 0)
+        with app_place.folder() as path:
+            self.assertEqual(path, str(self.second))
 
     def test_a_link_in_its_place_is_never_followed(self):
         with tempfile.TemporaryDirectory() as elsewhere:

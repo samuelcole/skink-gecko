@@ -1,4 +1,4 @@
-"""A folder for one launch of the app under test: skink-app-1, skink-app-2 and
+"""A folder for one launch of the app under test: skink-app-01, skink-app-02 and
 so on in the temporary folder, instead of a new name every time.
 
 macOS adds every path an app was ever opened from to its list of known apps,
@@ -28,12 +28,20 @@ def _running(path):
     return f"{path}/" in listed.stdout
 
 
+def _open_up(folder):
+    """A check may have closed a folder, which would keep it from being deleted."""
+    os.chmod(folder, 0o700)
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                _open_up(entry.path)
+
+
 def _empty(path):
     if path.is_symlink() or path.is_file():
         path.unlink()
     elif path.exists():
-        for folder, _, _ in os.walk(path):
-            os.chmod(folder, 0o700)  # a check may have made one read-only
+        _open_up(path)
         shutil.rmtree(path)
 
 
@@ -47,7 +55,9 @@ def folder(ignore_cleanup_errors=False):
 
     base = Path(tempfile.gettempdir()).resolve()
     for n in itertools.count(1):
-        path = base / f"skink-app-{n}"
+        # Two digits, so that no name is the start of another: checks find
+        # their own programs by this path.
+        path = base / f"skink-app-{n:02}"
         # Python keeps this open file from the programs a check starts, so an
         # app that outlives its check doesn't hold the lock.
         try:
@@ -63,12 +73,20 @@ def folder(ignore_cleanup_errors=False):
                 continue
             if _running(path):
                 continue
-            _empty(path)
+            try:
+                _empty(path)
+            except OSError as error:
+                print(f"{path} can't be emptied, so it isn't used: {error}", file=sys.stderr)
+                continue
             path.mkdir(mode=0o700)
             try:
                 yield str(path)
             finally:
-                _empty(path)
+                try:
+                    _empty(path)
+                except OSError:
+                    if not ignore_cleanup_errors:
+                        raise
             return
         finally:
             os.close(lock)
