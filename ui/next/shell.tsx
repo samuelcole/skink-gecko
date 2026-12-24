@@ -137,8 +137,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   };
   const [model, setModel] = useState("");
   const [missing, setMissing] = useState(false);
-  // An agent that started with an online model can't use memory, even after a
-  // change to the local one. Once nothing is running, a new one takes over.
+  // An agent that started without memory can't use it later. Once nothing is
+  // running, a new one takes over.
   const replaceAgent = async () => {
     const list = listRef.current;
     if (!list) return;
@@ -2047,8 +2047,7 @@ const MEMORY_WORDS = {
 /** A quiet row in the list, under your tasks and above the suggestions:
  * whether Skink can remember, with Try again on a failure, inline. Never a
  * task (no check circle — there's nothing to complete), and never an empty
- * row: nothing at all once there's nothing to say, which is the usual case
- * once the model isn't local. `hidden` covers what's already said elsewhere
+ * row: nothing at all when there's no model yet. `hidden` covers what's already said elsewhere
  * (a download in progress, an online model's own error). `about` is
  * whatever changes what there is to say. */
 function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {

@@ -14,8 +14,8 @@
 // The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS, so the agent itself asks before every
-// site-tool call. With the local model memory is always on, and
-// "memory.getState" downloads its service; an online one never uses it. Only initialize, session/new, session/load,
+// site-tool call. Memory is always on, one for every model, and
+// "memory.getState" downloads its service. Only initialize, session/new, session/load,
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
@@ -66,11 +66,8 @@ function memoryDownload() {
   });
 }
 
-// The ids of the host's own requests, and how long the first may take. It took
-// 21 seconds on a busy Mac, the first time.
+// The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
-const MEMORY_STOP = "skink-memory-stop";
-const MEMORY_START_MS = 45000;
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -1059,8 +1056,8 @@ export function connect(window) {
 
   function disconnectAgent() {
     attempt = null;
-    memoryStarting?.resolve();
-    memoryStarting = memoryWorks = null;
+    memoryStarting = false;
+    memoryWorks = null;
     const pending = starting;
     starting = null;
     proc = null;
@@ -1097,9 +1094,9 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
-          if (parsed.method === undefined && (parsed.id === MEMORY_START || parsed.id === MEMORY_STOP)) {
-            // One given up on answers too, but the agent is free only after the other.
-            if (parsed.id === MEMORY_STOP || memoryOn) memoryStarted(parsed.id === MEMORY_START && !parsed.error);
+          if (parsed.method === undefined && parsed.id === MEMORY_START) {
+            memoryStarting = false;
+            memoryWorks = !parsed.error;
             return;
           }
           if (parsed.method === undefined) {
@@ -1233,7 +1230,7 @@ export function connect(window) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
     const start = gateway =>
-      startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
+      startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
         throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
@@ -1330,7 +1327,7 @@ export function connect(window) {
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
     if (turn) return refuse("Skink is still working on something else.");
-    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, stopped: Promise.withResolvers(), at: Date.now(),
+    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
     tellHolder();
     const { choice } = params;
@@ -1345,12 +1342,6 @@ export function connect(window) {
     const current = () => check(proc === liveProc && turn === mine);
     let method = "session/prompt";
     try {
-      await Promise.race([memoryReady(), mine.stopped.promise]);
-      current();
-      if (mine.cancelled) {
-        endTurn();
-        return replyToBundle(id, { result: { stopReason: "cancelled" } });
-      }
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
@@ -1477,12 +1468,10 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
-      turn.stopped.resolve();
       return;
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
     const opens = msg.method === "session/new" || msg.method === "session/load";
-    if (removes || opens) await memoryReady();
     if (opens) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
@@ -1518,9 +1507,9 @@ export function connect(window) {
 
   let modelJob = null;
   let memoryOn = false; // for the agent that's running
-  // The agent starting its memory service: null, a promise while it does,
-  // then whether it worked.
-  let memoryStarting = null;
+  // Whether the agent is starting its memory service, and then whether it
+  // worked: null until it's known.
+  let memoryStarting = false;
   let memoryWorks = null;
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
@@ -1755,18 +1744,17 @@ export function connect(window) {
     return useByDefault(LOCAL_ROUTE, result);
   }
 
-  // Only once the local model itself is there: the two never download at the
-  // same time, and nobody who only uses an online model needs this.
+  // The local model comes first: the two never download at the same time.
   async function memoryState() {
-    if (defaultRoute?.provider !== "Local" || modelJobs.size || modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())) return { enabled: false, install: null };
+    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
     if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
-    // This agent started without memory, with an online model or before the
-    // file could be written. The shell starts another once nothing is running.
+    // This agent started without memory, because the file couldn't be written
+    // or the service didn't start. The shell starts another once nothing is running.
     if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
     const liveProc = proc;
     const service = await memoryDownload();
-    if (proc !== liveProc || defaultRoute?.provider !== "Local") return { enabled: false, install: null };
+    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
     service.ensureInstalled();
     const install = service.status();
     if (install.state !== "installed" || memoryWorks) return { enabled: true, install };
@@ -1774,42 +1762,12 @@ export function connect(window) {
     return { enabled: true, install: { state: "checking" } };
   }
 
-  // Starting the service takes the agent seconds, so not at the first message.
-  // Until it answers, the agent refuses chats, messages and removing an item:
-  // they wait here. A running turn starts the service itself, so this waits for it.
+  // Starting the service can take the agent a minute, so not at the first
+  // message. The agent goes on meanwhile, and answers once it works or doesn't.
   function startMemory() {
-    if (memoryStarting || turn || !proc) return;
-    const starting = memoryStarting = Promise.withResolvers();
-    askMemory(MEMORY_START, "connect");
-    setTimeout(() => {
-      if (memoryStarting !== starting) return;
-      // This frees the agent, which goes on without memory. "Try again"
-      // starts another agent, with it.
-      memoryOn = memoryWorks = false;
-      askMemory(MEMORY_STOP, "disable");
-      // It answers at once. If not even that comes, waiting longer won't help.
-      setTimeout(() => {
-        if (memoryStarting === starting) memoryStarted(false);
-      }, 5000);
-    }, MEMORY_START_MS);
-  }
-
-  // Holds what the agent would refuse.
-  async function memoryReady() {
-    if (!memoryStarting) return;
-    const liveProc = proc;
-    await memoryStarting.promise;
-    check(proc === liveProc);
-  }
-
-  function askMemory(id, action) {
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory", params: { action } }) + "\n").catch(() => {});
-  }
-
-  function memoryStarted(works) {
-    memoryWorks = works;
-    memoryStarting?.resolve();
-    memoryStarting = null;
+    if (memoryStarting || !proc) return;
+    memoryStarting = true;
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: MEMORY_START, method: "_skink/memory", params: { action: "connect" } }) + "\n").catch(() => {});
   }
 
   window.addEventListener("unload", () => {
@@ -1877,11 +1835,11 @@ export function connect(window) {
         try {
           // backgroundLoad only for the local model: an online agent sends
           // no model state at all, which already reads as ready.
-          memoryOn = !online && await turnMemoryOn();
+          memoryOn = await turnMemoryOn();
           if (attempt !== token) return onSpawn(null);
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
-                { browserApprovals: false, backgroundLoad: true, onSpawn }) };
+                { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
           if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Choose where Skink’s AI runs to be asked again.");
         } catch (error) {
           onSpawn(null);
