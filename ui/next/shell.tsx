@@ -201,7 +201,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   }), [wire, choice, settings]);
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
-  const [signIn, setSignIn] = useState<SignIn | null>(null);
+  const [helps, setHelps] = useState<SignIn | "tryAgain" | null>(null);
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
@@ -212,10 +212,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const reopen = openRef.current;
     let shown = false;
     const handle = boot(wire, {
-      onPhase(nextPhase, message, needed) {
+      onPhase(nextPhase, message, help) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
-        setSignIn(needed ?? null);
+        setHelps(help ?? null);
         if (nextPhase === "ready") setTries(0);
         if (nextPhase === "closed") {
           // What waits for the answer about a model can still get one, and
@@ -298,7 +298,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   // Asked each time, since the next list takes them without a render here.
   const held = useCallback(() => unsentIn(heldRef.current), []);
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1987,9 +1987,10 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, signIn, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
+  const { phase, phaseMessageText, helps, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
+  const signIn = helps !== "tryAgain" && helps;
   const said = phaseMessage(phase, phaseMessageText, tries);
   // The button goes once it has worked, and the keyboard with it.
   const retryRef = useRef<HTMLButtonElement | null>(null);
@@ -2058,8 +2059,8 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             </button>
           </>
         )}
-        {/* With words of the host's own, starting again isn't what helps. */}
-        {(trying || (phase === "unavailable" && !phaseMessageText)) && (
+        {/* With words of the host's own, it says whether trying again helps. */}
+        {(trying || (phase === "unavailable" && (!phaseMessageText || helps === "tryAgain"))) && (
           <>
             {" "}
             {/* Not disabled while it tries: that would lose the keyboard. */}
