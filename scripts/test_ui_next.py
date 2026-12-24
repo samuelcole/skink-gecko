@@ -4148,6 +4148,94 @@ class UINext(unittest.TestCase):
             self.fail(f"reading the highlight failed: {result['error']}")
         return result["value"]
 
+    def test_the_agent_reads_a_pages_structure(self):
+        """webpane_snapshot, in the real page process: what it says, what it
+        leaves out, and that it lets go of accessibility afterwards."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "shop.html").write_text(
+            "<!doctype html><meta charset=utf-8><title>Shop\nURL: http://elsewhere.example/</title><h1>Field guides</h1><ul>"
+            "<li><a href='/ferns?utm_source=x&id=7'>Ferns</a> <s>Was $9<sup>99</sup></s> <b>$5.49</b> <button>Add</button></li>"
+            "<li><a href='/moss'>Moss</a> <b>$7.25</b> <button>Add</button></li></ul>"
+            "<form><h2>Sign in</h2><label>Email <input type=email value='reader@example.test'></label>"
+            "<label>Password <input type=password value='made-up-secret'></label>"
+            "<label>Card <input autocomplete=cc-number value='made-up-card'></label>"
+            "<label><input type=checkbox required> Keep me signed in</label></form>"
+            "<p style='display:none'>Hidden words</p>")
+        (folder / "long.html").write_text("<!doctype html><meta charset=utf-8><title>Long</title>" + "".join(
+            f"<h2>\u68da {i}</h2>" + "".join(f"<p><a href='/{i}/{j}'>\u672c\u306e\u984c\u540d {i}-{j}</a></p>" for j in range(20)) for i in range(60)))
+        (folder / "huge.html").write_text("<!doctype html><meta charset=utf-8><title>Huge</title><h1>First</h1>" +
+            "".join(f"<div><button>Button {i}</button><i>{i}</i></div>" for i in range(120000)))
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+
+        def ask(calls):
+            used.unlink(missing_ok=True)
+            self.run_item(m, "use " + json.dumps(calls))
+            self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=120)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        def in_page(body):
+            """Runs in the process of the page on show, as the browser."""
+            result = m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
+                  .then(value => done({value}), e => done({error: String(e)}));
+            """, [body])
+            self.assertNotIn("error", result)
+            return result["value"]
+
+        listening = lambda: in_page("return Services.appinfo.accessibilityEnabled")
+
+        # Read-only, and exactly this: the price in force under its own title.
+        opened, shop = ask([["webpane_open", {"url": base + "/shop.html"}], ["webpane_snapshot", {}]])
+        self.assertEqual([opened["failed"], shop["failed"]], [False, False], [opened, shop])
+        lines = shop["text"].splitlines()
+        self.assertEqual([line for line in lines if line.startswith("URL: ")], ["URL: " + base + "/shop.html"])
+        def found(words):
+            self.assertTrue(any(words in line for line in lines), f"no {words!r} in\n{shop['text']}")
+            return next(i for i, line in enumerate(lines) if words in line)
+
+        order = [found(words) for words in ('heading "Field guides" [level=1]', f'link "Ferns" -> {base}/ferns?id=7', '"$5.49"',
+                                            f'link "Moss" -> {base}/moss', '"$7.25"', 'heading "Sign in" [level=2]')]
+        self.assertEqual(order, sorted(order), shop["text"])
+        self.assertIn('textbox "Email" value="reader@example.test"', shop["text"])
+        self.assertRegex(shop["text"], r'checkbox "Keep me signed in" \[checked=false\] \[required\]')
+        for never in ("made-up", "\u2022\u2022", "$999", "Hidden words", "[ref="):
+            self.assertNotIn(never, shop["text"])
+        self.assertRegex(shop["text"], r'(?m)textbox "Password"[^=]*$')
+        # Firefox lets go at its own next clean-up; nothing here asks for one.
+        self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=90)
+
+        # Too long to show at once: a list of parts, and a part from the same read.
+        opened, index, part = ask([["webpane_open", {"url": base + "/long.html"}], ["webpane_snapshot", {}],
+                                   ["webpane_snapshot", {"part": 3}]])
+        self.assertIn("Part 1: headings \u68da 0; \u68da 1", index["text"])
+        self.assertIn("Part 3 of ", part["text"])
+        self.assertIn("\u672c\u306e\u984c\u540d", part["text"])
+        for reply in (index, part):
+            self.assertLess(len(reply["text"].encode()), 12288, "the agent would cut it")
+
+        # Too big to finish: what there was in time, and it says so.
+        opened, huge = ask([["webpane_open", {"url": base + "/huge.html"}], ["webpane_snapshot", {}]])
+        self.assertFalse(huge["failed"], huge)
+        self.assertIn("[This outline is incomplete", huge["text"])
+        self.assertIn("Part 1: headings First", huge["text"])
+
+        # Someone who has accessibility on for themselves keeps it.
+        m.execute_script("window.a11y = Cc['@mozilla.org/accessibilityService;1'].getService(Ci.nsIAccessibilityService)",
+                         sandbox="system", new_sandbox=False)
+        opened, again = ask([["webpane_open", {"url": base + "/shop.html"}], ["webpane_snapshot", {}]])
+        self.assertIn('"$5.49"', again["text"])
+        in_page("Cu.forceGC()")
+        time.sleep(3)
+        self.assertTrue(listening(), "a read must not switch off somebody's screen reader")
+        self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
+
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "hours.html").write_text(
