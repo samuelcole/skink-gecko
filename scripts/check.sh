@@ -34,6 +34,17 @@ if [ -d "$app/Contents" ]; then
   else
     echo "FAIL Info.plist is missing a http or https CFBundleURLTypes entry"; fail=1
   fi
+  # Firefox's own list takes over people's JSON, WebM, SVG, JavaScript and CSS files as soon as the app is installed.
+  if python3 - "$app/Contents/Info.plist" <<'PY'
+import plistlib, sys
+types = plistlib.load(open(sys.argv[1], "rb")).get("CFBundleDocumentTypes", [])
+# Claimed by its extension, a type that other apps only claim more broadly ("any text") moves here at any rank but None.
+wrong = [t["CFBundleTypeName"] for t in types if t.get("LSHandlerRank") not in ("Alternate", "None")
+         or t["LSHandlerRank"] != "None" and {"json", "webm"} & set(t.get("CFBundleTypeExtensions", []))]
+sys.exit(f"these take over files: {wrong}" if wrong or not types else 0)
+PY
+  then echo "ok   Info.plist leaves files with the apps that open them"
+  else echo "FAIL Info.plist takes over kinds of files that another app opens"; fail=1; fi
 else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
   expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p' | tr -d '\r')" "Skink Gecko"
