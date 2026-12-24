@@ -5416,13 +5416,17 @@ class UINext(unittest.TestCase):
         self.assertFalse(asks())
         self.assertEqual(value("#n"), "1")
 
-        # Do it for me: done without a question, except what sends a form.
+        # Do it for me isn't offered in this window: saved by the old one, it still asks.
         limit(dict(ceiling=4, useAsDefault=True))
         ask("Go on.", act("Next"))
-        self.assertFalse(asks())
+        self.assertTrue(asks(), "a level saved in the old window let it act unasked")
+        self.assertEqual(value("#n"), "1")
+        answer(True)
         self.assertEqual(value("#n"), "2")
         ask("Look for ferns.", act("Search", "type", text="ferns"))
-        self.assertFalse(asks())
+        self.assertTrue(asks())
+        self.assertEqual(value("#q"), "")
+        answer(True)
         self.assertEqual(value("#q"), "ferns")
 
         # The person uses the page partway through a list: the rest is left to them, and Skink says so.
@@ -5430,6 +5434,8 @@ class UINext(unittest.TestCase):
         many["arguments"]["actions"] *= 8
         before = len(said())
         self.real_type(m, "[data-testid=composer-input]", "Press it eight times. CALL " + json.dumps([many]) + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "one question for the list")
+        self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: int(value("#n")) >= 4, "it to be partway", timeout=30)
         page("Skink:SimUser")
         self.wait(lambda: len(said()) > before and idle(), "the turn to end", timeout=30)
@@ -5441,6 +5447,7 @@ class UINext(unittest.TestCase):
         self.assertIn("to you.", said()[-1])
         # Writing again hands it back.
         ask("Go on.", act("Next"))
+        answer(True)
         self.assertEqual(int(value("#n")), done + 1)
 
         ask("Hold it.", act("Place hold"))
@@ -5616,6 +5623,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(did, ["said On my way"])
         self.screenshot(m, f"{self._testMethodName}-chat")
         self.assertNotIn("Nothing was done", flat(turns()[-1]))
+        self.assertIn("Skink couldn't tell whether that worked.", flat(turns()[-1]))
         did.clear()
 
         # What's under a banner isn't pressed, and neither is the banner.
