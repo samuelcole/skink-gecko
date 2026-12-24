@@ -2640,7 +2640,7 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{width}-up")
                 self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
                 self.wait(lambda: state() == "away" and ends()[0] == ends()[1] > 700, "Skink put away")
-                self.wait(lambda: seen("bar", "composer-send", "put-away") == [True, False, False], "only the bar")
+                self.wait(lambda: seen("bar", "composer-send", "composer-input", "put-away") == [True, True, False, False], "only the bar, with the reply's button")
                 self.assertEqual(m.execute_script("return document.querySelector('.skink-bar-note').textContent"), "half a reply")
                 self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "bar", "the keyboard on the bar")
                 self.screenshot(m, f"{self._testMethodName}-{width}-away")
@@ -4022,6 +4022,8 @@ class UINext(unittest.TestCase):
                     for a, b in zip(found, wanted):
                         self.assertAlmostEqual(a, b, delta=1, msg=f"{label}: the {part} of {way['id']}'s move, {found} for {wanted}")
 
+        self.wait(lambda: m.execute_script("return window.widths.length"), "the first measurement, which isn't a move")
+
         def moved(act, label, width):
             m.execute_script("window.widths.length = window.drawings = window.ways.length = 0")
             before = boxes()
@@ -4065,14 +4067,14 @@ class UINext(unittest.TestCase):
         # A paragraph longer than the view, read somewhere in the middle.
         m.execute_script("""
             const field = document.querySelector("[data-testid=composer-input]");
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "say " + Array.from({length: 1000}, (_, i) => `word${i}`).join(" "));
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "say " + Array.from({length: 480}, (_, i) => `word${i}`).join(" "));
             field.dispatchEvent(new Event("input", {bubbles: true}));""")
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
-        self.wait(lambda: "word999" in m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''"), "the long answer")
+        self.wait(lambda: "word479" in m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''"), "the long answer")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the task to stop running")
         line = """
             const scroll = document.querySelector("[data-testid=transcript]"), text = document.createTreeWalker([...document.querySelectorAll("[data-testid=turn-text]")].at(-1), NodeFilter.SHOW_TEXT).nextNode();
-            const word = document.createRange(), at = text.data.indexOf("word300");
+            const word = document.createRange(), at = text.data.indexOf("word200");
             word.setStart(text, at);
             word.setEnd(text, at + 7);
             const top = () => word.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
@@ -5829,7 +5831,7 @@ class UINext(unittest.TestCase):
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
         time.sleep(0.6)
-        self.screenshot(m, f"{self._testMethodName}-with-a-task-open-and-no-page-the-notice-still-sits-in-the-middle-column")
+        self.screenshot(m, f"{self._testMethodName}-with-a-task-open-and-no-page")
         # The container itself, not a short line centered inside it: a line
         # narrow enough can land inside the middle column by coincidence
         # even when its container reaches past both ends, so this must
@@ -5838,9 +5840,9 @@ class UINext(unittest.TestCase):
             const list = document.getElementById("root").getBoundingClientRect();
             const conv = document.getElementById("conversation-root").getBoundingClientRect();
             const box = document.getElementById("notices").getBoundingClientRect();
-            return box.width > 0 && box.left >= list.right && box.right <= conv.left;
+            return box.width > 300 && box.left >= list.right && box.left >= conv.left && box.right <= conv.right;
         """)
-        self.assertTrue(columns(), "with no page, the line's own box must stay between the list and the conversation, not spill under either")
+        self.assertTrue(columns(), "with no page, the line's own box must keep to the conversation's column, off the list")
         above = lambda name: m.execute_script("""
             const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
             const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());

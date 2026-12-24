@@ -231,30 +231,27 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
 function lineStays(scroll: HTMLElement | null): () => void {
   if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => {};
   const { top } = scroll.getBoundingClientRect();
-  const part = [...scroll.querySelectorAll<HTMLElement>("[data-testid=turn-question], [data-testid=tool-call], .skink-answer > *")]
-    .find(each => each.getBoundingClientRect().bottom > top + 1);
-  if (!part) return () => {};
-  // The first letter in sight: a part can be longer than the view.
-  const letter = document.createRange();
-  const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+  // The first letter in sight: a paragraph can be longer than the view.
+  const line = document.createRange();
+  const walk = document.createTreeWalker(scroll, NodeFilter.SHOW_TEXT);
   let found = false;
   while (!found && walk.nextNode()) {
     const text = walk.currentNode as Text;
-    letter.selectNodeContents(text);
-    if (!text.length || letter.getBoundingClientRect().bottom <= top + 1) continue;
+    line.selectNodeContents(text);
+    if (line.getBoundingClientRect().bottom <= top + 1) continue;
     let from = 0, to = text.length - 1;
     while (from < to) {
       const middle = (from + to) >> 1;
-      letter.setStart(text, middle);
-      letter.setEnd(text, middle + 1);
-      if (letter.getBoundingClientRect().top >= top) to = middle;
+      line.setStart(text, middle);
+      line.setEnd(text, middle + 1);
+      if (line.getBoundingClientRect().top >= top) to = middle;
       else from = middle + 1;
     }
-    letter.setStart(text, from);
-    letter.setEnd(text, from + 1);
-    found = letter.getBoundingClientRect().height > 0;
+    line.setStart(text, from);
+    line.setEnd(text, from + 1);
+    found = line.getBoundingClientRect().height > 0;
   }
-  const line = found ? letter : part;
+  if (!found) return () => {};
   const was = line.getBoundingClientRect().top;
   return () => {
     scroll.scrollTop += line.getBoundingClientRect().top - was;
