@@ -6163,6 +6163,9 @@ class UINext(unittest.TestCase):
             # Many a chat: it sends on Enter, doesn't say it took the key, and empties its box a moment later.
             "/chat": "<h1>Fern</h1><div id=b contenteditable role=textbox aria-label=Reply style='border:1px solid;min-height:40px'>On my way</div>"
                      "<script>b.onkeydown = e => { if (e.key === 'Enter') setTimeout(() => { tell('said ' + b.textContent.trim()); b.textContent = ''; }, 150); }</script>",
+            # Another takes its box away as it sends.
+            "/note": "<h1>Fern</h1><div id=b contenteditable role=textbox aria-label=Reply style='border:1px solid;min-height:40px'>On my way</div>"
+                     "<script>b.onkeydown = e => { if (e.key === 'Enter') { tell('said ' + b.textContent.trim()); b.remove(); } }</script>",
             # As a live page does: every row is made again, and they change places.
             "/redraws": "<h1>Scores</h1><div id=r></div><script>let n = 0; const draw = () => { n++; const names = n % 2 ? ['Follow', 'Buy tickets'] : ['Buy tickets', 'Follow'];"
                         "r.innerHTML = names.map(x => `<p><button onclick=\"tell('${x}')\">${x}</button></p>`).join(''); }; draw(); setInterval(draw, 700)</script>",
@@ -6301,14 +6304,15 @@ class UINext(unittest.TestCase):
         self.assertEqual(did, [])
 
         # Sent, though nothing showed it yet: it may not be called undone, or it goes out twice.
-        visit("/chat")
-        send("Send it.", ("webpane_act", dict(actions=[step(refs("Reply")[0], "press", key="Enter", effect="sends")])))
-        answer(True)
-        self.assertEqual(did, ["said On my way"])
-        self.screenshot(m, f"{self._testMethodName}-chat")
-        self.assertNotIn("Nothing was done", flat(turns()[-1]))
-        self.assertIn("Skink couldn't tell whether that worked.", flat(turns()[-1]))
-        did.clear()
+        for path in ("/chat", "/note"):
+            visit(path)
+            send("Send it.", ("webpane_act", dict(actions=[step(refs("Reply")[0], "press", key="Enter", effect="sends")])))
+            answer(True)
+            self.assertEqual(did, ["said On my way"])
+            self.screenshot(m, f"{self._testMethodName}-{path[1:]}")
+            self.assertNotIn("Nothing was done", flat(turns()[-1]))
+            self.assertIn("Skink couldn't tell whether that worked.", flat(turns()[-1]))
+            did.clear()
 
         # What's under a banner isn't pressed, and neither is the banner.
         visit("/banner")

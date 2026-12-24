@@ -764,7 +764,7 @@ export function connect(window) {
   // One step, already decided by the agent for the document and the target it
   // names in `order`. Anything else about either, and nothing is done.
   async function actOnPage(session, { actions }, order, signal) {
-    const result = (ok, reason) => ({ text: ok ? "Done." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
+    const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
     const shown = webDocument(pane?.browser);

@@ -259,7 +259,8 @@ function pick(list, by) {
 }
 
 /** Sends a key to one element. False if only a real keyboard would do: Tab
- * moves the focus, and editing keys work only in a field that has it. */
+ * moves the focus, and editing keys work only in a field that has it. Null if
+ * it can't be told whether the key did anything. */
 function press(target, key) {
   if (key === "Tab") return false;
   if (target.localName === "select") return key.startsWith("Arrow") && pick(target, ["ArrowDown", "ArrowRight"].includes(key) ? 1 : -1);
@@ -284,16 +285,19 @@ function press(target, key) {
   // it, unless the page has: that's what the key was for, and it was judged so.
   const presses = (key === "Enter" && target.matches("a[href],button,summary,input:is([type=submit],[type=image],[type=button],[type=reset])")) ||
     (key === "Space" && target.matches("button,summary,input:is([type=submit],[type=image],[type=button],[type=reset],[type=checkbox],[type=radio])"));
-  let handled, clicked = false;
+  let handled, began = false, clicked = false;
   const seen = () => { clicked = true; };
   if (presses) target.addEventListener("click", seen, { capture: true, once: true });
   try {
     handled = send("keydown");
+    began = true;
     // Radio buttons move on the second event; nothing else needs it for an arrow.
     if (!handled && (["Enter", "Space"].includes(key) || (target.type === "radio" && key.startsWith("Arrow")))) handled = send("keypress");
     send("keyup");
   } catch {
-    return false; // it can't be sent into a component's own tree
+    if (!began) return false; // it can't be sent into a component's own tree
+    // The page took the element away as the key went down, so it did something.
+    if (!handled) return null;
   } finally {
     target.removeEventListener("click", seen, true);
   }
