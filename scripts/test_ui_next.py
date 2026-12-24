@@ -7023,6 +7023,8 @@ class UINext(unittest.TestCase):
 
     def choose_in_old_ui(self, m, server):
         """What the old UI saves after a yes to its own question."""
+        # The window's own start reads the choice too. If that were still under way, it would ask as well as the test's own.
+        self.wait_agent_ready(m)
         m.execute_script("""
             Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
@@ -9010,6 +9012,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)  # its own start would ask too, as in choose_in_old_ui
         baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
