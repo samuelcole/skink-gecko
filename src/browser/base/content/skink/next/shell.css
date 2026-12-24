@@ -1098,19 +1098,77 @@
 }
 
 /* What it did, in small print under the answer. */
-.skink-tool-calls {
+.skink-steps {
   margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--quiet);
+}
+
+.skink-steps :is(ol, ul) {
+  margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
-  color: var(--quiet);
+}
+
+.skink-pane-root .skink-steps button {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  height: 24px;
+  margin: -2px 0 -3px;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+
+.skink-steps button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* To the side while it's closed, down while it's open. */
+.skink-steps button::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 0 7px;
+  border: solid currentColor;
+  border-width: 0 1.3px 1.3px 0;
+  rotate: -45deg;
+  transition: rotate var(--move);
+}
+
+.skink-steps button[aria-expanded="true"]::after {
+  rotate: 45deg;
+}
+
+.skink-steps-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--move), visibility var(--move);
+}
+
+.skink-steps-fold[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+
+.skink-steps-fold ol {
+  min-height: 0;
+  overflow: hidden;
 }
 
 [data-testid="tool-call"] {
   overflow-wrap: anywhere;
 }
 
-[data-testid="tool-call"][data-status="failed"]::after {
+/* The agent's own words for a step already say how it went. */
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
   content: " · didn’t work";
 }
 
@@ -1691,6 +1749,16 @@
     & .skink-permission {
       font-size: 15px;
       line-height: 22px;
+    }
+
+    & .skink-steps {
+      font-size: 13px;
+    }
+
+    /* Easy to press, without a gap above or below it. */
+    & .skink-pane-root .skink-steps button {
+      height: 44px;
+      margin-block: -13px -12px;
     }
 
     & [data-testid="composer"] {

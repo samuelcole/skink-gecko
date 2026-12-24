@@ -261,6 +261,8 @@ The reply: when a page opens beside a conversation that had none, the reply ease
 
 **The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
 
+Under the answer is what Skink did, in small quiet type. Steps that worked fold into one line, "Searched the web and opened 3 pages", which opens to show each one. A step that failed, that you said no to, that got no answer or that was left to you is never folded away: it has its own line, and so does the step under way.
+
 **The reply** is one field with Complete at its left, which completes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. The field grows with your words, then scrolls.
 
 **Send, Working and Stop** are one button that never moves. While Skink works it says Working, with the line beside the word, and after two seconds Stop, so you can read what a press does. While Skink waits for your answer it says Stop and the line is gone. For half a second after it changes, a press does nothing: it was meant for the button before.

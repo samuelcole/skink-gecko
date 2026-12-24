@@ -1,0 +1,47 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { useId, useState } from "react";
+import type { ToolCallView } from "../src/agent/task.ts";
+import { sortSteps, summary } from "./steps.ts";
+
+function Step({ call }: { call: ToolCallView }) {
+  return (
+    <li data-testid="tool-call" data-tool={call.title} data-status={call.status} data-worded={!!call.step} data-permission={call.permission ?? ""}>
+      {call.step || call.title}
+    </li>
+  );
+}
+
+/** What Skink did, under its answer. More than one step that worked is one
+ * line that opens; everything else is always on show. */
+export function Steps({ calls }: { calls: ToolCallView[] }) {
+  const [open, setOpen] = useState(false);
+  const list = useId();
+  const { worked, shown } = sortSteps(calls);
+  const folds = worked.length > 1;
+  return (
+    <div className="skink-steps">
+      {folds && (
+        <>
+          <button type="button" data-testid="steps-toggle" aria-expanded={open} aria-controls={list} onClick={() => setOpen(!open)}>
+            <span>{summary(worked)}</span>
+          </button>
+          <div id={list} className="skink-steps-fold" data-open={open || undefined} inert={!open}>
+            <ol>
+              {worked.map(call => (
+                <Step key={call.id} call={call} />
+              ))}
+            </ol>
+          </div>
+        </>
+      )}
+      <ul>
+        {(folds ? shown : calls).map(call => (
+          <Step key={call.id} call={call} />
+        ))}
+      </ul>
+    </div>
+  );
+}

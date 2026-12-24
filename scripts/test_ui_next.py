@@ -1246,6 +1246,18 @@ class UINext(unittest.TestCase):
             return row ? {status: row.dataset.status, permission: row.dataset.permission} : null;
         """, script_args=[title_contains])
 
+    def steps_on_show(self, m: Marionette):
+        """The words of every step, and of the line they fold into, that can be seen: at least half its height is
+        inside the fold around it."""
+        return m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=steps-toggle], [data-testid=tool-call]')].filter(el => {
+              if (!el.checkVisibility({ visibilityProperty: true })) return false;
+              const box = el.getBoundingClientRect();
+              const clip = el.closest('.skink-steps-fold')?.getBoundingClientRect() ?? box;
+              return Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top) > box.height / 2;
+            }).map(el => el.textContent);
+        """)
+
     def test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -4372,8 +4384,15 @@ class UINext(unittest.TestCase):
                          "a page's title must not pass for another address")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
         # Steps are in the agent's words, not tool names.
-        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
                   == [f"Did step {i}" for i in range(4)], "each step in the agent's words")
+        # What worked is one line that opens; what didn't is always on show.
+        folded = ["Opened a page", "Did step 3"]
+        self.assertEqual(self.steps_on_show(m), folded)
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == folded[:1] + [f"Did step {i}" for i in range(4)], "every step, once the line is opened")
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == folded, "the steps that worked, folded again")
         self.screenshot(m, f"{self._testMethodName}-pointed")
 
         # A page that isn't there leaves the one before it, still readable.
@@ -7115,7 +7134,7 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         answer = finish()
-        steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+        steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
         self.screenshot(m, f"{self._testMethodName}-answer")
         self.assertRegex(answer, r"\b9\b", f"{answer!r} after {steps}")
         self.assertTrue(searches, steps)
@@ -8673,7 +8692,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         def look_up(words):
             self.assertIn("closes at 9 p.m.", ask(words), "the model had no way to look it up")
-            steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+            steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
             self.assertEqual(steps[0], "Searched the web")
             self.assertNotIn("pages__", " ".join(steps))
             self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
@@ -8749,8 +8768,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer", 60)
-        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)"),
-                         ["Searched the web", "Couldn't open that page", "Opened 127.0.0.1", "Read the page", "Pointed out the passage"])
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)"),
+                         ["Searched the web", "Opened 127.0.0.1", "Read the page", "Pointed out the passage", "Couldn't open that page"])
+        self.assertEqual(self.steps_on_show(m), ["Searched the web and opened a page", "Couldn't open that page"],
+                         "the step that failed must not fold away with the rest")
         self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
 
