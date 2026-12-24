@@ -4593,7 +4593,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not asking(), "the choice to close")
 
         self.sign_in(m, other, "other-key")
-        self.choose_in_old_ui(m, server)
+        self.choose_in_old_ui(m, server, yes=False)  # nobody is signed in there
         self.assertEqual(starts_with("--gateway"), "Skink couldn’t sign in to Otari. Sign in again")
         self.real_type(m, "[data-testid=add-input]", "say hello")
         for width in (1280, 390):
@@ -9123,8 +9123,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
-        # The model changes while the question about sharing is open: a yes to
-        # the server it named sends it there, and the next one to the other.
+        # The model changes while the question about sharing is open: that
+        # ends it, nothing goes to either server, and the words come back.
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -9140,19 +9140,14 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m), "the question about the first server")
         second.hold_models.set()
-        # The page can't be asked while the question holds it up.
-        time.sleep(2)
-        self.answer_question(m, True)
-        self.wait(lambda: len(self.chats(first)) == 2, "it to go to the server that was asked about")
-        self.assertIn("And a cat", self.chats(first)[1]["body"])
-        self.wait(lambda: said().count("Noted.") == 3, "its answer")
-        self.assertEqual(len(self.chats(second)), 1)
-        self.wait(lambda: not working(), "the choice to end")
-        self.real_type(m, reply, "And a cow")
+        self.wait(lambda: not working() and not self.question(m), "the choice to end, and the question with it")
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).value", script_args=[reply]) == "And a cat", "the words to come back")
+        self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True)
-        self.wait(lambda: len(self.chats(second)) == 2, "it to go once that one is agreed to")
-        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
+        self.wait(lambda: len(self.chats(second)) == 2, "it to go to the server that's chosen now, which has the conversation")
+        self.assertIn("And a cat", self.chats(second)[1]["body"])
+        self.assertIsNone(self.question(m))
+        self.wait(lambda: said().count("Noted.") == 3, "the third answer")
 
         # To the local model without a question, since nothing leaves the
         # computer, and back online only with one.
@@ -9180,7 +9175,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.answer_question(m, True)
         self.wait(lambda: len(self.chats(second)) == 3, "it to go back online")
-        self.wait(lambda: said().count("Noted.") == 5, "the fifth answer")
+        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
 
         # After a restart another process, started for that server, has the
         # list. It goes on with the conversation without asking again.
