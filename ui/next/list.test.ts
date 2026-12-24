@@ -1067,6 +1067,24 @@ test("a waiting task keeps its model when another agent takes over", async () =>
   assert.equal(next.sent.filter(m => m.method === "session/prompt").at(-1)!.params.choice, -2, "what's sent now is for this agent's own");
 });
 
+test("handing the page back isn't something the person typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "compare them" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  finish("One.");
+  await settle();
+  void list.handBack("i1");
+  void list.handBack("i1"); // pressed twice
+  await settle();
+  finish("Two.");
+  await settle();
+  void list.run("i1", "Handed back the page");
+  await settle();
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => [m.params.typed, m.params.handBack]),
+    [[false, undefined], [false, true], [true, undefined]]);
+});
+
 const walden = { text: "What's Walden about?", state: "archived" as const, sessionId: "s9", finished_at: "2026-12-02T10:00:00Z" };
 const names = (items: Item[]) => items.map(item => item.text);
 
