@@ -8,10 +8,9 @@ colors:
     pressed: "#d8ddd4"
     type: "#fdfefb"
     reply: "#f1f4ee"
-    suggestion: "#dde2d8"
     ink: "#1d332b"
     quiet: "#53615a"
-    dismiss: "#66756d"
+    ghost: "#5e6b64"
     needs-you: "#a33808"
     field-line: "#77847c"
     tick: "#66756d"
@@ -25,10 +24,9 @@ colors:
     pressed: "#303b36"
     type: "#35413b"
     reply: "#2b3631"
-    suggestion: "#28322d"
     ink: "#e2e7df"
     quiet: "#a3afa7"
-    dismiss: "#8b988f"
+    ghost: "#87948b"
     needs-you: "#f39a63"
     field-line: "#84958b"
     tick: "#7f8f86"
@@ -131,10 +129,8 @@ components:
     typography: "{typography.whats-next}"
     rounded: "{rounded.whats-next}"
   suggestion-light:
-    backgroundColor: "{colors.light.suggestion}"
-    textColor: "{colors.light.ink}"
-    typography: "{typography.your-words}"
-    rounded: "{rounded.page}"
+    backgroundColor: "{colors.light.mat}"
+    textColor: "{colors.light.ghost}"
   reply-light:
     backgroundColor: "{colors.light.reply}"
     textColor: "{colors.light.ink}"
@@ -146,10 +142,8 @@ components:
     typography: "{typography.whats-next}"
     rounded: "{rounded.whats-next}"
   suggestion-dark:
-    backgroundColor: "{colors.dark.suggestion}"
-    textColor: "{colors.dark.ink}"
-    typography: "{typography.your-words}"
-    rounded: "{rounded.page}"
+    backgroundColor: "{colors.dark.mat}"
+    textColor: "{colors.dark.ghost}"
   reply-dark:
     backgroundColor: "{colors.dark.reply}"
     textColor: "{colors.dark.ink}"
@@ -255,7 +249,7 @@ Under Reduce Motion the line is simply in the other place, and holds still.
 
 Two controls travel.
 
-"What's next?": when you press Go, the box rises and shrinks to become the address box, while the list and the conversation fade in. The box and your words shrink as one piece, without rewrapping. The words and the fill fade on the way, because the conversation has the words now.
+"What's next?": when you press Go, your words stay in the box until the task is saved. Then they go to the conversation and become its first line, while the box, now empty, goes up and becomes the address box. The words are drawn once, at full strength, all the way: never twice, and never gone. If they wrap at other places there, the new lines fade in over the old ones early on. The new task's row fades in where it will stay. The conversation and the reply fade in around it.
 
 The columns: when a page opens beside a conversation that had none, or closes, the address box and the reply ease to their new places. The page and the conversation's words fade in. In the list, each row gets narrower or wider. Words that sit in the same place stay as they are, and only the ones that wrap to another line fade. What you've typed, and the cursor, stay as they were.
 
@@ -269,7 +263,9 @@ The list goes between the middle and the left column when a task opens or closes
 
 **A new task (New task on the list, or Command-T)** with a page open brings the box back to its full size, on top of the page. The list stays on the left. Escape, Command-T again, or going to the page puts the address back, and keeps the words you typed. With no page open, it puts the keyboard in the box. New task is a quiet row above the list, level with the address and in the tasks' own columns, and doesn't scroll away. It's there whenever the list is at the side. With nothing open, and in a narrow window, "What's next?" is right there instead.
 
-**Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it. With tasks on the list, they're small, gray and have no fill there either.
+**Suggestions** are tasks that haven't happened yet, so they're in the same list and the same columns, after your own, with no heading and no fill. They look not quite there: the words are as faint as words may be (4.5:1), and the circle is barely drawn. Your own tasks' names are in ink. Point at one, or reach it with the keyboard, and it comes up to ink. A click anywhere on the row starts it, and it stays where it is until its task is there. If there's a reason it's offered, that's on a second line, always.
+
+The x is always in sight, as strong as the words, so it's plain that you can send one away. It has its own target, at least 32px wide and 44px on a phone, and its own name: "Dismiss:" and the suggestion. A dismissed one fades and the rows below ease up. A new one fades in, never while the pointer is over the list. A screen reader hears "Suggestion:" first, because the look can't tell it. With Increase Contrast they're in ink too.
 
 **The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed.
 

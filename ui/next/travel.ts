@@ -10,41 +10,114 @@ export const MOVE = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
 
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** Where the box is, and how it looks with these words in it. Taken before the
- * change; `go` is called after it. */
-export function boxTravels(box: HTMLElement, words: string): { go(): void } {
+const ROOT = document.documentElement;
+
+/** One line's words and where they are, whichever way they wrap. */
+function linesOf(text: Node): string {
+  const range = document.createRange();
+  const tops: number[] = [];
+  const data = text.textContent ?? "";
+  for (const { index } of data.matchAll(/\S+/g)) {
+    range.setStart(text, index);
+    range.setEnd(text, index + 1);
+    tops.push(range.getBoundingClientRect().top);
+  }
+  return tops.map((top, k) => (k > 0 && top - tops[k - 1]! > 4 ? 1 : 0)).join("");
+}
+
+/** Where the box is, and how it looks. Taken before the change; `go` is called
+ * after it. The empty box goes to its new place, and the words that were in it
+ * go to `asked`, the first line of the conversation. They're drawn only once,
+ * and at full strength, all the way. */
+export function boxTravels(box: HTMLElement, words: string, asked: () => HTMLElement | null): { go(): void } {
   if (still()) return { go() {} };
-  const from = box.getBoundingClientRect();
-  const look = getComputedStyle(box);
-  const copy = document.createElement("div");
-  copy.className = "skink-travel";
-  copy.setAttribute("aria-hidden", "true");
-  copy.textContent = words;
-  Object.assign(copy.style, {
-    left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px`,
-    padding: look.padding, font: look.font, letterSpacing: look.letterSpacing,
-    background: look.backgroundColor, boxShadow: look.boxShadow, borderRadius: look.borderRadius,
-  });
+  const size = ({ left, top, width, height }: DOMRect) => ({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  const looks = () => {
+    const { backgroundColor, boxShadow, borderRadius } = getComputedStyle(box);
+    return { ...size(box.getBoundingClientRect()), backgroundColor, boxShadow, borderRadius };
+  };
+  const from = looks();
+  const field = box.querySelector("textarea")!;
+  const at = field.getBoundingClientRect();
+  const type = getComputedStyle(field);
+  const { fontFamily, fontStyle, fontWeight, letterSpacing } = type;
+  const fontSize = parseFloat(type.fontSize);
+  const lineHeight = parseFloat(type.lineHeight);
+  const scrolled = field.scrollTop;
+  const layer = (name: string) => {
+    const made = document.createElement("div");
+    made.className = name;
+    made.setAttribute("aria-hidden", "true");
+    return made;
+  };
   return {
     go() {
-      const to = box.getBoundingClientRect();
-      if (!to.width || !from.width || (to.top === from.top && to.left === from.left)) return;
+      const moves: Animation[] = [];
+      const copy = layer("skink-travel");
+      const to = looks();
+      // It's out of sight in a narrow window, so there it just goes.
+      const stays = box.checkVisibility();
+      Object.assign(copy.style, from);
       box.after(copy);
-      const shrink = to.height / from.height;
-      copy.animate([
-        { transform: "none", opacity: 1 },
-        { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${shrink})`, opacity: 0 },
-      ], MOVE).finished.then(() => copy.remove(), () => copy.remove());
-      // In its place all along, and seen once the copy has nearly gone.
-      box.animate([
-        { opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 },
-      ], MOVE);
+      moves.push(copy.animate(stays ? [from, to] : [{ opacity: 1 }, { opacity: 0 }], { ...MOVE, fill: "both" }));
+      if (stays) {
+        // The copy is its ground until it's there. What's in it comes last.
+        const bare = { backgroundColor: "transparent", boxShadow: "none" };
+        box.animate([{ ...bare, opacity: 0 }, { ...bare, opacity: 0, offset: 0.5 }, { ...bare, opacity: 1 }], MOVE);
+      }
+      const line = asked();
+      const text = line?.firstChild;
+      if (words && line && text && line.checkVisibility()) {
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        const { left, top } = range.getBoundingClientRect();
+        const look = getComputedStyle(line);
+        const scale = parseFloat(look.fontSize) / fontSize;
+        const width = line.getBoundingClientRect().width / scale;
+        const put = (wide: number) => {
+          const drawn = layer("skink-travel skink-travel-words");
+          drawn.textContent = words;
+          Object.assign(drawn.style, {
+            left: `${at.left}px`, top: `${at.top - scrolled}px`, width: `${wide}px`,
+            fontFamily, fontStyle, fontWeight, letterSpacing, fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px`,
+          });
+          box.after(drawn);
+          return drawn;
+        };
+        const way = [
+          { transform: "none", lineHeight: `${lineHeight}px` },
+          { transform: `translate(${left - at.left}px, ${top - (at.top - scrolled)}px) scale(${scale})`, lineHeight: `${parseFloat(look.lineHeight) / scale}px` },
+        ];
+        const goes = put(width + 0.5);
+        const was = put(at.width);
+        moves.push(goes.animate(way, { ...MOVE, fill: "both" }));
+        // Only words that wrap at other places change on the way.
+        if (linesOf(goes.firstChild!) === linesOf(was.firstChild!)) was.remove();
+        else {
+          moves.push(was.animate(way, { ...MOVE, fill: "both" }));
+          moves.push(was.animate([{ opacity: 1 }, { opacity: 1, offset: 0.15 }, { opacity: 0, offset: 0.5 }, { opacity: 0 }], { ...MOVE, easing: "linear", fill: "both" }));
+          moves.push(goes.animate([{ opacity: 0 }, { opacity: 1, offset: 0.35 }, { opacity: 1 }], { ...MOVE, easing: "linear", fill: "both" }));
+        }
+        // On the page's own root: the line can be drawn anew on the way.
+        ROOT.toggleAttribute("data-asking-travels", true);
+      }
+      const end = () => {
+        moves.forEach(move => move.cancel());
+        box.parentElement?.querySelectorAll(".skink-travel").forEach(made => made.remove());
+        ROOT.toggleAttribute("data-asking-travels", false);
+        window.removeEventListener("resize", end);
+      };
+      window.addEventListener("resize", end);
+      boxEnds = end;
+      void Promise.allSettled(moves.map(move => move.finished)).then(() => boxEnds === end && end());
     },
   };
 }
 
-/** The box back in the open space: it's there at once, and seen as it fades in,
- * once the rows on their way to the middle have mostly passed it. */
+// Ends the box's move where it's going, for one that starts before it's there.
+let boxEnds = () => {};
+
+/** The box coming back to the middle, from wherever it was. */
 export function boxArrives(box: HTMLElement): void {
   if (!still()) box.animate([{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { ...MOVE, easing: "linear" });
 }
@@ -134,10 +207,13 @@ const travelling = new WeakMap<HTMLElement, () => void>();
 
 /** Draws every row going from its place in `before` to the one it has now. A
  * row whose look changed goes both ways it was set, one fading into the other.
- * A list that's out of sight, before or now, just changes. */
-export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): void {
+ * A list that's out of sight, before or now, just changes. `arrives` is a row
+ * that's new with this change. */
+export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>, arrives?: string): void {
   travelling.get(list)?.();
-  if (still() || !before.size) return;
+  // It was never seen where it was: it comes in where it's going.
+  if (arrives) before.delete(arrives);
+  if (still() || (!before.size && !arrives)) return;
   const after = snapshotRows(list);
   if (!after.size) return;
   const same = after.size === before.size && [...after].every(([key, { rect: a, size }]) => {
@@ -288,6 +364,7 @@ export function columnsTravel(): () => void {
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
   });
   return () => {
+    boxEnds();
     // One that was still on its way goes on from where it was drawn.
     columnsMoving.forEach(move => move.cancel());
     stay();

@@ -25,10 +25,9 @@
   --press: #d8ddd4;
   --type: #fdfefb;
   --reply: #f1f4ee;
-  --offer: #dde2d8;
   --ink: #1d332b;
   --quiet: #53615a;
-  --dismiss: #66756d;
+  --ghost: #5e6b64;
   --needs-you: #a33808;
   --line: #1d332b2b;
   --field-line: #77847c;
@@ -47,10 +46,9 @@
     --press: #303b36;
     --type: #35413b;
     --reply: #2b3631;
-    --offer: #28322d;
     --ink: #e2e7df;
     --quiet: #a3afa7;
-    --dismiss: #8b988f;
+    --ghost: #87948b;
     --needs-you: #f39a63;
     --line: #dfe8e02e;
     --field-line: #84958b;
@@ -70,10 +68,9 @@
     --press: Canvas;
     --type: Field;
     --reply: Field;
-    --offer: Canvas;
     --ink: CanvasText;
     --quiet: CanvasText;
-    --dismiss: ButtonText;
+    --ghost: CanvasText;
     --needs-you: CanvasText;
     --line: ButtonBorder;
     --field-line: ButtonBorder;
@@ -803,6 +800,11 @@
   white-space: pre-wrap;
 }
 
+/* Yours, and really there. */
+.skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
+  color: var(--ink);
+}
+
 /* The whole row opens the task, not only its words. */
 .skink-item-name::before {
   content: "";
@@ -1039,9 +1041,7 @@
   line-height: 18px;
 }
 
-.skink-item + .skink-row-memory,
-.skink-item + li:not([class]) + .skink-suggestion,
-.skink-row-memory + .skink-suggestion {
+.skink-item + .skink-row-memory {
   margin-block-start: 14px;
 }
 
@@ -1052,11 +1052,30 @@
 
 /* --- Suggestions ------------------------------------------------------- */
 
-/* A click on the row starts it, and the x has a target of its own. No circle
-   and no fill: it isn't yours yet, and a fill means "open" here. */
+/* A task that hasn't happened yet: in the tasks' own columns, as faint as
+   words may be, with a circle that's barely there. A click on the row starts
+   it. The x is always in sight, as strong as the words. */
 .skink-suggestion {
+  position: relative;
+  margin-block-end: 2px;
   border-radius: 7px;
-  transition: background var(--move);
+  color: var(--ghost);
+  transition: background var(--move), color var(--move);
+}
+
+.skink-suggestion::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 7px;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.3px solid var(--ink);
+  border-radius: 50%;
+  opacity: 0.22;
+  pointer-events: none;
+  transition: opacity var(--move);
 }
 
 .skink-suggestion fieldset {
@@ -1065,7 +1084,8 @@
 
 .skink-pane-root .skink-suggestion [data-testid="suggestion-accept"] {
   flex: 1;
-  padding: 8px 0 8px 32px;
+  min-width: 0;
+  padding: 5px 0 5px 32px;
   border-radius: 7px;
   color: inherit;
   overflow-wrap: anywhere;
@@ -1074,15 +1094,17 @@
 .skink-pane-root .skink-suggestion [data-testid="suggestion-dismiss"] {
   flex: none;
   display: grid;
-  place-items: center;
+  place-items: start center;
   width: 32px;
+  padding: 9px 0 0;
   border-radius: 7px;
-  color: var(--dismiss);
+  color: inherit;
 }
 
 /* Why it's offered, on a line of its own. */
 .skink-suggestion small {
   display: block;
+  color: inherit;
 }
 
 .skink-suggestion svg {
@@ -1094,17 +1116,30 @@
   stroke-linecap: round;
 }
 
-.skink-suggestion:hover {
-  background: var(--press);
+.skink-suggestion:is(:hover, :has(:focus-visible)) {
   color: var(--ink);
 }
 
-.skink-pane-root .skink-suggestion [data-testid="suggestion-dismiss"]:hover {
-  color: var(--ink);
+.skink-suggestion:hover {
+  background: var(--press);
+}
+
+.skink-suggestion:is(:hover, :has(:focus-visible))::before {
+  opacity: 0.55;
 }
 
 .skink-pane-root .skink-suggestion button:focus-visible {
   outline-offset: -2px;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .skink-suggestion {
+    color: var(--ink);
+  }
+
+  .skink-suggestion::before {
+    opacity: 0.8;
+  }
 }
 
 /* With nothing open, all of the list is under the box and as wide as it is. It
@@ -1120,32 +1155,8 @@
   padding-block-end: 12px;
 }
 
-/* First start: with no tasks, the suggestions are what there is to press. */
-:root .skink-list[data-empty] .skink-suggestion {
-  margin-block-end: 4px;
-  border-radius: 10px;
-  background: var(--offer);
-  color: var(--ink);
-}
-
-:root .skink-list[data-empty] .skink-suggestion:hover {
-  background: var(--press);
-}
-
-:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-accept"] {
-  padding: 13px 0 14px 24px;
-  border-radius: 10px;
-  font: 17px / 23px var(--serif);
-}
-
-:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-dismiss"] {
-  width: 50px;
-  border-radius: 10px;
-}
-
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
 :root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
-  color: var(--ink);
   font-weight: 500;
 }
 
@@ -1222,33 +1233,35 @@
       line-height: 20px;
     }
 
-    &[data-empty] .skink-row-memory {
-      padding-inline-start: 24px;
-    }
-
-    & .skink-item + .skink-row-memory,
-    & .skink-item + li:not([class]) + .skink-suggestion {
+    & .skink-item + .skink-row-memory {
       margin-block-start: 18px;
     }
 
-    &:not([data-empty]) .skink-suggestion {
-      font-size: 14px;
-      line-height: 20px;
+    & .skink-suggestion {
+      font-size: 17px;
+      line-height: 24px;
+    }
+
+    & .skink-suggestion::before {
+      left: 24px;
+      top: 16px;
+      width: 15px;
+      height: 15px;
+    }
+
+    & .skink-suggestion small {
+      font-size: 13px;
+      line-height: 18px;
     }
   }
 
-  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
-    padding-inline-start: 52px;
+  :root .skink-pane-root .skink-list[data-home] [data-testid="suggestion-accept"] {
+    padding: 12px 0 12px 52px;
   }
 
-  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-dismiss"] {
+  :root .skink-pane-root .skink-list[data-home] [data-testid="suggestion-dismiss"] {
     width: 50px;
-  }
-}
-
-@media (forced-colors: active) {
-  .skink-suggestion {
-    border: 1px solid ButtonBorder;
+    padding-block-start: 19px;
   }
 }
 
@@ -2305,15 +2318,28 @@
       bottom: 14px;
     }
 
+    & .skink-suggestion::before {
+      left: 17px;
+      top: 10px;
+      width: 20px;
+      height: 20px;
+    }
+
     & .skink-list .skink-suggestion [data-testid="suggestion-accept"] {
       min-height: 44px;
-      padding: 11px 0 11px 50px;
+      padding: 9px 0 9px 50px;
       font-size: 15px;
       line-height: 21px;
     }
 
     & .skink-list .skink-suggestion [data-testid="suggestion-dismiss"] {
       width: 48px;
+      padding-block-start: 15px;
+    }
+
+    & .skink-list[data-home] .skink-suggestion [data-testid="suggestion-accept"] {
+      font-size: 17px;
+      line-height: 22px;
     }
 
     /* One thing at a time has the whole window; the wide layout's own
@@ -2332,16 +2358,6 @@
       width: auto;
       padding: 0;
       overflow: visible;
-    }
-
-    & .skink-list[data-empty] .skink-rows {
-      padding-inline: 16px;
-    }
-
-    & .skink-list[data-empty] .skink-suggestion [data-testid="suggestion-accept"] {
-      padding: 13px 0 14px 16px;
-      font-size: 17px;
-      line-height: 23px;
     }
 
     /* A conversation with no page: it has the window. */
@@ -2675,6 +2691,16 @@
   color: var(--ink);
   white-space: pre-wrap;
   pointer-events: none;
+}
+
+.skink-travel-words {
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+/* The words you sent are on their way here. */
+:root[data-asking-travels] [data-testid="turn-question"] {
+  visibility: hidden;
 }
 
 @media (prefers-reduced-motion: no-preference) {

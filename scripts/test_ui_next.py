@@ -426,6 +426,7 @@ while True:
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
+            if os.path.exists(data + "/slow-add"): time.sleep(1)
             item_seq += 1
             found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
@@ -2507,6 +2508,99 @@ class UINext(unittest.TestCase):
         time.sleep(0.4)
         self.assertTrue(near(color("top", now["list"] + 1, now["page"][1] + 1), PRESS), "behind the corner")
 
+    def test_what_you_ask_goes_to_the_conversation(self):
+        """From Enter on, your words are drawn exactly once, at full strength,
+        in every frame: in the box until the task is saved, on their way, and
+        as the first line of the conversation. The box is never gone, and no
+        row is drawn where it hadn't been. All of it is over in a third of a
+        second, and under Reduce Motion at once."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        site = self.serve_notice_pages()[0]
+        time.sleep(0.5)
+        watch = """
+            const words = arguments[0], see = el => { let o = 1; for (let e = el; e instanceof Element; e = e.parentElement) { const c = getComputedStyle(e); if (c.visibility === "hidden" || c.display === "none") return 0; o *= +c.opacity; } return o; };
+            window.look = () => {
+                const input = document.querySelector("[data-testid=add-input]"), going = [...document.querySelectorAll(".skink-travel-words")], asked = [...document.querySelectorAll("[data-testid=turn-question]")].filter(q => q.textContent === words);
+                const box = document.querySelector(".skink-travel:not(.skink-travel-words)") ?? document.querySelector("[data-testid=add]"), r = box.getBoundingClientRect();
+                const at = going[0]?.getBoundingClientRect(), row = [...document.querySelectorAll(".skink-rows-travel > .skink-item, .skink-rows:not(.skink-rows-travelling) [data-testid=item]")].find(i => i.textContent.includes(words))?.getBoundingClientRect();
+                return {box: input.value === words ? see(input) : 0, going: going.map(see), asked: asked.map(see), ground: see(box), place: [r.left, r.top, r.width, r.height], words: at && [at.left, at.top], row: row && [row.left, row.top],
+                        open: document.documentElement.hasAttribute("open"), t: performance.now()};
+            };
+        """
+        def once(seen, where):
+            # The conversation fades in only when there's nothing on its way to it.
+            drawn = [seen["box"], *seen["going"], *seen["asked"]]
+            self.assertEqual([round(o, 2) for o in drawn if o > 0], [1], f"{where}: {seen}")
+            self.assertGreater(seen["ground"], 0.99, f"{where}: {seen}")
+
+        cases = [("first", "say When does Fellside Library close?", True), ("later", "say Night trains to Lisbon", False), ("address", site, False)]
+        for name, words, slow in cases:
+            with self.subTest(name):
+                (self.data_root / "slow-add").touch() if slow else (self.data_root / "slow-add").unlink(missing_ok=True)
+                m.execute_script(watch + """
+                    window.seen = []; window.watching = true;
+                    (function each() { window.seen.push(window.look()); if (window.watching) requestAnimationFrame(each); })();
+                """, script_args=[words])
+                self.real_type(m, "[data-testid=add-input]", words)
+                m.execute_script("window.seen.length = 0;")
+                self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+                self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "the conversation")
+                time.sleep(0.8)
+                seen = m.execute_script("window.watching = false; return window.seen")
+                (self.output / f"{self._testMethodName}-{name}.json").write_text(json.dumps(seen))
+                start = next(n for n, f in enumerate(seen) if f["open"])
+                if slow:
+                    self.assertGreater(seen[start]["t"] - seen[0]["t"], 900, "it was slow to save")
+                rows = [f["row"] for f in seen if f["row"]]
+                self.assertTrue(all(abs(row[1] - rows[-1][1]) < 2 for row in rows), f"its row comes in where it stays: {rows[:3]} {rows[-1]}")
+                if name != "address":  # its page has the place, and no words are asked
+                    for n, f in enumerate(seen):
+                        once(f, f"{name}, frame {n} of {len(seen)}, from {start}")
+                self.real_click(m, "[data-testid=composer-done]")
+                self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "home")
+                time.sleep(0.6)
+
+        # Held still along the way, to look at.
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            words = f"say What should I sow in January, and which of those seeds can wait until the frost has gone from the beds, {dark}?"
+            m.execute_script(watch, script_args=[words])
+            self.real_type(m, "[data-testid=add-input]", words)
+            m.execute_script("""
+                window.held = false;
+                new MutationObserver((_, o) => { o.disconnect(); document.getAnimations().forEach(a => a.pause()); window.held = true; }).observe(document.documentElement, {attributes: true, attributeFilter: ["open"]});""")
+            self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.held"), "the move")
+            path = []
+            for at in (0, 75, 150, 225, 299):
+                m.execute_script("for (const a of document.getAnimations()) { a.pause(); if (a.effect.getTiming().duration === 300) a.currentTime = arguments[0]; }", script_args=[at])
+                time.sleep(0.2)
+                self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}-{at:03}")
+                f = m.execute_script("return window.look()")
+                path.append((f["words"][1], f["place"][1], f["place"][3]))
+            for part in zip(*path):
+                self.assertEqual(list(part), sorted(part, reverse=True), "one way, all the way")
+            m.execute_script("document.getAnimations().forEach(a => a.finish())")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-travel')"), "it to be there")
+            self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}-end")
+            asked = m.execute_script("const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-testid=turn-question]')); return r.getBoundingClientRect().top")
+            self.assertAlmostEqual(asked, path[-1][0], delta=3, msg="it lands where the line is")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "home")
+            time.sleep(0.6)
+
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
+        m.execute_script("""
+            window.flew = false;
+            new MutationObserver(() => { window.flew ||= !!document.querySelector(".skink-travel, .skink-rows-travel"); }).observe(document, {childList: true, subtree: true});""")
+        self.run_item(m, "say at once")
+        time.sleep(0.5)
+        self.assertFalse(m.execute_script("return window.flew"))
+
     def test_new_task_is_on_the_list(self):
         """Beside a task or a page the list begins with New task, which does
         what Command-T does. It stays there as the list scrolls. With nothing
@@ -3185,7 +3279,7 @@ class UINext(unittest.TestCase):
         """With nothing open — no conversation, no page — "What's next?"
         sits in the same place whether the list below it has 0, 1 or 30
         tasks: data-home gates that layout on its own, apart from
-        data-empty, which only changes how a suggestion looks.
+        data-empty, which changes nothing about how a suggestion looks.
         The list scrolls under the still box; opening a task moves it to
         the narrow column, and closing it brings the box-on-top layout
         back, in the same place it left."""
@@ -3201,15 +3295,15 @@ class UINext(unittest.TestCase):
         # makes this ever load at all, rather than hang forever).
         early = self.box_rect(m)
         self.wait_agent_ready(m)
-        fill = lambda: m.execute_script(
-            "return getComputedStyle(document.querySelector('[data-testid=suggestion]')).backgroundColor")
+        ghost = lambda: m.execute_script("""
+            const row = document.querySelector('[data-testid=suggestion]'), look = getComputedStyle(row);
+            return [look.backgroundColor, look.color, getComputedStyle(row.querySelector('[data-testid=suggestion-name]')).font];""")
         rows_position = lambda: m.execute_script(
             "return getComputedStyle(document.querySelector('.skink-rows')).position")
 
-        # Nothing on the list yet: box-on-top, and the one suggestion looks
-        # pressable (data-empty), since there's nothing of the
-        # person's own on the list.
-        self.wait(lambda: fill() != "rgba(0, 0, 0, 0)", "the suggestion's own fill, with no tasks at all")
+        # Nothing on the list yet: box-on-top, and a suggestion with no fill.
+        alone = ghost()
+        self.assertEqual(alone[0], "rgba(0, 0, 0, 0)")
         self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
         p0 = self.box_rect(m)
@@ -3236,22 +3330,30 @@ class UINext(unittest.TestCase):
         self.assertAlmostEqual(seen["rowWidth"], p0["width"], delta=1, msg="a task's own row isn't as wide as the box above it")
         self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open")
 
-        # Only then the attribute this layout is actually keyed on, and the
-        # suggestion losing its own fill once a task exists.
+        # Only then the attribute this layout is actually keyed on. The
+        # suggestion looks as it did.
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": False})
-        self.wait(lambda: fill() == "rgba(0, 0, 0, 0)", "the suggestion to lose its fill once a task exists")
+        self.assertEqual(ghost(), alone)
 
-        # Your own task is stronger than a suggestion beside it, with its
-        # status (if any) at its own right, not under the name.
+        # Your own task is there, and a suggestion only nearly: in the same
+        # columns, as faint as words may be.
         looks = m.execute_script("""
-            const name = document.querySelector('[data-testid=item] .skink-item-name');
-            const suggestion = document.querySelector('[data-testid=suggestion] [data-testid=suggestion-name]');
-            return {
-                nameSize: parseFloat(getComputedStyle(name).fontSize),
-                suggestionSize: parseFloat(getComputedStyle(suggestion).fontSize),
-            };
+            const name = document.querySelector('[data-testid=item] .skink-item-name'), row = document.querySelector('[data-testid=suggestion]');
+            const suggestion = row.querySelector('[data-testid=suggestion-name]'), check = document.querySelector('[data-testid=item] input'), circle = getComputedStyle(row, '::before');
+            const dismiss = row.querySelector('[data-testid=suggestion-dismiss]'), at = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().left; };
+            return {task: getComputedStyle(name).color, ghost: getComputedStyle(suggestion).color, cross: getComputedStyle(dismiss.firstElementChild).stroke, seen: dismiss.checkVisibility({opacityProperty: true}),
+                    mat: getComputedStyle(document.documentElement).backgroundColor,
+                    columns: [at(name) - at(suggestion), check.offsetLeft - parseFloat(circle.left)], faint: +circle.opacity};
         """)
-        self.assertGreater(looks["nameSize"], looks["suggestionSize"], "a task must read stronger than a suggestion beside it")
+        light = lambda color: sum(w * ((c / 12.92) if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+                                  for w, c in zip((0.2126, 0.7152, 0.0722), (int(n) / 255 for n in re.findall(r"\d+", color)[:3])))
+        contrast = lambda a, b: (max(light(a), light(b)) + 0.05) / (min(light(a), light(b)) + 0.05)
+        self.assertGreater(contrast(looks["ghost"], looks["mat"]), 4.5)
+        self.assertGreater(contrast(looks["task"], looks["mat"]), 1.8 * contrast(looks["ghost"], looks["mat"]), "a task must read stronger than a suggestion")
+        self.assertEqual((looks["cross"], looks["seen"]), (looks["ghost"], True), "the x is always there, as strong as the words")
+        self.assertLess(looks["faint"], 0.3)
+        for off in looks["columns"]:
+            self.assertAlmostEqual(off, 0, delta=0.8, msg=str(looks))
         self.screenshot(m, f"{self._testMethodName}-1-task")
 
         # Up to 30: the box still hasn't moved, and the list — not the
@@ -4760,7 +4862,13 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-first-start")
 
         self.real_click(m, ":nth-child(2 of [data-testid=suggestion]) [data-testid=suggestion-dismiss]")
-        self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
+        self.wait(lambda: offered() == [texts[0], texts[2]], "the dismissed one to go")
+        time.sleep(0.8)
+        self.assertEqual(offered(), [texts[0], texts[2]], "nothing new comes in under the pointer")
+        m.execute_script("window.synthesizeMouseEvent('mousemove', 5, innerHeight / 2, {button: 0}, {})")
+        self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the next, once the pointer has left the list")
+        time.sleep(0.5)
+        self.screenshot(m, f"{self._testMethodName}-reason")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
                          "You mentioned this on Tuesday.")
         self.assertEqual(m.execute_script("""

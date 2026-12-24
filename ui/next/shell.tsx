@@ -581,6 +581,7 @@ function Composer({
   onStay,
   onDone,
   doneDisabled = false,
+  at,
   address = null,
   fresh,
   bar = null,
@@ -630,6 +631,9 @@ function Composer({
   onNext?: (text: string) => void;
   /** What Shift-Enter does instead of starting a new line. */
   onStay?: (text: string) => Promise<Sent>;
+  /** What's open. What was sent stays in the box until this changes, or
+   * until it's taken, so it's in sight all the way to the conversation. */
+  at?: string | null;
   /** Adds a button under the box that completes the task. */
   onDone?: () => void;
   doneDisabled?: boolean;
@@ -640,6 +644,8 @@ function Composer({
   onClose?: () => void;
 }) {
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
+  const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -729,12 +735,14 @@ function Composer({
     }
     if (sending) return;
     setSending(true);
+    if (at !== undefined) setSent({ text: draft, at });
     setDraft("");
-    const sent = await send(text);
+    const taken = await send(text);
     setSending(false);
-    if (sent === null) setDraft(current => putBack(text, current));
+    setSent(null);
+    if (taken === null) setDraft(current => putBack(text, current));
     // The conversation shows it already, so it gives way to anything newer.
-    else if (!sent) setDraft(current => (current === "" ? text : current));
+    else if (!taken) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -806,20 +814,23 @@ function Composer({
         </>
       )}
       <div className="skink-box-body">
-        <div className="skink-field" data-text={draft} inert={away}>
+        <div className="skink-field" data-text={draft || held} inert={away}>
           <textarea
             id={`skink-${testId}-input`}
             data-testid={`${testId}-input`}
             className="skink-composer-input"
             rows={1}
-            value={showsAddress ? whole : draft}
+            value={showsAddress ? whole : draft || held}
             data-address={showsAddress || undefined}
             placeholder={bar ? "Reply to Skink" : onDone ? undefined : label}
             aria-describedby={address ? `skink-${testId}-address` : undefined}
             disabled={disabled}
             ref={inputRef}
             onChange={event => {
-              const { value } = event.target;
+              const typed = event.target.value;
+              // Something newer, after what's being sent.
+              const value = held && typed.startsWith(held) ? typed.slice(held.length) : held ? "" : typed;
+              if (held) setSent(null);
               if (showsAddress) fromAddressRef.current = keptRef.current = true;
               // Everything there was just put in: typed over, not changed.
               if (value === "" || value === (event.nativeEvent as InputEvent).data) keptRef.current = false;
@@ -944,7 +955,8 @@ function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
-  if (state.queued.includes(id)) return "Waiting for its turn…";
+  // Next in a line with nothing ahead of it: it's on its way.
+  if (state.queued.includes(id)) return state.running === null && state.queued[0] === id ? "Starting…" : "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
@@ -1333,8 +1345,20 @@ function Row({
   );
 }
 
-/** Something Skink offers: a click on the row starts it. No checkbox,
- * because it isn't the person's until then. */
+/** What to offer now. While the pointer is over the list nothing new comes
+ * into it, or it would be under a press meant for something else. */
+function useOffered(now: Suggestion[]): [Suggestion[], (over: boolean) => void] {
+  const [over, setOver] = useState(false);
+  const shown = useRef<string[] | null>(null);
+  const offered = over && shown.current ? now.filter(({ identifier }) => shown.current!.includes(identifier)) : now;
+  useLayoutEffect(() => {
+    if (shown.current || offered.length) shown.current = offered.map(({ identifier }) => identifier);
+  });
+  return [offered, setOver];
+}
+
+/** Something Skink offers: a task that hasn't happened yet. A click on the row
+ * starts it. Its circle is only drawn: there's nothing to complete. */
 function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion; list: TaskList; disabled: boolean }) {
   const { identifier: id, reason } = suggestion;
   const name = suggestion.text ?? suggestion.url ?? "";
@@ -1350,8 +1374,7 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
   return (
     <li ref={rowRef} data-row={`s:${id}`} data-testid="suggestion" className="skink-suggestion">
       <fieldset disabled={disabled}>
-        <legend className="skink-visually-hidden">Suggestion: {name}</legend>
-        <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} aria-describedby={reason ? `reason-${id}` : undefined} onClick={() => settle(() => list.accept(id))}>
+        <button type="button" data-testid="suggestion-accept" aria-label={`Suggestion: ${name}`} aria-describedby={reason ? `reason-${id}` : undefined} onClick={() => settle(() => list.accept(id))}>
           <span data-testid="suggestion-name">{name}</span>
           {reason && (
             <small id={`reason-${id}`} data-testid="suggestion-reason" className="skink-item-note">
@@ -1550,7 +1573,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <Transcript view={view} unsent={!item.sessionId || (busy && view.turns.length === 0) ? itemName(item) : ""} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
@@ -1712,16 +1735,17 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items, state.visiting]);
-  const motionRef = useRef<{ middle: boolean; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
+  const motionRef = useRef<{ middle: boolean; arrives: string | undefined; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
     const rows = document.querySelector<HTMLElement>(".skink-rows");
     if (!box || !rows) return;
     const middle = !!rows.closest("[data-home]");
-    // Go sends the words up with it. A task opened from the list has its own.
+    // Go sends the words to the conversation. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
+    const asked = () => CONVERSATION_ROOT.querySelector<HTMLElement>("[data-testid=turn-question]");
     // From the middle to the top. A page has put it there already.
-    motionRef.current = { middle, open: rows.querySelector<HTMLElement>("[data-open]")?.dataset.id, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words) : null };
+    motionRef.current = { middle, arrives: words ? open?.identifier : undefined, open: rows.querySelector<HTMLElement>("[data-open]")?.dataset.id, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words, asked) : null };
   }
   // The columns depend on whether the task has a page. The shell knows, and is
   // told before the root says a task is open, or after it says none is, so it
@@ -1734,6 +1758,15 @@ function ListScreen({
   }, [conversationShown, openId]);
   // A closed task's page goes a moment after it, and the middle is free then.
   const place = `${conversationShown} ${nothingOpen}`;
+  const [offered, setOverList] = useOffered(state.suggestions);
+  const offers = offered.map(({ identifier }) => identifier).join();
+  const offersRef = useRef<Map<string, RowSnap> | null>(null);
+  useLayoutEffect(() => {
+    const rows = document.querySelector<HTMLElement>(".skink-rows");
+    if (rows && offersRef.current) rowsTravel(rows, offersRef.current);
+    offersRef.current = null;
+  }, [offers]);
+  useEffect(() => setOverList(false), [place]); // it has moved from under the pointer
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", conversationShown);
     const motion = motionRef.current;
@@ -1747,9 +1780,9 @@ function ListScreen({
     if (kept && rows.checkVisibility()) rows.querySelector(`[data-id="${CSS.escape(kept)}"]`)?.scrollIntoView({ block: "nearest", behavior: "instant" });
     if (motion.box) motion.box.go();
     else boxArrives(box);
-    rowsTravel(rows, motion.rows);
+    rowsTravel(rows, motion.rows, motion.arrives);
   }, [place]);
-  // What the box last said, to draw on its way up after Go empties it.
+  // What the box last said, to draw on its way to the conversation.
   const wordsRef = useRef("");
   useLayoutEffect(() => {
     if (draft.trim()) wordsRef.current = draft.trim();
@@ -1899,6 +1932,7 @@ function ListScreen({
           setDraft={setDraftTracked}
           address={address}
           fresh={fresh}
+          at={state.open}
           foot={nothingOpen ? <ModelLine choosing={choosing} model={model} choice={choice} /> : undefined}
           onSend={text => trySend(text, false)}
           onStay={text => trySend(text, true)}
@@ -1909,12 +1943,16 @@ function ListScreen({
           // tasks. With a task open, this wrapper carries no layout of its
           // own: the list is the narrow column it always was.
         }
-        <div className="skink-rows">
+        <div className="skink-rows" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>
+          <BeforeChange when={offers} before={() => {
+            const rows = document.querySelector<HTMLElement>(".skink-rows");
+            offersRef.current = rows && snapshotRows(rows);
+          }} />
           <ul data-testid="list">
             {state.items?.map(row)}
             <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
-              state.suggestions.map(suggestion => (
+              offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
               ))}
           </ul>
