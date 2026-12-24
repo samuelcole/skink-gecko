@@ -178,7 +178,7 @@ export function confirmShare(win, route, searches = "") {
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
     "including any page content or tool results in them. Replies may include things Skink remembered. " +
     "The new provider also receives tool definitions " +
-    "and any page content it reads. Your other chats aren’t sent, but Skink may send things it remembers from them that fit what you ask. Your sign-ins stay private." + searches);
+    "and any page content it reads. Your other chats aren’t sent, but Skink may send things it remembers from them that seem related to what you say. Your sign-ins stay private." + searches);
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
