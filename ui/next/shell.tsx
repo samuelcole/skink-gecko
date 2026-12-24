@@ -378,7 +378,8 @@ function Transcript({
 interface PermissionToolCall {
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null } };
+  // Or who an earlier task would go to, when that's what's asked.
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean } } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -386,7 +387,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }) {
+function AllowButton({ shown, onAllow, children }: { shown: boolean; onAllow: () => void; children: string }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -407,7 +408,7 @@ function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }
   }, []);
   return (
     <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
-      Allow once
+      {children}
     </button>
   );
 }
@@ -430,6 +431,7 @@ function PermissionPrompt({
   if (request?.requestId !== waiting.requestId) return null;
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const share = _meta?.skink?.share;
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -441,7 +443,12 @@ function PermissionPrompt({
     <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
       <div className="skink-permission-scroll">
         <p role="alert">
-          {page ? (
+          {share ? (
+            <>
+              <strong>Share old tasks with {share.to}?</strong> A different AI {share.known ? "did" : "may have done"} them. {share.to} gets
+              what’s written in the ones that fit.
+            </>
+          ) : page ? (
             <>
               The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
             </>
@@ -451,12 +458,14 @@ function PermissionPrompt({
             </>
           )}
         </p>
-        {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
+        {rawInput !== undefined && !share && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
       </div>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} onAllow={() => answer(true)}>
+          {share ? "Share" : "Allow once"}
+        </AllowButton>
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
-          Deny
+          {share ? "Not now" : "Deny"}
         </button>
       </div>
     </div>
