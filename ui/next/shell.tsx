@@ -1743,9 +1743,10 @@ function ListScreen({
     const middle = !!rows.closest("[data-home]");
     // Go sends the words to the conversation. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
+    if (words) wordsRef.current = ""; // only once, not when it's opened again
     const asked = () => CONVERSATION_ROOT.querySelector<HTMLElement>("[data-testid=turn-question]");
     // From the middle to the top. A page has put it there already.
-    motionRef.current = { middle, arrives: words ? open?.identifier : undefined, open: rows.querySelector<HTMLElement>("[data-open]")?.dataset.id, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words, asked) : null };
+    motionRef.current = { middle, arrives: words && open ? `t:${open.identifier}` : undefined, open: rows.querySelector<HTMLElement>("[data-open]")?.dataset.id, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words, asked) : null };
   }
   // The columns depend on whether the task has a page. The shell knows, and is
   // told before the root says a task is open, or after it says none is, so it

@@ -277,38 +277,110 @@ function part(way: Way, from: number, to: number): string {
   return `M${line.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}`;
 }
 
-/** One length of the line, with how wide and how strong it is. */
+/** Where the line's fixed lengths meet: on a straight side and a whole pixel,
+ * so that nothing shows there. */
+function joints(way: Way, count: number): number[] {
+  const { points, at } = way;
+  return Array.from({ length: count }, (_, n) => {
+    const s = (whole(way) * n) / count;
+    let i = 0;
+    while (at[i + 1] <= s) i++;
+    // The corners are many short steps; the next side begins after them.
+    while (i < points.length && at[i + 1] - at[i] < 4) i++;
+    if (i === points.length) return whole(way);
+    const [p, q] = [points[i], points[(i + 1) % points.length]];
+    const long = at[i + 1] - at[i];
+    const axis = Math.abs(q[0] - p[0]) > Math.abs(q[1] - p[1]) ? 0 : 1;
+    const k = clamp((s - at[i]) / long);
+    const place = Math.round(mix(p[axis], q[axis], k));
+    return at[i] + clamp((place - p[axis]) / (q[axis] - p[axis])) * long;
+  });
+}
+
+/** An outline of the way from `from` to `to`, `wide` at each place, so that a
+ * length that thins out is still one shape. Its ends are round where it ends. */
+function ribbon(way: Way, from: number, to: number, bends: number[], wide: (s: number) => number, starts: boolean, ends: boolean): string {
+  const { points, at } = way;
+  const all = whole(way);
+  const stops = [from, to, ...bends.filter(s => s > from && s < to)];
+  for (let lap = Math.floor(from / all) * all; lap < to; lap += all) {
+    for (let i = 0; i < points.length; i++) if (at[i] + lap > from && at[i] + lap < to) stops.push(at[i] + lap);
+  }
+  stops.sort((a, b) => a - b);
+  const sides: [string[], string[]] = [[], []];
+  const show = (x: number, y: number) => `${x.toFixed(2)} ${y.toFixed(2)}`;
+  for (const s of stops) {
+    const here = round(s, all);
+    let i = 0;
+    while (i < points.length - 1 && at[i + 1] <= here) i++;
+    const [p, q] = [points[i], points[(i + 1) % points.length]];
+    const long = at[i + 1] - at[i] || 1;
+    const k = (here - at[i]) / long;
+    const [dx, dy] = [(q[0] - p[0]) / long, (q[1] - p[1]) / long];
+    const half = wide(s) / 2;
+    const [x, y] = [mix(p[0], q[0], k), mix(p[1], q[1], k)];
+    sides[0].push(show(x + dy * half, y - dx * half));
+    sides[1].unshift(show(x - dy * half, y + dx * half));
+  }
+  const turn = (s: number, is: boolean) => (is ? `A${(wide(s) / 2).toFixed(2)} ${(wide(s) / 2).toFixed(2)} 0 0 1 ` : "L");
+  return `M${sides[0].join("L")}${turn(to, ends)}${sides[1].join("L")}${turn(from, starts)}${sides[0][0]}Z`;
+}
+
+/** One length of the line, with how wide and how strong it is. A `shape` is
+ * its outline, to fill. */
 export interface Piece {
   d: string;
+  /** How much of the way it covers. */
+  long: number;
   width: number;
   strength: number;
+  shape: boolean;
 }
 
 /** `t` of the line, on this way. What isn't here has left, or is still to
  * come, by `door`; the middle of the line is `off` further on. Both are parts
  * of a turn. Every piece has its own place in the list, so one that hasn't
- * changed needn't be drawn again. */
+ * changed needn't be drawn again. No two lie over each other: their soft edges
+ * would show there as a dark mark. */
 export function chasing(way: Way, door: number, off: number, t: number, look: Look): Piece[] {
   const { fixed, thick, thin, fades } = look;
-  const pieces: Piece[] = Array.from({ length: fixed + THINNING }, () => ({ d: "", width: thick, strength: 1 }));
+  const pieces: Piece[] = Array.from({ length: fixed + 2 + (fades ? THINNING : 0) }, (_, i) => ({
+    d: "", long: 0, width: thick, strength: 1, shape: i === fixed || i === fixed + 1,
+  }));
   if (t <= 0) return pieces;
   const all = whole(way);
   const half = (1 - OPEN) / 2;
   const from = (door + (off - half) * t) * all;
   const to = (door + (off + half) * t) * all;
-  const tail = Math.min(look.tail < 1 ? look.tail * all : look.tail, (to - from) * 0.45);
-  for (let i = 0; i < THINNING; i++) {
-    const [a, b] = [from + (tail * i) / THINNING, from + (tail * (i + 1)) / THINNING];
-    const far = (i + 0.5) / THINNING;
-    pieces[fixed + i] = { d: part(way, a, b), width: mix(thin, thick, far), strength: fades ? soft(far) : 1 };
+  const thins = from + Math.min(look.tail < 1 ? look.tail * all : look.tail, (to - from) * 0.45);
+  if (fades) {
+    for (let i = 0; i < THINNING; i++) {
+      const [a, b] = [i, i + 1].map(k => mix(from, thins, k / THINNING));
+      const far = (i + 0.5) / THINNING;
+      Object.assign(pieces[fixed + 2 + i], { d: part(way, a, b), long: b - a, width: mix(thin, thick, far), strength: soft(far) });
+    }
   }
-  const size = all / fixed;
-  for (let n = Math.floor((from + tail) / size); n * size < to; n++) {
-    const [a, b] = [Math.max(n * size, from + tail), Math.min((n + 1) * size, to)];
+  const wide = (s: number) => mix(thin, thick, clamp((s - from) / (thins - from)));
+  const shape = (i: number, a: number, b: number, starts: boolean, ends: boolean) => {
+    if (b > a) Object.assign(pieces[fixed + i], { d: ribbon(way, a, b, [thins], wide, starts, ends), long: b - a });
+  };
+  const places = joints(way, fixed);
+  const place = (n: number) => places[round(n, fixed)] + Math.floor(n / fixed) * all;
+  let n = Math.floor((thins / all) * fixed) - 2;
+  while (place(n) < thins) n++;
+  const start = fades ? thins : from;
+  if (place(n) >= to) {
+    shape(0, start, to, !fades, true);
+    return pieces;
+  }
+  shape(0, start, place(n), !fades, false);
+  for (; place(n + 1) <= to; n++) {
     // Whole ones are the same each time round, to the last digit.
     const lap = Math.floor(n / fixed) * all;
-    if (b > a) pieces[round(n, fixed)].d += part(way, a - lap, b - lap);
+    const [a, b] = [place(n), place(n + 1)];
+    if (b > a) Object.assign(pieces[round(n, fixed)], { d: part(way, a - lap, b - lap), long: b - a });
   }
+  shape(1, place(n), to, false, true);
   return pieces;
 }
 

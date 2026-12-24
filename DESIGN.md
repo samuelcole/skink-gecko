@@ -249,7 +249,7 @@ Under Reduce Motion the line is simply in the other place, and holds still.
 
 Two controls travel.
 
-"What's next?": when you press Go, your words stay in the box until the task is saved. Then they go to the conversation and become its first line, while the box, now empty, goes up and becomes the address box. The words are drawn once, at full strength, all the way: never twice, and never gone. If they wrap at other places there, the new lines fade in over the old ones early on. The new task's row fades in where it will stay. The conversation and the reply fade in around it.
+"What's next?": when you press Go, your words stay in the box until the task is saved. Then they go to the conversation and become its first line, while the box, now empty, goes up and becomes the address box. The words are drawn once, at full strength, all the way: never twice, and never gone. Each word goes to its own place, so nothing changes on the way when the lines break at other words. The new task's row fades in where it will stay. The conversation and the reply fade in around it.
 
 The columns: when a page opens beside a conversation that had none, or closes, the address box and the reply ease to their new places. The page and the conversation's words fade in. In the list, each row gets narrower or wider. Words that sit in the same place stay as they are, and only the ones that wrap to another line fade. What you've typed, and the cursor, stay as they were.
 

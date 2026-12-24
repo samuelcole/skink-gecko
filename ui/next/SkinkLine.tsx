@@ -128,11 +128,9 @@ class Chase {
       if (was?.d !== piece.d) path.setAttribute("d", piece.d);
       if (was) return;
       // How wide and strong a piece is never changes, only where it is.
-      path.setAttribute("stroke-width", piece.width.toFixed(2));
-      if (piece.strength < 1) {
-        path.setAttribute("opacity", piece.strength.toFixed(3));
-        path.setAttribute("stroke-linecap", "butt"); // round ends would lie over each other
-      }
+      if (piece.shape) path.setAttribute("class", "skink-line-end");
+      else path.setAttribute("stroke-width", piece.width.toFixed(2));
+      if (piece.strength < 1) path.setAttribute("opacity", piece.strength.toFixed(3));
     });
     this.#drawn = pieces;
   }
@@ -160,10 +158,8 @@ class Chase {
 }
 
 /** The spiral in the button, and the line round it while Skink thinks. */
-export function Spiral({ place, roundRef, runs, narrow }: {
+export function Spiral({ place, runs, narrow }: {
   place: LinePlace;
-  /** Drawn in here, outside the button, which cuts off what's past its edge. */
-  roundRef: { current: SVGSVGElement | null };
   /** Whether the line round the button is going. */
   runs: boolean;
   narrow: boolean;
@@ -174,7 +170,10 @@ export function Spiral({ place, roundRef, runs, narrow }: {
     const svg = svgRef.current!;
     const path = svg.firstElementChild!;
     const button = svg.closest<HTMLElement>(".skink-work")!;
-    const chase = (chaseRef.current = new Chase(roundRef.current!, BUTTON_LOOK, () => place.out * (1 - place.at)));
+    // Outside the button, which cuts off what's past its edge. Not a ref: the
+    // button is mounted first, so there wouldn't be one yet.
+    const round = button.parentElement!.querySelector(".skink-work-round")!;
+    const chase = (chaseRef.current = new Chase(round, BUTTON_LOOK, () => place.out * (1 - place.at)));
     const draw = () => {
       const gone = Math.max(place.out, place.at);
       let aim = Math.PI;

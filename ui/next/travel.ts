@@ -12,17 +12,32 @@ const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const ROOT = document.documentElement;
 
-/** One line's words and where they are, whichever way they wrap. */
-function linesOf(text: Node): string {
+interface Piece {
+  text: string;
+  rect: DOMRect;
+}
+
+/** Each word of a text and where it's drawn. A word that's broken over two
+ * lines, here or in `like`, is in letters. */
+function wordsIn(node: Node, like?: Node): Piece[] {
   const range = document.createRange();
-  const tops: number[] = [];
-  const data = text.textContent ?? "";
-  for (const { index } of data.matchAll(/\S+/g)) {
-    range.setStart(text, index);
-    range.setEnd(text, index + 1);
-    tops.push(range.getBoundingClientRect().top);
+  const text = node.textContent ?? "";
+  const rects = (of: Node, from: number, to: number) => {
+    range.setStart(of, from);
+    range.setEnd(of, to);
+    return [...range.getClientRects()].filter(({ width }) => width > 0);
+  };
+  const found: Piece[] = [];
+  for (const { 0: word, index } of text.matchAll(/\S+/g)) {
+    const whole = [node, ...(like ? [like] : [])].every(of => rects(of, index, index + word.length).length === 1);
+    let at = index;
+    for (const part of whole ? [word] : word) {
+      const rect = rects(node, at, at + part.length)[0];
+      if (rect) found.push({ text: part, rect });
+      at += part.length;
+    }
   }
-  return tops.map((top, k) => (k > 0 && top - tops[k - 1]! > 4 ? 1 : 0)).join("");
+  return found;
 }
 
 /** Where the box is, and how it looks. Taken before the change; `go` is called
@@ -44,6 +59,7 @@ export function boxTravels(box: HTMLElement, words: string, asked: () => HTMLEle
   const fontSize = parseFloat(type.fontSize);
   const lineHeight = parseFloat(type.lineHeight);
   const scrolled = field.scrollTop;
+  const seen = field.parentElement!.getBoundingClientRect();
   const layer = (name: string) => {
     const made = document.createElement("div");
     made.className = name;
@@ -54,7 +70,8 @@ export function boxTravels(box: HTMLElement, words: string, asked: () => HTMLEle
     go() {
       const moves: Animation[] = [];
       const copy = layer("skink-travel");
-      const to = looks();
+      // It still has the keyboard, which goes to the reply next.
+      const to = { ...looks(), boxShadow: `inset 0 0 0 1px ${getComputedStyle(ROOT).getPropertyValue("--line")}` };
       // It's out of sight in a narrow window, so there it just goes.
       const stays = box.checkVisibility();
       Object.assign(copy.style, from);
@@ -68,38 +85,32 @@ export function boxTravels(box: HTMLElement, words: string, asked: () => HTMLEle
       const line = asked();
       const text = line?.firstChild;
       if (words && line && text && line.checkVisibility()) {
-        const range = document.createRange();
-        range.selectNodeContents(line);
-        const { left, top } = range.getBoundingClientRect();
-        const look = getComputedStyle(line);
-        const scale = parseFloat(look.fontSize) / fontSize;
-        const width = line.getBoundingClientRect().width / scale;
-        const put = (wide: number) => {
-          const drawn = layer("skink-travel skink-travel-words");
-          drawn.textContent = words;
-          Object.assign(drawn.style, {
-            left: `${at.left}px`, top: `${at.top - scrolled}px`, width: `${wide}px`,
-            fontFamily, fontStyle, fontWeight, letterSpacing, fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px`,
-          });
-          box.after(drawn);
-          return drawn;
-        };
-        const way = [
-          { transform: "none", lineHeight: `${lineHeight}px` },
-          { transform: `translate(${left - at.left}px, ${top - (at.top - scrolled)}px) scale(${scale})`, lineHeight: `${parseFloat(look.lineHeight) / scale}px` },
-        ];
-        const goes = put(width + 0.5);
-        const was = put(at.width);
-        moves.push(goes.animate(way, { ...MOVE, fill: "both" }));
-        // Only words that wrap at other places change on the way.
-        if (linesOf(goes.firstChild!) === linesOf(was.firstChild!)) was.remove();
+        const drawn = layer("skink-travel skink-travel-words");
+        drawn.textContent = words;
+        Object.assign(drawn.style, {
+          left: `${at.left}px`, top: `${at.top - scrolled}px`, width: `${at.width}px`,
+          fontFamily, fontStyle, fontWeight, letterSpacing, fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px`,
+        });
+        copy.after(drawn);
+        // Each word goes to its own place, so none is drawn twice, even when
+        // the lines break at other words there.
+        const was = wordsIn(drawn.firstChild!, text);
+        const now = wordsIn(text, drawn.firstChild!);
+        if (was.length !== now.length || was.length > 300) drawn.remove();
         else {
-          moves.push(was.animate(way, { ...MOVE, fill: "both" }));
-          moves.push(was.animate([{ opacity: 1 }, { opacity: 1, offset: 0.15 }, { opacity: 0, offset: 0.5 }, { opacity: 0 }], { ...MOVE, easing: "linear", fill: "both" }));
-          moves.push(goes.animate([{ opacity: 0 }, { opacity: 1, offset: 0.35 }, { opacity: 1 }], { ...MOVE, easing: "linear", fill: "both" }));
+          Object.assign(drawn.style, { left: "0", top: "0", width: "auto" });
+          drawn.replaceChildren(...was.map(({ text: word, rect }, k) => {
+            const { left, top, width, height } = now[k]!.rect;
+            const span = document.createElement("span");
+            span.textContent = word;
+            Object.assign(span.style, { left: `${rect.left}px`, top: `${rect.top}px`, lineHeight: `${rect.height}px` });
+            const hidden = rect.bottom <= seen.top + 1 || rect.top >= seen.bottom - 1;
+            const way = `translate(${left - rect.left}px, ${top - rect.top}px) scale(${width / rect.width}, ${height / rect.height})`;
+            moves.push(span.animate([{ transform: "none", opacity: hidden ? 0 : 1 }, { transform: way, opacity: 1 }], { ...MOVE, fill: "both" }));
+            return span;
+          }));
+          ROOT.toggleAttribute("data-asking-travels", true);
         }
-        // On the page's own root: the line can be drawn anew on the way.
-        ROOT.toggleAttribute("data-asking-travels", true);
       }
       const end = () => {
         moves.forEach(move => move.cancel());

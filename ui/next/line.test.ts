@@ -39,7 +39,7 @@ const length = (d: string) =>
 
 const total = (way: Way) => way.at[way.at.length - 1];
 const drawn = (way: Way, door: number, off: number, t: number, look: Look) =>
-  chasing(way, door, off, t, look).reduce((sum, { d }) => sum + (d ? length(d) : 0), 0);
+  chasing(way, door, off, t, look).reduce((sum, { long }) => sum + long, 0);
 const roundButton = wayRound({ left: 0, top: 0, right: 105, bottom: 39 }, 11.5);
 
 test("what has left the button is around the page, at every moment", () => {
@@ -57,12 +57,24 @@ test("it never closes, wherever it is on its way, and its tail thins out", () =>
     for (let k = 0; k < 40; k++) {
       const pieces = chasing(way, k / 40, 0, 1, look);
       assert.equal(pieces.length, chasing(way, 0, 0, 0, look).length, "each piece keeps its place");
-      const long = pieces.reduce((sum, { d }) => sum + (d ? length(d) : 0), 0);
+      const long = pieces.reduce((sum, piece) => sum + piece.long, 0);
       assert.ok(Math.abs(long / total(way) - 0.91) < 0.01, `${k}: ${long / total(way)}`);
-      const tail = pieces.slice(look.fixed);
+      for (const { d, long, shape } of pieces) if (d && !shape) assert.ok(Math.abs(length(d) - long) < 0.2);
+      const tail = pieces.slice(look.fixed + 2);
       for (let i = 1; i < tail.length; i++) assert.ok(tail[i].width > tail[i - 1].width);
-      assert.ok(tail.every(({ strength }) => look.fades === strength < 1));
+      assert.ok(look.fades ? tail.every(({ strength }) => strength < 1) : tail.length === 0);
     }
+  }
+});
+
+test("its lengths meet on a straight side, at a whole pixel", () => {
+  const way = wayAround(page, false);
+  const ends = chasing(way, 0.3, 0, 1, PAGE_LOOK).slice(0, PAGE_LOOK.fixed).filter(({ d }) => d).map(({ d }) => points(d)[0]);
+  assert.ok(ends.length > 20);
+  for (const [x, y] of ends) {
+    const side = [196, 904].includes(x) ? y : x;
+    assert.ok([196, 904].includes(x) || [52, 846].includes(y), `${x} ${y}`);
+    assert.equal(side, Math.round(side));
   }
 });
 

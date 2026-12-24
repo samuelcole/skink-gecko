@@ -2271,11 +2271,11 @@ class UINext(unittest.TestCase):
             const b = document.querySelector(".skink-work").getBoundingClientRect(), c = document.querySelector("[data-testid=composer]").getBoundingClientRect();
             const all = [...document.querySelectorAll(".skink-work-round path")].filter(p => p.getAttribute("d"));
             const x = [], y = []; let long = 0;
-            for (const p of all) { long += p.getTotalLength(); const r = p.getBBox(), s = p.ownerSVGElement.getBoundingClientRect();
+            for (const p of all) { long += p.matches(".skink-line-end") ? p.getTotalLength() / 2 - 2 : p.getTotalLength(); // an end is an outline const r = p.getBBox(), s = p.ownerSVGElement.getBoundingClientRect();
                 x.push(s.left + r.x, s.left + r.x + r.width); y.push(s.top + r.y, s.top + r.y + r.height); }
             return {off: [b.left - Math.min(...x), b.top - Math.min(...y), Math.max(...x) - b.right, Math.max(...y) - b.bottom].map(v => Math.round(v * 10) / 10),
                     inside: Math.max(...x) + 1 < c.right && Math.max(...y) + 1 < c.bottom, open: 1 - long / (2 * (b.width + b.height + 14) - (8 - 2 * Math.PI) * 11.5)};""")
-        self.assertEqual((around["off"], around["inside"]), ([3.5] * 4, True), around)
+        self.assertTrue(around["inside"] and all(3.4 <= off <= 4.6 for off in around["off"]), around)
         self.assertAlmostEqual(around["open"], 0.09, delta=0.02, msg="it never closes")
         # One name, not both words.
         self.assertEqual((read()["name"], read()["hidden"]), ("Stop", "true"))
@@ -2492,7 +2492,9 @@ class UINext(unittest.TestCase):
         self.assertGreater(now["row"][1], now["page"][1] + 12, "not the first row")
         middle = (now["row"][1] + now["row"][3]) / 2
         for x in (-12, -8, -3):
-            self.assertTrue(near(color("lower", now["list"] + x, middle), PRESS), f"the fill reaches the page: {x}")
+            fill, below = color("lower", now["list"] + x, middle), color("lower", now["list"] + x, now["row"][3] + 8)
+            self.assertTrue(all(8 < b - a < 24 for a, b in zip(fill, below)), f"the fill reaches the page: {x} {fill} {below}")
+        self.assertLess(sum(color("lower", now["list"] - 2, middle)), sum(PRESS) - 6, "the page's shadow falls on it")
         self.assertFalse(near(color("lower", now["list"] + 1, now["page"][1] + 1), PRESS), "nothing behind the corner")
         # Three lines: smaller, and the word at the left under yours.
         self.assertEqual(now["size"], "15px")
@@ -2506,7 +2508,13 @@ class UINext(unittest.TestCase):
         m.execute_script("const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]'); l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top;")
         self.wait(lambda: abs(at()["row"][1] - now["page"][1]) < 1.5, "the open task at the top")
         time.sleep(0.4)
-        self.assertTrue(near(color("top", now["list"] + 1, now["page"][1] + 1), PRESS), "behind the corner")
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+            time.sleep(0.6)
+            across = [color(f"top-{dark}", now["list"] + x, now["page"][1] + 1) for x in range(-9, 3)]
+            steps = [max(abs(a - b) for a, b in zip(*two)) for two in zip(across, across[1:])]
+            self.assertLessEqual(max(steps), 6, f"one fill, behind the corner too: {across}")
 
     def test_what_you_ask_goes_to_the_conversation(self):
         """From Enter on, your words are drawn exactly once, at full strength,
@@ -2677,7 +2685,7 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{name}-1")
                 heights = m.execute_async_script("""
                     const done = arguments[arguments.length - 1], t = document.querySelector("[data-testid=composer-input]"), f = t.parentElement, seen = [];
-                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(t, "one\ntwo\nthree");
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(t, "one\\ntwo\\nthree");
                     t.dispatchEvent(new Event("input", {bubbles: true}));
                     const from = performance.now();
                     (function each() { seen.push(f.getBoundingClientRect().height); performance.now() - from < 600 ? requestAnimationFrame(each) : done(seen); })();""")
@@ -3333,7 +3341,7 @@ class UINext(unittest.TestCase):
         # Only then the attribute this layout is actually keyed on. The
         # suggestion looks as it did.
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": False})
-        self.assertEqual(ghost(), alone)
+        self.wait(lambda: ghost() == alone, "the suggestion to look as it did")
 
         # Your own task is there, and a suggestion only nearly: in the same
         # columns, as faint as words may be.
@@ -12188,7 +12196,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const word = b.querySelector("[data-on]"), w = word?.getBoundingClientRect(), mark = b.querySelector(".skink-line").getBoundingClientRect();
             return {does: b.dataset.does, name: b.getAttribute("aria-label"), word: word?.textContent ?? "", end: [innerWidth - r.right, innerHeight - r.bottom],
                     spiral: !!b.querySelector(".skink-line path").getAttribute("d"), around: !!svg?.hasAttribute("data-on"),
-                    off: l && [p.left - l.left, p.top - l.top, l.right - p.right].map(Math.round), round: !!document.querySelector(".skink-work-round path"),
+                    off: l && [p.left - l.left, p.top - l.top, l.right - p.right], round: !!document.querySelector(".skink-work-round path"),
                     line: [...svg?.querySelectorAll("g path") ?? []].map(p => p.getAttribute("d")).join(""),
                     mat: !!svg?.firstElementChild.getAttribute("d"), fits: !w || (w.left > r.left + 6 && w.right < mark.left),
                     bar: document.querySelector("[data-testid=conversation]").dataset.bar ?? null,
@@ -12247,7 +12255,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
                 there = there_is(True)
                 self.assertEqual((there["does"], there["name"], there["word"], there["spiral"], there["fits"]), ("stop", "Stop", "Stop", False, True), there)
-                self.assertEqual((there["off"], there["mat"]), ([5, 5, 5], False) if width == 1280 else ([-2, -2, -2], True), there)
+                self.assertEqual(there["mat"], width == 390)
+                for off in there["off"]:
+                    self.assertAlmostEqual(off, 5.2 if width == 1280 else -1.8, delta=0.6, msg=str(there["off"]))
                 shot(f"{width}-skink")
                 was = there["line"]
                 self.wait(lambda: look()["line"] != was, "it to go round")

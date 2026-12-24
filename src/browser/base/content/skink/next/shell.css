@@ -382,7 +382,6 @@
   pointer-events: none;
   fill: none;
   stroke: var(--ink);
-  stroke-linecap: round;
   stroke-linejoin: round;
 }
 
@@ -396,8 +395,12 @@
   pointer-events: none;
   fill: none;
   stroke: var(--ink);
-  stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.skink-line-end {
+  fill: var(--ink);
+  stroke: none;
 }
 
 .skink-page-line:not([data-on]) {
@@ -725,7 +728,12 @@
 @media (min-width: 900px) {
   :root[beside] .skink-item[data-open] {
     border-radius: 7px 0 0 7px;
-    box-shadow: 9px 0 var(--press);
+    box-shadow: 10px 0 var(--press);
+  }
+
+  /* The page lies on the list, so its edge and its shadow fall on the row. */
+  :root stack#panes {
+    position: relative;
   }
 
   :root[beside] .skink-under {
@@ -2694,8 +2702,15 @@
 }
 
 .skink-travel-words {
+  z-index: 4;
   overflow: visible;
   overflow-wrap: anywhere;
+}
+
+.skink-travel-words span {
+  position: absolute;
+  transform-origin: 0 0;
+  white-space: pre;
 }
 
 /* The words you sent are on their way here. */

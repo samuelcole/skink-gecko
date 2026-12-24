@@ -50,7 +50,6 @@ export function WorkButton({
   // It doesn't change under a finger. Let go, and it's what it is by then.
   const [held, setHeld] = useState<typeof now | null>(null);
   const does = held ?? now;
-  const roundRef = useRef<SVGSVGElement | null>(null);
   const thinks = state === "working" && !onPage;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const changedRef = useRef(-Infinity);
@@ -103,10 +102,10 @@ export function WorkButton({
         <span data-on={does === "stop" || undefined}>Stop</span>
       </span>
       <span className="skink-work-mark">
-        <Spiral place={place} roundRef={roundRef} runs={thinks} narrow={narrow} />
+        <Spiral place={place} runs={thinks} narrow={narrow} />
       </span>
     </button>
-    <svg ref={roundRef} className="skink-work-round" aria-hidden="true" />
+    <svg className="skink-work-round" aria-hidden="true" />
     </>
   );
 }
