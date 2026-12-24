@@ -290,7 +290,8 @@ function tellHolder() {
 // and whether #panes and the root's "pages" attribute say a page exists.
 // "beside" puts the open task's conversation in its own column on the right;
 // without it, the conversation has the space where a page would be.
-function hasPlace(task) {
+function hasPlace(id) {
+  const task = now(id);
   return front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task));
 }
 
@@ -302,18 +303,20 @@ function render() {
     b.docShellIsActive = on;
     b.renderLayers = on;
   }
-  const any = !!shown || coming.has(viewing);
-  drawCover();
-  panes.hidden = !any;
-  find.follow(shown);
-  document.documentElement.toggleAttribute("pages", any);
   const root = document.documentElement;
-  // A task's columns are right from the start, so its rows move only once.
-  const beside = opening === undefined ? any : hasPlace(opening);
+  // A task's columns are right from the start, so its rows move only once. The
+  // page of the task before is gone by then, if this one has none.
+  const place = !!shown || coming.has(viewing);
+  const beside = opening === undefined ? place : hasPlace(opening);
+  const any = place && (beside || opening === null);
   const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open");
   const travelled = moves ? host.columnsTravel?.() : null;
+  drawCover();
+  panes.hidden = !any;
+  root.toggleAttribute("pages", any);
   root.toggleAttribute("beside", beside);
   travelled?.();
+  find.follow(shown);
   tellAddress();
   tellHolder();
   if (prompting !== shown) {
@@ -325,6 +328,9 @@ function render() {
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }
 }
+
+// A task goes by its item until it has a session.
+const now = task => host.nowAt?.(task) ?? task;
 
 // Tells SkinkUIHost which page a task is on, so it can be brought back after a
 // restart: its address, or null when the one before has closed and nothing
@@ -417,13 +423,14 @@ const host = {
   // The UI opens a task, or closes the one it had, and draws it now. view()
   // follows with its page.
   opens(task) {
-    opening = task;
+    // In a narrow window the page and the words have no columns to be ready.
+    opening = matchMedia("(min-width: 900px)").matches ? task : undefined;
     render();
   },
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
-    if (task === opening) opening = undefined;
+    if (opening !== undefined && now(task) === now(opening)) opening = undefined;
     shown = front.get(task) ?? null;
     render();
     notices.open(task);

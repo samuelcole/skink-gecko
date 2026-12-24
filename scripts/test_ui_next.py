@@ -3945,7 +3945,10 @@ class UINext(unittest.TestCase):
     def test_the_columns_move_once_for_a_page(self):
         """The rows are drawn going to their new place once as a page opens and
         once as it closes. Changing to a task that has a page already, they
-        never go to the third in between."""
+        never go to the third in between. "What's next?" and the reply start
+        each move where they were, also one that cuts another short, and end it
+        where they stay. The line being read stays, in the middle of a
+        paragraph longer than the view too."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("hours", "slow"):
             (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
@@ -3968,20 +3971,87 @@ class UINext(unittest.TestCase):
             new ResizeObserver(([{contentRect}]) => window.widths.push(Math.round(contentRect.width))).observe(document.getElementById("root"));
             new MutationObserver(records => {
                 for (const record of records) for (const node of record.addedNodes) if (node.className === "skink-rows-travel") window.drawings++;
-            }).observe(document.querySelector(".skink-pane-root"), {childList: true});""")
+            }).observe(document.querySelector(".skink-pane-root"), {childList: true});
+            window.boxes = () => Object.fromEntries(["add", "composer"].map(id => {
+                const r = document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
+                return [id, [r.left, r.right, r.bottom]];
+            }));
+            // Where each move of the two starts and ends.
+            window.ways = [];
+            const animate = Element.prototype.animate;
+            Element.prototype.animate = function (...args) {
+                const move = animate.apply(this, args), id = this.dataset?.testid;
+                if (id === "add" || id === "composer") {
+                    move.pause();
+                    const [start, end] = [0, 299.99].map(at => { move.currentTime = at; return window.boxes()[id]; });
+                    window.ways.push({id, start, end});
+                    move.currentTime = 0;
+                    move.play();
+                }
+                return move;
+            };""")
+        boxes = lambda: m.execute_script("return window.boxes()")
+
+        def same_way(before, label, moves=2):
+            ways, after = m.execute_script("return window.ways.splice(0)"), boxes()
+            self.assertEqual(len(ways), moves, label)
+            for way in ways[-2:]:
+                for part, found, wanted in (("start", way["start"], before[way["id"]]), ("end", way["end"], after[way["id"]])):
+                    for a, b in zip(found, wanted):
+                        self.assertAlmostEqual(a, b, delta=1, msg=f"{label}: the {part} of {way['id']}'s move, {found} for {wanted}")
 
         def moved(act, label, width):
-            m.execute_script("window.widths.length = window.drawings = 0")
+            m.execute_script("window.widths.length = window.drawings = window.ways.length = 0")
+            before = boxes()
             act()
             self.wait(lambda: m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)") == width, label)
             time.sleep(0.6)
             self.assertEqual(m.execute_script("return [window.widths, window.drawings]"), [[width], 1], label)
+            same_way(before, label)
 
         click = lambda name: self.real_click(m, f"[data-testid=item][data-row='{name}'] [data-testid=item-open]")
         rows = m.execute_script("return Object.fromEntries([...document.querySelectorAll('[data-testid=item]')].map(row => [row.querySelector('.skink-item-name').textContent, row.dataset.row]))")
         plain, paged = rows["say hi"], rows[f"open {base}/hours.html"]
         moved(lambda: click(plain), "a task with no page", 427)
         moved(lambda: click(paged), "a task that has a page", 192)
+        cut = m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const open = name => document.querySelector(`[data-testid=item][data-row='${name}'] [data-testid=item-open]`).click();
+            window.ways.length = 0;
+            open(arguments[0]);
+            setTimeout(() => {
+                const before = window.boxes();
+                open(arguments[1]);
+                done(before);
+            }, 120);""", script_args=[plain, paged])
+        time.sleep(0.6)
+        same_way(cut, "back before the first move ended", moves=4)
+
+        click(plain)
+        self.columns_settled(m)
+        moved(lambda: self.real_type(m, "[data-testid=composer-input]", f"open {base}/slow.html" + Keys.ENTER), "a page that comes while you look", 192)
+        click(paged)
+        self.columns_settled(m)
+
+        # A paragraph longer than the view, read somewhere in the middle.
+        m.execute_script("""
+            const field = document.querySelector("[data-testid=composer-input]");
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "say " + Array.from({length: 1000}, (_, i) => `word${i}`).join(" "));
+            field.dispatchEvent(new Event("input", {bubbles: true}));""")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: "word999" in m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''"), "the long answer")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the task to stop running")
+        line = """
+            const scroll = document.querySelector("[data-testid=transcript]"), text = document.createTreeWalker([...document.querySelectorAll("[data-testid=turn-text]")].at(-1), NodeFilter.SHOW_TEXT).nextNode();
+            const word = document.createRange(), at = text.data.indexOf("word300");
+            word.setStart(text, at);
+            word.setEnd(text, at + 7);
+            const top = () => word.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+        """
+        m.execute_script(line + "scroll.scrollTop += top() - 1;")
+        time.sleep(0.3)
+        was = m.execute_script(line + "return top()")
+        self.assertAlmostEqual(was, 1, delta=2, msg="the word is on the first line in sight")
         self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
@@ -3991,6 +4061,7 @@ class UINext(unittest.TestCase):
         m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) move.finish()")
         self.rows_settled(m)
         self.assertEqual(m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)"), 427, "the page closed")
+        self.assertAlmostEqual(m.execute_script(line + "return top()"), was, delta=3, msg="the line being read moved as the page closed")
 
     def test_the_three_columns_run_left_to_right(self):
         """The list sits flush with the window's

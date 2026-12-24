@@ -175,13 +175,14 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
     const [was, now] = [b, a].map(({ copy }) => {
       const from = copy.getBoundingClientRect();
       return words(copy).map(word => {
-        const { left, top } = word.getBoundingClientRect();
-        return { word, left: left - from.left, top: top - from.top };
+        // A long one can be in pieces, on more than one line.
+        return { word, at: [...word.getClientRects()].map(({ left, top }) => [left - from.left, top - from.top]) };
       });
     });
-    now!.forEach(({ word, left, top }, i) => {
+    now!.forEach(({ word, at }, i) => {
       const old = was![i];
-      if (old && old.word.textContent === word.textContent && Math.abs(old.left - left) < 1 && Math.abs(old.top - top) < 1) return;
+      if (old && old.word.textContent === word.textContent && old.at.length === at.length
+        && at.every(([left, top], j) => Math.abs(old.at[j]![0]! - left!) < 1 && Math.abs(old.at[j]![1]! - top!) < 1)) return;
       moves.push(word.animate([{ opacity: 0 }, { opacity: 0, offset: 0.25 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
       if (!old) return;
       old.word.style.visibility = "visible";
@@ -229,14 +230,37 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
 function lineStays(scroll: HTMLElement | null): () => void {
   if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => {};
   const { top } = scroll.getBoundingClientRect();
-  const line = [...scroll.querySelectorAll<HTMLElement>("[data-testid=turn-question], [data-testid=tool-call], .skink-answer > *")]
-    .find(part => part.getBoundingClientRect().bottom > top + 1);
-  if (!line) return () => {};
+  const part = [...scroll.querySelectorAll<HTMLElement>("[data-testid=turn-question], [data-testid=tool-call], .skink-answer > *")]
+    .find(each => each.getBoundingClientRect().bottom > top + 1);
+  if (!part) return () => {};
+  // The first letter in sight: a part can be longer than the view.
+  const letter = document.createRange();
+  const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+  let found = false;
+  while (!found && walk.nextNode()) {
+    const text = walk.currentNode as Text;
+    letter.selectNodeContents(text);
+    if (!text.length || letter.getBoundingClientRect().bottom <= top + 1) continue;
+    let from = 0, to = text.length - 1;
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      letter.setStart(text, middle);
+      letter.setEnd(text, middle + 1);
+      if (letter.getBoundingClientRect().top >= top) to = middle;
+      else from = middle + 1;
+    }
+    letter.setStart(text, from);
+    letter.setEnd(text, from + 1);
+    found = letter.getBoundingClientRect().height > 0;
+  }
+  const line = found ? letter : part;
   const was = line.getBoundingClientRect().top;
   return () => {
     scroll.scrollTop += line.getBoundingClientRect().top - was;
   };
 }
+
+let columnsMoving: Animation[] = [];
 
 /** A page opening beside a conversation that had the space to itself, or
  * closing: the list, the address box and the reply go to their new places, and
@@ -254,14 +278,16 @@ export function columnsTravel(): () => void {
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
   });
   return () => {
+    // One that was still on its way goes on from where it was drawn.
+    columnsMoving.forEach(move => move.cancel());
     stay();
-    for (const { box, left, bottom, width, start } of boxes) {
+    columnsMoving = boxes.map(({ box, left, bottom, width, start }) => {
       const to = box.getBoundingClientRect();
-      box.animate([
+      return box.animate([
         { width: `${width}px`, translate: `${left - to.left}px ${bottom - to.bottom}px`, paddingInlineStart: start },
         { width: `${to.width}px`, translate: "0 0", paddingInlineStart: getComputedStyle(box).paddingInlineStart },
       ], MOVE);
-    }
+    });
     for (const part of [at("transcript"), document.getElementById("panes")]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
     if (list && rows) rowsTravel(list, rows);
   };

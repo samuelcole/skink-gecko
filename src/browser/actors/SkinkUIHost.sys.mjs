@@ -342,7 +342,7 @@ export function connect(window) {
 
   function learnItem(item) {
     if (typeof item?.identifier !== "string") return;
-    if (window.skinkPaneHost) window.skinkPaneHost.pageComes = pageComes;
+    if (window.skinkPaneHost) Object.assign(window.skinkPaneHost, { pageComes, nowAt });
     const key = "item:" + item.identifier;
     const session = typeof item.sessionId === "string" ? item.sessionId : null;
     // Its pages were opened before it had a session to keep them by.
