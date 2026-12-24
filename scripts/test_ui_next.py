@@ -4458,6 +4458,11 @@ class UINext(unittest.TestCase):
                     return
                 if path.startswith("/script/"):
                     body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
+                if path.startswith(("/link/", "/tab_/")):
+                    target = "target=_blank rel=noopener" if path.startswith("/tab_/") else ""
+                    body += f"<a href='{sites[path[6:]]}' {target} style='position:fixed;inset:0'>Go</a>"
+                if path.startswith("/roll/"):
+                    body += f"<p style='height:5000px'>Long</p><script>onscroll = () => location = {json.dumps(sites[path[6:]])}</script>"
                 for how, features in (("popup", ""), ("alone", "noopener")):
                     if path.startswith(f"/{how}/"):
                         body += f"<script>window.open({json.dumps(sites[path[7:]])}, '_blank', '{features}')</script>"
@@ -4522,6 +4527,25 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return document.getElementById('panes').children.length") >= before + 2, f"{page}'s page and pop-up")
             time.sleep(2)
             self.assertNotIn("/secret", [path for _, path in asked], page)
+
+        # Scrolling isn't asking for it. Clicking a link is, in a new page too.
+        def on_page(script):
+            time.sleep(0.5)  # until it takes clicks
+            m.execute_script("""
+                const {left, top, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                const x = left + width / 2, y = top + height / 2;
+            """ + script)
+
+        ask(go("http://shop.example/roll/one"))
+        on_page("window.windowUtils.sendWheelEvent(x, y, 0, 300, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);")
+        time.sleep(2)
+        self.assertIn(("shop.example", "/roll/one"), asked)
+        self.assertNotIn("/secret", [path for _, path in asked], "after a scroll")
+        self.assertGreater(self.ui_in_pane(m, m.execute_script("return String(window.skinkPaneHost.selected().browserId)"), "return scrollY"), 0, "it did scroll")
+        for page in ("link/one", "tab_/one", "link/name", "tab_/name"):
+            ask(go("http://shop.example/" + page))
+            on_page('for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});')
+            self.wait(lambda: "/secret" in [path for _, path in asked], f"the local page the person clicked to, from {page}")
 
         # Given by the person: that site, and where it leads on the same computer.
         results = ask(go(here(one, "/x"), True), go(here(one, "/y")), read, go(here(two)))

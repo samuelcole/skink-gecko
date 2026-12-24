@@ -72,17 +72,15 @@ const LocalAddresses = {
   /** Before Skink opens `href`. `given`: the person gave that address. */
   opening(browser, href, given) {
     this.start();
-    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, at: Date.now(), answered: false, refused: false });
+    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false });
   },
   refused(browser) {
     return !!this.loads.get(browser)?.refused;
   },
   /** A page in `from` opened `browser`: still Skink's, unless the person clicked. */
-  popup(browser, from) {
-    const load = from && this.loads.get(from);
-    const used = SkinkAgent.usedAt.get(from);
-    if (!load || (used > load.at && SkinkAgent.holds(used))) return;
-    this.loads.set(browser, { given: null, at: Date.now(), answered: true, refused: false });
+  popup(browser, from, info) {
+    if (!from || !this.loads.has(from) || info?.hasValidUserGestureActivation) return;
+    this.loads.set(browser, { given: null, answered: true, refused: false });
   },
   /** The person opened something there. */
   release(browser) {
@@ -149,10 +147,9 @@ const LocalAddresses = {
     if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
-    let load = this.loads.get(browser);
-    // A click on the page Skink opened is the person's own.
-    const used = SkinkAgent.usedAt.get(browser);
-    if (load && used > load.at && SkinkAgent.holds(used)) load = null;
+    // What a click or a key press on the page led to is the person's own.
+    // Firefox says so of each load: not of a scroll, nor after five seconds.
+    const load = loadInfo.hasValidUserGestureActivation ? null : this.loads.get(browser);
     // Behind a proxy only the proxy knows where a name leads, and the address
     // connected to is the proxy's own.
     const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
