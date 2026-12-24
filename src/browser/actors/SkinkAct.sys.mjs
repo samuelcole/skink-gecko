@@ -14,7 +14,7 @@ const TIME_TYPES = new Set(["date", "time", "datetime-local", "month", "week"]);
 // Pressing Enter in these doesn't send the form they're in.
 const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
-const FACTS = ["role", "name", "under", "secret", "goes", "clickAlwaysAsks", "enterAlwaysAsks"];
+const FACTS = ["role", "name", "under", "secret", "goes", "alike", "nth", "near", "clickAlwaysAsks", "enterAlwaysAsks"];
 const SHOW_MS = 400;
 
 /** What a click on `el` really uses: the button around an icon, or the field a label is for. */
@@ -84,6 +84,54 @@ function seen(el, name, hidden) {
   return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
 }
 
+const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
+// Cheap enough to ask of every button on a page, which innerText isn't.
+const called = el => (el.ariaLabel || el.textContent || el.value || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The words in the largest part of the page around it that holds none of `others`. */
+function rowOf(el, others, hidden) {
+  let row = null;
+  for (let place = el.parentElement; place && !place.matches("body,html") && !others.some(other => place.contains(other)); place = place.parentElement) row = place;
+  if (!row) return "";
+  let words = row.innerText ?? "";
+  for (const button of row.querySelectorAll(PRESSED)) if (!button.matches("a[href],[role=link]") || button === el) words = words.replace(button.innerText || "\0", " ");
+  return cut(clean(conceal(words, hidden, hidden.around.has(row) ? hidden.all : undefined)), 80);
+}
+
+/**
+ * How many things to press go by this one's name, which of them it is, and the
+ * words in its row if they tell it apart. A list can use the same button again
+ * for another row, so these are compared too.
+ */
+export function alikeAs(el, hidden) {
+  const own = called(el), alone = { alike: 1, nth: 1, near: "" };
+  if (!el.matches?.(PRESSED)) return alone;
+  const all = [];
+  for (const one of el.getRootNode().querySelectorAll(PRESSED)) {
+    if (one === el || (called(one) === own && one.checkVisibility())) all.push(one);
+    if (all.length === 99 && all.includes(el)) break;
+  }
+  if (all.length < 2) return alone;
+  const words = of => rowOf(of, all.filter(one => one !== of), hidden);
+  const near = words(el);
+  return { alike: all.length, nth: all.indexOf(el) + 1, near: near && all.some(one => one !== el && words(one) === near) ? "" : near };
+}
+
+/** Outlines what a question is about, for as long as it's open. The page can
+ * see this or take it away, so the question's words never rely on it. */
+export function outline(els, mayScroll) {
+  const [first] = els;
+  if (mayScroll && first) {
+    const box = first.getBoundingClientRect(), win = first.ownerDocument.defaultView;
+    if (box.top < 0 || box.bottom > win.innerHeight || box.left < 0 || box.right > win.innerWidth)
+      first.scrollIntoView({ block: "center", behavior: win.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }
+  // Amber between two dark lines, so it shows on any page.
+  const held = { outline: "3px solid #f5a623", outlineOffset: "1px", boxShadow: "0 0 0 1px #1c1c1c, 0 0 0 5px #1c1c1c" };
+  const shown = els.map(el => el.animate([held, held], { duration: 1000, iterations: Infinity }));
+  return () => { for (const one of shown) one.cancel(); };
+}
+
 /** The element as it is now, or null if it can't be used or described. */
 export function describe(el, service, hidden) {
   if (!el?.isConnected) return null;
@@ -103,6 +151,7 @@ export function describe(el, service, hidden) {
     if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
   }
   return { role: about.role.slice(0, 64), name: cut(name, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(target),
+    ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
 }

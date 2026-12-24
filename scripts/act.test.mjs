@@ -3,9 +3,9 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { beside, describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { alikeAs, beside, describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
-const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
+const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
 test("any difference in the target stops the step, and so does a missing fact", () => {
   assert.ok(same({ ...plain }, plain));
@@ -166,4 +166,44 @@ test("a card number is never typed, whatever the field is called", () => {
   const field = { ...plain, role: "textbox", name: "Reference" };
   assert.equal(refusal({ do: "type", text: "4111 1111 1111 1111" }, field, true), "private");
   assert.equal(refusal({ do: "type", text: "2027 01 14" }, field, true), "");
+});
+
+/** A small tree: [name, ...children], where a child that is a string is text and one with `press` is a button. */
+function tree(node, parentElement = null) {
+  if (typeof node === "string") return { text: node };
+  const { press, kids = [], body } = node;
+  const el = { localName: press ? "button" : "div", type: "button", parentElement, form: null, ariaLabel: node.label ?? null,
+    matches: what => !!(press && what.includes("button")) || !!(body && what.includes("body")), checkVisibility: () => !node.gone };
+  const children = press ? [{ text: press }] : kids.map(kid => tree(kid, el));
+  el.kids = children;
+  Object.defineProperty(el, "textContent", { get: () => children.map(kid => kid.text ?? kid.textContent).join("") });
+  Object.defineProperty(el, "innerText", { get: () => children.map(kid => kid.text ?? kid.innerText).join("\n") });
+  el.all = () => children.filter(kid => !kid.text).flatMap(kid => [kid, ...kid.all()]);
+  el.contains = other => other === el || el.all().includes(other);
+  el.querySelectorAll = () => el.all().filter(one => one.localName === "button");
+  return el;
+}
+
+test("one of several buttons with the same name is told apart by its row", () => {
+  const hidden = { values: new Set(), all: new Set(), around: new Set() };
+  const row = (...kids) => ({ kids });
+  const page = (...kids) => { const root = tree({ body: true, kids }); const all = root.querySelectorAll(); for (const el of all) el.getRootNode = () => root; return all; };
+  const [first, , second] = page(row("Blue tent", "Two people, $40", { press: "Remove" }, { press: "Save for later" }), row("Camp stove", { press: "Remove" }));
+  assert.deepEqual(alikeAs(first, hidden), { alike: 2, nth: 1, near: "Blue tent Two people, $40" });
+  assert.deepEqual(alikeAs(second, hidden), { alike: 2, nth: 2, near: "Camp stove" });
+  // Nothing in the row says which.
+  const [bare] = page(row({ press: "Remove" }), row({ press: "Remove" }), row({ press: "Remove" }));
+  assert.deepEqual(alikeAs(bare, hidden), { alike: 3, nth: 1, near: "" });
+  // Nor when another row says the same.
+  const twins = page(row("Blue tent", { press: "Remove" }), row("Blue tent", { press: "Remove" }));
+  assert.deepEqual(alikeAs(twins[1], hidden), { alike: 2, nth: 2, near: "" });
+  // The only one, or the only one that shows, needs no telling apart.
+  const [only] = page(row("Blue tent", { press: "Remove" }), row("Camp stove", { press: "Remove", gone: true }));
+  assert.deepEqual(alikeAs(only, hidden), { alike: 1, nth: 1, near: "" });
+  const [long] = page(row("x ".repeat(200), { press: "Remove" }), row({ press: "Remove" }));
+  assert.ok(alikeAs(long, hidden).near.length <= 80);
+});
+
+test("a button whose row is another one by now isn't the same", () => {
+  assert.ok(!same({ ...plain, near: "Camp stove" }, { ...plain, near: "Blue tent" }));
 });

@@ -346,6 +346,27 @@ export function connect(window) {
   const pageTools = new Map();
   const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
 
+  // Outlines what an open question is about on its own task's page, if that's
+  // the one on show. With no refs, takes the outlines away.
+  function showAsked(session, refs = []) {
+    const browser = panes.get(session)?.browser;
+    if (refs.length && (!browser || window.skinkPaneHost?.selected() !== browser)) return;
+    try {
+      webDocument(browser)?.global.getActor("SkinkPage").sendAsyncMessage("Skink:ActShow", { refs, mayScroll: !inUse(session) });
+    } catch {
+      // The page is gone, and its outlines with it.
+    }
+  }
+
+  // A step on its way to the task's page must not happen now.
+  function stopActing(session) {
+    try {
+      webDocument(panes.get(session)?.browser)?.global.getActor("SkinkPage").sendAsyncMessage("Skink:ActStop", {});
+    } catch {
+      // The page is gone, and the step with it.
+    }
+  }
+
   function revokeRegistryRecord(record) {
     if (record) SkinkPagesServer.revoke(record.token);
   }
@@ -717,20 +738,13 @@ export function connect(window) {
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
     if (taken) return taken;
-    if (signal.aborted) return { text: "Stopped", isError: true };
+    if (signal.aborted || (turn?.session === session && turn.stopping)) return { text: "Stopped", isError: true };
     // Its parts describe the page before this step.
     pane.outline = null;
     SkinkAgent.actedAt.set(pane.browser, Date.now());
     takePage(session);
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
-    // Stopped, or out of time: a step still on its way must not happen now.
-    if (!done) {
-      try {
-        shown.global.getActor("SkinkPage").sendAsyncMessage("Skink:ActStop", {});
-      } catch {
-        // The page is gone, and the step with it.
-      }
-    }
+    if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
@@ -829,6 +843,7 @@ export function connect(window) {
   }
 
   function endTurn() {
+    if (turn) showAsked(turn.session); // a question nobody answered in time
     turn = null;
     tellHolder();
   }
@@ -1195,6 +1210,8 @@ export function connect(window) {
             const page = pageTools.get(toolCall.title);
             askedFor.set(toolCall.title, page);
             toolCall._meta = questionMeta(toolCall, page);
+            const steps = toolCall._meta.skink.ask?.steps;
+            if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
             text = JSON.stringify(parsed);
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
@@ -1493,6 +1510,7 @@ export function connect(window) {
       const asked = pendingAgentRequests.get(msg.id);
       if (msg.id == null || !("result" in msg || "error" in msg) || !asked) return;
       pendingAgentRequests.delete(msg.id);
+      if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&
           turn?.session === asked.params?.sessionId) {
         turn.at = Date.now(); // a yes hands the page back
@@ -1514,6 +1532,12 @@ export function connect(window) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
       turn.stopped.resolve();
       return;
+    }
+    if (msg.method === "session/cancel" && turn?.session === params.sessionId) {
+      // Straight to the page: by way of the agent, a press could come first.
+      turn.stopping = true;
+      stopActing(params.sessionId);
+      showAsked(params.sessionId);
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
     const opens = msg.method === "session/new" || msg.method === "session/load";

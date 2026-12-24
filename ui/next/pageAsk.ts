@@ -17,6 +17,11 @@ export interface AskedStep {
   role: string;
   name: string;
   under: string;
+  /** How many have its name, which one it is, and the words in its row if
+   * they tell it apart. */
+  alike: number;
+  nth: number;
+  near: string;
   why: string;
   effect: string;
   guess: string;
@@ -45,6 +50,8 @@ function plain(value: unknown): string {
     .trim();
 }
 
+const count = (value: unknown): number => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 1);
+
 function readStep(value: unknown): AskedStep | null {
   const step = record(value);
   const act = step.do;
@@ -62,6 +69,9 @@ function readStep(value: unknown): AskedStep | null {
     role: plain(page.role),
     name: plain(page.name),
     under: plain(page.under),
+    alike: count(page.alike),
+    nth: count(page.nth),
+    near: count(page.alike) > 1 ? plain(page.near) : "",
     why: plain(agent.why),
     effect: typeof agent.effect === "string" ? agent.effect : "unsure",
     guess: plain(agent.guess),
@@ -116,33 +126,46 @@ const ROLES: Record<string, string> = {
   searchbox: "a search field",
 };
 
-/** The thing on the page, by its own name if it has one. */
-const thing = (step: AskedStep): Part => (step.name ? { quote: step.name } : `${ROLES[step.role] ?? "something"} with no name`);
+const ordinal = (n: number): string => {
+  const teen = n % 100 > 10 && n % 100 < 14;
+  return `${n}${(!teen && { 1: "st", 2: "nd", 3: "rd" }[n % 10]) || "th"}`;
+};
+
+/** The thing on the page, by its own name if it has one. When others have the
+ * same name, by its row, or else by its place among them. */
+const thing = (step: AskedStep): Part[] => {
+  const kind = ROLES[step.role] ?? "something";
+  const own: Part = step.name ? { quote: step.name } : `${kind} with no name`;
+  if (step.alike < 2) return [own];
+  if (step.near) return [own, " next to ", { quote: step.near }];
+  const many = step.role === "link" ? "links" : step.role === "checkbox" ? "checkboxes" : "buttons";
+  return [`the ${ordinal(step.nth)} of ${step.alike} `, ...(step.name ? [own, ` ${many}`] : [`${many} with no name`])];
+};
 
 const KEYS: Record<string, string> = { ArrowUp: "the up arrow", ArrowDown: "the down arrow", ArrowLeft: "the left arrow", ArrowRight: "the right arrow" };
 const keyName = (key: string) => KEYS[key] ?? key;
 
 /** What it's under on the page, which tells one of several "Delete" buttons
  * from the next. */
-const under = (step: AskedStep): Part[] => (step.under ? ["under ", { quote: step.under }] : []);
+const under = (step: AskedStep): Part[] => (step.under && !step.near ? ["under ", { quote: step.under }] : []);
 
 /** One step on its own, as a sentence. */
 export function sentence({ site, steps: [step] }: PageAsk): Part[] {
   const doing: Part[] =
     step.act === "type"
-      ? ["type ", { quote: step.text }, " in ", thing(step)]
+      ? ["type ", { quote: step.text }, " in ", ...thing(step)]
       : step.act === "press"
-        ? [`press ${keyName(step.key)} in `, thing(step)]
-        : ["press ", thing(step)];
-  return ["Skink wants to ", ...doing, ...(step.under ? [" ", ...under(step)] : []), ` on ${site}.`];
+        ? [`press ${keyName(step.key)} in `, ...thing(step)]
+        : ["press ", ...thing(step)];
+  return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
 export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do ${steps.length} things on ${site}`;
 
 /** A step's line in a list, and the quieter line that says where it is. */
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
-  if (step.act === "click") return { what: ["Click ", thing(step)], where: under(step) };
-  const where: Part[] = ["in ", thing(step), ...(step.under ? [", ", ...under(step)] : [])];
+  if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
+  const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
   return { what: step.act === "type" ? ["Type ", { quote: step.text }] : [`Press ${keyName(step.key)}`], where };
 }
 

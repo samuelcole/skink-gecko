@@ -5402,7 +5402,7 @@ class UINext(unittest.TestCase):
         press the wrong thing."""
         did = []
         pages = {
-            "/form": "<h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send')\">Send it</button>",
+            "/form": "<h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send@' + Date.now())\">Send it</button>",
             "/sign-in": "<h1>Welcome back</h1><p>Sign in to continue</p><form method=post action=/did><label>Email or phone <input id=e name=e autocomplete=username></label>"
                         "<label>Password <input id=p type=password name=p autocomplete=current-password></label><label>6-digit code <input id=c inputmode=numeric autocomplete=one-time-code></label>"
                         "<label>Card number <input id=n autocomplete=cc-number></label><button>Sign in</button></form>",
@@ -5544,11 +5544,13 @@ class UINext(unittest.TestCase):
         press = step(refs("Send it")[0])
         self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[press] * 8))]) + Keys.ENTER)
         self.wait(lambda: len(did) >= 2, "it to be under way", timeout=30)
+        js("""window.stoppedAt = 0; document.addEventListener("click", e => { if (e.target.closest("[data-testid=item-stop]")) window.stoppedAt = Date.now(); }, {capture: true, once: true})""")
         self.real_click(m, "[data-testid=item-stop]")
-        pressed = len(did)
         self.wait(lambda: idle() or js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "cancelled", "it to stop", timeout=30)
         time.sleep(1.5)
-        self.assertEqual(len(did), pressed, "a press came after Stop")
+        # The page's own clock, which is the window's too. A press and Stop can cross by a hair.
+        late = [int(what.split("@")[1]) - js("return window.stoppedAt") for what in did]
+        self.assertLess(max(late), 60, f"a press came after Stop: {late}")
         did.clear()
         (folder / "grants.json").unlink()
 
@@ -5560,6 +5562,139 @@ class UINext(unittest.TestCase):
                 answer(True)
         self.assertNotIn("Buy tickets", did)
         self.screenshot(m, f"{self._testMethodName}-redraws")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_question_says_which_button(self):
+        """Several with one name are told apart in words, and outlined on the
+        page only while their own task's question is open."""
+        did = []
+        row = lambda words, what: f"<li>{words} <button onclick=\"navigator.sendBeacon('/did', '{what}')\">Remove</button></li>"
+        style = "<style>body{font:16px sans-serif;margin:24px}li{margin:14px 0}</style>"
+        pages = {
+            "/basket": style + "<h1>Your basket</h1><ul>" + row("<b>Blue tent</b>, two people, $40", "tent") + row("<b>Camp stove</b>, $25", "stove") + "</ul>",
+            "/twins": style + "<style>html{background:#111;color:#eee}</style><h1>Your basket</h1><ul>" + row("Blue tent, $40", "one") + row("Blue tent, $40", "two") + "</ul>",
+            "/far": style + "<h1>Your basket</h1><ul>" + row("Blue tent", "near") + "<li style='height:2500px'>Gap</li>" + row("Camp stove", "far") + "</ul>",
+        }
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Basket</title>" + pages.get(self.path, ""))
+
+            def do_POST(self):
+                did.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+                self.reply("")
+
+            def reply(self, body):
+                body = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        question = lambda: re.sub(r"\s+", " ", js("return document.querySelector('[data-testid=page-question]')?.innerText") or "")
+        status = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+
+        def page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        outlined = lambda: page("return [...document.querySelectorAll('button')].map(b => getComputedStyle(b).outlineStyle === 'solid' && getComputedStyle(b).outlineWidth === '3px')")
+
+        def send(words, *calls):
+            text = words + " CALL " + json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+            if js("return !!document.querySelector('[data-testid=composer-input]')"):
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+
+        def visit(path):
+            before = js("return document.querySelectorAll('[data-testid=turn]').length")
+            send("Open it.", ("webpane_open", dict(url=origin + path)))
+            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn]').length") > before and status() == "idle", "the page", timeout=30)
+
+        def ask(nth):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            ref = re.findall(r'button "Remove".*\[ref=(e\d+)\]', outline)[nth]
+            send("Take it out.", ("webpane_act", dict(actions=[dict(ref=ref, do="click", why="You asked", happens="It goes", effect="none")])))
+            self.wait(question, "the question", timeout=30)
+
+        def press(name):
+            if name != "item-stop":
+                self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, f"[data-testid={name}]")
+
+        def gone(why):
+            self.wait(lambda: not question() and status() != "waiting", f"the question to go: {why}", timeout=30)
+            self.wait(lambda: not any(outlined()), f"the outline to go: {why}", timeout=5)
+
+        visit("/basket")
+        ask(1)
+        self.assertIn(f"Skink wants to press “Remove” next to “Camp stove, $25” on {origin}.", question())
+        self.wait(lambda: outlined() == [False, True], "the outline")
+        self.screenshot(m, f"{self._testMethodName}-row")
+        m.set_window_rect(width=390, height=800)
+        time.sleep(1)
+        self.screenshot(m, f"{self._testMethodName}-row-390")
+        m.set_window_rect(width=1280, height=820)
+        time.sleep(1)
+        press("permission-deny")
+        gone("a no")
+        self.assertEqual(did, [])
+        ask(1)
+        press("permission-allow")
+        gone("a yes")
+        self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+
+        ask(0)
+        self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
+        gone("a message instead")
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
+        ask(0)
+        press("item-stop")
+        gone("Stop")
+
+        ask(0)
+        self.wait(lambda: any(outlined()), "the outline")
+        m.execute_async_script("const done = arguments[0]; window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage').sendQuery('Skink:SimUser', {}).then(done, () => done());")
+        self.wait(lambda: not any(outlined()), "the outline to go once the person uses the page", timeout=5)
+        self.assertTrue(question(), "the question stays")
+        press("permission-deny")
+        gone("a no")
+
+        # Two rows that read the same: which one it is, in words.
+        visit("/twins")
+        ask(1)
+        self.assertIn("Skink wants to press the 2nd of 2 “Remove” buttons under “Your basket” on", question())
+        self.wait(lambda: outlined() == [False, True], "the outline")
+        self.screenshot(m, f"{self._testMethodName}-nth-dark")
+        press("permission-deny")
+        gone("a no")
+
+        # Out of view, it's brought into view.
+        visit("/far")
+        ask(1)
+        self.wait(lambda: page("const r = document.querySelectorAll('button')[1].getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight"), "it to be in view")
+        press("permission-deny")
+        gone("a no")
+        self.assertEqual(did, ["stove"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):

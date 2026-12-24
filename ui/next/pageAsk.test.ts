@@ -151,3 +151,15 @@ test("going further on a site names the site and both limits, or isn't worded", 
   for (const wrong of [{ ...fine, to: "constructor" }, { ...fine, from: undefined }, { ...fine, origin: "https://a.example/b" }]) assert.equal(readLevel(level(wrong)), null);
   assert.equal(readLevel(level(fine, "actions")), null);
 });
+
+test("one of several with the same name is told apart", () => {
+  const says = (page: object) => {
+    const ask = readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "click", browser: { alwaysAsks: [] }, page: { role: "button", name: "Remove", under: "Your list", ...page }, agent: { why: "", effect: "none" } }] } } } })!;
+    return sentence(ask).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join("");
+  };
+  assert.equal(says({}), "Skink wants to press “Remove” under “Your list” on fellside.example.");
+  assert.equal(says({ alike: 3, nth: 2, near: "Blue tent, $40" }), "Skink wants to press “Remove” next to “Blue tent, $40” on fellside.example.");
+  assert.equal(says({ alike: 3, nth: 2, near: "" }), "Skink wants to press the 2nd of 3 “Remove” buttons under “Your list” on fellside.example.");
+  assert.equal(says({ alike: 12, nth: 11, name: "" }), "Skink wants to press the 11th of 12 buttons with no name under “Your list” on fellside.example.");
+  assert.equal(says({ alike: "3", nth: -1 }), "Skink wants to press “Remove” under “Your list” on fellside.example.");
+});

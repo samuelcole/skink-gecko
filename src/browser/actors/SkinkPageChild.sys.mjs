@@ -82,6 +82,8 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
       usedAt = Date.now();
+      this.#unshow?.();
+      this.#unshow = null;
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
@@ -300,6 +302,14 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
           taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
+      case "Skink:ActShow": {
+        const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        this.#unshow?.();
+        this.#unshow = null;
+        const els = (data.refs ?? []).map(ref => this.#outlined.get(ref)).filter(el => el?.isConnected);
+        if (els.length) this.#unshow = outline(els, data.mayScroll === true);
+        return null;
+      }
       case "Skink:ActStop":
         this.#stops++;
         return null;
@@ -355,6 +365,7 @@ export class SkinkPageChild extends JSWindowActorChild {
   #refs = new Map();
   #outlined = new Map(); // ref -> element, from the latest webpane_snapshot
   #nextRef = 1;
+  #unshow = null; // takes the outlines of an open question away
   #stops = 0; // steps begun before the last one are given up
   #inputEpoch = 0;
 
