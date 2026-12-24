@@ -649,7 +649,8 @@ export function connect(window) {
   // Refuses to move or change the session's page once the person has used it,
   // or a pop-up from it, since the message being answered. It's theirs until
   // they write again or say yes to a question (sendToAgent() moves turn.at).
-  function inUse(session) {
+  // `site`: whose tool it was, for the agent to name.
+  function inUse(session, site) {
     const use = SkinkAgent.uses.get(session);
     if (!use || use.at <= (turn?.session === session ? turn.at : 0)) return null;
     const did = { click: "clicked", type: "typed", scroll: "scrolled", touch: "touched" }[use.input] ?? "acted";
@@ -659,7 +660,7 @@ export function connect(window) {
       "Don't try this again, and don't open, highlight or change a page in this answer. You can still read the page and search. " +
       "Answer from what you already have, and name anything you haven't checked yet. Don't explain why you stopped: " +
       "the user is told right after your answer.", isError: true,
-      structuredContent: { skink: "page_in_use" } }; // for skink-agent, which words the step
+      structuredContent: { skink: "page_in_use", ...(site ? { site } : {}) } }; // for skink-agent, which words the step
   }
 
   // Who has a task's page, and since when: Skink, from the first thing it does
@@ -791,7 +792,7 @@ export function connect(window) {
     if (!tool) {
       return { text: "This tool is no longer offered. List the page's tools again.", isError: true };
     }
-    const busy = tool.annotations?.readOnlyHint !== true && inUse(session);
+    const busy = tool.annotations?.readOnlyHint !== true && inUse(session, global.documentPrincipal.originNoSuffix);
     if (busy) return busy;
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (tool.annotations?.readOnlyHint !== true) takePage(session);

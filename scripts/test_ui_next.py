@@ -119,6 +119,8 @@ record every request, need no model either:
 - test_an_online_model_looks_things_up: a fact is searched for, answered from
   an open page and pointed out. The search goes to the Otari server set up for
   searches, or to the other service (a stand-in too) once there is none.
+- test_handing_the_page_back_to_an_online_model: Otari, then ChatGPT, goes on
+  with what it left once the page is handed back.
 - test_a_result_that_is_gone_is_passed_over: a first result that doesn't exist
   is said to be one, isn't left on show, and the next is opened and read.
 - test_the_first_suggestions_run_online: all three, from nothing set up.
@@ -813,6 +815,24 @@ class LooksUp(StandIn):
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+
+class Scripted(StandIn):
+    """An Otari server whose model does what `script` says, one entry a request:
+    opens a page, or says something."""
+
+    def do_POST(self):
+        if "/oauth/" in self.path:
+            return super().do_POST()
+        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        step = self.server.script.pop(0)
+        delta = {"content": step}
+        if step.startswith("http"):
+            delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
+                                     "function": {"name": "pages__webpane_open", "arguments": json.dumps({"url": step})}}]}
+        chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+        self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
 class UINext(unittest.TestCase):
@@ -9676,6 +9696,22 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual((used, showing(), base + "/link" in pages),
                          (["/used/look"], base + "/popup", True), pages)
 
+        # Used just after the yes: the site's own action is left, and Skink says which site.
+        done = send("Open the shop.", opening("/"))
+        self.wait(done, "the shop again", timeout=30)
+        self.wait(offered, "its tools")
+        used.clear()
+        done = send("Buy it.", tool("buy"))
+        allow(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            for (const session of SkinkAgent.uses.keys())
+              SkinkAgent.uses.set(session, {at: Date.now() + 60000, input: "click", url: ""});"""))
+        self.wait(done, "the turn to end", timeout=30)
+        said = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1).innerText")
+        self.assertTrue(said.endswith("Skink left 127.0.0.1 to you."), said)
+        self.assertEqual(used, [])
+        self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "it can be handed back")
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_handing_the_page_back(self):
         """Who has the page, and that Skink goes on with what it left once it's handed back, also after a restart."""
@@ -9715,7 +9751,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.screenshot(m, f"{self._testMethodName}-left")
-        stopped = "You have the page, so Skink stopped opening others."
+        stopped = "Skink stopped before opening 127.0.0.1."
         self.assertTrue(texts("turn-text")[0].endswith(stopped), texts("turn-text"))
         self.assertEqual((showing(), holder(), told(), button()),
                          (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
@@ -9731,15 +9767,105 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual((holder()["who"], drawn()), ("you", "you"))
         listen()
         self.requests.clear()
-        m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
+        # What it's taking up is said before any step or answer.
+        m.execute_script("""
+            window.testDoing = [];
+            new MutationObserver(() => {
+                const line = document.querySelector("[data-testid=doing]")?.innerText;
+                if (line && !window.testDoing.includes(line)) window.testDoing.push(line);
+            }).observe(document.querySelector("[data-testid=transcript]"), { childList: true, subtree: true });
+            document.querySelector("[data-testid=hand-back]").click();""")
         self.wait(lambda: idle() and len(texts("turn-text")) == 2, "the rest of the answer", timeout=60)
         # The page that was left opens first, then the question is asked again.
         opened = [r for r in self.requests if r.endswith(".html")]
         self.assertEqual((opened[0], showing()), ("/next.html", f"{base}/next.html"), opened)
+        self.assertEqual(m.execute_script("return window.testDoing"), ["Opening 127.0.0.1"])
+        self.assertEqual(texts("doing"), [], "the step itself says it now")
         self.assertEqual((told(), button()), (["skink", "you"], None))
         self.assertEqual(len(texts("turn-question")), 1, "pressing it isn't something you said")
         self.assertNotIn("Handed back", texts("conversation")[0])
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
+
+        # A page that scrolls itself doesn't take the page. A press on its scroll bar does.
+        (folder / "hours.html").write_text("""<!doctype html><title>hours</title><p style='height:30000px'>Long.</p><script>
+            addEventListener("scroll", () => fetch("/scrolled"), { once: true });
+            addEventListener("mousedown", () => fetch("/pressed"));
+            setInterval(() => scrollBy(0, 2), 50);</script>""")
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
+        self.slow.clear()
+        self.slow_requests.clear()
+        self.requests.clear()
+        m.execute_script("window.testHolders = []")
+        self.real_type(m, "[data-testid=composer-input]", "Again. CALL " + json.dumps(calls) + Keys.ENTER)
+        self.wait(lambda: self.slow_requests and "/scrolled" in self.requests, "the page to scroll itself", timeout=30)
+        time.sleep(0.5)
+        self.assertEqual(told(), ["skink"])
+        m.execute_script("""
+            const {right, top, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, right - 6, top + height * 0.8, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: holder()["who"] == "you", "the scroll bar to take the page")
+        self.slow.set()
+        self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
+        self.assertNotIn("/pressed", self.requests, "the press was on the page, not the scroll bar")
+
+    def test_handing_the_page_back_to_an_online_model(self):
+        """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        script = [f"{base}/hours.html", f"{base}/slow.html", f"{base}/next.html", "One of them.", f"{base}/next.html", "Both of them."]
+        server = self.stand_in(Scripted)
+        server.script = list(script)
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+        fixture = """
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        texts = lambda name: m.execute_script(
+            "return [...document.querySelectorAll(`[data-testid=${arguments[0]}]`)].map(e => e.innerText)", script_args=[name])
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        button = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+
+        def goes_on(sent):
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=60)
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (let i = 0; i < 3; i++)
+                    window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
+            self.slow.set()
+            self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
+            self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening 127.0.0.1.")
+            before = len(sent())
+            m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
+            self.wait(lambda: idle() and texts("turn-text")[-1] == "Both of them.", "the rest of the answer", timeout=60)
+            self.assertIn("gave the page back to you", sent()[before])
+            self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), f"{base}/next.html")
+            self.assertEqual((len(texts("turn-question")), button()), (1, False))
+
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.run_item(m, "Compare the two.")
+        goes_on(lambda: [r["body"] for r in server.requests if r["path"].endswith("/chat/completions")])
+
+        self.slow.clear()
+        self.slow_requests.clear()
+        m.execute_script(fixture + "fixture.script = arguments[0]", script_args=[script])
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_named(m)[0] == "ChatGPT", "ChatGPT to be the AI")
+        self.run_item(m, "Compare both of these.")
+        goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_spiral_goes_around_the_page_while_skink_has_it(self):
