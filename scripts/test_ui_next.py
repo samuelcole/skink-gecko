@@ -11558,6 +11558,47 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     answered = lambda: m.execute_script("return !!document.querySelector('[data-testid=turn]:last-child [data-testid=turn-text]')")
                     self.wait(lambda: turns() == before + 1 and answered() and idle(), "Skink to go on", timeout=60)
 
+    def test_the_page_can_be_handed_back_after_you_stop_going_on(self):
+        """You take the page, type "keep going", and press Stop before Skink has
+        worked out what that means. What it left is kept: the spiral still hands
+        the page back, and Skink goes on with it."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow", "next")]
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        does = lambda: m.execute_script("const b = document.querySelector('.skink-work'); return b.disabled ? 'nothing' : b.dataset.does")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
+        self.run_item(m, "Compare them. CALL " + json.dumps(calls))
+        self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
+        self.slow.set()
+        self.wait(lambda: status() == "idle" and does() == "back", "the page to be offered back", timeout=30)
+        self.assertNotIn("/next.html", self.requests)
+
+        # The scripted model never answers a request with these words in it.
+        self.real_type(m, "[data-testid=composer-input]", "keep going WAIT FOR STOP" + Keys.ENTER)
+        self.wait(lambda: turns() == 2 and does() == "stop", "Skink to take the words up", timeout=30)
+        time.sleep(0.7)  # A press right after the button becomes Stop is ignored.
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: status() != "running" and does() != "stop", "the turn to end", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-stopped")
+        self.assertEqual(does(), "back", "what was left is still there to go on with")
+        self.assertNotIn("/next.html", self.requests)
+
+        time.sleep(0.7)  # A press right after the work ends was meant for Stop.
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: "/next.html" in self.requests, "the page that was left to open", timeout=60)
+        self.wait(lambda: status() == "idle", "the answer to end", timeout=60)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), f"{base}/next.html")
+
     def test_a_page_you_use_is_yours_until_you_write_again(self):
         """What the agent is told, and which input counts."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
