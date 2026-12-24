@@ -305,6 +305,8 @@ The button never changes under your finger. If it means something else by the ti
 
 **Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
+**Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
+
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
 
 - **You drive:** "You click and type. Skink points things out, and never touches the page."
@@ -313,16 +315,20 @@ The button never changes under your finger. If it means something else by the ti
 
 With a page open, a quiet line sits right above the reply: "On fellside.example · Ask me first". Pressing it opens the slider above it, so the line, the reply and Stop never move. A long site name loses its start, not its end, because the end says whose site it is. When Skink asks something, the slider opens with the question and stays open until it's answered, so Allow and Deny don't move either. With the conversation hidden, the step is at the right end of the address, and Stop is beside the icon that brings the conversation back. With no page there's no line. In settings, "Every site you haven't set" comes first, and it can only be You drive or Ask me first; under it are the sites that differ.
 
-**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes, and Skink's reason is labeled as its own.
+**Writing back instead of answering** closes any question. Nothing it asked for is done, and Skink reads your words next. They're never a yes, even "yes, go ahead": Skink asks again before it does anything. They aren't a no that lasts either.
+
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say, and has Skink's own reason, labeled as its own.
 
 Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
 
 - "This pays for something."
 - "This posts something."
-- "This sends something." Also when a form is being sent and Skink didn't say what it does.
+- "This sends something."
+- "This sends a form." When Skink calls a step harmless but it sends a form.
 - "This deletes something."
 - "Typing this may send it." For typed text with a new line in it.
-- "Skink can't tell what this does." Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink can't tell what this does." Also when it sends a form and Skink isn't sure what for. Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink couldn't check what this does." When Skink calls a step harmless but the page couldn't be checked.
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 
@@ -338,7 +344,7 @@ Once a choice is made the list is back, with any download in it.
 
 Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
 
-**Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
+**Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there wherever Skink's AI runs, once you've chosen, and they never move "On this Mac".
 
 **When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 

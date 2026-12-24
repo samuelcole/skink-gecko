@@ -559,7 +559,6 @@
   height: 24px;
   margin-block: -3px;
   padding: 0 10px;
-  border-radius: 6px;
   font-size: 12px;
 }
 
@@ -644,6 +643,8 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
+  /* No strip of its own between the open task and its page. */
+  scrollbar-color: color-mix(in srgb, var(--quiet) 60%, transparent) transparent;
   margin-block-start: var(--above-page);
   padding: 0 10px 12px;
 }
@@ -740,11 +741,11 @@
     display: block;
     position: absolute;
     z-index: -1;
-    left: 100%;
-    top: var(--above-page);
-    width: 10px;
-    height: 10px;
-    background: linear-gradient(transparent var(--from, 10px), var(--press) var(--from, 10px) var(--to, 10px), transparent var(--to, 10px));
+    left: calc(100% - var(--bar, 0px));
+    top: var(--top, var(--above-page));
+    width: calc(var(--bar, 0px) + 10px);
+    height: var(--high, 10px);
+    background: linear-gradient(transparent var(--from, 0px), var(--press) var(--from, 0px) var(--to, 0px), transparent var(--to, 0px));
   }
 }
 
@@ -1640,12 +1641,16 @@
 }
 
 /* The agent's own words for a step already say how it went. */
-[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"], [data-permission="replied"])::after {
   content: " · didn’t work";
 }
 
 [data-testid="tool-call"][data-permission="denied"]::after {
   content: " · you said no";
+}
+
+[data-testid="tool-call"][data-permission="replied"]::after {
+  content: " · you wrote instead";
 }
 
 [data-testid="tool-call"][data-permission="expired"]::after {
@@ -1699,11 +1704,107 @@
   overflow-wrap: anywhere;
 }
 
+.skink-permission .skink-share-what {
+  margin-block-start: 6px;
+  color: var(--quiet);
+}
+
 .skink-permission-input {
   margin: 10px 0 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font: 13px / 18px var(--sans);
+}
+
+/* What Skink wants to do on a page. */
+.skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
+  font-weight: 600;
+}
+
+.skink-ask :is(.skink-ask-warning, .skink-ask-says) {
+  margin-block-start: 4px;
+}
+
+/* What would be typed keeps its line breaks. */
+.skink-ask bdi {
+  white-space: pre-wrap;
+}
+
+.skink-ask .skink-ask-says:not([data-guess]) {
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* What would be typed has a ground of its own, so nothing in it can pass for
+   the words around it. */
+.skink-ask-own,
+.skink-ask-text bdi {
+  background: var(--press);
+  box-decoration-break: clone;
+  border-radius: 3px;
+}
+
+/* A long text to be typed scrolls by itself, with room for the scroll bar. */
+.skink-ask-text {
+  max-height: 212px;
+  margin: 8px 0 0;
+  padding-inline-end: 12px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+/* Three steps and part of the next show; the rest scroll. */
+.skink-ask-steps {
+  max-height: 212px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  list-style: none;
+  counter-reset: step;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.skink-ask-steps li {
+  position: relative;
+  counter-increment: step;
+  padding: 4px 0 4px 24px;
+  overflow-wrap: anywhere;
+}
+
+.skink-ask-steps li::before {
+  content: counter(step);
+  position: absolute;
+  inset-inline-start: 0;
+  width: 16px;
+  color: var(--quiet);
+  text-align: end;
+}
+
+.skink-ask-steps .skink-ask-says {
+  margin: 0;
+}
+
+.skink-ask-steps small {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.skink-permission .skink-ask-more {
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.skink-permission .skink-ask-more[data-none] {
+  border-color: transparent;
 }
 
 .skink-permission-actions {
@@ -2406,6 +2507,23 @@
     & .skink-pane-root .skink-steps button {
       margin-block: -7px -18px;
       padding-block: 7px 18px;
+    }
+
+    & .skink-ask .skink-ask-says:not([data-guess]),
+    & .skink-ask-steps small {
+      font-size: 13px;
+      line-height: 19px;
+    }
+
+    /* Two steps and part of the next show, above the page's own bar. */
+    & .skink-ask-steps {
+      max-height: 168px;
+      font-size: 15px;
+      line-height: 20px;
+    }
+
+    & .skink-permission .skink-ask-more {
+      font-size: 13px;
     }
 
     & [data-testid="composer"] {

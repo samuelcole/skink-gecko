@@ -237,7 +237,8 @@ async function handle(method, path, headers, body) {
       try {
         const name = msg.params?.name;
         const document = binding.listed.get(name);
-        const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal)
+        const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
+          msg.params._meta?.skink)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,

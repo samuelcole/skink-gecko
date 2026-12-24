@@ -1,0 +1,401 @@
+/* The page's side of clicking and typing: what an element is, whether using it
+ * must ask the person, and doing one step to it. skink-agent decides; this
+ * describes the page as it is now, and refuses a step if anything about its
+ * target differs from what was decided on. The rules read structure, never
+ * words, so they hold in any language. They began as goose's
+ * (ui/src/webPaneAct.ts). */
+
+import { cardNumber, conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+
+const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
+const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
+// Typed whole, as the page gets them: 2027-01-14, 14:30.
+const TIME_TYPES = new Set(["date", "time", "datetime-local", "month", "week"]);
+// Pressing Enter in these doesn't send the form they're in.
+const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
+const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
+const FACTS = ["role", "name", "under", "secret", "goes", "alike", "nth", "near", "clickAlwaysAsks", "enterAlwaysAsks"];
+const SHOW_MS = 400;
+
+/** What a click on `el` really uses: the button around an icon, or the field a label is for. */
+export function used(el) {
+  const active = el.closest(ACTIVE);
+  return (active?.localName === "label" && active.control) || active || el;
+}
+
+/** Whether the person could see it. Only what's plainly out of sight counts as
+ * hidden: something covered, or in doubt, counts as there. */
+export function inSight(el) {
+  if (el.localName === "input" && el.type === "hidden") return false;
+  if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+  const box = el.getBoundingClientRect(), win = el.ownerDocument.defaultView;
+  if (!box.width || !box.height) return false;
+  // Off the page's top or left edge, where no scrolling reaches.
+  return box.right + win.scrollX > 0 && box.bottom + win.scrollY > 0;
+}
+
+/** false, "form" (it sends one) or "sensitive" (it's beside a password, card or payment field). */
+export function alwaysAsks(el, key) {
+  const target = used(el);
+  const tag = target.localName, type = target.type;
+  const form = target.form ?? target.closest("form");
+  const button = tag === "button" || (tag === "input" && ["submit", "image", "button", "reset"].includes(type));
+  // Enter in a field sends its form with the form's own first button.
+  const fromField = key === "Enter" && tag === "input" && !NO_ENTER.has(type) && !button;
+  const sender = fromField ? [...(form?.elements ?? [])].find(e => e.type === "submit") ?? target : target;
+  if (form && (fromField || ["submit", "image"].includes(sender.type))) {
+    const method = sender.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get";
+    if (method.trim().toLowerCase() === "post") return "form";
+  }
+  // Here Enter is a line break, which many message boxes send on. Typing one asks too.
+  if (key === "Enter" && (tag === "textarea" || target.isContentEditable)) return "form";
+  const page = target.ownerDocument;
+  // With no form, the whole page counts, fields inside its components too.
+  const trees = form ? [form] : [page, ...page.getConnectedShadowRoots()];
+  const fields = form ? [...form.elements, ...form.querySelectorAll("[autocomplete]")] : trees.flatMap(tree => [...tree.querySelectorAll("input,select,textarea")]);
+  if (fields.some(field => secretField(field) && inSight(field))) return "sensitive";
+  const pays = frame => frame.hasAttribute("allowpaymentrequest") || /(^|[\s;])payment(\s|;|$)/i.test(frame.getAttribute("allow") ?? "");
+  return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
+}
+
+// Without marks that nobody sees, or that turn the words around them, and
+// without the letters icon fonts draw their pictures with.
+const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
+// Cut where it has to be, and it shows.
+const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
+const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+
+function headingAbove(el, hidden) {
+  let last = "";
+  for (const heading of el.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")) {
+    if (!(heading.compareDocumentPosition(el) & 4)) break; // 4: el follows it
+    if (inView(heading)) last = clean(conceal(heading.innerText ?? "", hidden)) || last;
+  }
+  return cut(last, 160);
+}
+
+// A page can label a button "Show details" and write "Buy for $40" on it, or
+// name a field one thing for a screen reader and another beside it. The person
+// sees what's written, so that comes first when the label leaves it out.
+function seen(el, name, hidden) {
+  const field = ["input", "select", "textarea"].includes(el.localName);
+  if (el.isContentEditable) return name;
+  const text = field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
+  const words = cut(clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), 100);
+  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
+}
+
+const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
+// Cheap enough to ask of every button on a page, which innerText isn't.
+const called = el => (el.ariaLabel || el.textContent || el.value || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The words in the largest part of the page around it that holds none of `others`. */
+function rowOf(el, others, hidden) {
+  let row = null;
+  for (let place = el.parentElement; place && !place.matches("body,html") && !others.some(other => place.contains(other)); place = place.parentElement) row = place;
+  if (!row) return "";
+  let words = row.innerText ?? "";
+  for (const button of row.querySelectorAll(PRESSED)) if (!button.matches("a[href],[role=link]") || button === el) words = words.replace(button.innerText || "\0", " ");
+  return cut(clean(conceal(words, hidden, hidden.around.has(row) ? hidden.all : undefined)), 80);
+}
+
+/**
+ * How many things to press go by this one's name, which of them it is, and the
+ * words in its row if they tell it apart. A list can use the same button again
+ * for another row, so these are compared too.
+ */
+export function alikeAs(el, hidden) {
+  const own = called(el), alone = { alike: 1, nth: 1, near: "" };
+  if (!el.matches?.(PRESSED)) return alone;
+  const all = [];
+  for (const one of el.getRootNode().querySelectorAll(PRESSED)) {
+    if (one === el || (called(one) === own && inView(one))) all.push(one);
+  }
+  if (all.length < 2) return alone;
+  const words = of => rowOf(of, all.filter(one => one !== of), hidden);
+  // With so many, looking through every row would hold the page up. Its place
+  // among them is always true.
+  const near = all.length > 100 ? "" : words(el);
+  return { alike: all.length, nth: all.indexOf(el) + 1, near: near && all.some(one => one !== el && words(one) === near) ? "" : near };
+}
+
+/** Outlines what a question is about, for as long as it's open. The page can
+ * see this or take it away, so the question's words never rely on it. */
+export function outline(els, mayScroll) {
+  const [first] = els;
+  if (mayScroll && first) {
+    const box = first.getBoundingClientRect(), win = first.ownerDocument.defaultView;
+    if (box.top < 0 || box.bottom > win.innerHeight || box.left < 0 || box.right > win.innerWidth)
+      first.scrollIntoView({ block: "center", behavior: win.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }
+  // Amber between two dark lines, so it shows on any page.
+  const held = { outline: "3px solid #f5a623", outlineOffset: "1px", boxShadow: "0 0 0 1px #1c1c1c, 0 0 0 5px #1c1c1c" };
+  const shown = els.map(el => el.animate([held, held], { duration: 1000, iterations: Infinity }));
+  return () => { for (const one of shown) one.cancel(); };
+}
+
+/** The element as it is now, or null if it can't be used or described. */
+export function describe(el, service, hidden) {
+  if (!el?.isConnected) return null;
+  // These words reach the AI and the question, so they hide what the outline hides.
+  hidden ??= privateFields(el.ownerDocument);
+  const read = of => {
+    const acc = service.getAccessibleFor(of);
+    return acc && readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates, hidden);
+  };
+  const about = read(el);
+  if (!about?.role) return null;
+  let name = seen(el, clean(about.name), hidden);
+  // Pressing a label presses what it's for, which may go by another name.
+  const target = used(el);
+  if (el.localName === "label" && target !== el) {
+    const other = clean(read(target)?.name);
+    if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
+  }
+  return { role: about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden), secret: !!secretField(target),
+    ...alikeAs(target, hidden),
+    goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
+    clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
+}
+
+// Not the page's own timer, which stops if the page goes: what waits on it would
+// never end, and accessibility would never be let go of.
+function sleep(ms) {
+  const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Accessibility is off between looks, and Firefox builds its tree just after it's asked for.
+async function tree(els) {
+  const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+  for (let i = 0; i < 100 && els.some(el => el?.isConnected && !service.getAccessibleFor(el)); i++) await sleep(5);
+  return service;
+}
+
+/**
+ * The boxes beside a button that have nothing in them, by name: in its form, or
+ * in the nearest part of the page that holds any. Only what's there to see: what
+ * it means is for the AI and the person to judge. None that Skink can't fill.
+ */
+export function emptyBeside(el, hidden) {
+  if (!el?.matches?.("button,summary,[role=button],input:is([type=submit],[type=image],[type=button])")) return [];
+  const boxes = place => [...place.querySelectorAll("input,textarea,select")].filter(box =>
+    (box.localName !== "input" || TEXT_TYPES.has(box.type) || TIME_TYPES.has(box.type)) && !box.disabled && !box.readOnly && !secretField(box) &&
+    box.checkVisibility({ visibilityProperty: true }));
+  let place = el.form, found = place ? boxes(place) : [];
+  for (place = el.parentElement; !el.form && !found.length && place && !place.matches("body,main,[role=main],html"); place = place.parentElement) found = boxes(place);
+  return found.filter(box => !box.value).slice(0, 5).map(box =>
+    plain(conceal(box.labels?.[0]?.innerText || box.getAttribute("aria-label") || box.placeholder || "", hidden)).slice(0, 60) || "a box with no name");
+}
+
+/** What a field without a name has in it, to tell it by. Nothing private. */
+export function holds(el, name, hidden) {
+  if (name || !["input", "select", "textarea"].includes(el?.localName) || secretField(el)) return "";
+  if (el.localName === "input" && !TEXT_TYPES.has(el.type) && !TIME_TYPES.has(el.type)) return "";
+  const value = (el.localName === "select" ? el.selectedOptions[0]?.label : el.value) ?? "";
+  return cardNumber(value) ? "" : cut(clean(conceal(value, hidden, hidden.all)), 40);
+}
+
+/** The words on the page around it, up to a few lines: what tells one "Remove" from another. */
+export function beside(el, hidden) {
+  let words = "";
+  for (let place = el; place && !place.matches("body,main,[role=main],html"); place = place.parentElement) {
+    const said = plain(place.innerText ?? "").replace(/\s+/g, " ").trim();
+    if (said.length > 400) break;
+    words = conceal(said, hidden, hidden.around.has(place) ? hidden.all : undefined);
+  }
+  return words;
+}
+
+/** What each of these is now. null for any that can't be used. Changes nothing. */
+export async function targets(document, els) {
+  const service = await tree(els);
+  const hidden = privateFields(document);
+  const now = els.map(el => describe(el, service, hidden));
+  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
+}
+
+/** Every fact, and nothing missing: an odd answer never counts as the same. */
+export function same(now, expect) {
+  return !!now && !!expect && FACTS.every(fact => fact in expect && now[fact] === expect[fact]);
+}
+
+/** Why a step may not run on a target that is what it was, or "". */
+export function refusal(step, now, approved) {
+  const types = step.do === "type" || (step.do === "press" && ["Space", "Backspace", "Delete"].includes(step.key));
+  // A field the site doesn't mark as one for cards can still ask for a card.
+  if (types && (now.secret || cardNumber(step.text ?? ""))) return "private";
+  if (approved === true) return "";
+  if (step.do === "type") return /[\r\n]/.test(step.text) ? "now_asks" : "";
+  if (step.do === "click" || step.key === "Space") return now.clickAlwaysAsks ? "now_asks" : "";
+  return step.key === "Enter" && (now.enterAlwaysAsks || now.clickAlwaysAsks) ? "now_asks" : "";
+}
+
+/** What the window learns about a question besides the call itself. Only the
+ * agent's own click, type and level questions bring details: a page's tool or
+ * another server could otherwise word its own. */
+export function questionMeta({ title, _meta }, page) {
+  const ask = !page && ["pages__webpane_act", "pages__set_site_level"].includes(title) && _meta?.skink?.ask;
+  return { skink: { page: page ? { site: page.site, tool: page.tool } : null, ...(ask ? { ask } : {}) } };
+}
+
+/** The parent sends these, but a malformed step still does nothing. */
+export function validStep(step) {
+  return step?.do === "click" || (step?.do === "type" && typeof step.text === "string") ||
+    (step?.do === "press" && Object.hasOwn(KEYS, step.key));
+}
+
+/** Moves a list to its next or previous choice that can be chosen. A real arrow key
+ * would open the list's menu on a Mac, over whatever the person is doing. */
+function pick(list, by) {
+  const { options } = list;
+  let to = list.selectedIndex + by;
+  while (options[to] && (options[to].disabled || options[to].parentNode.disabled || options[to].hidden)) to += by;
+  if (!options[to]) return false;
+  list.selectedIndex = to;
+  const win = list.ownerDocument.defaultView;
+  for (const type of ["input", "change"]) list.dispatchEvent(new win.Event(type, { bubbles: true, composed: type === "input" }));
+  return true;
+}
+
+/** Sends a key to one element. False if only a real keyboard would do: Tab
+ * moves the focus, and editing keys work only in a field that has it. Null if
+ * it can't be told whether the key did anything. */
+function press(target, key) {
+  if (key === "Tab") return false;
+  if (target.localName === "select") return key.startsWith("Arrow") && pick(target, ["ArrowDown", "ArrowRight"].includes(key) ? 1 : -1);
+  const win = target.ownerDocument.defaultView;
+  // Whether the page's own code took the key. Firefox also counts one it used itself.
+  const send = type => {
+    let taken = false;
+    const look = event => { taken = event.defaultPreventedByContent; };
+    const system = { mozSystemGroup: true };
+    win.addEventListener(type, look, system);
+    try {
+      win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent(type,
+        { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
+    } finally {
+      win.removeEventListener(type, look, system);
+    }
+    return taken;
+  };
+  const chosen = () => target.isContentEditable ? target.innerHTML : target.type === "radio" ? target.checked : target.value;
+  const before = chosen();
+  // Firefox presses a button for a key only if it has the focus, so Skink does
+  // it, unless the page has: that's what the key was for, and it was judged so.
+  const presses = (key === "Enter" && target.matches("a[href],button,summary,input:is([type=submit],[type=image],[type=button],[type=reset])")) ||
+    (key === "Space" && target.matches("button,summary,input:is([type=submit],[type=image],[type=button],[type=reset],[type=checkbox],[type=radio])"));
+  let handled, began = false, clicked = false;
+  const seen = () => { clicked = true; };
+  if (presses) target.addEventListener("click", seen, { capture: true, once: true });
+  try {
+    handled = send("keydown");
+    began = true;
+    // Radio buttons move on the second event; nothing else needs it for an arrow.
+    if (!handled && (["Enter", "Space"].includes(key) || (target.type === "radio" && key.startsWith("Arrow")))) handled = send("keypress");
+    send("keyup");
+  } catch {
+    if (!began) return false; // it can't be sent into a component's own tree
+    // The page took the element away as the key went down, so it did something.
+    if (!handled) return null;
+  } finally {
+    target.removeEventListener("click", seen, true);
+  }
+  if (presses) {
+    if (!handled && !clicked) target.click();
+    return true;
+  }
+  const edits = target.localName === "textarea" ? ["Enter", "Space", "Backspace", "Delete"] : ["Space", "Backspace", "Delete"];
+  const field = target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type));
+  // An arrow in a radio group that changed nothing didn't work either.
+  const picks = key.startsWith("Arrow") && target.type === "radio";
+  const wrote = target.isContentEditable && ["Enter", "Space", "Backspace", "Delete"].includes(key);
+  if (handled || !((field && edits.includes(key)) || picks || wrote) || chosen() !== before) return true;
+  // Many a chat sends on Enter without saying it took the key, and empties its
+  // box a moment later. Called undone, the message could go out twice.
+  return key === "Enter" ? null : false;
+}
+
+/** Replaces what a rich text box holds, as execCommand does for a page's own toolbar. */
+async function write(target, text, acting) {
+  const { ownerDocument: doc } = target;
+  doc.getSelection().selectAllChildren(target);
+  const plain = value => value.replace(/\s+/g, " ").trim();
+  acting(true);
+  try {
+    doc.execCommand(text ? "insertText" : "delete", false, text);
+  } finally {
+    acting(false); // what's typed from here on is the person's
+  }
+  // Some editors take the text themselves and show it a moment later.
+  for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await sleep(25);
+  return plain(target.innerText) === plain(text);
+}
+
+/**
+ * Does one step. `taken()` says whether the person has used the page since it
+ * began, and `stopped()` whether nobody waits for it any more. Between the last look at the target and the action nothing is awaited,
+ * so the page's own scripts can't run in between.
+ */
+export async function act(el, step, { expect, approved, taken, acting, stopped = () => false }) {
+  const no = reason => ({ ok: false, reason });
+  if (!validStep(step)) return no("failed");
+  if (!el?.isConnected) return no("stale");
+  const doc = el.ownerDocument, win = doc.defaultView;
+  el.scrollIntoView({ block: "center", behavior: "instant" });
+  el.animate([{ outline: "3px solid #f5a623" }, { outline: "3px solid #f5a623" }], SHOW_MS);
+  await sleep(SHOW_MS);
+  const service = await tree([el]);
+  if (!el.isConnected || doc.defaultView !== win) return no("stale");
+
+  if (stopped()) return no("failed");
+  if (taken()) return no("page_in_use");
+  const check = () => {
+    const now = describe(el, service);
+    return same(now, expect) ? refusal(step, now, approved) : "changed";
+  };
+  const refused = check();
+  if (refused) return no(refused);
+  const target = used(el);
+  if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
+  // Whatever is under the pointer has to be what was judged. A checkbox drawn
+  // by its label is clicked there, as a person would.
+  const middle = shown => {
+    const box = shown.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const hit = inSight(shown) && el.getRootNode().elementFromPoint(x, y);
+    return hit && used(hit) === target ? { x, y } : null;
+  };
+  let at = middle(el);
+  if (!at && step.do === "click") for (const label of target.labels ?? []) at ??= middle(label);
+  if (!at) return no("covered");
+  const { x, y } = at;
+
+  acting(true);
+  try {
+    if (step.do === "click") {
+      for (const type of ["mousemove", "mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
+      return { ok: true };
+    }
+    // Nothing here takes the focus, in the page or the app: the person may be
+    // typing somewhere else, and none of it may land in a page.
+    if (step.do === "type") {
+      if (target.isContentEditable) return await write(target, step.text, acting) ? { ok: true } : no("failed");
+      if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && (TEXT_TYPES.has(target.type) || TIME_TYPES.has(target.type))))) return no("not_text");
+      // Tried on a copy first: Firefox empties a date box given anything else.
+      const copy = target.cloneNode();
+      copy.value = step.text;
+      if (target.localName === "input" && copy.value !== step.text) return no("bad_value");
+      target.setUserInput(step.text); // as Firefox's own autofill does
+      // Firefox sends this for an input that isn't focused, but not for a textarea.
+      if (target.localName === "textarea") target.dispatchEvent(new win.Event("change", { bubbles: true }));
+      // Some pages look at what was typed only when a key comes up. Alone, that does nothing else.
+      win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent("keyup", { key: "Unidentified", bubbles: true, composed: true, view: win }));
+      return target.value === step.text ? { ok: true } : no("failed");
+    }
+    const pressed = press(target, step.key);
+    return pressed ? { ok: true } : no(pressed === null ? "unconfirmed" : "needs_keyboard");
+  } finally {
+    acting(false);
+  }
+}
