@@ -2473,6 +2473,18 @@ class UINext(unittest.TestCase):
         self.assertEqual(after, [drawn["height"], drawn["size"]], "nothing changes size")
         self.screenshot(m, f"{self._testMethodName}-chosen")
 
+        # The page changes after the click and before the typing.
+        for name in ("b", "a"):
+            m.execute_script("""
+                window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                    { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+            """, script_args=[f"{site}/{name}.html"])
+            self.wait(lambda: look()["value"] == f"{site}/{name}.html", "the new address in the box")
+            self.assertEqual((look()["here"], look()["chosen"]), (True, f"{site}/{name}.html"), "all of it is selected again")
+        self.real_type(m, "[data-testid=add-input]", "L")
+        self.assertEqual(look()["value"], "L", "typing replaces it")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+
         # Escape, or leaving it half changed, puts the real one back.
         self.real_type(m, "[data-testid=add-input]", "nowhere.exam" + Keys.ESCAPE)
         self.wait(lambda: not look()["here"], "Escape to leave the box")
