@@ -2753,7 +2753,7 @@ class UINext(unittest.TestCase):
         """With nothing open — no conversation, no page — "What's next?"
         sits in the same place whether the list below it has 0, 1 or 30
         tasks: data-home gates that layout on its own, apart from
-        data-empty, which only changes how a suggestion looks (SKK-580).
+        data-empty, which only changes how a suggestion looks.
         The list scrolls under the still box; opening a task moves it to
         the narrow column, and closing it brings the box-on-top layout
         back, in the same place it left."""
@@ -2765,7 +2765,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
         # Nothing flashes or changes size while items is still null: the box
         # is laid out the same before the list ever loads, items undefined,
-        # as it is once it has (SKK-580's SCRIPTED_AGENT_MODEL fix is what
+        # as it is once it has (the scripted agent answering every request is what
         # makes this ever load at all, rather than hang forever).
         early = self.box_rect(m)
         self.wait_agent_ready(m)
@@ -2775,7 +2775,7 @@ class UINext(unittest.TestCase):
             "return getComputedStyle(document.querySelector('.skink-rows')).position")
 
         # Nothing on the list yet: box-on-top, and the one suggestion looks
-        # pressable (SKK-580's data-empty), since there's nothing of the
+        # pressable (data-empty), since there's nothing of the
         # person's own on the list.
         self.wait(lambda: fill() != "rgba(0, 0, 0, 0)", "the suggestion's own fill, with no tasks at all")
         self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
@@ -2786,7 +2786,7 @@ class UINext(unittest.TestCase):
 
         # One task: what a person actually sees first, before any attribute
         # — its own row is under the box, exactly as wide as it, and
-        # Skink's own AI (today's left corner, or SKK-580's box footer) is
+        # Skink's own AI (today's left corner, or the box's footer) is
         # somewhere inside the box's own rect.
         self.add_item(m, "fold the laundry")
         self.assertEqual(self.box_rect(m), p0, "the box moved for a single task")
@@ -2802,7 +2802,7 @@ class UINext(unittest.TestCase):
         """)
         self.assertTrue(seen["rowUnderBox"], "the task's own row must be under the box, not beside or over it")
         self.assertAlmostEqual(seen["rowWidth"], p0["width"], delta=1, msg="a task's own row isn't as wide as the box above it")
-        self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open (SKK-580, part B)")
+        self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open")
 
         # Only then the attribute this layout is actually keyed on, and the
         # suggestion losing its own fill once a task exists.
@@ -2810,8 +2810,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: fill() == "rgba(0, 0, 0, 0)", "the suggestion to lose its fill once a task exists")
 
         # Your own task is stronger than a suggestion beside it, with its
-        # status (if any) at its own right, not under the name (SKK-580,
-        # part C).
+        # status (if any) at its own right, not under the name.
         looks = m.execute_script("""
             const name = document.querySelector('[data-testid=item] .skink-item-name');
             const suggestion = document.querySelector('[data-testid=suggestion] [data-testid=suggestion-name]');
@@ -2838,7 +2837,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.box_rect(m), p0, "scrolling the list moved the box")
         self.screenshot(m, f"{self._testMethodName}-30-tasks")
 
-        # Typed text survives a resize, box included (SKK-580's "done when" 7).
+        # Typed text survives a resize, box included.
         self.real_type(m, "[data-testid=add-input]", "half a thought, not sent yet")
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
@@ -2873,7 +2872,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-open")
         # The rows ease there with a drawing copy (ui/next/travel.ts,
         # rowsTravel); once it's settled the copy is gone and the real list
-        # is shown again, not stuck invisible (SKK-580, part A).
+        # is shown again, not stuck invisible.
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, opening")
         self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
@@ -2993,7 +2992,7 @@ class UINext(unittest.TestCase):
     def test_the_box_stays_at_the_bottom_narrow_with_any_number_of_tasks(self):
         """Under 900px, "What's next?" is at the bottom by the thumb, in the
         same place whether the list has 0, 1 or several tasks (today's
-        narrow layout, verified rather than rebuilt — SKK-580)."""
+        narrow layout, verified rather than rebuilt)."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -3019,7 +3018,7 @@ class UINext(unittest.TestCase):
         with a shadow, as if sitting on the page, and takes the keyboard
         fresh — not the page's own address, selected, the way a plain
         click would. Command-T again, or Escape, puts it back as the
-        address, whatever's typed kept (SKK-580's "done when" 4, E)."""
+        address, whatever's typed kept."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
         server = self.enterContext(
@@ -3166,7 +3165,7 @@ class UINext(unittest.TestCase):
 
     def test_no_memory_row_with_an_online_model(self):
         """Nothing to say about memory with a model that's really online: no
-        row for it at all in the list, not an empty one (SKK-580). A
+        row for it at all in the list, not an empty one. A
         scripted agent's own fake "model.gguf" (run_app's agent=) is a
         local model whatever it says it's doing, so this goes through an
         actual online choice, as test_memory_after_an_online_model does."""
@@ -3187,7 +3186,7 @@ class UINext(unittest.TestCase):
     def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
         """The memory message is its own row in the list, under your tasks
         and above the suggestions — never a task (no check circle), never
-        filled (SKK-580's settled memory-row design). A model-state of
+        filled. A model-state of
         "ready" here is a local model with no real archive behind it, so
         memory always settles on "failed": exactly the state and the Try
         again button this checks, with no need for a real memory-agent."""
@@ -6944,7 +6943,7 @@ class UINext(unittest.TestCase):
         return [path.name for path in (self.data_root / "service/runtimes").glob("*") if not (path / "installed").exists()]
 
     def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
-        """The memory row is a row of its own in the list now (SKK-580),
+        """The memory row is a row of its own in the list now,
         never sharing a place with Skink's own name: there's nothing left
         for it to push there, in the box's own footer or the window's
         corner, wherever that is right now. This instead checks the memory
@@ -8202,7 +8201,7 @@ class UINext(unittest.TestCase):
     def model_line(self, m):
         """The words about Skink's own AI, wherever they are right now: the
         window's left corner with something open, the box's own footer
-        with nothing open (SKK-580) — never both, so either selector finds
+        with nothing open — never both, so either selector finds
         the one that's there."""
         return m.execute_script("""
             const el = document.querySelector('.skink-model, .skink-box-foot');
