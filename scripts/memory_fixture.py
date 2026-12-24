@@ -69,7 +69,8 @@ for line in sys.stdin:
         result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
-        result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
+        # The agent sends late: true only to a service that knows it.
+        result = {"tools": [{"name": name, "inputSchema": {"type": "object", **({"properties": {"late": {"type": "boolean"}}} if name == "retain" else {})}}
                             for name in ("retain", "recall", "delete", "consolidate", *LIST_TOOLS, *(MAP_TOOLS if maps is not None else ()))]}
     elif method == "tools/call" and params["name"] in MAP_TOOLS:
         origin = params["arguments"].get("origin")
@@ -103,7 +104,8 @@ for line in sys.stdin:
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
             # Said once more, a forgotten one is no longer forgotten.
             said = lambda words: words.split(" CALL ")[0]
-            again = [m for m in memories if m.get("forgotten") and said(m["content"]) == said(params["arguments"]["content"])]
+            late = params["arguments"].get("late") is True
+            again = [m for m in memories if not late and m.get("forgotten") and said(m["content"]) == said(params["arguments"]["content"])]
             for m in again:
                 del m["forgotten"]
             # "Forget the wool hats." marks what has those words, and the person's
@@ -113,6 +115,12 @@ for line in sys.stdin:
             for m in memories:
                 if about and about in m["content"] and not m.get("request"):
                     m["forgotten"] = True
+            # Typed before something newer was said or changed: only what it asks to
+            # forget still counts.
+            if late and not about:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [], "structuredContent": {
+                    "stored": False, "reason": "Too late: something newer was said or changed."}}}), flush=True)
+                continue
             if not again:
                 memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance,
                                  **({"request": True} if about else {})})
