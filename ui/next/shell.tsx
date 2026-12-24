@@ -772,6 +772,14 @@ function Composer({
         event.preventDefault();
         void submit();
       }}
+      onKeyDown={event => {
+        // Words in the box make its button Send, so this stops Skink as well.
+        // They stay.
+        if (event.key !== "Escape" || !busy || !onStop || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation(); // in a narrow window it would also close the conversation
+        onStop();
+      }}
     >
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
@@ -890,7 +898,8 @@ function Composer({
               state={working ? "working" : busy ? "waiting" : "idle"}
               place={place}
               narrow={bar !== null}
-              sendable={!disabled && !sending && draft.trim() !== ""}
+              // With the box out of sight, it's still the way to stop.
+              sendable={!disabled && draft.trim() !== "" && !(busy && away)}
               testId={`${testId}-send`}
               onStop={onStop}
               onHandBack={onHandBack}

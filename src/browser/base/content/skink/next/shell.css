@@ -303,6 +303,15 @@
   opacity: var(--gone, 0);
 }
 
+/* It's not for Send, so that word takes the middle while the spiral's away. */
+.skink-work[data-does="send"] .skink-work-mark::after {
+  opacity: 0;
+}
+
+.skink-work-words > span:first-child {
+  transform: translateX(calc(var(--gone, 0) * (var(--spiral) + 5px) / 2));
+}
+
 .skink-line {
   display: block;
   width: 100%;

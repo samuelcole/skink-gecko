@@ -2288,29 +2288,22 @@ class UINext(unittest.TestCase):
         self.real_click(m, ".skink-work")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
                   "the question to go")
-        # A press as the work ends was meant for Stop, so it sends nothing,
-        # with words waiting to be sent. The same press later does send.
+        # A press as the work ends was meant for Stop, so it does nothing.
         (self.data_root / "go").unlink()
         time.sleep(0.6)
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
         self.wait(lambda: read()["test"] == "item-stop", "it to work")
-        self.real_type(m, "[data-testid=composer-input]", "say later")
         m.execute_script("""
             window.pressedAs = null;
             const b = document.querySelector(".skink-work");
             new MutationObserver((_, watch) => {
-              if (b.dataset.testid !== "composer-send") return;
+              if (b.dataset.does === "stop") return;
               watch.disconnect();
-              requestAnimationFrame(() => { window.pressedAs = b.dataset.testid; b.click(); });
+              requestAnimationFrame(() => { window.pressedAs = b.dataset.does; b.click(); });
             }).observe(b, {attributes: true});
         """)
         (self.data_root / "go").touch()
-        self.wait(lambda: m.execute_script("return window.pressedAs") == "composer-send", "a press as the work ends")
-        time.sleep(0.6)
-        draft = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
-        self.assertEqual(draft(), "say later", "that press must not send")
-        self.real_click(m, "[data-testid=composer-send]")
-        self.wait(lambda: draft() == "", "a later press to send")
+        self.wait(lambda: m.execute_script("return window.pressedAs") == "rest", "a press as the work ends")
         # With Reduce Motion the spiral holds still, and the word says it.
         self.wait(lambda: read()["does"] == "rest", "it to finish")
         m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
@@ -2322,6 +2315,99 @@ class UINext(unittest.TestCase):
         self.assertTrue(line(), "the spiral, holding still")
         self.assertFalse(moves())
         (self.data_root / "go").touch()
+
+    def test_words_while_skink_works_can_be_sent_and_it_can_still_be_stopped(self):
+        """With words in the box the button is Send, also while Skink works:
+        they wait their turn. Escape stops Skink and keeps them. A press that
+        began on Stop doesn't become Send, or the other way around."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        go, field = self.data_root / "go", "[data-testid=composer-input]"
+        look = lambda: m.execute_script("""
+            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect(), input = document.querySelector("[data-testid=composer-input]");
+            return {does: b.dataset.does, name: b.getAttribute("aria-label"), end: Math.round(r.right), box: input.value, focus: document.activeElement === input,
+                    next: document.querySelector("[data-testid=next-words]")?.textContent ?? null,
+                    busy: document.querySelector("[data-testid=task-status]").dataset.status === "running",
+                    asked: [...document.querySelectorAll("[data-testid=turn-question]")].map(q => q.textContent)};
+        """)
+        mouse = lambda kind: m.execute_script("""
+            const r = document.querySelector(".skink-work").getBoundingClientRect();
+            window.synthesizeMouseEvent(arguments[0], r.right - 12, r.top + r.height / 2, {button: 0, clickCount: 1}, {});""", script_args=[kind])
+
+        self.run_item(m, "say slow")
+        self.wait(lambda: look()["does"] == "stop" and look()["busy"], "it to work")
+        end = look()["end"]
+        self.real_type(m, field, "say next")
+        self.wait(lambda: look()["does"] == "send", "Send, with words in the box")
+        self.assertEqual((look()["name"], look()["end"], look()["busy"]), ("Send", end, True))
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-send")
+        for kind in ("mousedown", "mouseup", "mousedown", "mouseup"):
+            mouse(kind)
+        self.wait(lambda: look()["next"] == "say next", "the words to wait their turn")
+        time.sleep(0.3)
+        self.assertEqual((look()["does"], look()["box"], look()["busy"]), ("stop", "", True), "the second press of a double click doesn't stop it")
+
+        # Escape, with words in the box: it stops, and what waited comes first.
+        self.real_type(m, field, "say more")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: not look()["busy"], "Escape to stop it")
+        self.assertEqual((look()["box"], look()["next"], look()["asked"], look()["focus"]), ("say next\n\nsay more", None, ["say slow"], True))
+
+        # Send and then Stop, for when there's no Escape: the words come back.
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["busy"] and look()["does"] == "stop", "it to work again")
+        self.real_type(m, field, "say last")
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["next"] == "say last", "it to wait")
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: not look()["busy"] and look()["box"] == "say last", "the words back in the box")
+        self.assertEqual(len(look()["asked"]), 2)
+
+        # What it is under a finger is what it stays.
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["busy"] and look()["does"] == "stop", "it to work once more")
+        time.sleep(0.6)
+        mouse("mousedown")
+        self.real_type(m, field, "say no")
+        time.sleep(0.6)
+        self.assertEqual((look()["does"], look()["box"]), ("stop", "say no"), "it must not change under a press")
+        mouse("mouseup")
+        self.wait(lambda: look()["does"] == "send", "Send, once it's let go")
+        time.sleep(0.3)
+        self.assertEqual((look()["busy"], look()["next"], look()["box"]), (True, None, "say no"), "that press does nothing")
+        # The words are still there as it ends, and the button still says so.
+        go.touch()
+        self.wait(lambda: not look()["busy"], "it to end")
+        self.assertEqual((look()["does"], look()["box"]), ("send", "say no"))
+
+        # In a narrow window with the conversation closed, it's Stop.
+        self.run_item(m, f"open {self.serve_notice_pages()[0]}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')") and not look()["busy"], "the page")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+            self.real_click(m, "[data-testid=bar]")
+        time.sleep(0.6)
+        go.unlink()
+        self.real_type(m, field, "say slow" + Keys.ENTER)
+        self.wait(lambda: look()["busy"], "it to work")
+        self.real_type(m, field, "half")
+        self.wait(lambda: look()["does"] == "send", "Send on a phone too")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-390")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: look()["does"] == "stop", "Stop, with the box out of sight")
+        time.sleep(0.8)
+        self.screenshot(m, f"{self._testMethodName}-390-closed")
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: not look()["busy"], "it to stop")
+        self.assertEqual(look()["box"], "half")
 
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't

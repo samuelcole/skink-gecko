@@ -285,12 +285,14 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 
 **The reply's button** does one thing at a time, and Skink's spiral is in it.
 
-- **Words in the box:** filled, "Send" beside the spiral.
-- **Skink working, or waiting for your answer:** "Stop", beside the spiral, or the square while Skink has the page.
+- **Words in the box:** filled, "Send" beside the spiral. While Skink works too: the words wait, as with Return, and the spiral goes on winding. While Skink has the page, "Send" is alone.
+- **Skink working, or waiting for your answer, and an empty box:** "Stop", beside the spiral, or the square while Skink has the page.
 - **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
 - **Otherwise:** the spiral alone with no ground, and nothing to press.
 
-For half a second after it starts or ends being Stop, a press does nothing: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
+**Stopping with words in the box.** Escape stops Skink and keeps your words. Without a keyboard, press Send and then Stop: what was waiting comes back to the box. Clear empties the box, which makes the button Stop again. In a narrow window with the conversation closed, the button is Stop whatever is in the box.
+
+The button never changes under your finger. If it means something else by the time you let go, the press does nothing. Nor does one in the half second after it starts or ends being Stop: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
 
 **Who has the page.** Use the page while Skink works and it's yours: the line comes back to the button. No sentence says so; screen readers hear "You have the page" and "Skink has the page". When it's handed back, Skink goes on with what it left. On a phone the conversation closes, so you see the page.
 

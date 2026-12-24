@@ -6,7 +6,7 @@
 // what you wrote, stops Skink, or gives Skink the page back. Its right end and
 // the spiral never move; it opens to the left when there's a word (shell.css).
 
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Spiral, type LinePlace } from "./SkinkLine.tsx";
 
 /** A press this soon after a change was meant for the button before it. */
@@ -28,6 +28,7 @@ export function WorkButton({
   /** Whether Skink's line is here or around the page. */
   place: LinePlace;
   narrow: boolean;
+  /** There are words to send. While Skink works, they're answered next. */
   sendable: boolean;
   testId: string;
   onStop: () => void;
@@ -38,14 +39,27 @@ export function WorkButton({
   onGone: () => void;
 }) {
   const busy = state !== "idle";
-  const does = busy ? "stop" : sendable ? "send" : onHandBack ? "back" : "rest";
+  const now = sendable ? "send" : busy ? "stop" : onHandBack ? "back" : "rest";
+  // It doesn't change under a finger. Let go, and it's what it is by then.
+  const [held, setHeld] = useState<typeof now | null>(null);
+  const does = held ?? now;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const changedRef = useRef(-Infinity);
-  const wasRef = useRef(busy);
-  if (wasRef.current !== busy) {
-    wasRef.current = busy;
-    changedRef.current = performance.now();
+  const wasRef = useRef(now);
+  const pressedRef = useRef(now);
+  if (wasRef.current !== now) {
+    if (wasRef.current === "stop" || now === "stop") changedRef.current = performance.now();
+    wasRef.current = now;
   }
+  useEffect(() => {
+    if (held === null) return;
+    const letGo = () => setHeld(null);
+    const ends = ["pointerup", "pointercancel", "blur"];
+    for (const end of ends) window.addEventListener(end, letGo);
+    return () => {
+      for (const end of ends) window.removeEventListener(end, letGo);
+    };
+  }, [held]);
   useLayoutEffect(() => {
     if (does === "rest" && document.activeElement === buttonRef.current) onGone();
   }, [does]);
@@ -58,9 +72,16 @@ export function WorkButton({
       data-does={does}
       disabled={does === "rest"}
       aria-label={{ stop: "Stop", send: "Send", back: "Hand back the page", rest: "Send" }[does]}
-      title={does === "back" ? "Hand back the page" : undefined}
+      title={does === "back" ? "Hand back the page" : does === "send" && busy ? "Skink answers this next. Escape stops Skink." : undefined}
+      onPointerDown={() => {
+        pressedRef.current = now;
+        setHeld(now);
+      }}
       onClick={event => {
-        if (performance.now() - changedRef.current < PRESS_GUARD_MS) event.preventDefault();
+        // Pressed as one thing and let go as another: neither was meant. A key
+        // or a screen reader has no press before its click (detail is 0).
+        const other = event.detail > 0 && pressedRef.current !== now;
+        if (other || performance.now() - changedRef.current < PRESS_GUARD_MS) event.preventDefault();
         else if (does === "stop") onStop();
         else if (does === "back") onHandBack?.();
       }}

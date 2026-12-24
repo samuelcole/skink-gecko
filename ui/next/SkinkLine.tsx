@@ -80,7 +80,7 @@ export function Spiral({ place, winding, narrow }: { place: LinePlace; winding: 
       path.setAttribute("d", d);
       path.setAttribute("transform", `rotate(${place.at > 0 ? turn.toFixed(2) : 0} ${MARK / 2} ${MARK / 2})`);
       // The square for Stop is there as the last of the line leaves.
-      svg.parentElement!.style.setProperty("--gone", String(Math.max(0, (place.at - 0.7) / 0.3)));
+      svg.closest<HTMLElement>(".skink-work")!.style.setProperty("--gone", String(Math.max(0, (place.at - 0.7) / 0.3)));
     };
     draw();
     const stop = place.onMove(draw);
