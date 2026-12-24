@@ -9076,8 +9076,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Clicked 0", "Clicked 1", "Clicked 2", "Left 3 alone"], "each step, once opened")
 
     def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
-        """A scripted agent asks for permission. Enter sends the message, Deny
-        answers "deny", and an agent that dies while asking takes its prompt
+        """A scripted agent asks for permission. Deny answers "deny" and leaves
+        what's in the box, Enter then sends it, and an agent that dies while asking takes its prompt
         with it. The connection closing, with a task open, leaves the list
         and the conversation both still on screen, not blank, with a
         readable message of its own."""
@@ -9092,14 +9092,8 @@ class UINext(unittest.TestCase):
         self.assertIn("pages__a_b_page__search", prompt)
         self.assertIn('"q": "x"', prompt)
         self.screenshot(m, f"{self._testMethodName}-prompt")
-        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=next-words]')?.textContent") == "second",
-                  "Enter while a task runs to keep the words for next")
-        self.assertEqual(m.execute_script(
-            "return [document.querySelectorAll('[data-testid=turn]').length,"
-            " document.querySelector('[data-testid=composer-input]').value]"), [1, ""], "not sent yet")
-        self.real_click(m, "[data-testid=take-back]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "second", "the words back in the box")
+        # Sending them would close the question: see test_writing_back_closes_the_question.
+        self.real_type(m, "[data-testid=composer-input]", "second")
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
