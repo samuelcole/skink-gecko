@@ -11,6 +11,12 @@ import { HOSTED_OTARI_ADDRESS, otariRequestApi } from "../src/skink/otari/otariA
 
 export type Place = "local" | "otari" | "chatgpt";
 
+/** Where to sign in again, and Otari's server if it's known. */
+export interface SignIn {
+  place: Place;
+  server: string | null;
+}
+
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
@@ -42,6 +48,7 @@ export class ModelChoice {
   // Everything started before there's a model waits for the same answer.
   #answer: PromiseWithResolvers<boolean> | null = null;
   #forTasks = false;
+  #at: SignIn | null = null;
   // Changes with each attempt, so a cancelled one can't report back.
   #attempt = 0;
 
@@ -88,16 +95,24 @@ export class ModelChoice {
     return this.#state.working !== null && this.#forTasks;
   }
 
+  /** Where the question opens, until something is chosen. */
+  get at(): SignIn | null {
+    return this.#at;
+  }
+
   /** Asks because the person wants to change it, not because a task needs
    * it. A download that failed says why here. */
-  change(): void {
-    if (!this.#state.working) this.#set({ asking: true });
+  change(at: SignIn | null = null): void {
+    if (this.#state.working) return;
+    this.#at = at;
+    this.#set({ asking: true });
   }
 
   /** `address` is Otari's server. */
   async choose(place: Place, address?: string): Promise<void> {
     if (this.#state.working) return;
     const attempt = ++this.#attempt;
+    this.#at = null;
     this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
     // a page in this window, so for those the question goes.
@@ -122,6 +137,7 @@ export class ModelChoice {
   cancel(): void {
     const { working } = this.#state;
     this.#attempt++;
+    this.#at = null;
     this.#set({ asking: false, working: null, progress: null, error: null });
     if (working) this.#host.cancel(working);
     this.#settle(false);

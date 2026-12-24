@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Finding, deleting and undoing a completed task</title>
+<!-- Add #phone, #dark or #phone,dark to the address. The rows work: point at one, then press Remove. -->
+<style>
+  :root {
+    --mat: #e8eae4; --type: #fdfefb; --ink: #1d332b; --quiet: #53615a; --field-line: #77847c; --tick: #66756d; --edge: #1d332b1f;
+    --around: #cfd4cb; --list: 216px;
+  }
+  :root.dark {
+    --mat: #1f2724; --type: #35413b; --ink: #e2e7df; --quiet: #a3afa7; --field-line: #84958b; --tick: #7f8f86; --edge: #ffffff26;
+    --around: #111613;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: var(--around); color: var(--quiet); font: 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  h2 { margin: 0 0 8px; font: inherit; font-weight: 600; color: var(--ink); }
+  main { display: flex; flex-wrap: wrap; gap: 28px; }
+  .win { position: relative; width: 440px; height: 330px; overflow: hidden; border-radius: 10px; background: var(--mat); box-shadow: 0 0 0 1px var(--edge); }
+  .list { width: var(--list); padding: 56px 10px 12px; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  .completed { margin: 12px 0 4px; padding-inline-start: 10px; font-size: 12px; }
+
+  .row { position: relative; margin-block-end: 2px; padding: 5px 8px 5px 32px; }
+  .circle { position: absolute; left: 10px; top: 7px; width: 14px; height: 14px; border: 1.3px solid var(--tick); border-radius: 50%; }
+  .done .circle { background: var(--tick); }
+  .done .circle::after { content: ""; position: absolute; left: 3.2px; top: .8px; width: 3px; height: 6px; border: solid var(--mat); border-width: 0 1.6px 1.6px 0; transform: rotate(42deg); }
+  .name { overflow-wrap: anywhere; }
+  .just-done .name { text-decoration: line-through; }
+
+  /* The status and the actions share one cell, so neither changes the row's height. */
+  .second { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 18px; font-size: 12px; }
+  .second > * { grid-area: 1 / 1; }
+  .actions { display: flex; column-gap: 12px; opacity: 0; }
+  .actions button { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 500; white-space: nowrap; text-align: start; cursor: pointer; }
+  .actions button:hover { text-decoration: underline; text-underline-offset: 2px; }
+  /* Each word is as wide as the one it replaces, so Keep is exactly where Remove was. */
+  .slot { display: inline-grid; }
+  .slot > * { grid-area: 1 / 1; }
+  .slot i { visibility: hidden; font-style: normal; font-weight: 500; }
+  .row:is(:hover, :focus-within, .asking) .actions { opacity: 1; }
+  .row:is(:hover, :focus-within, .asking) .actions + .note, .row:is(:hover, :focus-within, .asking) .note:has(+ .actions) { visibility: hidden; }
+  .undo { display: flex; gap: 12px; }
+  .undo .actions { opacity: 1; }
+
+  .box { position: absolute; left: 232px; right: 16px; top: 10px; padding: 7px 12px; border-radius: 10px; background: var(--type); box-shadow: inset 0 0 0 1px var(--field-line); color: var(--ink); font: 17px/23px Georgia, serif; letter-spacing: -.01em; }
+  .box.empty { color: var(--quiet); }
+
+  /* Phone: the box is at the bottom, and a row's actions are always on show. */
+  .phone .win { width: 390px; height: 560px; display: flex; flex-direction: column; justify-content: flex-start; }
+  .phone .list { width: 100%; padding: 16px 0 94px; }
+  .phone .row { min-height: 58px; padding: 9px 40px 9px 50px; font-size: 15px; line-height: 21px; }
+  .phone .circle { left: 17px; width: 20px; height: 20px; top: 10px; }
+  .phone .done .circle::after { left: 5.4px; top: 2px; width: 4px; height: 8px; }
+  .phone .completed { padding-inline-start: 17px; font-size: 13px; }
+  .phone .second { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
+  .phone .actions { opacity: 1; margin-inline-start: auto; }
+  .phone .row .note:has(+ .actions) { visibility: visible !important; }
+  .phone .actions button { min-height: 24px; }
+  .phone .undo { display: contents; }
+  .phone .box { left: 16px; right: 16px; top: auto; bottom: 16px; min-height: 62px; padding: 16px; border-radius: 12px; font-size: 22px; line-height: 30px; letter-spacing: -.015em; }
+</style>
+<body>
+<main></main>
+<script>
+const flags = location.hash.slice(1).split(",");
+for (const f of ["phone", "dark"]) document.documentElement.classList.toggle(f, flags.includes(f));
+addEventListener("hashchange", () => location.reload());
+
+const slot = (word, was, label) => `<span class="slot"><button${label ? ` aria-label="${label}"` : ""}>${word}</button><i aria-hidden="true">${was}</i></span>`;
+const offered = () => slot("Reopen", "Reopen") + slot("Remove", "Remove");
+const asked = name => slot("Delete", "Reopen", `Delete for good: ${name}`) + slot("Keep", "Remove");
+
+const open = name => `<li class="row"><span class="circle"></span><div class="name">${name}</div><div class="second"></div></li>`;
+const found = (name, note, asking) => `<li class="row done found${asking ? " asking" : ""}"><span class="circle"></span><div class="name">${name}</div><div class="second"><span class="note">${note}</span><span class="actions">${asking ? asked(name) : offered()}</span></div></li>`;
+const justDone = name => `<li class="row done just-done"><span class="circle"></span><div class="name">${name}</div><div class="second"><div class="undo"><span>Completed</span><span class="actions"><button>Undo</button></span></div></div></li>`;
+const frame = (title, typed, rows, results) => `<section><h2>${title}</h2><div class="win"><div class="list"><ul>${rows}</ul>${results ? `<p class="completed">Completed</p><ul>${results}</ul>` : ""}</div><div class="box${typed ? "" : " empty"}">${typed || "What’s next?"}</div></div></section>`;
+
+const tasks = open("Renew passport") + open("Return the library books");
+const pottery = "Hold two places in Saturday’s pottery class";
+document.querySelector("main").innerHTML =
+  frame("Finding", "marrow", tasks, found("What’s Walden about?", "Completed 2 Dec · Skink said “…marrow of life…”")) +
+  frame("Deleting", "pottery", tasks, found(pottery, "Completed 9 Jan", true)) +
+  frame("Undoing", "", open("Renew passport") + justDone("What’s Walden about?") + open("Return the library books"));
+
+document.addEventListener("click", event => {
+  const row = event.target.closest("button") && event.target.closest(".found");
+  if (!row) return;
+  const word = event.target.textContent;
+  const asking = word === "Remove";
+  if (!asking && word !== "Keep") return;
+  row.classList.toggle("asking", asking);
+  row.querySelector(".actions").innerHTML = asking ? asked(row.querySelector(".name").textContent) : offered();
+});
+</script>
+</body>
+</html>
