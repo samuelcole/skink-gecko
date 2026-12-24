@@ -185,9 +185,12 @@ Tools are offered only while the pane is the shown one, and republished
 whenever it reports, navigates, or is shown or hidden. Every dispatch
 re-checks, immediately before running it, that the pane is connected and
 shown, that the document is the one the tool was listed from, and that the
-tool is still offered, so a navigation or a tool change while a permission
-prompt is open can't reach the page. No other page tool exists here: no
-reads, no snapshots, no clicks, no linked sites.
+tool is still offered. The last question about that name must also have been
+for this document and this offer (`version`), and the page's side checks the
+offer again. So a navigation, or another tool put behind the same name while
+a permission prompt is open, can't use the approval. A change to the page's
+other tools doesn't matter. No other page tool exists here: no reads, no
+snapshots, no clicks, no linked sites.
 
 ## Actions
 

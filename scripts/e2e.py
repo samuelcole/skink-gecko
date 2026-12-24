@@ -852,7 +852,17 @@ class Skink(unittest.TestCase):
             };
             const ac = new AbortController();
             if (approve === "cancel") ac.abort();
-            pa[op](params, c, ac.signal, null, null, {boundBrowser})
+            const own = {
+              // As Skink's window runs them.
+              runSaved: ({name, arguments: input = {}}) => pa.runLiveTool(boundBrowser, name, input, ac.signal),
+              runSite: async ({name, arguments: input = {}}) => {
+                const {actor, tools} = agent.page(boundBrowser);
+                const {version} = tools.find(t => t.name === name);
+                const reply = await actor.sendQuery("PageActions:Call", {id: "test", tool: name, input, version});
+                return JSON.stringify(reply);
+              },
+            };
+            (own[op]?.(params) ?? pa[op](params, c, ac.signal, null, null, {boundBrowser}))
               .then(value => done({value, prompt}), e => done({error:String(e)}))
               .finally(() => pa.confirm = original);
         """, script_args=[operation, params or {}, approve])
@@ -887,18 +897,18 @@ class Skink(unittest.TestCase):
         saved = self.live_action("saveSiteTool", self.books)
         self.assertIn("saved:books", saved["value"])
         self.assertIn("saved:books", self.live_action("listPageTools")["value"])
-        args = dict(name="saved:books", arguments={"n": 2})
-        self.assertIn("12", self.live_action("callPageTool", args)["value"])
+        args = dict(name="books", arguments={"n": 2})
+        self.assertIn("12", self.live_action("runSaved", args)["value"])
         self.title("Books 12")
-        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+        self.assertIn("site result", self.live_action("runSite", {"name":"books"})["value"])
         self.live_action("saveSiteTool", dict(self.books, code="() => 0"), False)
-        self.assertIn("14", self.live_action("callPageTool", args)["value"])
+        self.assertIn("14", self.live_action("runSaved", args)["value"])
         self.title("Books 14")
-        self.live_action("callPageTool", args, "cancel")
+        self.live_action("runSaved", args, "cancel")
         self.title("Books 14")
         self.js('Services.prefs.setBoolPref("browser.smartwindow.liveSiteTools.enabled", false)')
         self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
-        self.live_action("callPageTool", args)
+        self.live_action("runSaved", args)
         self.title("Books 14")
         self.assertFalse(self.live_action("saveSiteTool", self.books)["prompt"])
         self.assertFalse(self.js("""
@@ -962,15 +972,15 @@ class Skink(unittest.TestCase):
         self.live_page()
         self.assertNotIn("Old reader", self.live_action("listPageTools")["value"])
         self.live_action("saveSiteTool", self.books)
-        args = dict(name="saved:books", arguments={"n":"x" * 8001})
-        self.assertIn("large", self.live_action("callPageTool", args)["value"])
+        args = dict(name="books", arguments={"n":"x" * 8001})
+        self.assertIn("large", self.live_action("runSaved", args)["value"])
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Site, directory=self.pages)))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.live_page()
         self.assertNotIn("saved:books", self.live_action("listPageTools")["value"])
-        self.assertIn("unavailable", self.live_action("callPageTool", {"name":"saved:books"})["value"])
+        self.assertIn("unavailable", self.live_action("runSaved", {"name":"books"})["value"])
         self.title("page1.html")
 
     def test_live_tool_deadline(self):
@@ -982,9 +992,7 @@ class Skink(unittest.TestCase):
                 "moz-src:///browser/components/aiwindow/models/PageActions.sys.mjs");
             const boundBrowser = agent.host.selected();
             const actor = boundBrowser.browsingContext.currentWindowGlobal.getActor("PageActions");
-            const c = {securityProperties:{setUntrustedInput(){}}};
-            const call = (ac, siteOnly = false) => pa.callPageTool({name:"saved:books", arguments:{n:1}}, c,
-              ac.signal, null, null, {boundBrowser, siteOnly});
+            const call = ac => pa.runLiveTool(boundBrowser, "books", {n:1}, ac.signal);
             (async () => {
               const controller = new AbortController();
               const queued = [];
@@ -997,25 +1005,23 @@ class Skink(unittest.TestCase):
                 return new Promise(() => {});
               };
               try {
-                const other = await call(controller, true);
                 const cancelled = await call(controller);
                 const before = ChromeUtils.now();
                 const expired = await call(new AbortController());
                 const elapsed = ChromeUtils.now() - before;
                 const late = await Promise.all(queued.map(release => release()));
-                return [other, cancelled, expired, calls, elapsed, late.map(result => result.ok)];
+                return [cancelled, expired, calls, elapsed, late.map(result => result.ok)];
               } finally {
                 delete actor.sendQuery;
               }
             })().then(done, e => done([String(e)]));
         """)
-        self.assertIn("only site-provided", results[0])
+        self.assertIn("already have occurred", results[0])
         self.assertIn("already have occurred", results[1])
-        self.assertIn("already have occurred", results[2])
-        self.assertEqual(results[3], 2)
-        self.assertGreaterEqual(results[4], 1800)
-        self.assertLess(results[4], 5000)
-        self.assertEqual(results[5], [False, False])
+        self.assertEqual(results[2], 2)
+        self.assertGreaterEqual(results[3], 1800)
+        self.assertLess(results[3], 5000)
+        self.assertEqual(results[4], [False, False])
         self.title("page0.html")
 
     def test_live_tool_limits(self):
@@ -1031,10 +1037,10 @@ class Skink(unittest.TestCase):
             ("() => Promise.resolve(1)", "synchronous"),
         ]:
             self.live_action("saveSiteTool", dict(self.books, code=code))
-            result = self.live_action("callPageTool", {"name":"saved:books"})
+            result = self.live_action("runSaved", {"name":"books"})
             self.assertIn(error, result["value"])
             self.title("page0.html")
-        self.assertIn("site result", self.live_action("callPageTool", {"name":"books"})["value"])
+        self.assertIn("site result", self.live_action("runSite", {"name":"books"})["value"])
 
     def test_live_chat(self):
         (self.pages / "library.html").write_text("""

@@ -33,6 +33,7 @@ export class PageActionsChild extends JSWindowActorChild {
   #acting = false;
   #queued = false;
   #revision = 0;
+  #version = 0;
   #gone = false;
 
   didDestroy() {
@@ -156,6 +157,8 @@ export class PageActionsChild extends JSWindowActorChild {
       v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : undefined;
     const desc = {
       name,
+      // Names this one offer, so a tool put in its place later can't be run for it.
+      version: ++this.#version,
       description: String(t.description ?? "").slice(0, 4096),
       inputSchema: plain(t.inputSchema) ?? { type: "object" },
       annotations: legacy ? undefined : plain(t.annotations),
@@ -229,13 +232,19 @@ export class PageActionsChild extends JSWindowActorChild {
     return null;
   }
 
-  async #call({ id, tool, input, revision, spokenPlay, verify }) {
-    if (revision !== undefined && revision !== this.#revision) {
-      return { ok: false, error: "Page tools changed. Ask again." };
+  // The caller says which offer it means: `version` for this tool alone, or
+  // `revision` for the page's whole list.
+  async #call({ id, tool, input, version, revision, spokenPlay, verify }) {
+    const changed = { ok: false, error: "Page tools changed. Ask again." };
+    if (version === undefined && revision !== this.#revision) {
+      return changed;
     }
     const entry = this.#tools.get(tool);
     if (!entry) {
       return { ok: false, error: `This page offers no tool named ${tool}` };
+    }
+    if (version !== undefined && version !== entry.desc.version) {
+      return changed;
     }
     const win = this.contentWindow;
     const ac = new (Cu.waiveXrays(win).AbortController)();
