@@ -6081,6 +6081,60 @@ class UINext(unittest.TestCase):
         m.execute_script("document.querySelector('.skink-list').style.marginBlockEnd = '180px'")
         self.wait(lambda: found()[0]["inView"], "still in view in a shorter list")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_agent_finds_a_completed_task_after_a_restart(self):
+        """The same with the shipped agent's own search and its own saved
+        chats, where the checks above have a stand-in for both."""
+        m = self.run_app(ui_next=True, scripted_model=True)
+        app = [m]
+        self.addCleanup(lambda: self.screenshot(app[0], self._testMethodName))
+        self.wait_agent_ready(m)
+        said = lambda: app[0].execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        idle = lambda: app[0].execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        names = lambda: [row["name"] for row in app[0].execute_script(self.FOUND)]
+
+        def search(words):
+            app[0].execute_script("document.querySelector('[data-testid=add-input]').select()")
+            self.real_type(app[0], "[data-testid=add-input]", words)
+
+        # A message that ends in SHOW is said back.
+        name = "What is Walden about? SHOW"
+        self.run_item(m, name)
+        self.wait(lambda: len(said()) == 1 and idle(), "the first answer", timeout=30)
+        self.real_type(m, "[data-testid=composer-input]", "He went to suck out all the marrow of life. SHOW" + Keys.ENTER)
+        self.wait(lambda: len(said()) == 2 and idle(), "the second answer", timeout=30)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+
+        self.quit_app(m)
+        app[0] = m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.rows(m), [])
+        search("marrow")
+        self.wait(lambda: names() == [name], "it to be found by what was said")
+        self.assertRegex(m.execute_script(self.FOUND)[0]["note"], r"^Completed .* \u00b7 (You|Skink) said \u201c.*marrow.*\u201d$")
+        self.screenshot(m, f"{self._testMethodName}-found")
+        search("walden")
+        self.wait(lambda: names() == [name] and "said" not in m.execute_script(self.FOUND)[0]["note"], "it to be found by its name, with nothing to quote")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: len(said()) == 2 and "marrow of life" in said()[1], "all that was said", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-open")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+        self.assertEqual(self.rows(m), [], "it's still completed")
+
+        search("marrow")
+        self.wait(lambda: names() == [name], "found again")
+        self.real_click(m, "[data-testid=found] [data-testid=item-reopen]")
+        self.wait(lambda: [(r["name"], r["state"]) for r in self.rows(m)] == [(name, "open")] and names() == [], "back on the list")
+        self.remove_item(m)
+        self.wait(lambda: self.rows(m) == [], "deleted")
+        search("marrow of")
+        time.sleep(1.5)
+        self.assertEqual(names(), [], "what's deleted isn't found")
+
     def test_remove_asks_first(self):
         """On a task Skink is working on, nothing stops before the yes. Keep
         is where Remove was, on every row."""
