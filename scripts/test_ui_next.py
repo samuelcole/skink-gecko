@@ -12362,7 +12362,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         (folder / "empty.html").write_text("<!doctype html><title>empty</title>")
         call = lambda name: "CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html"))])
         m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         read = lambda: m.execute_script("""
             const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect();
@@ -12425,6 +12424,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, ".skink-work")
         self.wait(lambda: "Skink couldn’t read this page." in texts("conversation")[0], "it to say so", timeout=30)
         self.wait(lambda: read()["does"] == "look", "the look again")
+        time.sleep(1)
         self.screenshot(m, f"{self._testMethodName}-unreadable")
         shown = [t for t in texts("turn-text") if t.strip()]
         self.quit_app(m)
@@ -12432,6 +12432,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("looked", kept)
         self.assertNotIn("Marmalade", kept)
         m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: self.rows(m), "the list")
         if not m.execute_script("return document.documentElement.hasAttribute('open')"):
