@@ -63,7 +63,8 @@ SITES = {
     # The person clicks, and later the page submits by itself.
     "by-itself": (form() + f"""<script>onclick = () => setTimeout(() => {{ document.forms[0].q.value = "{WORDS}";
         document.forms[0].requestSubmit(); }}, 1500)</script>""", None),
-    "framed": (f"<iframe id=frame width=400 height=200 srcdoc='{form()}'></iframe>", None),
+    # Its answer comes up in the page itself, so only being in a frame rules it out.
+    "framed": (f"<iframe id=frame width=400 height=200 srcdoc='{form().replace('<form', '<form target=_top')}'></iframe>", None),
 }
 
 
@@ -140,12 +141,29 @@ class UISearches(UIPages):
         self.wait(lambda: self.title(m) == "front" and m.execute_script("return window.skinkPaneHost.selected().currentURI.host") == f"{name}.example",
                   f"the front page of {name}")
 
+    def in_page(self, m, selector, what):
+        """Something about an element of the page on show, or of the frame in it."""
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        return self.ui_in_pane(m, tab, """
+            const frame = document.querySelector("#frame"), at = frame?.getBoundingClientRect();
+            const box = (frame?.contentDocument ?? document).querySelector(arguments[0]), r = box.getBoundingClientRect();
+            const [x, y] = frame ? [at.x + frame.clientLeft, at.y + frame.clientTop] : [0, 0];
+            return """ + what, selector)
+
+    def value(self, m, selector):
+        return self.in_page(m, selector, "box.value")
+
+    def click_page(self, m, selector):
+        m.execute_script("""
+            const {x, y} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousemove", "mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + arguments[0], y + arguments[1], {button: 0, clickCount: 1}, {});
+        """, script_args=self.in_page(m, selector, "[x + r.x + r.width / 2, y + r.y + r.height / 2]"))
+
     def search(self, m, name):
         self.visit(m, name)
         if name == "by-itself":
             self.click_page(m, "#box")
-        elif name == "framed":
-            return
         else:
             self.click_page(m, "#box")
             self.press(m, *WORDS)
