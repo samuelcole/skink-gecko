@@ -429,6 +429,10 @@ export class SkinkWireClient {
      * missing or no longer works (new UI only). */
     onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null) => void): Unsubscribe =>
       this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null]))),
+    /** Pushed just before `open` is refused because another copy of Skink
+     * is open (new UI only). */
+    onAlreadyOpen: (handler: () => void): Unsubscribe =>
+      this.on("alreadyOpen", () => handler()),
   };
 
   // --- settings / app ----------------------------------------------------
