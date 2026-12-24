@@ -3883,7 +3883,7 @@ class UINext(unittest.TestCase):
             self.screenshot(m, f"{self._testMethodName}-{width}")
         (self.data_root / "well").touch()
         self.real_type(m, "[data-testid=agent-retry]", Keys.ENTER)
-        self.wait_agent_ready(m)
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
         self.assertEqual(self.said(m)["text"], "")
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the keyboard in the box")
         self.assertEqual(m.execute_script("return document.activeElement.value"), "say hello")
