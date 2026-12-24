@@ -218,7 +218,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
 
-**Controls never move,** with the exceptions under Motion. Go has a place of its own, held open while it's hidden. So does the one button that is Send, Working and Stop. A status, or a row's buttons on hover, fits in a second line every row already has. The name of the AI is in the box with nothing open, and in the window's corner beside a task.
+**Controls never move,** with the exceptions under Motion. Go has a place of its own, held open while it's hidden. The reply's button keeps its right end and its spiral where they are, and opens to the left for a word. A status, or a row's buttons on hover, fits in a second line every row already has. The name of the AI is in the box with nothing open, and in the window's corner beside a task.
 
 ### Narrow windows
 
@@ -226,8 +226,8 @@ Under 900px there's one thing at a time, and everything Skink has works here too
 
 - **The list** has the whole window. "What's next?" is at the bottom, by your thumb.
 - **A conversation with no page** has the whole window, with "‹ List" above it. A dot there means another task wants you.
-- **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, and a small spiral. Press it and the spiral unfurls into the reply box, with the latest question and answer above it. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Done, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
-- **What the line says.** Moving means Skink is working. Still means it's your turn. Orange, with "Needs your answer", is a question. A dot is an answer you haven't seen.
+- **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, what Skink is doing, and the reply's button at its end. Press the bar and the reply box opens around that button, which stays where it is, with the latest question and answer above it. The button's end never opens the conversation, even when there's nothing to press, so the same place never means two things. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Done, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
+- **What the bar says.** The step under way while Skink works. "Needs your answer", in orange, for a question. A dot is an answer you haven't seen.
 
 Done only puts Skink away here. A task is completed in the list, or from its conversation when it has no page.
 
@@ -239,7 +239,17 @@ Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page an
 
 Everything that moves uses the same easing: a spring with stiffness 400 and damping 40, about 0.3 seconds. Use the curve above where a spring isn't available. Under Reduce Motion, changes are instant.
 
-**The line.** Skink's one drawing is a small spiral, a single line. While Skink works, it grows out of a point inside the button and its inner end lets go and winds back in, every four seconds. When the work ends, it goes back into the point. In a narrow window the same line is the bar's spiral and, unfurled, the outline of the reply box: its two ends run around the box in opposite directions and meet on the top edge. Under Reduce Motion it holds still, and the word says it.
+**The line.** Skink has one drawing: a small spiral, a single line. There's only ever one, it is Skink, and where it is tells you where Skink is.
+
+- **In the reply's button, still:** Skink is at rest.
+- **In the button, winding:** Skink is working in the conversation. Its inner end lets go and winds back in, every four seconds.
+- **Around the page:** Skink has the page. The spiral has left the button, where a square now stands for Stop.
+
+It's never decoration: not around a box, not beside a name. While it moves it's one line shared between two places: what has left the button is what's now around the page. It unwinds in the button, outer end first, turning toward the page, while the line starts at the nearest point of the page's edge and wraps both ways. Nothing is drawn between the two. Taking the page back is the reverse. This one move takes half a second, with the same easing, because at 0.3 seconds you can't see the two halves as one.
+
+In a wide window the line runs in the gap beside the page, 4px from its edge, over the top and down both sides, and off the bottom as the page does. Nothing moves. In a narrow window the page is edge to edge while it's yours. While Skink has it, a mat covers its outer 6px, like the mat around a print, and the line runs in the mat. The page itself doesn't move and isn't laid out again, so what you touch is still under your finger.
+
+Under Reduce Motion the line is simply in the other place, and the spiral holds still.
 
 Two controls travel.
 
@@ -271,7 +281,18 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 
 **The reply** is one field with Complete at its left, which completes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. It's Close on a completed task too. The field grows with your words, then scrolls.
 
-**Send, Working and Stop** are one button that never moves. While Skink works it says Working, with the line beside the word, and after two seconds Stop, so you can read what a press does. While Skink waits for your answer it says Stop and the line is gone. For half a second after it changes, a press does nothing: it was meant for the button before.
+**The reply's button** does one thing at a time, and Skink's spiral is in it.
+
+- **Words in the box:** filled, "Send" beside the spiral.
+- **Skink working, or waiting for your answer:** "Stop", beside the spiral, or the square while Skink has the page.
+- **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
+- **Otherwise:** the spiral alone with no ground, and nothing to press.
+
+For half a second after it starts or ends being Stop, a press does nothing: it was meant for the button before. Screen readers hear "Send", "Stop" or "Hand back the page".
+
+**Who has the page.** Use the page while Skink works and it's yours: the line comes back to the button. No sentence says so; screen readers hear "You have the page" and "Skink has the page". When it's handed back, Skink goes on with what it left. On a phone the conversation closes, so you see the page.
+
+**What Skink is doing** is said in the words of its step, "Opening oakhill.example", in the task's row and in the bar of a narrow window. Before the first step it's "Starting…". Never "Working".
 
 **Return while Skink works** doesn't wait for you to notice it's done. Your words go to the end of the conversation in quiet ink, with "Skink answers this next" and Take back under them. They turn to ink when Skink gets to them. A task still waiting for its model takes a reply the same way, and it's sent right after the task. Nothing you wrote is lost: words that can't be sent go back in the box.
 

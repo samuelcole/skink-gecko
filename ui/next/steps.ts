@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import type { ToolCallView } from "../src/agent/task.ts";
+import { takingUp, type TaskView, type ToolCallView } from "../src/agent/task.ts";
 
 const SEARCH = "pages__web_search";
 const OPEN = "pages__webpane_open";
@@ -63,4 +63,17 @@ export function summary(folded: ToolCallView[]): string {
   if (!parts.length) parts.push("pointed out the passage");
   const line = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
   return line[0].toUpperCase() + line.slice(1);
+}
+
+/** Before there's anything to say about what Skink is doing. */
+export const STARTING_WORD = "Starting…";
+const ANSWERING_WORD = "Answering…";
+
+/** What Skink is doing on the running task, in the words of its step. */
+export function underWay(view: TaskView): string {
+  const turn = view.status === "running" ? view.turns[view.turns.length - 1] : undefined;
+  if (!turn) return STARTING_WORD;
+  const steps = eachStep(turn.toolCalls).filter(call => call.step);
+  const step = steps.filter(call => !["completed", "failed", "skipped"].includes(call.status)).pop() ?? steps.pop();
+  return step?.step ?? takingUp(view) ?? (turn.text ? ANSWERING_WORD : STARTING_WORD);
 }

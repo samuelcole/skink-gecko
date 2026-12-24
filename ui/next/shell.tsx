@@ -21,7 +21,9 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { itemOf, TaskList, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
-import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
+import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
@@ -32,7 +34,7 @@ import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
-import { initialTaskView } from "../src/agent/task.ts";
+import { initialTaskView, takingUp } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
@@ -67,7 +69,7 @@ function taskStatusMessage(status: TaskView["status"]): string {
     case "idle":
       return "";
     case "running":
-      return "Working…";
+      return STARTING_WORD;
     case "waiting":
       return "Waiting for your answer…";
     case "cancelled":
@@ -306,7 +308,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
+function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -318,7 +320,7 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turn.toolCalls.length > 0 && <Steps calls={turn.toolCalls} />}
+      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} />}
     </li>
   );
 }
@@ -332,6 +334,7 @@ function Transcript({
   view,
   unsent,
   next,
+  doing,
   onTakeBack,
   onLink,
 }: {
@@ -340,6 +343,8 @@ function Transcript({
   unsent: string;
   /** What you wrote while it was busy. */
   next: ListState["next"][string] | undefined;
+  /** What Skink is taking up again, until its first step says so. */
+  doing: string | undefined;
   onTakeBack: () => void;
   onLink: (url: string) => void;
 }) {
@@ -354,7 +359,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
         ))}
         {next && (
           <li data-testid="next" className="skink-next">
@@ -497,7 +502,7 @@ function pagesOf(item: Item): string {
 
 /** The address of the page on show, as the shell reads it from the browser. */
 function usePageAddress(): PageAddress | null {
-  const [address, setAddress] = useState<PageAddress | null>(null);
+  const [address, setAddress] = useState<PageAddress | null>(() => paneHost()?.address?.() ?? null);
   useEffect(() => {
     setAddress(paneHost()?.address?.() ?? null);
     const told = (event: Event) => setAddress((event as CustomEvent<PageAddress | null>).detail);
@@ -506,6 +511,29 @@ function usePageAddress(): PageAddress | null {
   }, []);
   return address;
 }
+
+/** Who has the page on show, and since when, as the shell knows it. Null
+ * without a page. */
+interface PageHolder {
+  who: "skink" | "you";
+  since: number;
+}
+
+function usePageHolder(): PageHolder | null {
+  const now = () => (window as { skinkPaneHost?: { holder?(): PageHolder | null } }).skinkPaneHost?.holder?.() ?? null;
+  const [holder, setHolder] = useState<PageHolder | null>(now);
+  useEffect(() => {
+    setHolder(now());
+    const told = (event: Event) => setHolder((event as CustomEvent<PageHolder | null>).detail);
+    window.addEventListener("skink-holder", told);
+    return () => window.removeEventListener("skink-holder", told);
+  }, []);
+  return holder;
+}
+
+/** A site as the names of its page's own tools have it (SkinkUIHost's
+ * sanitizeHostPort). */
+const toolSite = (site: string) => site.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
 /** Calls `before` when `when` changes, while the window still shows what it did:
  * by a layout effect, React has already changed it. */
@@ -540,6 +568,8 @@ function Composer({
   busy = false,
   working = false,
   onStop,
+  place,
+  onHandBack,
   draft,
   setDraft,
   onSend,
@@ -554,7 +584,7 @@ function Composer({
   foot,
 }: {
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
-  bar?: { up: boolean; site: string; working: boolean; trouble: boolean; news: string | null; onUp: () => void } | null;
+  bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
   address?: PageAddress | null;
   /** New Task (Command-T): a number that changes each time it's pressed,
@@ -579,6 +609,10 @@ function Composer({
   working?: boolean;
   /** Makes the button that sends also the one that stops the task. */
   onStop?: () => void;
+  /** Where Skink's line is, for that button. */
+  place?: LinePlace;
+  /** Given while the page can be handed back to Skink. */
+  onHandBack?: () => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   /** Anything but true puts the text back, for another try. */
@@ -741,19 +775,18 @@ function Composer({
             <bdi>{bar.site}</bdi>
           </span>
           <span className="skink-bar-note" data-news={bar.news ?? undefined}>
-            {!away ? "" : bar.trouble ? STOPPED : bar.news === "asks" ? "Needs your answer" : draft || (bar.working ? <span className="skink-bar-still">Working…</span> : "")}
+            {!away ? "" : bar.trouble ? STOPPED : bar.news === "asks" ? "Needs your answer" : draft || (bar.doing ? <span className="skink-bar-doing">{bar.doing}</span> : "")}
           </span>
-          <Outline up={bar.up} working={bar.working} />
           <button
             type="button"
             data-testid="bar"
             className="skink-bar-open"
             aria-expanded={bar.up}
-            aria-label={`Ask Skink${bar.news === "asks" ? ", needs your answer" : bar.news ? ", something new" : bar.working ? ", working" : ""}`}
+            aria-label={`Ask Skink${bar.news === "asks" ? ", needs your answer" : bar.news ? ", something new" : bar.doing ? `, ${bar.doing}` : ""}`}
             inert={bar.up}
             onClick={bar.onUp}
           >
-            {bar.news === "ready" && !bar.working && <i className="skink-bar-dot" />}
+            {bar.news === "ready" && !bar.doing && <i className="skink-bar-dot" />}
           </button>
         </>
       )}
@@ -827,7 +860,7 @@ function Composer({
         </button>
       )}
       {onDone && (
-        <div className="skink-composer-buttons" inert={away}>
+        <div className="skink-composer-buttons">
           <button
             type="button"
             data-testid="composer-done"
@@ -845,15 +878,16 @@ function Composer({
           >
             {doneDisabled && onClose ? "Close" : draft === "" ? "Complete" : "Clear"}
           </button>
-          {onStop && (
+          {onStop && place && (
             <WorkButton
-              action={action}
               state={working ? "working" : busy ? "waiting" : "idle"}
+              place={place}
+              narrow={bar !== null}
               sendable={!disabled && !sending && draft.trim() !== ""}
               testId={`${testId}-send`}
-              stopLabel="Stop"
               onStop={onStop}
-              onGone={() => inputRef.current?.focus()}
+              onHandBack={onHandBack}
+              onGone={() => (away ? document.querySelector<HTMLElement>("[data-testid=bar]") : inputRef.current)?.focus()}
             />
           )}
         </div>
@@ -875,13 +909,13 @@ function completedNote({ finished_at, match }: Item): string {
 }
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string): string {
+function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops working." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (state.running === id) return "Working…";
+  if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   if (state.runErrors[id]) return state.runErrors[id];
   if (item.state === "done") return "Completed";
@@ -1008,7 +1042,8 @@ function Row({
   const found = item.state === "archived";
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
-  const status = rowStatus(item, state, useContext(WaitingNote));
+  const view = useTaskView(state.running === id ? list.conversation(id) : null);
+  const status = rowStatus(item, state, useContext(WaitingNote), view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -1306,7 +1341,7 @@ function Conversation({
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1321,9 +1356,19 @@ function Conversation({
   const [chosen, setUp] = useState<boolean | null>(null);
   const yours = onlyAddress(itemName(item)) !== null && view.turns.length < 2;
   const up = chosen ?? !yours;
+  const holder = usePageHolder();
+  // Only at rest, for the last answer, and while it can still be done.
+  const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
+  const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
+  const working = busy && state.running === id && item.status !== "waiting";
+  // While Skink has the page, its line is around it.
+  const onPage = busy && page !== null && holder?.who === "skink";
+  const place = usePlace(onPage);
+  const hadPageRef = useRef(false);
+  if (onPage) hadPageRef.current = true;
   const away = bar && !up;
   const sectionRef = useRef<HTMLElement | null>(null);
   const openLink = useCallback((url: string) => {
@@ -1336,6 +1381,12 @@ function Conversation({
     // The box it was in is going.
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]")?.focus());
   }, []);
+  const handBack = () => {
+    // On a phone you see the page again; the button is still there, as Stop.
+    if (bar) setUp(false);
+    else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.handBack(id);
+  };
   usePageEnd(sectionRef, bar, up);
   usePagePress(bar && up, putAway);
   useEffect(() => {
@@ -1347,6 +1398,7 @@ function Conversation({
     if (!away) return;
     const take = () => {
       const focused = document.activeElement;
+      if (focused?.matches(".skink-work:enabled")) return true; // it's in the bar too
       const bar = sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]");
       if (!focused || focused === document.documentElement || sectionRef.current?.contains(focused)) bar?.focus();
       return document.activeElement === bar;
@@ -1387,6 +1439,7 @@ function Conversation({
       data-testid="conversation"
       data-bar={bar ? (up ? "up" : "away") : undefined}
       data-earlier={earlier || undefined}
+      data-holder={holder?.who}
       aria-labelledby={headingId}
       onKeyDown={event => {
         if (event.key !== "Escape" || !bar || !up || event.nativeEvent.isComposing) return;
@@ -1397,6 +1450,10 @@ function Conversation({
       <h2 id={headingId} className="skink-visually-hidden">
         {itemName(item)}
       </h2>
+      <PageLine place={place} narrow={bar} />
+      <span role="status" className="skink-visually-hidden">
+        {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
+      </span>
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (
@@ -1417,14 +1474,14 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} onTakeBack={() => {
+          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
           }} onLink={openLink} />
           <div className="skink-item-head">
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
-              {/* The button already says it's working, and a question speaks for itself. */}
+              {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
             {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
@@ -1433,13 +1490,15 @@ function Conversation({
         </div>
       </div>
       <Composer
-        bar={bar ? { up, site: page.before + page.site || page.path, working: busy && state.running === id && item.status !== "waiting", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
+        bar={bar ? { up, site: page.before + page.site || page.path, doing: working ? underWay(view) : "", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
         label="Reply"
         action="Send"
         disabled={disabled || unstarted}
         busy={busy}
-        working={busy && state.running === id && item.status !== "waiting"}
+        working={working}
+        place={place}
         onStop={() => list.stop(id)}
+        onHandBack={canHandBack ? handBack : undefined}
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
