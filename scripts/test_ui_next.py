@@ -5528,6 +5528,15 @@ class UINext(unittest.TestCase):
         self.assertEqual(page("return ['e', 'p', 'c', 'n'].map(id => document.getElementById(id).value)"), ["", "", "", ""])
         self.assertEqual(did, [])
 
+        # A box left empty is said to the AI once, and to the person when it goes on anyway.
+        visit("/form")
+        press = step(refs("Send it")[0])
+        send("Send it.", ("webpane_act", dict(actions=[press])), ("webpane_act", dict(actions=[press])))
+        self.assertIn("Still empty: “Message”.", flat(question()))
+        self.screenshot(m, f"{self._testMethodName}-empty")
+        answer(False)
+        self.assertEqual(did, [])
+
         # A no holds for whatever is tried next in that answer.
         visit("/form")
         press = step(refs("Send it")[0])

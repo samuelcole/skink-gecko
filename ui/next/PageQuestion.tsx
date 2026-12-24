@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
-import { agentSays, heading, listed, longSentence, longText, moreBelow, sentence, warnings, type AskedStep, type LevelAsk, type PageAsk, type Part } from "./pageAsk.ts";
+import { agentSays, heading, listed, longSentence, longText, moreBelow, sentence, stillEmpty, warnings, type AskedStep, type LevelAsk, type PageAsk, type Part } from "./pageAsk.ts";
 
 /** Someone else's words, kept apart from the window's: quoted, as plain text,
  * and unable to turn the words around them around. */
@@ -122,6 +122,7 @@ export function LevelQuestion({ ask: { site, from, to, why } }: { ask: LevelAsk 
 export function PageQuestion({ ask }: { ask: PageAsk }) {
   const several = ask.steps.length > 1;
   const long = longText(ask);
+  const empty = several ? null : stillEmpty(ask.steps[0]);
   return (
     <div data-testid="page-question" className="skink-ask">
       <div role="alert">
@@ -132,6 +133,11 @@ export function PageQuestion({ ask }: { ask: PageAsk }) {
               {warning}
             </p>
           ))}
+        {empty && (
+          <p data-testid="page-question-empty" className="skink-ask-warning">
+            <Words parts={empty} />
+          </p>
+        )}
       </div>
       {long !== null && <LongText text={long} />}
       {several ? <StepList steps={ask.steps} /> : <Says step={ask.steps[0]} />}

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentSays, allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
+import { agentSays, allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, shortGuess, stillEmpty, warnings, type Part } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -170,4 +170,11 @@ test("a long text comes after where it goes", () => {
   assert.equal(longText(ask("Hello,\nthank you")), "Hello,\nthank you");
   assert.equal(longText(ask("x".repeat(81))), "x".repeat(81));
   assert.equal(longSentence(ask("a\nb")).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join(""), "Skink wants to type this into “Message” under “Write to us” on fellside.example:");
+});
+
+test("boxes left empty beside a button are named", () => {
+  const step = (empty: unknown) => readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "click", browser: { alwaysAsks: [] }, page: { role: "button", name: "Post review", empty }, agent: { why: "", effect: "publishes" } }] } } } })!.steps[0]!;
+  assert.deepEqual(stillEmpty(step(["Book", "Your “name”"])), ["Still empty: ", { quote: "Book" }, ", ", { quote: "Your 'name'" }, "."]);
+  assert.equal(stillEmpty(step(undefined)), null);
+  assert.equal(stillEmpty(step([7, ""])), null);
 });

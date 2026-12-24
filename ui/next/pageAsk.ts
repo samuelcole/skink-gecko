@@ -22,6 +22,8 @@ export interface AskedStep {
   alike: number;
   nth: number;
   near: string;
+  /** Boxes beside a button that have nothing in them. */
+  empty: string[];
   why: string;
   effect: string;
   guess: string;
@@ -72,6 +74,7 @@ function readStep(value: unknown): AskedStep | null {
     alike: count(page.alike),
     nth: count(page.nth),
     near: count(page.alike) > 1 ? plain(page.near) : "",
+    empty: Array.isArray(page.empty) ? page.empty.map(plain).filter(Boolean).slice(0, 5) : [],
     why: plain(agent.why),
     effect: typeof agent.effect === "string" ? agent.effect : "unsure",
     guess: plain(agent.guess),
@@ -208,6 +211,11 @@ export function warnings(step: AskedStep): string[] {
   if (!biggest && asks.size) biggest = UNCHECKED;
   return [...(biggest ? [biggest] : []), ...(beside ? ["This is next to a password or card field."] : [])];
 }
+
+/** What the person might have missed: only what's there to see, not whether it
+ * matters. */
+export const stillEmpty = ({ empty }: AskedStep): Part[] | null =>
+  empty.length ? ["Still empty: ", ...empty.flatMap((name, index): Part[] => [...(index ? [", "] : []), { quote: name }]), "."] : null;
 
 /** At most about 80 characters, ending with a whole word. */
 export function shortGuess(guess: string): string {
