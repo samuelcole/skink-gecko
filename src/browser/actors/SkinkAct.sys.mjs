@@ -239,6 +239,8 @@ export async function act(el, step, { expect, approved, taken, acting }) {
       target.setUserInput(step.text); // as Firefox's own autofill does
       // Firefox sends this for an input that isn't focused, but not for a textarea.
       if (target.localName === "textarea") target.dispatchEvent(new win.Event("change", { bubbles: true }));
+      // Some pages look at what was typed only when a key comes up. Alone, that does nothing else.
+      win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent("keyup", { key: "Unidentified", bubbles: true, composed: true, view: win }));
       return target.value === step.text ? { ok: true } : no("failed");
     }
     return press(target, step.key) ? { ok: true } : no("needs_keyboard");
