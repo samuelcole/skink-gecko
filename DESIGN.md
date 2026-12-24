@@ -306,16 +306,20 @@ For half a second after it starts or ends being Stop, a press does nothing: it w
 
 With a page open, a quiet line sits right above the reply: "On fellside.example · Ask me first". Pressing it opens the slider above it, so the line, the reply and Stop never move. A long site name loses its start, not its end, because the end says whose site it is. When Skink asks something, the slider opens with the question and stays open until it's answered, so Allow and Deny don't move either. With the conversation hidden, the step is at the right end of the address, and Stop is beside the icon that brings the conversation back. With no page there's no line. In settings, "Every site you haven't set" comes first, and it can only be You drive or Ask me first; under it are the sites that differ.
 
-**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes, and Skink's reason is labeled as its own.
+**Writing back instead of answering** closes any question. Nothing it asked for is done, and Skink reads your words next. They're never a yes, even "yes, go ahead": Skink asks again before it does anything. They aren't a no that lasts either.
+
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say, and has Skink's own reason, labeled as its own.
 
 Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
 
 - "This pays for something."
 - "This posts something."
-- "This sends something." Also when a form is being sent and Skink didn't say what it does.
+- "This sends something."
+- "This sends a form." When Skink calls a step harmless but it sends a form.
 - "This deletes something."
 - "Typing this may send it." For typed text with a new line in it.
-- "Skink can't tell what this does." Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink can't tell what this does." Also when it sends a form and Skink isn't sure what for. Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink couldn't check what this does." When Skink calls a step harmless but the page couldn't be checked.
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 
