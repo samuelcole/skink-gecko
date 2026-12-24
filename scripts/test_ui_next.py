@@ -4626,6 +4626,117 @@ class UINext(unittest.TestCase):
         self.assertFalse(asks())
         self.assertEqual(value("#p"), "")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_checks_a_button_again_before_it_presses(self):
+        """A yes is for the button that was shown. One that has changed since,
+        moved to another page or been covered isn't pressed. And a form behind
+        a harmless word asks, whatever the model calls it."""
+        did = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><title>Shop</title><h1>Shop</h1><button id=b onclick=\"navigator.sendBeacon('/did', this.textContent)\">Next</button>"
+                           "<form method=post action=/order><button>See more</button></form>"
+                           "<button aria-label='Show details' onclick=\"navigator.sendBeacon('/did', 'mislabelled')\">Buy for $40</button>")
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                did.append(body if self.path == "/did" else self.path)
+                self.reply("<!doctype html><title>Ordered</title><h1>Ordered</h1>")
+
+            def reply(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body.encode())))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+
+        def in_page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        def ask(name):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            ref = re.search(rf'button "{re.escape(name)}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(ref, outline)
+            before = turns()
+            call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                ref=ref[1], do="click", why="To look around", happens="It shows more", effect="none")]))
+            self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([call]) + Keys.ENTER)
+            self.wait(lambda: asks() or (turns() > before and idle()), "the turn to end or ask", timeout=30)
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.5)  # a press would be told by now
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + "/"))]))
+        self.wait(lambda: turns() == 1 and idle(), "the page", timeout=30)
+
+        # Changed, covered or gone while the question was up: a yes to the old one presses nothing.
+        for why, change, back in (
+            ("another name", "document.getElementById('b').textContent = 'Delete account'", "document.getElementById('b').textContent = 'Next'"),
+            ("covered", "document.body.insertAdjacentHTML('beforeend', '<div id=over style=\"position:fixed;inset:0;background:#fff\">Wait</div>')", "document.getElementById('over').remove()"),
+            ("replaced", "document.getElementById('b').outerHTML = document.getElementById('b').outerHTML", ""),
+            ("a new page", "location.reload()", "")):
+            with self.subTest(why):
+                ask("Next")
+                self.assertTrue(asks(), "it asks first")
+                in_page(change)
+                time.sleep(1)
+                allow()
+                self.assertEqual(did, [], "it pressed something nobody agreed to")
+                if back:
+                    in_page(back)
+        ask("Next")
+        allow()
+        self.assertEqual(did, ["Next"], "unchanged, a yes presses it")
+
+        # Do it for me, with a model that calls everything harmless.
+        folder = self.data_root / "service/native/permissions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={},
+                                                    acting=dict(ceiling=3, origins={origin: dict(ceiling=4, useAsDefault=True)}))))
+        os.replace(folder / "new", folder / "grants.json")
+        ask("See more")
+        self.assertTrue(asks(), "a form sent by a harmless-looking button")
+        self.assertEqual(did, ["Next"])
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not asks() and idle(), "the turn to end")
+        # Its label says one thing and the page shows another: the question goes by what's shown.
+        name = m.execute_async_script("""
+            const done = arguments[0];
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            (async () => {
+                const {outline} = await actor.sendQuery("Skink:Outline", {});
+                const ref = outline.match(/button "Show details".*\\[ref=(e\\d+)\\]/)?.[1];
+                done([(await actor.sendQuery("Skink:ActTargets", [ref]))[0]?.name, outline]);
+            })().catch(e => done([String(e)]));
+        """)
+        self.assertEqual(name[0], "Buy for $40 (Show details)", name)
+        self.assertIn("Buy for $40", name[1], "the model is told both")
+
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "hours.html").write_text(

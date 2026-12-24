@@ -5,7 +5,7 @@
  * words, so they hold in any language. They began as goose's
  * (ui/src/webPaneAct.ts). */
 
-import { conceal, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+import { conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
@@ -67,6 +67,14 @@ function headingAbove(el) {
   return last ? last.innerText.replace(/\s+/g, " ").trim().slice(0, 160) : "";
 }
 
+// A page can label a button "Show details" and write "Buy for $40" on it. The
+// person sees what's written, so that comes first when the label leaves it out.
+function seen(el, name, hidden) {
+  if (["input", "select", "textarea"].includes(el.localName) || el.isContentEditable) return name;
+  const words = plain(conceal(el.innerText ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)).slice(0, 100);
+  return !/[\p{L}\p{N}]/u.test(words) || plain(name).toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
+}
+
 /** The element as it is now, or null if it can't be used or described. */
 export function describe(el, service, hidden) {
   if (!el?.isConnected) return null;
@@ -76,7 +84,7 @@ export function describe(el, service, hidden) {
   hidden ??= privateFields(el.ownerDocument);
   const { role, name } = readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates, hidden);
   if (!role) return null;
-  return { role: role.slice(0, 64), name: name.slice(0, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(used(el)),
+  return { role: role.slice(0, 64), name: seen(el, name, hidden).slice(0, 256), under: conceal(headingAbove(el), hidden), secret: !!secretField(used(el)),
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
 }
 

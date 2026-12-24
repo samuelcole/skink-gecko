@@ -71,3 +71,21 @@ test("a private value stays out of what a question calls a target", () => {
   const { name, under } = describe(box, service);
   assert.deepEqual([name, under], ["Use [private] next time", "Welcome [private]"]);
 });
+
+test("the question says what a button shows, when its label says something else", () => {
+  globalThis.Ci = { nsIAccessibleRole: {}, nsIAccessibleStates: {} };
+  const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 }, querySelectorAll: () => [] };
+  const named = (name, innerText, more = {}) => {
+    const el = { nodeType: 1, localName: "button", type: "button", isConnected: true, ownerDocument: page, getRootNode: () => page, getAttribute: () => null,
+      closest: () => null, form: null, innerText, matches: () => false, querySelector: () => null, ...more };
+    return describe(el, { getAccessibleFor: () => ({ role: 1, computedARIARole: "button", name, DOMNode: el, getState() {} }) }).name;
+  };
+  assert.equal(named("Show details", "Buy for $40"), "Buy for $40 (Show details)");
+  assert.equal(named("Next", "Next"), "Next");
+  assert.equal(named("Close dialog", "\u00d7"), "Close dialog", "a sign isn't words");
+  assert.ok(named("Show details ".repeat(60), "Buy for $40").startsWith("Buy for $40 ("), "a long label can't push it out");
+  assert.equal(named("Add Moss and Stone to your list", "Add"), "Add Moss and Stone to your list");
+  assert.equal(named("Menu", ""), "Menu");
+  assert.equal(named("Search", "typed words", { localName: "textarea" }), "Search", "what's in a field isn't its name");
+  assert.ok(named("Open", "x".repeat(500)).length <= 256);
+});

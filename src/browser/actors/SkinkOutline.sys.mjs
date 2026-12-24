@@ -22,7 +22,7 @@ const TRACKING = new Set(["fbclid", "gclid", "gclsrc", "dclid", "msclkid", "ycli
 
 // Also the line breaks \s misses, and characters that hide or reorder text.
 // The joiners (U+200C, U+200D) stay: Persian and emoji need them.
-const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+export const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
   .replace(/[\s\p{Cc}]+/gu, " ").trim();
 
 const quote = text => {
