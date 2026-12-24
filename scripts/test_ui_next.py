@@ -2871,7 +2871,7 @@ class UINext(unittest.TestCase):
         # is shown again, not stuck invisible (SKK-580, part A).
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, opening")
-        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-row-ghost').length"), 0,
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, opening a task")
 
         # Closing it again: the box-on-top layout is back, box included,
@@ -2882,8 +2882,73 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.box_rect(m), p0, "the box came back somewhere else")
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, closing")
-        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-row-ghost').length"), 0,
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, closing the task")
+
+    def test_the_list_eases_between_the_middle_and_the_left(self):
+        """Opening a task and completing it both draw each row going from the
+        place it had, looking as it did there. Held still at the start and
+        part of the way, to measure and to look at. Under Reduce Motion
+        there's nothing to draw."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "suggestions": [{"text": "Try something you haven't before."}],
+            "model-state": {"state": "ready"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.set_window_rect(width=1280, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        for name in ("fold the laundry", "water the plants", "renew the parking permit"):
+            self.add_item(m, name)
+        settled = lambda: self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "no copies left")
+        settled()
+        hold = """
+            window.held = null;
+            new MutationObserver((records, observer) => {
+                const layer = document.querySelector('.skink-rows-travel');
+                if (!layer) return;
+                observer.disconnect();
+                window.held = layer.getAnimations({subtree: true});
+                for (const move of window.held) { move.pause(); move.currentTime = 0; }
+            }).observe(document.querySelector('.skink-pane-root'), {childList: true});
+        """
+        real = """return [...document.querySelectorAll('[data-testid=item]')].map(row => {
+            const r = row.getBoundingClientRect(), name = row.querySelector('.skink-item-name');
+            return [row.querySelector('.skink-item-name').textContent, Math.round(r.left), Math.round(r.top), Math.round(r.width),
+                    getComputedStyle(name).fontSize, getComputedStyle(name).color, getComputedStyle(name).backgroundColor];
+        })"""
+        copies = real.replace("[data-testid=item]", ".skink-rows-travel > .skink-item")
+
+        def check(act, label):
+            before = m.execute_script(real)
+            m.execute_script(hold)
+            act()
+            self.wait(lambda: m.execute_script("return !!window.held"), f"{label}: the rows on their way")
+            drawn = m.execute_script(copies)
+            for row in before:
+                self.assertIn(row, drawn, f"{label}: a row doesn't start as and where it was")
+            self.assertNotEqual(m.execute_script(real), before, f"{label}: the rows themselves are in place already")
+            for at in (75, 150):
+                m.execute_script("for (const move of window.held) move.currentTime = arguments[0]", script_args=[at])
+                self.screenshot(m, f"{self._testMethodName}-{label}-{at}")
+            m.execute_script("for (const move of window.held) move.finish()")
+            settled()
+            self.assertEqual(m.execute_script("return getComputedStyle(document.querySelector('[data-testid=list]')).opacity"), "1")
+            self.screenshot(m, f"{self._testMethodName}-{label}-after")
+
+        check(lambda: self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]"), "opening")
+        check(lambda: self.real_click(m, "[data-testid=composer-done]"), "closing")
+        # Typing measures and draws nothing.
+        m.execute_script(hold)
+        self.real_type(m, "[data-testid=add-input]", "abc")
+        self.assertFalse(m.execute_script("return !!window.held"), "typing moved the rows")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 3)
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.addCleanup(m.execute_script, "Services.prefs.clearUserPref('ui.prefersReducedMotion')")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "open")
+        self.assertFalse(m.execute_script("return !!window.held"), "Reduce Motion still moved the rows")
 
     def test_the_box_stays_still_in_dark_mode_and_reduced_motion(self):
         """The same layout — box on top, unmoving — in dark mode and under
@@ -3081,7 +3146,7 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "failed", 30)
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, after Try again")
-        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-row-ghost').length"), 0,
+        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, after Try again")
 
     def test_a_rows_actions_stay_in_it(self):

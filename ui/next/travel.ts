@@ -43,139 +43,129 @@ export function boxTravels(box: HTMLElement, words: string): { go(): void } {
   };
 }
 
-/* The list's own rows, both ways: opening a task (the middle to the left
-   column) and back, a row arriving or leaving (the memory line, a
-   suggestion), or one just moving. Only drawing: the real rows are already
-   where they end up, so focus and a click never wait for any of this. */
+/** The box back in the open space: it's there at once, and seen as it fades in. */
+export function boxArrives(box: HTMLElement): void {
+  if (!still()) box.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+}
 
-/** A row the list eases: `data-row` names it, stable across the change. */
-const ROW_SELECTOR = "[data-row]";
+/** The box growing over a page, or going back to one line, from the size it had. */
+export function boxGrows(box: HTMLElement, from: DOMRect): void {
+  const to = box.getBoundingClientRect();
+  if (still() || from.height === to.height) return;
+  box.animate([
+    { height: `${from.height}px`, minHeight: 0, overflow: "hidden" },
+    { height: `${to.height}px`, minHeight: 0, overflow: "hidden" },
+  ], MOVE);
+}
+
+/* The list's rows, going to another place or making room. Only drawing, as
+   above: the rows are already where they end up. */
 
 export interface RowSnap {
   rect: DOMRect;
-  clone: HTMLElement;
-  font: number;
+  copy: HTMLElement;
+  size: number;
 }
 
-/** The place and look of every row now on screen (not scrolled out of the
- * part of `list` that actually shows), keyed by its own `data-row`. Read
- * this before a change, and again after, for rowsTravel(). */
+// How a row looks depends on where the list is, and its copy is outside the
+// list, so the copy takes the look along.
+const LOOK = [
+  "display", "position", "top", "right", "bottom", "left", "box-sizing", "width", "height", "min-width", "min-height", "max-width", "max-height",
+  "margin", "padding", "border", "border-radius", "background-color", "color", "opacity", "visibility", "overflow", "z-index", "inset",
+  "font", "letter-spacing", "text-align", "text-decoration", "white-space", "overflow-wrap", "-webkit-text-stroke",
+  "grid-template-columns", "grid-template-rows", "grid-area", "align-items", "align-content", "justify-content", "flex", "flex-wrap", "gap",
+];
+
+function copyOf(row: HTMLElement): HTMLElement {
+  const copy = row.cloneNode(true) as HTMLElement;
+  const from = [row, ...row.querySelectorAll<HTMLElement>("*")];
+  const to = [copy, ...copy.querySelectorAll<HTMLElement>("*")];
+  from.forEach((element, i) => {
+    const look = getComputedStyle(element);
+    for (const name of LOOK) to[i]!.style.setProperty(name, look.getPropertyValue(name));
+    to[i]!.style.transition = "none";
+    for (const name of ["id", "data-testid", "data-row", "role", "aria-live"]) to[i]!.removeAttribute(name);
+  });
+  return copy;
+}
+
+/** What a list scrolls in: it isn't the same element in the middle as beside a page. */
+function scroller(list: HTMLElement): HTMLElement {
+  let at: HTMLElement | null = list;
+  while (at && !/auto|scroll/.test(getComputedStyle(at).overflowY)) at = at.parentElement;
+  return at ?? document.documentElement;
+}
+
+/** The rows in sight, by their own `data-row`. */
 export function snapshotRows(list: HTMLElement): Map<string, RowSnap> {
-  const map = new Map<string, RowSnap>();
-  const rows = list.querySelectorAll<HTMLElement>(ROW_SELECTOR);
-  if (!rows.length) return map;
-  const clip = scrollClip(rows[0]!).getBoundingClientRect();
-  for (const row of rows) {
+  const seen = new Map<string, RowSnap>();
+  if (still() || !list.checkVisibility()) return seen;
+  const view = scroller(list).getBoundingClientRect();
+  for (const row of list.querySelectorAll<HTMLElement>("[data-row]")) {
     const rect = row.getBoundingClientRect();
-    if (rect.bottom <= clip.top + 1 || rect.top >= clip.bottom - 1) continue; // not shown right now
-    const key = row.dataset.row;
-    if (!key) continue;
-    const clone = row.cloneNode(true) as HTMLElement;
-    clone.removeAttribute("id");
-    clone.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
-    map.set(key, { rect, clone, font: parseFloat(getComputedStyle(row).fontSize) || 16 });
+    if (rect.bottom <= view.top + 1 || rect.top >= view.bottom - 1) continue;
+    seen.set(row.dataset.row!, { rect, copy: copyOf(row), size: parseFloat(getComputedStyle(row).fontSize) });
   }
-  return map;
+  return seen;
 }
 
-/** The nearest ancestor that actually clips/scrolls `el` — `.skink-rows`
- * when nothing is open, `.skink-list` itself once something is, whichever
- * is true when this runs. */
-function scrollClip(el: HTMLElement): HTMLElement {
-  let p = el.parentElement;
-  while (p) {
-    if (getComputedStyle(p).overflowY !== "visible") return p;
-    p = p.parentElement;
-  }
-  return document.documentElement;
-}
+const travelling = new WeakMap<HTMLElement, () => void>();
 
-const rowTravels = new WeakMap<HTMLElement, { anims: Animation[]; layer: HTMLElement }>();
-
-/** Stops a rowsTravel() already running on this list, leaving no copies and
- * the real rows shown at once: an interruption (another change arriving
- * before the first eased in) must never pile up or get stuck. */
-export function stopRowsTravel(list: HTMLElement): void {
-  const prior = rowTravels.get(list);
-  if (!prior) return;
-  rowTravels.delete(list);
-  prior.anims.forEach(a => a.cancel());
-  prior.layer.remove();
-  list.classList.remove("skink-rows-travelling");
-}
-
-/** Eases every row from where `before` has it to where it is now: a plain
- * move if its look didn't change, grown or shrunk and cross-faded if it
- * crossed from the middle look to the column look or back (or the memory
- * row's own in open vs. unfilled look), a fade in place for one that
- * arrived or left. `before` is a snapshotRows() taken before the change;
- * this reads `list` for where things are now. Under Reduce Motion, or with
- * nothing to compare (the very first paint), it does nothing: already
- * instant. */
+/** Draws every row going from its place in `before` to the one it has now. A
+ * row whose look changed goes both ways it was set, one fading into the other.
+ * A list that's out of sight, before or now, just changes. */
 export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): void {
-  stopRowsTravel(list);
-  if (still() || before.size === 0) return;
+  travelling.get(list)?.();
+  if (still() || !before.size) return;
   const after = snapshotRows(list);
-  let changed = after.size !== before.size;
-  if (!changed) {
-    for (const [key, a] of after) {
-      const b = before.get(key);
-      if (!b || b.font !== a.font || b.rect.left !== a.rect.left || b.rect.top !== a.rect.top || b.rect.width !== a.rect.width || b.rect.height !== a.rect.height) {
-        changed = true;
-        break;
-      }
-    }
-  }
-  if (!changed) return;
+  if (!after.size) return;
+  const same = after.size === before.size && [...after].every(([key, { rect: a, size }]) => {
+    const b = before.get(key);
+    return b && b.size === size && b.rect.left === a.left && b.rect.top === a.top && b.rect.width === a.width && b.rect.height === a.height;
+  });
+  if (same) return;
+
   const layer = document.createElement("div");
   layer.className = "skink-rows-travel";
   layer.setAttribute("aria-hidden", "true");
-  document.body.append(layer);
-  const anims: Animation[] = [];
-  const put = (snap: RowSnap): HTMLElement => {
-    const el = snap.clone;
-    el.classList.add("skink-row-ghost");
-    Object.assign(el.style, {
-      position: "fixed", margin: "0", left: `${snap.rect.left}px`, top: `${snap.rect.top}px`,
-      width: `${snap.rect.width}px`, height: `${snap.rect.height}px`,
+  layer.inert = true;
+  const moves: Animation[] = [];
+  const put = ({ copy, rect }: RowSnap, ...ways: Keyframe[][]) => {
+    Object.assign(copy.style, {
+      position: "fixed", inset: "auto", margin: "0", left: `${rect.left}px`, top: `${rect.top}px`, transformOrigin: "0 0",
     });
-    layer.append(el);
-    return el;
+    layer.append(copy);
+    for (const way of ways) moves.push(copy.animate(way, { ...MOVE, fill: "both" }));
   };
+  (list.closest(".skink-pane-root") ?? document.body).append(layer);
   for (const [key, a] of after) {
     const b = before.get(key);
-    const el = put(a);
     if (!b) {
-      anims.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
+      put(a, [{ opacity: 0 }, { opacity: 1 }]);
       continue;
     }
-    const dx = b.rect.left - a.rect.left, dy = b.rect.top - a.rect.top;
-    if (b.font === a.font) {
-      anims.push(el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { ...MOVE, fill: "both" }));
+    const x = b.rect.left - a.rect.left, y = b.rect.top - a.rect.top;
+    if (b.size === a.size && b.rect.width === a.rect.width) {
+      put(a, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }]);
       continue;
     }
-    // Crossed from one look to the other: grows or shrinks into its new
-    // place, fading in over the first half, while a copy of the old one
-    // does the reverse, fading out over the first third — the same row
-    // seen fading from one look into the other, not swapped at once.
-    const scale = b.font / a.font;
-    anims.push(el.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transform: "none" }], { ...MOVE, fill: "both" }));
-    anims.push(el.animate([{ opacity: 0 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }], { ...MOVE, fill: "both" }));
-    const old = put(b);
-    anims.push(old.animate([{ transform: "none" }, { transform: `translate(${-dx}px, ${-dy}px) scale(${1 / scale})` }], { ...MOVE, fill: "both" }));
-    anims.push(old.animate([{ opacity: 1 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }], { ...MOVE, fill: "both" }));
+    const scale = b.size / a.size;
+    put(a, [{ transform: `translate(${x}px, ${y}px) scale(${scale})` }, { transform: "none" }],
+      [{ opacity: 0 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }]);
+    put(b, [{ transform: "none" }, { transform: `translate(${-x}px, ${-y}px) scale(${1 / scale})` }],
+      [{ opacity: 1 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }]);
   }
   for (const [key, b] of before) {
-    if (after.has(key)) continue;
-    const el = put(b);
-    anims.push(el.animate([{ opacity: 1 }, { opacity: 0, offset: 0.4 }, { opacity: 0 }], { ...MOVE, fill: "both" }));
+    if (!after.has(key)) put(b, [{ opacity: 1 }, { opacity: 0, offset: 0.4 }, { opacity: 0 }]);
   }
   list.classList.add("skink-rows-travelling");
-  rowTravels.set(list, { anims, layer });
-  Promise.allSettled(anims.map(a => a.finished)).then(() => {
-    if (rowTravels.get(list)?.layer !== layer) return; // superseded already
-    rowTravels.delete(list);
+  const end = () => {
+    if (travelling.get(list) !== end) return;
+    travelling.delete(list);
+    moves.forEach(move => move.cancel());
     layer.remove();
     list.classList.remove("skink-rows-travelling");
-  });
+  };
+  travelling.set(list, end);
+  void Promise.allSettled(moves.map(move => move.finished)).then(end);
 }

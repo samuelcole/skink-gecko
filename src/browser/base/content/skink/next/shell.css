@@ -339,13 +339,13 @@
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  min-height: 80px;
-  padding: 20px 14px 20px 24px;
+  min-height: 104px;
+  padding: 18px 14px 12px 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line);
-  font: 32px / 40px var(--serif);
-  letter-spacing: -0.025em;
+  font: 24px / 32px var(--serif);
+  letter-spacing: -0.02em;
 }
 
 /* Where the keyboard is: the box's own edge, heavier and in the focus color.
@@ -367,38 +367,35 @@
   }
 }
 
-/* The field and, with nothing open, Skink's own name below it: both grow
-   from the box's bottom edge, which never moves. */
+/* The words, and with nothing open the name of the AI under them. */
 .skink-box-body {
   display: flex;
-  flex-direction: column;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
 }
 
 [data-testid="add"] .skink-field {
   flex: 1;
-  max-height: 160px;
+  max-height: 128px;
 }
 
-/* Bottom-left, under the words, with nothing open only (ListScreen passes
-   this box no `foot` otherwise, so there's nothing here to style then).
-   Stays clear of the box's own right 100px, Go included, kept for it and
-   whatever joins it there later. */
+/* It keeps clear of the box's right end, where Go is. */
 .skink-box-foot {
-  flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding-block-start: 10px;
-  padding-inline-end: 10px;
-  font-size: 12px;
-  line-height: 18px;
+  gap: 0 8px;
+  min-height: 26px;
+  margin-block-start: 16px;
+  padding-inline-end: 12px;
   color: var(--quiet);
+  font: 12px / 18px var(--sans);
+  letter-spacing: 0;
 }
 
 .skink-pane-root .skink-box-foot button {
-  font-weight: 500;
+  padding-block: 4px;
 }
 
 [data-testid="add"] .skink-main {
@@ -452,29 +449,27 @@
   font-size: 12px;
 }
 
-/* New Task (Command-T) over a page: the box's own full shape, as if it
-   sat on the page, with the shadow only the page and what's on top of it
-   otherwise cast (DESIGN.md, "Shapes"). Escape, or Command-T again, puts
-   it back as the address (data-over gone); the list stays exactly where
-   it was, in the left column, the whole time. */
+/* A new task over a page: its full size again, on top of the page. */
 :root[open] [data-testid="add"][data-over] {
-  min-height: 80px;
-  padding: 20px 14px 20px 24px;
+  min-height: 104px;
+  padding: 18px 14px 12px 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line), 0 10px 30px var(--shadow);
-  font: 32px / 40px var(--serif);
-  letter-spacing: -0.025em;
+  font: 24px / 32px var(--serif);
+  letter-spacing: -0.02em;
 }
 
 :root[open] [data-testid="add"][data-over]:has(textarea:focus-visible) {
   box-shadow: inset 0 0 0 2px var(--focus), 0 10px 30px var(--shadow);
 }
 
-@media (min-width: 900px) {
-  :root[open] [data-testid="add"][data-over] .skink-field {
-    max-height: 160px;
-  }
+:root[open] [data-testid="add"][data-over] .skink-box-body {
+  align-self: stretch;
+}
+
+:root[open] [data-testid="add"][data-over] .skink-field {
+  max-height: 128px;
 }
 
 :root[open] [data-testid="add"][data-over] .skink-main {
@@ -482,8 +477,7 @@
   height: 44px;
   margin-block: -2px;
   padding: 0;
-  border-radius: 7px;
-  font: 600 15px / 1 var(--sans);
+  font-size: 15px;
 }
 
 /* The address of the page below, in the hint's place while the box isn't in
@@ -792,12 +786,11 @@
   }
 }
 
-/* --- Rows easing between places (ui/next/travel.ts, rowsTravel) -------- */
+/* --- Rows on their way to another place (ui/next/travel.ts) ------------- */
 
-/* While drawing copies cross from where a row was to where it is, the real
-   rows (already in their new place) are only hidden, never disabled: a
-   click or the keyboard reaches them at once, whatever's still drawing. */
-[data-testid="list"].skink-rows-travelling > * {
+/* Copies are drawn while the rows themselves, already in place, are unseen.
+   They can still be clicked and typed in. */
+.skink-rows-travelling {
   opacity: 0;
 }
 
@@ -809,48 +802,27 @@
   pointer-events: none;
 }
 
-.skink-row-ghost {
-  position: fixed;
-  margin: 0;
-  list-style: none;
-  pointer-events: none;
-}
-
 /* --- The memory row ----------------------------------------------------- */
 
-/* Under your tasks, above the suggestions: never a task, so no check
-   circle, and never the fill a row only has while it's open. Nothing at
-   all (shell.tsx) while there's nothing to say, so this never holds an
-   empty row's own place. */
+/* Under your tasks, above the suggestions, and as quiet as they are. It isn't a
+   task, so it has no circle. */
 .skink-row-memory {
   margin-block-end: 2px;
   padding: 5px 8px 5px 32px;
   color: var(--quiet);
   font-size: 12px;
   line-height: 18px;
-  transition: opacity 0.4s;
 }
 
-.skink-item + .skink-row-memory {
-  margin-block-start: 14px;
-}
-
+.skink-item + .skink-row-memory,
+.skink-item + li:not([class]) + .skink-suggestion,
 .skink-row-memory + .skink-suggestion {
   margin-block-start: 14px;
 }
 
 .skink-pane-root .skink-row-memory button {
-  color: inherit;
-  font: inherit;
+  color: var(--ink);
   font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skink-row-memory {
-    transition: none;
-  }
 }
 
 /* --- Suggestions ------------------------------------------------------- */
@@ -860,10 +832,6 @@
 .skink-suggestion {
   border-radius: 7px;
   transition: background var(--move);
-}
-
-.skink-item + .skink-suggestion {
-  margin-block-start: 14px;
 }
 
 .skink-suggestion fieldset {
@@ -909,24 +877,20 @@
   outline-offset: -2px;
 }
 
-/* Nothing open: the box is on top, your tasks under it — exactly as wide as
-   the box, and readable from there — then the memory row, then
-   suggestions, however many tasks there are. The box's own position never
-   moves; this scrolls under it instead. */
+/* With nothing open, all of the list is under the box and as wide as it is. It
+   scrolls there, so the box stays where it is. */
 :root:not([open], [pages]) .skink-list[data-home] .skink-rows {
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
   top: calc(var(--open-line) + 12px);
-  bottom: 12px;
+  bottom: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  padding-block-end: 12px;
 }
 
-/* No tasks at all (not just "nothing open" — a suggestion can sit beside an
-   open task too): a suggestion carries the fill that elsewhere means "this
-   task is open", since there's nothing else on the list yet to look
-   pressable. With any task on the list it's a plain row, as quiet as any
-   other suggestion beside your own work. */
+/* First start: with no tasks, the suggestions are what there is to press. */
 :root:not([open], [pages]) .skink-list[data-empty] .skink-suggestion {
   margin-block-end: 4px;
   border-radius: 10px;
@@ -949,77 +913,91 @@
   border-radius: 10px;
 }
 
-/* Nothing open: your own tasks are what this screen is about (DESIGN.md,
-   "Components") — bigger than the narrow column's, in ink, a touch
-   heavier without real bold (which would rewrap them), with a status at
-   the row's own right instead of under the name. The left column keeps
-   today's look throughout; only here does a row grow like this. */
-:root:not([open], [pages]) .skink-list[data-home] .skink-item {
-  padding: 12px 150px 12px 52px;
-  font-size: 17px;
-  line-height: 24px;
-}
-
-:root:not([open], [pages]) .skink-list[data-home] .skink-item-name {
+/* There, your own tasks are what the screen is about, and the rest is quiet. */
+:root:not([open], [pages]) .skink-list[data-home] .skink-item:not([data-state="done"]) .skink-item-name {
   color: var(--ink);
   font-weight: 500;
 }
 
-:root:not([open], [pages]) .skink-list[data-home] .skink-item[data-state="done"] .skink-item-name {
-  color: var(--quiet);
-  font-weight: 400;
-}
+@media (min-width: 900px) {
+  :root:not([open], [pages]) .skink-list[data-home] {
+    & .skink-item {
+      padding: 12px 46px 12px 52px;
+      font-size: 17px;
+      line-height: 24px;
+    }
 
-:root:not([open], [pages]) .skink-list[data-home] .skink-item input[type="checkbox"] {
-  left: 24px;
-  top: 17px;
-  width: 15px;
-  height: 15px;
-}
+    & .skink-item input[type="checkbox"] {
+      left: 24px;
+      top: 16px;
+      width: 15px;
+      height: 15px;
+    }
 
-:root:not([open], [pages]) .skink-list[data-home] .skink-item-mark {
-  right: 24px;
-  bottom: auto;
-  top: 19px;
-}
+    & .skink-item-mark {
+      right: 22px;
+      top: 20px;
+      bottom: auto;
+    }
 
-/* The status (or, on hover, what a row can do) beside the name, not under
-   it: there's room, this wide. */
-:root:not([open], [pages]) .skink-list[data-home] .skink-item-second {
-  position: absolute;
-  inset-block-start: 13px;
-  inset-inline: auto 24px;
-  width: max-content;
-  max-width: 126px;
-  min-height: 0;
-  font-size: 13px;
-  text-align: end;
-}
+    /* The status, and what a row can do, are at its right end. Why something
+       failed is too long for that, and stays under the name. */
+    & .skink-item-body:not(:has(.skink-item-note-full)) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) fit-content(40%);
+      column-gap: 16px;
+    }
 
-:root:not([open], [pages]) .skink-list[data-home] .skink-item-actions {
-  margin-inline: 0;
-  justify-content: flex-end;
-}
+    & .skink-item-second {
+      font-size: 13px;
+    }
 
-:root:not([open], [pages]) .skink-list[data-home] .skink-item-actions::before {
-  content: none;
-}
+    & .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-second {
+      line-height: 24px;
+      text-align: end;
+    }
 
-/* Quiet, not filled, once a task of your own is on the list — the filled
-   look (data-empty, above) is only for a list with nothing else on it
-   yet. */
-:root:not([open], [pages]) .skink-list[data-home]:not([data-empty]) .skink-suggestion {
-  color: var(--quiet);
-  font: 14px / 20px var(--sans);
-}
+    & .skink-item-note {
+      padding-inline-end: 0;
+    }
 
-:root:not([open], [pages]) .skink-list[data-home]:not([data-empty]) .skink-suggestion:hover {
-  background: var(--press);
-  color: var(--ink);
-}
+    & .skink-item-actions {
+      column-gap: 12px;
+      margin-inline: 0;
+    }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
-  padding-inline-start: 52px;
+    & .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-actions {
+      justify-content: flex-end;
+    }
+
+    & .skink-item-actions::before {
+      content: none;
+    }
+
+    & .skink-row-memory {
+      padding: 8px 54px 8px 52px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+
+    & .skink-item + .skink-row-memory,
+    & .skink-item + li:not([class]) + .skink-suggestion {
+      margin-block-start: 18px;
+    }
+
+    &:not([data-empty]) .skink-suggestion {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
+
+  :root:not([open], [pages]) .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
+    padding-inline-start: 52px;
+  }
+
+  :root:not([open], [pages]) .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-dismiss"] {
+    width: 50px;
+  }
 }
 
 @media (forced-colors: active) {
@@ -1759,7 +1737,7 @@
     }
 
     & .skink-list {
-      margin-block: 0 94px;
+      margin-block: 0 124px;
       padding-inline: calc(var(--side) - 16px);
     }
 
@@ -1792,9 +1770,15 @@
     }
 
     & .skink-box-foot {
-      flex-wrap: wrap;
-      gap: 0 6px;
+      min-height: 30px;
+      margin-block-start: 8px;
       font-size: 13px;
+    }
+
+    & .skink-row-memory {
+      padding: 11px 16px 11px 50px;
+      font-size: 15px;
+      line-height: 21px;
     }
 
     & .skink-address {

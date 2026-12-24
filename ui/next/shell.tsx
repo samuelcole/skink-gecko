@@ -13,14 +13,14 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
+import { Component, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
-import { boxTravels, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
+import { boxArrives, boxGrows, boxTravels, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
@@ -485,6 +485,19 @@ function usePageAddress(): PageAddress | null {
   return address;
 }
 
+/** Calls `before` when `when` changes, while the window still shows what it did:
+ * by a layout effect, React has already changed it. */
+class BeforeChange extends Component<{ when: unknown; before: () => void }> {
+  getSnapshotBeforeUpdate(was: { when: unknown }): null {
+    if (was.when !== this.props.when) this.props.before();
+    return null;
+  }
+  componentDidUpdate(): void {} // React asks for it beside the one above
+  render(): null {
+    return null;
+  }
+}
+
 function Composer({
   testId = "composer",
   label,
@@ -561,16 +574,27 @@ function Composer({
   const keptRef = useRef(false); // some of the page's address is still in the draft
   // New Task's own focus, consumed by the very onFocus it causes, below.
   const freshRef = useRef(false);
-  // New Task over a page (SKK-580, "Components"): the box's full shape, a
-  // shadow, as if sitting on the page, instead of the slim address line.
-  // Read inside the fresh effect without retriggering it on its own.
+  // A new task over a page: the box at its full size, on top of the page.
   const [over, setOver] = useState(false);
-  const addressRef = useRef(address);
-  addressRef.current = address;
-  // A different page, or none now: back to the address, same as Escape.
-  useEffect(() => setOver(false), [address]);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const sizeRef = useRef<DOMRect | null>(null);
+  useLayoutEffect(() => {
+    if (formRef.current && sizeRef.current) boxGrows(formRef.current, sizeRef.current);
+    sizeRef.current = null;
+  }, [over]);
   const whole = wholeAddress(address);
   const showsAddress = changing && draft === "" && whole !== "";
+  useEffect(() => setOver(false), [whole]); // another page, or none
+  // Pressing Go doesn't move the keyboard, so it doesn't end this. Going to the
+  // page or a reply does; so doesn't another app coming to the front.
+  useEffect(() => {
+    if (!over) return;
+    const left = (event: FocusEvent) => {
+      if (!formRef.current?.contains(event.target as Node)) setOver(false);
+    };
+    document.addEventListener("focusin", left);
+    return () => document.removeEventListener("focusin", left);
+  }, [over]);
 
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
@@ -585,31 +609,24 @@ function Composer({
     if (!disabled && !away && !typing) inputRef.current?.focus();
   }, [disabled, away]);
 
+  const freshSeenRef = useRef(fresh);
   useEffect(() => {
-    // undefined on mount: nothing happens before the first real press.
-    if (fresh === undefined || disabled) return;
-    // Over a page already: Command-T again is the same key that opened it,
-    // so it closes it, back to the address — the toggle DESIGN.md calls
-    // for.
-    if (addressRef.current !== null) {
-      setOver(!over);
-      if (over) inputRef.current?.blur();
-      else {
-        freshRef.current = true;
-        inputRef.current?.focus();
-      }
+    const input = inputRef.current;
+    // Each press counts once, however often the agent comes and goes.
+    if (disabled || !input || fresh === freshSeenRef.current) return;
+    freshSeenRef.current = fresh;
+    if (over) {
+      setOver(false);
+      input.blur();
       return;
     }
-    const input = inputRef.current;
-    if (!input) return;
-    // Already focused: no new focus event is coming to read the ref below,
-    // so there's nothing to bypass but the one this box is already in.
-    if (document.activeElement === input) setChanging(false);
-    else {
+    setOver(address !== null);
+    setChanging(false);
+    if (document.activeElement !== input) {
       freshRef.current = true;
       input.focus();
     }
-  }, [fresh, disabled]);
+  }, [fresh, disabled, over, address]);
 
   async function submit(send = onSend) {
     if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
@@ -663,6 +680,7 @@ function Composer({
 
   return (
     <form
+      ref={formRef}
       data-testid={testId}
       data-over={over || undefined}
       className="skink-composer"
@@ -757,6 +775,7 @@ function Composer({
         </div>
         {foot && <div className="skink-box-foot">{foot}</div>}
       </div>
+      <BeforeChange when={over} before={() => (sizeRef.current = formRef.current?.getBoundingClientRect() ?? null)} />
       {address && draft === "" && (
         <span id={`skink-${testId}-address`} data-testid="address" className="skink-address">
           {address.before && <span>{address.before}</span>}
@@ -1320,12 +1339,12 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const state = useUnmoved(list, useListState(list), choice);
   const open = state.items?.find(item => item.identifier === state.open);
-  // Nothing open at all — no conversation, no page (a page only ever shows
-  // for the open item) — gates the box-on-top, always-the-same-place layout,
-  // whatever the list holds. "No tasks at all" is its own, narrower
-  // condition: it only changes how a suggestion looks (DESIGN.md, "What's
-  // next?"), since a suggestion can still be offered beside an open task.
-  const nothingOpen = open === undefined;
+  // The conversation renders exactly when this says so (below), and the root's
+  // own "open" attribute, which the layout reads, is kept in step with it.
+  const conversationShown = open !== undefined && !!agent && !!list;
+  // Two conditions: a list with tasks on it has the middle too, and only one
+  // with none gives its suggestions a fill.
+  const nothingOpen = !conversationShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? pagesOf(open) : null;
@@ -1349,26 +1368,45 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
-  // The conversation renders exactly when open && agent && list (below);
-  // the root's own "open" attribute, which the shell's layout reads, is
-  // kept exactly in step with that, not just with which item is open.
-  const conversationShown = open !== undefined && !!agent && !!list;
-  useLayoutEffect(() => {
+  const motionRef = useRef<{ rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
+  function beforeMoving() {
     const root = document.documentElement;
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
-    const rowsList = document.querySelector<HTMLElement>("[data-testid=list]");
-    const was = !root.hasAttribute("open") && !root.hasAttribute("pages"); // the middle layout, before this change
+    const rows = document.querySelector<HTMLElement>("[data-testid=list]");
+    if (!box || !rows) return;
     // From the middle to the top. With a page open, it's up there already.
-    const rises = conversationShown && was;
-    // Back from the left column, nothing else open: the middle again.
-    const closes = !conversationShown && !was;
+    const rises = conversationShown && !root.hasAttribute("open") && !root.hasAttribute("pages");
     // Go sends the words up with it. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
-    const travel = rises && box ? boxTravels(box, words) : null;
-    const rowsBefore = (rises || closes) && rowsList ? snapshotRows(rowsList) : null;
+    motionRef.current = { rows: snapshotRows(rows), box: rises ? boxTravels(box, words) : null };
+  }
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const motion = motionRef.current;
+    motionRef.current = null;
     root.toggleAttribute("open", conversationShown);
-    travel?.go();
-    if (rowsBefore && rowsList) rowsTravel(rowsList, rowsBefore);
+    const rows = document.querySelector<HTMLElement>("[data-testid=list]");
+    if (!motion || !rows) return;
+    if (conversationShown) {
+      // Where the open row will be, so its copy goes to the right place.
+      if (rows.checkVisibility()) rows.querySelector("[data-open]")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+      motion.box?.go();
+      rowsTravel(rows, motion.rows);
+      return;
+    }
+    const back = () => {
+      const box = document.querySelector<HTMLElement>("[data-testid=add]");
+      if (box) boxArrives(box);
+      rowsTravel(rows, motion.rows);
+    };
+    if (!root.hasAttribute("pages")) return back();
+    // Its page goes a moment later, and only then is the middle free.
+    const gone = new MutationObserver(() => {
+      gone.disconnect();
+      back();
+    });
+    gone.observe(root, { attributeFilter: ["pages"] });
+    return () => gone.disconnect();
   }, [conversationShown]);
   // What the box last said, to draw on its way up after Go empties it.
   const wordsRef = useRef("");
@@ -1466,6 +1504,7 @@ function ListScreen({
         // on screen the whole time.
       }
       <main className="skink-list" data-home={nothingOpen || undefined} data-empty={noTasks || undefined}>
+        <BeforeChange when={conversationShown} before={beforeMoving} />
         <h1 data-testid="list-heading" className="skink-visually-hidden">What’s next?</h1>
         <Composer
           testId="add"
@@ -1591,44 +1630,35 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   }, [wire, about, tries]);
   const shown = hidden ? "" : words;
 
-  // A screen reader can miss a live region's own first words, mounted
-  // already full of them: this one mounts empty and gets its words a tick
-  // later, a real mutation it can see happen. Later changes (one state to
-  // another) just update the same span, already there.
-  const [announced, setAnnounced] = useState<typeof shown>("");
-  useEffect(() => setAnnounced(shown), [shown]);
-
-  // Eases in and out with the rows around it (ui/next/travel.ts): the
-  // words it's leaving with stay on screen while it goes, since the copy
-  // that fades keeps them, and returning null here doesn't.
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
+  const list = () => document.querySelector<HTMLElement>("[data-testid=list]");
   useLayoutEffect(() => {
-    const list = document.querySelector<HTMLElement>("[data-testid=list]");
-    if (!list) return;
-    if (rowsRef.current) rowsTravel(list, rowsRef.current);
-    rowsRef.current = snapshotRows(list);
-  });
+    const now = list();
+    if (now && rowsRef.current) rowsTravel(now, rowsRef.current);
+    rowsRef.current = null;
+  }, [shown]);
 
-  if (!shown) return null;
+  // Always there, and empty with nothing to say: a screen reader can miss the
+  // first words of a status that arrives with them.
   return (
-    <li data-row="memory" data-testid="memory-row" className="skink-row-memory">
+    <li role={shown ? undefined : "none"} data-row={shown ? "memory" : undefined} data-testid={shown ? "memory-row" : undefined} className={shown ? "skink-row-memory" : undefined}>
+      <BeforeChange when={shown} before={() => {
+        const now = list();
+        rowsRef.current = now && snapshotRows(now);
+      }} />
       <span role="status" data-testid="memory-state" data-state={shown}>
-        {announced && (
+        {shown && MEMORY_WORDS[shown]}
+        {(shown === "failed" || shown === "room" || shown === "start") && (
           <>
-            {MEMORY_WORDS[announced]}
-            {(announced === "failed" || announced === "room" || announced === "start") && (
-              <>
-                {" "}
-                <button
-                  type="button"
-                  data-testid="memory-retry"
-                  aria-label="Try downloading memory again"
-                  onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
-                >
-                  Try again
-                </button>
-              </>
-            )}
+            {" "}
+            <button
+              type="button"
+              data-testid="memory-retry"
+              aria-label="Try downloading memory again"
+              onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
+            >
+              Try again
+            </button>
           </>
         )}
       </span>
@@ -1636,10 +1666,8 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   );
 }
 
-/** Where Skink's AI runs, and the way to change it, in one: the box's own
- * footer with nothing open, the window's left corner otherwise (DESIGN.md,
- * "Components") — one or the other, never both, so this never mounts
- * twice. */
+/** Where Skink's AI runs, and the way to change it, in one: in the box with
+ * nothing open, and in the window's corner otherwise. */
 function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: string; choice: ModelChoice }) {
   return choosing.working ? (
     <>
@@ -1699,7 +1727,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
       event.preventDefault();
       event.stopPropagation();
-      setFresh(count => (count ?? 0) + 1);
+      if (!event.repeat) setFresh(count => (count ?? 0) + 1);
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
