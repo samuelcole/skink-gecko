@@ -131,6 +131,26 @@ export interface ChatModelsResult {
  * `skinkChooseProvider`, outside this actor's contract, so it stays unknown. */
 export type ChooseProviderResult = boolean | { error: string } | unknown;
 
+/** Someone signed in, as the new UI's settings show it. `id` is for signing
+ * out, `name` for showing. */
+export interface SignedInAccount {
+  provider: "Otari" | "ChatGPT";
+  id: string;
+  name: string;
+  /** Skink's AI runs with it. */
+  inUse: boolean;
+  /** Skink's web searches go to it. */
+  search: boolean;
+}
+/** "unrevoked": signed out here, though its key may still work. "gone": it was
+ * signed out already, as in another window. "locked" and "failed": still
+ * signed in. */
+export interface SignOutResult {
+  outcome: "revoked" | "unrevoked" | "gone" | "failed" | "locked";
+  /** Skink's AI ran with it, so there's none now. */
+  lost: boolean;
+}
+
 export interface AppProxy {
   url: string;
   secret: string;
@@ -445,6 +465,16 @@ export class SkinkWireClient {
   };
 
   // --- permissions ----------------------------------------------------------
+
+  /** The new UI's settings page. */
+  readonly page = {
+    accounts: (): Promise<SignedInAccount[]> => this.request("settings.accounts"),
+    signOut: (provider: SignedInAccount["provider"], id: string): Promise<SignOutResult> =>
+      this.request("settings.signOut", provider, id),
+    isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
+    /** The system may ask the person first, so this can finish before it's so. */
+    makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),
+  };
 
   readonly permissions = {
     load: (): Promise<PermissionsPolicy | null> => this.request("permissions.load"),

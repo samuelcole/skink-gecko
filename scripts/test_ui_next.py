@@ -97,8 +97,9 @@ record every request, need no model either:
 - test_offering_tools_never_breaks_a_page: registerTool answers with a promise
   whatever a page hands it, and the page's tools still run.
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
-- test_the_menus_settings_open_the_choice: the menu bar's Settings asks where
-  Skink's AI runs, never Firefox's settings, and closing it changes nothing.
+- test_the_menu_opens_settings: the menu bar's Settings opens the settings page,
+  and closing it leaves the window as it was. The test_settings_* checks sign
+  out from it and read the default browser.
 - test_a_key_that_comes_after_a_cancel_is_revoked, and two like it: no key
   goes on working at Otari unless Skink has kept it.
 - test_choosing_an_online_model_is_the_yes: no other question after it, and
@@ -7564,6 +7565,8 @@ class UINext(unittest.TestCase):
 
     def choose_in_old_ui(self, m, server):
         """What the old UI saves after a yes to its own question."""
+        # The window's own start reads the choice too. If that were still under way, it would ask as well as the test's own.
+        self.wait_agent_ready(m)
         m.execute_script("""
             Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
@@ -8411,6 +8414,29 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIsNone(self.question(m))
         self.assertEqual(yes(), before)
 
+        # Signing out, from Settings.
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice to be made")
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt") == [
+            "Signed in as test@example.org. If you sign out, Skink asks where its AI should run.", "", "Sign out"], "who is signed in")
+        # OpenAI refuses to end it, which has to be read before the question.
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            ChatGPT.fetch = (url, options) => String(url).endsWith("/revoke") ? Promise.resolve(new Response("", {status: 400})) : real(url, options);
+        """)
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: self.setting(m, "chatgpt") == ["", "Signed out here, but OpenAI didn’t confirm it.", None], "what's left to know", timeout=30)
+        self.assertEqual((self.setting(m, "ai")[0], asking()), ("Not chosen", False))
+        self.screenshot(m, f"{self._testMethodName}-unconfirmed")
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(asking, "the question about the AI", timeout=30)
+        self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt") == ["Not signed in", "", None], "the account to be gone")
+        self.assertEqual([row["name"] for row in self.rows(m)], ["Name a flower"], "signing out keeps the tasks")
+
     def test_an_otari_sign_in_from_before_its_move(self):
         """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""
         there = self.enterContext(otari.StandIn())
@@ -8855,9 +8881,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     @unittest.skipUnless(MAC, "the application menu is macOS only")
-    def test_the_menus_settings_open_the_choice(self):
-        """Skink > Settings asks where Skink's AI runs: with a page on show, a
-        task running and a reply half typed, wide and narrow, with the question already up, and with no
+    def test_the_menu_opens_settings(self):
+        """Skink > Settings opens the settings page: with a page on show, a
+        task running and a reply half typed, wide and narrow, with the question about the AI already up, and with no
         window open. Closing it puts the person back where they were."""
         server = self.stand_in()
         m = self.run_app(ui_next=True)
@@ -8868,6 +8894,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait_agent_ready(m)
 
         asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
+        showing = lambda: m.execute_script("return !!document.querySelector('[data-testid=settings]')?.open")
+        faded_in = lambda: m.execute_script("return getComputedStyle(document.querySelector('[data-testid=settings]')).opacity") == "1"
         firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
 
         def settings():
@@ -8876,9 +8904,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 const menu = Services.appShell.hiddenDOMWindow.document.getElementById("menu_settings");
                 Services.tm.dispatchToMainThread(() => menu.doCommand());
             """)
-            self.wait(lambda: asking() or firefox(), "Settings to open something")
+            self.wait(lambda: showing() or asking() or firefox(), "Settings to open something")
             self.assertFalse(firefox(), "Settings opened Firefox's settings, in a Firefox window")
-            self.assertTrue(asking())
 
         # A page is on show, a task is running and a reply is half typed.
         server.says = f"Noted. See [the garden]({server.api.replace('/v1', '/garden')})."
@@ -8912,22 +8939,30 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             before = place()
             self.assertEqual((before["text"], before["open"]), ("and a tree", ["Name a flower"]))
             self.assertNotEqual(before["status"], "idle", "the task must still be running")
-            for close in ("Not now", "Escape"):
+            for close in ("Done", "Escape", "Change"):
                 with self.subTest(width=width, close=close):
                     settings()
-                    self.screenshot(m, f"{self._testMethodName}-{width}-{close.split()[0].lower()}")
+                    self.assertTrue(showing())
+                    self.wait(faded_in, "it to fade in")
+                    self.screenshot(m, f"{self._testMethodName}-{width}-{close.lower()}")
                     if close == "Escape":
-                        self.real_type(m, "[data-testid=choice-otari]", Keys.ESCAPE)
+                        self.real_type(m, "[data-testid=settings-done]", Keys.ESCAPE)
+                    elif close == "Done":
+                        self.real_click(m, "[data-testid=settings-done]")
                     else:
+                        self.real_click(m, "[data-testid=settings-ai] button")
+                        self.wait(asking, "the question about the AI")
                         self.real_click(m, "[data-testid=choice-cancel]")
-                    self.wait(lambda: not asking(), f"{close} to close it")
+                    self.wait(lambda: not showing() and not asking(), f"{close} to close it")
                     self.settled(place, "the window")
                     self.assertEqual(place(), before)
             self.screenshot(m, f"{self._testMethodName}-{width}-back")
         self.assertEqual(len(self.chats(server)), 2, "no task is started again")
 
-        # Already up, with an address half typed.
+        # The question about the AI is already up, with an address half typed.
         settings()
+        self.real_click(m, "[data-testid=settings-ai] button")
+        self.wait(asking, "the question")
         self.real_click(m, "[data-testid=choice-otari]")
         address = lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value")
         self.wait(address, "the address")
@@ -8935,7 +8970,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         typed = address()
         settings()
         time.sleep(0.5)
-        self.assertEqual(address(), typed, "asking again must leave what's typed")
+        self.assertEqual((address(), showing()), (typed, False), "Settings must leave what's typed")
         self.real_click(m, "[data-testid=choice-cancel]")
         self.wait(lambda: not asking(), "the question to go")
         self.assertEqual(place(), before)
@@ -8947,7 +8982,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: said().count("Noted.") == 2, "both answers")
         self.assertEqual(place()["text"], "and a tree")
 
-        # No window open: one opens, asking.
+        # No window open: one opens, with Settings.
         m.execute_script("""
             const hidden = Services.appShell.hiddenDOMWindow;
             const menu = hidden.document.getElementById("menu_settings");
@@ -8963,15 +8998,175 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             for handle in m.chrome_window_handles:
                 try:
                     m.switch_to_window(handle)
-                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and asking():
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and showing():
                         return True
                 except errors.MarionetteException:
                     pass  # still opening or closing
             return False
         # A saved online model asks its own question first, over the window.
-        self.wait(reopened, "a new window, asking", timeout=30)
+        self.wait(reopened, "a new window, with Settings", timeout=30)
         self.assertFalse(firefox())
         self.screenshot(m, f"{self._testMethodName}-new-window")
+
+    def open_settings(self, m):
+        m.execute_script("""
+            const {skinkLinks} = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+            const links = skinkLinks(window);
+            links.settings = true;
+            links.ready?.();
+        """)
+        self.wait(lambda: m.execute_script("""
+            const page = document.querySelector('[data-testid=settings]');
+            return !!page?.open && getComputedStyle(page).opacity === "1";"""), "Settings, faded in")
+
+    def setting(self, m, name):
+        """A line's words, what it warns of, and its button's words."""
+        return m.execute_script("""
+            const line = document.querySelector(`[data-testid=settings-${arguments[0]}]`), [words, note] = line.querySelectorAll("p");
+            return [words.innerText, note.innerText, line.querySelector("button")?.innerText ?? null];
+        """, script_args=[name])
+
+    def test_settings_sign_out_of_otari(self):
+        """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
+        tasks stay. A sign-out Otari doesn't answer changes nothing, and says so."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        saved = lambda: m.execute_script('return Services.prefs.getStringPref("skink.otari.providers", "[]")')
+        choice = lambda: m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")')
+        asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
+        ended = lambda: [parse_qs(r["body"])["token"][0] for r in server.requests if r["path"] == "/v1/oauth/apps/revoke"]
+        state = lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state")
+        where = server.api.split("/")[2]
+
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "otari") == ["Not signed in", "", None], "nobody signed in")
+        self.assertEqual(self.setting(m, "ai"), ["Not chosen", "", "Change"])
+        self.real_click(m, "[data-testid=settings-ai] button")
+        self.pick_otari(m, server)
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "Otari", "Otari to be in use")
+        self.add_item(m, "water the plants")
+        self.wait(lambda: self.chats(server), "the task to run")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to finish")
+
+        # Otari doesn't answer.
+        server.refuse_revokes = 9
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=820)
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, "otari") == [
+                f"Signed in at {where}. If you sign out, Skink asks where its AI should run.", "", "Sign out"], "who is signed in")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+            places = lambda: m.execute_script("""
+                return [...document.querySelectorAll("[data-testid=settings] :is(h3, button)")].map(part => {
+                  const {x, y, height} = part.getBoundingClientRect();
+                  return [part.localName, x, y, height].map(value => typeof value === "number" ? Math.round(value) : value);
+                });""")
+            before = places()
+            self.real_click(m, "[data-testid=settings-otari] button")
+            self.wait(lambda: "still signed in" in self.setting(m, "otari")[1], "why it didn't work", timeout=40)
+            self.assertEqual(self.setting(m, "otari")[2], "Sign out")
+            self.screenshot(m, f"{self._testMethodName}-{width}-failed")
+            self.assertEqual(places(), before, "the note moves nothing")
+            self.assertEqual(m.execute_script("""
+                return [...document.querySelectorAll("[data-testid=settings-otari] p")].map(line => line.checkVisibility({visibilityProperty: true}));"""),
+                [False, True], "the note takes the place of the words")
+            self.assertEqual((choice(), state(), asking()), ("--gateway", "ready", False))
+            self.assertIn(where, saved())
+            self.real_click(m, "[data-testid=settings-done]")
+        m.set_window_rect(width=1280, height=820)
+
+        # It does.
+        server.refuse_revokes = 0
+        before = len(ended())
+        self.open_settings(m)
+        self.assertEqual(self.setting(m, "otari")[1], "", "last time's trouble is gone")
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(asking, "the question about the AI", timeout=30)
+        self.assertEqual(ended()[before:], ["a-key"])
+        self.assertEqual((saved(), choice()), ("[]", ""))
+        self.screenshot(m, f"{self._testMethodName}-out")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: state() == "ready", "an agent for the list", timeout=30)
+        self.assertEqual([row["name"] for row in self.rows(m)], ["water the plants"], "signing out keeps the tasks")
+        self.add_item(m, "fold the laundry")
+        self.wait(lambda: "fold the laundry" in [row["name"] for row in self.rows(m)], "the list to go on working")
+        self.assertEqual(len(self.chats(server)), 1, "nothing more goes there")
+
+    def test_settings_sign_out_of_another_otari(self):
+        """The one Skink's AI doesn't run on goes alone. The page says when web searches use a sign-in."""
+        one, two = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, one, "one-key", use="chat")
+        self.sign_in(m, two, "two-key")
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            Services.prefs.setStringPref("skink.agent.model", "--gateway");
+        """, script_args=[one.api])
+        self.open_settings(m)
+        lines = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=settings-otari]")].map(line => [line.querySelector("p").innerText, line.querySelector("button")?.ariaLabel]);""")
+        at = lambda server: server.api.split("/")[2]
+        self.wait(lambda: lines() == [
+            [f"Signed in at {at(two)}. Skink also searches the web with it.", f"Sign out of Otari at {at(two)}"],
+            [f"Signed in at {at(one)}. If you sign out, Skink asks where its AI should run.", f"Sign out of Otari at {at(one)}"]], "both")
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(lambda: len(lines()) == 1, "one to go", timeout=30)
+        self.assertIn(at(one), lines()[0][0])
+        self.assertEqual([len([r for r in s.requests if r["path"].endswith("/revoke")]) for s in (one, two)], [0, 1])
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=settings]').open"), "the page stays")
+        self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model")'), "--gateway")
+
+        # Another window signed out of the last one, and this page still shows it.
+        m.execute_script('Services.prefs.setStringPref("skink.otari.providers", "[]")')
+        self.assertEqual(len(lines()), 1)
+        self.assertIn(at(one), lines()[0][0])
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", timeout=30)
+        self.assertEqual(self.setting(m, "otari"), ["Not signed in", "", None], "and nothing untrue about Otari")
+        self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
+
+    def test_settings_default_browser(self):
+        """What the system says, asked again when the window gets the keyboard back. The system's own setting is never touched here."""
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const {ShellService} = ChromeUtils.importESModule("moz-src:///browser/components/shell/ShellService.sys.mjs");
+            window.system = {isDefault: false, asked: 0};
+            ShellService.isDefaultBrowserAsync = async () => window.system.isDefault;
+            ShellService.setDefaultBrowser = () => void window.system.asked++;
+        """)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "browser") == ["Links open in another browser.", "", "Use Skink"], "the answer")
+        self.real_click(m, "[data-testid=settings-browser] button")
+        self.wait(lambda: m.execute_script("return window.system.asked") == 1, "the system to be asked")
+        self.assertEqual(self.setting(m, "browser")[2], "Use Skink", "it isn't so until the person says yes to the system")
+        m.execute_script("window.system.isDefault = true; window.dispatchEvent(new FocusEvent('focus'));")
+        self.wait(lambda: self.setting(m, "browser") == ["Links open in Skink.", "", None], "the change")
+        cut_off = lambda: m.execute_script("""
+            const page = document.querySelector("[data-testid=settings]"), out = [];
+            if (page.scrollWidth > page.clientWidth) out.push("the page scrolls sideways");
+            for (const part of page.querySelectorAll("h2, h3, p, button")) {
+              const words = document.createRange();
+              words.selectNodeContents(part);
+              const {left, right} = words.getBoundingClientRect();
+              if (left < 0 || right > innerWidth) out.push(part.textContent);
+            }
+            return out;""")
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the colors")
+            for width in (1280, 390):
+                m.set_window_rect(width=width, height=820)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+                self.assertEqual(cut_off(), [], f"nothing is cut off at {width}px")
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        # A name with nowhere to break, on a line with a button.
+        m.execute_script("document.querySelector('[data-testid=settings-ai] p').firstChild.data = 'a.very.long.name.'.repeat(5) + '@example.org'")
+        self.assertEqual(cut_off(), [], "a long name")
+        self.screenshot(m, f"{self._testMethodName}-390-long")
 
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
@@ -9377,6 +9572,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)  # its own start would ask too, as in choose_in_old_ui
         baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
