@@ -1112,6 +1112,8 @@
 }
 
 .skink-pane-root .skink-steps button {
+  /* Over the steps below it, which can't be pressed. */
+  position: relative;
   display: flex;
   align-items: center;
   max-width: 100%;
@@ -1755,10 +1757,11 @@
       font-size: 13px;
     }
 
-    /* Easy to press, without a gap above or below it. */
+    /* Easy to press, without a gap below it. It stops where the answer ends,
+       which can have a link in its last line. */
     & .skink-pane-root .skink-steps button {
-      margin-block: -13px -12px;
-      padding-block: 13px 12px;
+      margin-block: -7px -18px;
+      padding-block: 7px 18px;
     }
 
     & [data-testid="composer"] {
