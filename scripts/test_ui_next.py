@@ -2213,6 +2213,9 @@ class UINext(unittest.TestCase):
         self.run_item(m, f"open http://127.0.0.1:{port}/a.html?q=1")
         self.wait(lambda: shown() == f"http://127.0.0.1:{port}/a.html?q=1", "the page's address")
         go = lambda url: m.execute_script("""
+            // The person's own doing, not Skink's: some of these are local.
+            const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.release(window.skinkPaneHost.selected());
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
                 { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
         """, script_args=[url])
