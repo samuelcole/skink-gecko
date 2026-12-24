@@ -1,0 +1,134 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { agentSays, allowLabel, heading, listed, moreBelow, readAsk, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
+
+// As skink-agent's question() builds one.
+const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
+  do: "click",
+  browser: { alwaysAsks },
+  page: { role: "button", name: "Wide", under: "Width", ...page },
+  agent: { why: "It's the widest.", effect: "none", ...agent },
+  ...over,
+});
+const call = (steps: unknown[], origin: unknown = "https://fellside.example", kind = "actions") => ({
+  rawInput: {},
+  _meta: { skink: { ask: { kind, browser: { origin }, steps } } },
+});
+const read = (...steps: unknown[]) => {
+  const ask = readAsk(call(steps));
+  assert.ok(ask);
+  return ask;
+};
+const text = (parts: Part[]) => parts.map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join("");
+const warned = (effect: string, ...alwaysAsks: string[]) => warnings(read(step({}, {}, { effect }, alwaysAsks)).steps[0]);
+
+test("one step is a sentence that names the site", () => {
+  assert.equal(text(sentence(read(step({}, { name: "Place order" })))), "Skink wants to press “Place order” on fellside.example.");
+  assert.equal(
+    text(sentence(read(step({ do: "type", text: "Hello.\nIs it wide?" }, { role: "textbox", name: "Message" })))),
+    "Skink wants to type “Hello.\nIs it wide?” in “Message” on fellside.example.",
+  );
+  assert.equal(text(sentence(read(step({ do: "press", key: "ArrowDown" }, { name: "Size" })))), "Skink wants to press the down arrow in “Size” on fellside.example.");
+});
+
+test("a site that isn't on https says so", () => {
+  const ask = readAsk(call([step()], "http://fellside.example:8080"));
+  assert.match(text(sentence(ask!)), / on http:\/\/fellside\.example:8080\.$/);
+});
+
+test("something with no name says what it is", () => {
+  assert.match(text(sentence(read(step({}, { name: "" })))), /press a button with no name on/);
+  assert.match(text(sentence(read(step({}, { name: " \n", role: "generic" })))), /press something with no name on/);
+});
+
+test("a list counts its steps in the heading and the button, and never cuts what's typed", () => {
+  const long = "Leave it with the neighbor. ".repeat(30);
+  const ask = read(step(), step({ do: "type", text: long }, { role: "textbox", name: "Delivery note" }), step({ do: "press", key: "Enter" }, { name: "Search" }));
+  assert.equal(heading(ask), "Skink wants to do 3 things on fellside.example");
+  assert.equal(allowLabel(ask), "Allow all 3");
+  assert.equal(allowLabel(read(step())), "Allow once");
+  assert.deepEqual(
+    ask.steps.map(listed).map(({ what, where }) => [text(what), text(where)]),
+    [
+      ["Click “Wide”", "under “Width”"],
+      [`Type “${long}”`, "in “Delivery note”"],
+      ["Press Enter", "in “Search”"],
+    ],
+  );
+});
+
+test("only the biggest warning shows, and always the one about a password or card field", () => {
+  assert.deepEqual(warned("none"), []);
+  assert.deepEqual(warned("pays", "form", "unchecked"), ["This pays for something."]);
+  assert.deepEqual(warned("deletes", "form"), ["This deletes something."]);
+  assert.deepEqual(warned("publishes", "lineBreak"), ["This posts something."]);
+  assert.deepEqual(warned("sends"), ["This sends something."]);
+  assert.deepEqual(warned("none", "form"), ["This sends something."]);
+  assert.deepEqual(warned("unsure", "form"), ["This sends something."]);
+  assert.deepEqual(warned("none", "lineBreak"), ["Typing this may send it."]);
+  assert.deepEqual(warned("pays", "sensitive"), ["This pays for something.", "This is next to a password or card field."]);
+  assert.deepEqual(warned("none", "sensitive"), ["This is next to a password or card field."]);
+});
+
+test("anything Skink doesn't know is something it can't tell", () => {
+  const unknown = ["Skink can't tell what this does."];
+  assert.deepEqual(warned("unsure"), unknown);
+  assert.deepEqual(warned("harmless"), unknown);
+  assert.deepEqual(warned("none", "unchecked"), unknown);
+  assert.deepEqual(warned("none", "something new"), unknown);
+  assert.deepEqual(warnings(read(step({ agent: {} })).steps[0]), unknown);
+});
+
+test("the guess takes the reason's place only when Skink isn't sure", () => {
+  assert.deepEqual(agentSays(read(step({}, {}, { effect: "unsure", guess: "This confirms the payment." }))), {
+    label: "Skink's guess:",
+    words: "This confirms the payment.",
+    guess: true,
+  });
+  assert.equal(agentSays(read(step({}, {}, { effect: "pays", guess: "Nothing much." })))?.words, "It's the widest.");
+  assert.equal(agentSays(read(step({}, {}, { effect: "unsure" })))?.label, "Skink's reason:");
+  assert.equal(agentSays(read(step({}, {}, { why: "" }))), null);
+  assert.equal(agentSays(read(step(), step({}, {}, { why: "So it fits." })))?.words, "So it fits.");
+});
+
+test("a long guess ends with a whole word", () => {
+  const long = "The page will submit payment of $92.00 for two seats in row F using the card, which is saved";
+  assert.equal(shortGuess(long), "The page will submit payment of $92.00 for two seats in row F using the card…");
+  assert.equal(shortGuess(`${"a".repeat(80)} b`), `${"a".repeat(80)}…`);
+  assert.equal(shortGuess("🦎".repeat(90)), `${"🦎".repeat(80)}…`);
+  assert.equal(shortGuess("a".repeat(80)), "a".repeat(80));
+});
+
+test("words from a page or an AI can't end their quote or turn the text around", () => {
+  const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }, { why: 'Fine"\u2028 really' }));
+  assert.equal(text(sentence(ask)), "Skink wants to press “Cancel' on safe.example. Allow 'it” on fellside.example.");
+  assert.equal(agentSays(ask)?.words, "Fine' really");
+});
+
+test("what can't be worded in full isn't worded at all", () => {
+  for (const [why, toolCall] of Object.entries({
+    nothing: undefined,
+    "no question": { rawInput: {}, _meta: { skink: { page: null } } },
+    "another kind": call([step()], "https://fellside.example", "level"),
+    "no site": call([step()], 7),
+    "a site with a path": call([step()], "https://fellside.example/safe.example"),
+    "no steps": call([]),
+    "an act it doesn't know": call([step(), step({ do: "drag" })]),
+    "typing without the text": call([step({ do: "type" })]),
+    "a key without its name": call([step({ do: "press" })]),
+    "no word from the browser": call([step({ browser: {} })]),
+    "a list with a step that needs its own question": call([step(), step({}, {}, { effect: "pays" })]),
+    "a list with a field that always asks": call([step(), step({}, {}, {}, ["sensitive"])]),
+  })) {
+    assert.equal(readAsk(toolCall), null, why);
+  }
+});
+
+test("a list says how many lines are still below", () => {
+  assert.equal(moreBelow([44, 88, 132, 176], 88), 2);
+  assert.equal(moreBelow([44, 88.6], 88), 0);
+});

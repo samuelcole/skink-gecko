@@ -24,6 +24,8 @@ import { boxTravels } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
+import { allowLabel, readAsk } from "./pageAsk.ts";
+import { PageQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
@@ -359,7 +361,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }) {
+function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -380,7 +382,7 @@ function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }
   }, []);
   return (
     <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
-      Allow once
+      {label}
     </button>
   );
 }
@@ -403,6 +405,7 @@ function PermissionPrompt({
   if (request?.requestId !== waiting.requestId) return null;
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const ask = readAsk(request.toolCall);
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -413,21 +416,27 @@ function PermissionPrompt({
   return (
     <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
       <div className="skink-permission-scroll">
-        <p role="alert">
-          {page ? (
-            <>
-              The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
-            </>
-          ) : (
-            <>
-              The agent wants to run <strong>{waiting.title}</strong>.
-            </>
-          )}
-        </p>
-        {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
+        {ask ? (
+          <PageQuestion ask={ask} />
+        ) : (
+          <>
+            <p role="alert">
+              {page ? (
+                <>
+                  The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
+                </>
+              ) : (
+                <>
+                  The agent wants to run <strong>{waiting.title}</strong>.
+                </>
+              )}
+            </p>
+            {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
+          </>
+        )}
       </div>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
           Deny
         </button>

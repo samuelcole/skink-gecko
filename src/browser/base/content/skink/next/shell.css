@@ -1176,6 +1176,74 @@
   font: 13px / 18px var(--sans);
 }
 
+/* What Skink wants to do on a page. */
+.skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
+  font-weight: 600;
+}
+
+.skink-ask :is(.skink-ask-warning, .skink-ask-says) {
+  margin-block-start: 4px;
+}
+
+/* What would be typed keeps its line breaks. */
+.skink-ask bdi {
+  white-space: pre-wrap;
+}
+
+.skink-ask .skink-ask-says:not([data-guess]) {
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* About four steps show; the rest scroll. */
+.skink-ask-steps {
+  max-height: 176px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  list-style: none;
+  counter-reset: step;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.skink-ask-steps li {
+  position: relative;
+  counter-increment: step;
+  padding: 4px 0 4px 24px;
+  overflow-wrap: anywhere;
+}
+
+.skink-ask-steps li::before {
+  content: counter(step);
+  position: absolute;
+  inset-inline-start: 0;
+  width: 16px;
+  color: var(--quiet);
+  text-align: end;
+}
+
+.skink-ask-steps small {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.skink-permission .skink-ask-more {
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.skink-permission .skink-ask-more[data-none] {
+  border-color: transparent;
+}
+
 .skink-permission-actions {
   flex: none;
   display: flex;
@@ -1189,6 +1257,57 @@
 .skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
   height: auto;
   min-height: 32px;
+}
+
+/* How far Skink may go on the site that's open. */
+.skink-site {
+  flex: none;
+}
+
+.skink-pane-root .skink-site-line {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  height: 32px;
+  padding: 0;
+  color: var(--quiet);
+  font: 12px / 18px var(--sans);
+  white-space: nowrap;
+}
+
+.skink-site-line span {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.skink-site-line strong {
+  flex: none;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Up while the slider is closed, down while it's open. */
+.skink-site-line::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 4px 2px 0 9px;
+  border: solid currentColor;
+  border-width: 1.3px 0 0 1.3px;
+  rotate: 45deg;
+}
+
+.skink-site-line[aria-expanded="true"]::after {
+  margin-block-start: -3px;
+  rotate: 225deg;
+}
+
+.skink-site-line[aria-disabled]::after {
+  visibility: hidden;
 }
 
 /* --- The reply --------------------------------------------------------- */

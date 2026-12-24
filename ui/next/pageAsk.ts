@@ -1,0 +1,170 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/** What Skink wants to do on a page, read from the agent's question and put
+ * into words. The page's words and the AI's are always quoted, so neither can
+ * pass for the window's own. */
+
+/** The window's own words, or someone else's to put in quotes. */
+export type Part = string | { quote: string };
+
+export interface AskedStep {
+  act: "click" | "type" | "press";
+  /** What would be typed, exactly. */
+  text: string;
+  key: string;
+  role: string;
+  name: string;
+  under: string;
+  why: string;
+  effect: string;
+  guess: string;
+  alwaysAsks: string[];
+}
+
+export interface PageAsk {
+  site: string;
+  steps: AskedStep[];
+}
+
+const MOST_GUESS = 80;
+
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** Someone else's words on one line, without the marks that could end the
+ * quote around them or turn the text beside them around. */
+function plain(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .replace(/[“”„‟"]/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function readStep(value: unknown): AskedStep | null {
+  const step = record(value);
+  const act = step.do;
+  if (act !== "click" && act !== "type" && act !== "press") return null;
+  if (act === "type" && typeof step.text !== "string") return null;
+  if (act === "press" && !plain(step.key)) return null;
+  const { alwaysAsks } = record(step.browser);
+  if (!Array.isArray(alwaysAsks)) return null;
+  const page = record(step.page);
+  const agent = record(step.agent);
+  return {
+    act,
+    text: act === "type" ? (step.text as string) : "",
+    key: act === "press" ? plain(step.key) : "",
+    role: plain(page.role),
+    name: plain(page.name),
+    under: plain(page.under),
+    why: plain(agent.why),
+    effect: typeof agent.effect === "string" ? agent.effect : "unsure",
+    guess: plain(agent.guess),
+    alwaysAsks: alwaysAsks.map(String),
+  };
+}
+
+const asksAlone = (step: AskedStep) => step.effect !== "none" || step.alwaysAsks.length > 0;
+
+/** The question in a permission request's tool call, or null when it isn't one
+ * this can word in full. The caller then shows everything as it came. */
+export function readAsk(toolCall: unknown): PageAsk | null {
+  const ask = record(record(record(record(toolCall)._meta).skink).ask);
+  const { origin } = record(ask.browser);
+  if (ask.kind !== "actions" || typeof origin !== "string" || !/^https?:\/\/[^\s/]+$/.test(origin)) return null;
+  if (!Array.isArray(ask.steps) || !ask.steps.length) return null;
+  const steps = ask.steps.map(readStep);
+  if (!steps.every(step => step !== null)) return null;
+  // A list has no warnings. The agent never puts such a step in one.
+  if (steps.length > 1 && steps.some(asksAlone)) return null;
+  return { site: origin.replace(/^https:\/\//, ""), steps };
+}
+
+const ROLES: Record<string, string> = {
+  button: "a button",
+  link: "a link",
+  checkbox: "a checkbox",
+  radio: "a choice",
+  combobox: "a menu",
+  menuitem: "a menu item",
+  tab: "a tab",
+  textbox: "a field",
+  searchbox: "a search field",
+};
+
+/** The thing on the page, by its own name if it has one. */
+const thing = (step: AskedStep): Part => (step.name ? { quote: step.name } : `${ROLES[step.role] ?? "something"} with no name`);
+
+const KEYS: Record<string, string> = { ArrowUp: "the up arrow", ArrowDown: "the down arrow", ArrowLeft: "the left arrow", ArrowRight: "the right arrow" };
+const keyName = (key: string) => KEYS[key] ?? key;
+
+/** One step on its own, as a sentence. */
+export function sentence({ site, steps: [step] }: PageAsk): Part[] {
+  const doing: Part[] =
+    step.act === "type"
+      ? ["type ", { quote: step.text }, " in ", thing(step)]
+      : step.act === "press"
+        ? [`press ${keyName(step.key)} in `, thing(step)]
+        : ["press ", thing(step)];
+  return ["Skink wants to ", ...doing, ` on ${site}.`];
+}
+
+export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do ${steps.length} things on ${site}`;
+
+/** A step's line in a list, and the quieter line that says where it is. */
+export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
+  const under: Part[] = step.under ? ["under ", { quote: step.under }] : [];
+  if (step.act === "type") return { what: ["Type ", { quote: step.text }], where: ["in ", thing(step)] };
+  if (step.act === "press") return { what: [`Press ${keyName(step.key)}`], where: ["in ", thing(step)] };
+  return { what: ["Click ", thing(step)], where: under };
+}
+
+const CLAIMS: [string, string][] = [
+  ["pays", "This pays for something."],
+  ["deletes", "This deletes something."],
+  ["publishes", "This posts something."],
+  ["sends", "This sends something."],
+];
+
+/** Why a step gets a question of its own: only the biggest reason, and always
+ * the one about a password or card field. */
+export function warnings(step: AskedStep): string[] {
+  const asks = new Set(step.alwaysAsks);
+  const beside = asks.delete("sensitive");
+  let biggest = CLAIMS.find(([effect]) => effect === step.effect)?.[1];
+  if (!biggest && asks.has("form")) biggest = "This sends something.";
+  if (!biggest && asks.has("lineBreak")) biggest = "Typing this may send it.";
+  if (!biggest && (step.effect !== "none" || asks.size)) biggest = "Skink can't tell what this does.";
+  return [...(biggest ? [biggest] : []), ...(beside ? ["This is next to a password or card field."] : [])];
+}
+
+/** At most about 80 characters, ending with a whole word. */
+export function shortGuess(guess: string): string {
+  const characters = [...guess];
+  if (characters.length <= MOST_GUESS) return guess;
+  const cut = characters.slice(0, MOST_GUESS).join("");
+  const word = /\s/.test(characters[MOST_GUESS]) ? cut : cut.replace(/\s+\S*$/, "");
+  return `${word.replace(/[\s.,;:!?–—-]+$/, "")}…`;
+}
+
+/** What the AI says about it: its guess when it isn't sure what a step does,
+ * and otherwise its reason. For a list it's the last step's reason, which is
+ * the one the others lead up to. */
+export function agentSays({ steps }: PageAsk): { label: string; words: string; guess: boolean } | null {
+  const last = steps[steps.length - 1];
+  if (last.effect !== "none" && !CLAIMS.some(([effect]) => effect === last.effect) && last.guess) {
+    return { label: "Skink's guess:", words: shortGuess(last.guess), guess: true };
+  }
+  return last.why ? { label: "Skink's reason:", words: last.why, guess: false } : null;
+}
+
+export const allowLabel = ({ steps }: PageAsk): string => (steps.length > 1 ? `Allow all ${steps.length}` : "Allow once");
+
+/** How many of a list's lines end below what's on show. Half a pixel of
+ * rounding doesn't hide one. */
+export const moreBelow = (bottoms: number[], shownTo: number): number => bottoms.filter(bottom => bottom > shownTo + 1).length;
