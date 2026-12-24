@@ -283,10 +283,10 @@ Anything big gets a question of its own, with Allow once and Deny, and one line 
 
 - "This pays for something."
 - "This posts something."
-- "This sends something." Also when a form is being sent and Skink didn't say what it does.
+- "This sends something." Also when Skink calls a step harmless but it sends a form.
 - "This deletes something."
 - "Typing this may send it." For typed text with a new line in it.
-- "Skink can't tell what this does." Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink can't tell what this does." Also when it sends a form and Skink isn't sure what for. Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 

@@ -68,7 +68,7 @@ test("only the biggest warning shows, and always the one about a password or car
   assert.deepEqual(warned("publishes", "lineBreak"), ["This posts something."]);
   assert.deepEqual(warned("sends"), ["This sends something."]);
   assert.deepEqual(warned("none", "form"), ["This sends something."]);
-  assert.deepEqual(warned("unsure", "form"), ["This sends something."]);
+  assert.deepEqual(warned("unsure", "form", "lineBreak"), ["Skink can't tell what this does."]);
   assert.deepEqual(warned("none", "lineBreak"), ["Typing this may send it."]);
   assert.deepEqual(warned("pays", "sensitive"), ["This pays for something.", "This is next to a password or card field."]);
   assert.deepEqual(warned("none", "sensitive"), ["This is next to a password or card field."]);

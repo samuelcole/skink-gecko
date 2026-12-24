@@ -1812,6 +1812,28 @@
       line-height: 22px;
     }
 
+    & .skink-ask .skink-ask-says:not([data-guess]),
+    & .skink-ask-steps small {
+      font-size: 13px;
+      line-height: 19px;
+    }
+
+    /* About three steps show, above the page's own bar. */
+    & .skink-ask-steps {
+      max-height: 141px;
+      font-size: 15px;
+      line-height: 20px;
+    }
+
+    & .skink-permission .skink-ask-more {
+      font-size: 13px;
+    }
+
+    & .skink-pane-root .skink-site-line {
+      height: 44px;
+      font-size: 14px;
+    }
+
     & [data-testid="composer"] {
       margin: 0;
       border-radius: 12px;

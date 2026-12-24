@@ -131,15 +131,19 @@ const CLAIMS: [string, string][] = [
   ["sends", "This sends something."],
 ];
 
+const UNSURE = "Skink can't tell what this does.";
+
 /** Why a step gets a question of its own: only the biggest reason, and always
  * the one about a password or card field. */
 export function warnings(step: AskedStep): string[] {
   const asks = new Set(step.alwaysAsks);
   const beside = asks.delete("sensitive");
   let biggest = CLAIMS.find(([effect]) => effect === step.effect)?.[1];
+  // When Skink isn't sure, sending may be the least of it.
+  if (!biggest && step.effect !== "none") biggest = UNSURE;
   if (!biggest && asks.has("form")) biggest = "This sends something.";
   if (!biggest && asks.has("lineBreak")) biggest = "Typing this may send it.";
-  if (!biggest && (step.effect !== "none" || asks.size)) biggest = "Skink can't tell what this does.";
+  if (!biggest && asks.size) biggest = UNSURE;
   return [...(biggest ? [biggest] : []), ...(beside ? ["This is next to a password or card field."] : [])];
 }
 
