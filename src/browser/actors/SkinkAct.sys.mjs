@@ -105,13 +105,39 @@ export function validStep(step) {
     (step?.do === "press" && Object.hasOwn(KEYS, step.key));
 }
 
+/** Moves a list to its next or previous choice that can be chosen. A real arrow key
+ * would open the list's menu on a Mac, over whatever the person is doing. */
+function pick(list, by) {
+  const { options } = list;
+  let to = list.selectedIndex + by;
+  while (options[to] && (options[to].disabled || options[to].parentNode.disabled || options[to].hidden)) to += by;
+  if (!options[to]) return false;
+  list.selectedIndex = to;
+  const win = list.ownerDocument.defaultView;
+  for (const type of ["input", "change"]) list.dispatchEvent(new win.Event(type, { bubbles: true, composed: type === "input" }));
+  return true;
+}
+
 /** Sends a key to one element. False if only a real keyboard would do: Tab
  * moves the focus, and editing keys work only in a field that has it. */
 function press(target, key) {
   if (key === "Tab") return false;
+  if (target.localName === "select") return key.startsWith("Arrow") && pick(target, ["ArrowDown", "ArrowRight"].includes(key) ? 1 : -1);
   const win = target.ownerDocument.defaultView;
-  const send = type => win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent(type,
-    { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
+  // Whether the page's own code took the key. Firefox also counts one it used itself.
+  const send = type => {
+    let taken = false;
+    const look = event => { taken = event.defaultPreventedByContent; };
+    const system = { mozSystemGroup: true };
+    win.addEventListener(type, look, system);
+    try {
+      win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent(type,
+        { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
+    } finally {
+      win.removeEventListener(type, look, system);
+    }
+    return taken;
+  };
   const chosen = () => target.type === "radio" ? target.checked : target.value;
   const before = chosen();
   // Firefox presses a button for a key only if it has the focus, so Skink does
@@ -122,9 +148,9 @@ function press(target, key) {
   const seen = () => { clicked = true; };
   if (presses) target.addEventListener("click", seen, { capture: true, once: true });
   try {
-    handled = !send("keydown");
+    handled = send("keydown");
     // Radio buttons move on the second event; nothing else needs it for an arrow.
-    if (!handled && (["Enter", "Space"].includes(key) || (target.type === "radio" && key.startsWith("Arrow")))) handled = !send("keypress");
+    if (!handled && (["Enter", "Space"].includes(key) || (target.type === "radio" && key.startsWith("Arrow")))) handled = send("keypress");
     send("keyup");
   } catch {
     return false; // it can't be sent into a component's own tree
@@ -137,8 +163,8 @@ function press(target, key) {
   }
   const edits = target.localName === "textarea" ? ["Enter", "Space", "Backspace", "Delete"] : ["Space", "Backspace", "Delete"];
   const field = target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type));
-  // An arrow in a list or radio group that changed nothing didn't work either.
-  const picks = key.startsWith("Arrow") && (target.localName === "select" || target.type === "radio");
+  // An arrow in a radio group that changed nothing didn't work either.
+  const picks = key.startsWith("Arrow") && target.type === "radio";
   const wrote = target.isContentEditable && ["Enter", "Space", "Backspace", "Delete"].includes(key);
   if (wrote) return handled; // only the page's own code could have acted on it
   return handled || !((field && edits.includes(key)) || picks) || chosen() !== before;
