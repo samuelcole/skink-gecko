@@ -10218,14 +10218,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         for did, act in (("scrolled", wheel), ("typed", lambda: key("a", "KeyA"))):
             with self.subTest(did):
                 results = ask(steps, act)
-                self.assertEqual(failed(results), [False, False, True, True, False], results)
-                for refused in results[2:4]:
+                self.assertEqual(failed(results), [False, True, True, True, False], results)
+                for refused in results[1:4]:
                     self.assertIn(f"They {did} on {base}/hours.html ", refused["text"])
                     self.assertIn("until they write again", refused["text"])
                     for secret in ("private", "title", "page words"):
                         self.assertNotIn(secret, refused["text"])
-                self.assertIn("slow page words", results[4]["text"])
-                self.assertEqual(showing(), base + "/slow.html")
+                self.assertIn("hours page words", results[4]["text"])
+                self.assertEqual(showing(), base + "/hours.html?private=1")
 
         # None of these is the person using the page: Skink's own scrolling, a modifier pressed alone.
         with self.subTest("not the person"):
