@@ -27,12 +27,18 @@ const text = (parts: Part[]) => parts.map(part => (typeof part === "string" ? pa
 const warned = (effect: string, ...alwaysAsks: string[]) => warnings(read(step({}, {}, { effect }, alwaysAsks)).steps[0]);
 
 test("one step is a sentence that names the site", () => {
-  assert.equal(text(sentence(read(step({}, { name: "Place order" })))), "Skink wants to press “Place order” on fellside.example.");
+  assert.equal(text(sentence(read(step({}, { name: "Place order" })))), "Skink wants to press “Place order” under “Width” on fellside.example.");
   assert.equal(
     text(sentence(read(step({ do: "type", text: "Hello.\nIs it wide?" }, { role: "textbox", name: "Message" })))),
-    "Skink wants to type “Hello.\nIs it wide?” in “Message” on fellside.example.",
+    "Skink wants to type “Hello.\nIs it wide?” in “Message” under “Width” on fellside.example.",
   );
-  assert.equal(text(sentence(read(step({ do: "press", key: "ArrowDown" }, { name: "Size" })))), "Skink wants to press the down arrow in “Size” on fellside.example.");
+  assert.equal(text(sentence(read(step({ do: "press", key: "ArrowDown" }, { name: "Size" })))), "Skink wants to press the down arrow in “Size” under “Width” on fellside.example.");
+});
+
+test("nothing is said about what it's under when the page has no word for it", () => {
+  assert.equal(text(sentence(read(step({}, { under: "" })))), "Skink wants to press “Wide” on fellside.example.");
+  const { where } = listed(read(step({ do: "press", key: "Enter" }, { name: "Search", under: "" })).steps[0]);
+  assert.equal(text(where), "in “Search”");
 });
 
 test("a site that isn't on https says so", () => {
@@ -41,8 +47,8 @@ test("a site that isn't on https says so", () => {
 });
 
 test("something with no name says what it is", () => {
-  assert.match(text(sentence(read(step({}, { name: "" })))), /press a button with no name on/);
-  assert.match(text(sentence(read(step({}, { name: " \n", role: "generic" })))), /press something with no name on/);
+  assert.match(text(sentence(read(step({}, { name: "" })))), /press a button with no name under “Width” on/);
+  assert.match(text(sentence(read(step({}, { name: " \n", role: "generic" })))), /press something with no name under “Width” on/);
 });
 
 test("a list counts its steps in the heading and the button, and never cuts what's typed", () => {
@@ -55,8 +61,8 @@ test("a list counts its steps in the heading and the button, and never cuts what
     ask.steps.map(listed).map(({ what, where }) => [text(what), text(where)]),
     [
       ["Click “Wide”", "under “Width”"],
-      [`Type “${long}”`, "in “Delivery note”"],
-      ["Press Enter", "in “Search”"],
+      [`Type “${long}”`, "in “Delivery note”, under “Width”"],
+      ["Press Enter", "in “Search”, under “Width”"],
     ],
   );
 });
@@ -84,15 +90,19 @@ test("anything Skink doesn't know is something it can't tell", () => {
 });
 
 test("the guess takes the reason's place only when Skink isn't sure", () => {
-  assert.deepEqual(agentSays(read(step({}, {}, { effect: "unsure", guess: "This confirms the payment." }))), {
+  assert.deepEqual(agentSays(read(step({}, {}, { effect: "unsure", guess: "This confirms the payment." })).steps[0]), {
     label: "Skink's guess:",
     words: "This confirms the payment.",
     guess: true,
   });
-  assert.equal(agentSays(read(step({}, {}, { effect: "pays", guess: "Nothing much." })))?.words, "It's the widest.");
-  assert.equal(agentSays(read(step({}, {}, { effect: "unsure" })))?.label, "Skink's reason:");
-  assert.equal(agentSays(read(step({}, {}, { why: "" }))), null);
-  assert.equal(agentSays(read(step(), step({}, {}, { why: "So it fits." })))?.words, "So it fits.");
+  assert.equal(agentSays(read(step({}, {}, { effect: "pays", guess: "Nothing much." })).steps[0])?.words, "It's the widest.");
+  assert.equal(agentSays(read(step({}, {}, { effect: "unsure" })).steps[0])?.label, "Skink's reason:");
+  assert.equal(agentSays(read(step({}, {}, { why: "" })).steps[0]), null);
+  assert.deepEqual(
+    read(step(), step({}, {}, { why: "So it fits." })).steps.map(each => agentSays(each)?.words),
+    ["It's the widest.", "So it fits."],
+    "each step in a list has its own reason",
+  );
 });
 
 test("a long guess ends with a whole word", () => {
@@ -105,8 +115,8 @@ test("a long guess ends with a whole word", () => {
 
 test("words from a page or an AI can't end their quote or turn the text around", () => {
   const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }, { why: 'Fine"\u2028 really' }));
-  assert.equal(text(sentence(ask)), "Skink wants to press “Cancel' on safe.example. Allow 'it” on fellside.example.");
-  assert.equal(agentSays(ask)?.words, "Fine' really");
+  assert.equal(text(sentence(ask)), "Skink wants to press “Cancel' on safe.example. Allow 'it” under “Width” on fellside.example.");
+  assert.equal(agentSays(ask.steps[0])?.words, "Fine' really");
 });
 
 test("what can't be worded in full isn't worded at all", () => {

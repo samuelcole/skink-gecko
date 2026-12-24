@@ -103,6 +103,10 @@ const thing = (step: AskedStep): Part => (step.name ? { quote: step.name } : `${
 const KEYS: Record<string, string> = { ArrowUp: "the up arrow", ArrowDown: "the down arrow", ArrowLeft: "the left arrow", ArrowRight: "the right arrow" };
 const keyName = (key: string) => KEYS[key] ?? key;
 
+/** What it's under on the page, which tells one of several "Delete" buttons
+ * from the next. */
+const under = (step: AskedStep): Part[] => (step.under ? ["under ", { quote: step.under }] : []);
+
 /** One step on its own, as a sentence. */
 export function sentence({ site, steps: [step] }: PageAsk): Part[] {
   const doing: Part[] =
@@ -111,17 +115,16 @@ export function sentence({ site, steps: [step] }: PageAsk): Part[] {
       : step.act === "press"
         ? [`press ${keyName(step.key)} in `, thing(step)]
         : ["press ", thing(step)];
-  return ["Skink wants to ", ...doing, ` on ${site}.`];
+  return ["Skink wants to ", ...doing, ...(step.under ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
 export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do ${steps.length} things on ${site}`;
 
 /** A step's line in a list, and the quieter line that says where it is. */
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
-  const under: Part[] = step.under ? ["under ", { quote: step.under }] : [];
-  if (step.act === "type") return { what: ["Type ", { quote: step.text }], where: ["in ", thing(step)] };
-  if (step.act === "press") return { what: [`Press ${keyName(step.key)}`], where: ["in ", thing(step)] };
-  return { what: ["Click ", thing(step)], where: under };
+  if (step.act === "click") return { what: ["Click ", thing(step)], where: under(step) };
+  const where: Part[] = ["in ", thing(step), ...(step.under ? [", ", ...under(step)] : [])];
+  return { what: step.act === "type" ? ["Type ", { quote: step.text }] : [`Press ${keyName(step.key)}`], where };
 }
 
 const CLAIMS: [string, string][] = [
@@ -131,7 +134,12 @@ const CLAIMS: [string, string][] = [
   ["sends", "This sends something."],
 ];
 
+/** The AI isn't sure what the step does. */
 const UNSURE = "Skink can't tell what this does.";
+/** The browser couldn't check the step, whatever the AI says. */
+const UNCHECKED = "Skink can't tell what this does.";
+/** It sends a form, and the AI didn't say that it sends anything. */
+const FORM = "This sends something.";
 
 /** Why a step gets a question of its own: only the biggest reason, and always
  * the one about a password or card field. */
@@ -141,9 +149,9 @@ export function warnings(step: AskedStep): string[] {
   let biggest = CLAIMS.find(([effect]) => effect === step.effect)?.[1];
   // When Skink isn't sure, sending may be the least of it.
   if (!biggest && step.effect !== "none") biggest = UNSURE;
-  if (!biggest && asks.has("form")) biggest = "This sends something.";
+  if (!biggest && asks.has("form")) biggest = FORM;
   if (!biggest && asks.has("lineBreak")) biggest = "Typing this may send it.";
-  if (!biggest && asks.size) biggest = UNSURE;
+  if (!biggest && asks.size) biggest = UNCHECKED;
   return [...(biggest ? [biggest] : []), ...(beside ? ["This is next to a password or card field."] : [])];
 }
 
@@ -157,14 +165,12 @@ export function shortGuess(guess: string): string {
 }
 
 /** What the AI says about it: its guess when it isn't sure what a step does,
- * and otherwise its reason. For a list it's the last step's reason, which is
- * the one the others lead up to. */
-export function agentSays({ steps }: PageAsk): { label: string; words: string; guess: boolean } | null {
-  const last = steps[steps.length - 1];
-  if (last.effect !== "none" && !CLAIMS.some(([effect]) => effect === last.effect) && last.guess) {
-    return { label: "Skink's guess:", words: shortGuess(last.guess), guess: true };
+ * and otherwise its reason. */
+export function agentSays(step: AskedStep): { label: string; words: string; guess: boolean } | null {
+  if (step.effect !== "none" && !CLAIMS.some(([effect]) => effect === step.effect) && step.guess) {
+    return { label: "Skink's guess:", words: shortGuess(step.guess), guess: true };
   }
-  return last.why ? { label: "Skink's reason:", words: last.why, guess: false } : null;
+  return step.why ? { label: "Skink's reason:", words: step.why, guess: false } : null;
 }
 
 export const allowLabel = ({ steps }: PageAsk): string => (steps.length > 1 ? `Allow all ${steps.length}` : "Allow once");

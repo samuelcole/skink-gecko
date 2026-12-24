@@ -1196,9 +1196,9 @@
   line-height: 17px;
 }
 
-/* About four steps show; the rest scroll. */
+/* Three steps and part of the next show; the rest scroll. */
 .skink-ask-steps {
-  max-height: 176px;
+  max-height: 212px;
   margin: 8px 0 0;
   padding: 0;
   overflow-y: auto;
@@ -1223,6 +1223,10 @@
   width: 16px;
   color: var(--quiet);
   text-align: end;
+}
+
+.skink-ask-steps .skink-ask-says {
+  margin: 0;
 }
 
 .skink-ask-steps small {
@@ -1818,9 +1822,9 @@
       line-height: 19px;
     }
 
-    /* About three steps show, above the page's own bar. */
+    /* Two steps and part of the next show, above the page's own bar. */
     & .skink-ask-steps {
-      max-height: 141px;
+      max-height: 168px;
       font-size: 15px;
       line-height: 20px;
     }

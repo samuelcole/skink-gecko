@@ -277,7 +277,7 @@ The reply: when a page opens beside a conversation that had none, the reply ease
 
 With a page open, a quiet line sits right above the reply: "On fellside.example · Ask me first". Pressing it opens the slider above it, so the line, the reply and Stop never move. A long site name loses its start, not its end, because the end says whose site it is. When Skink asks something, the slider opens with the question and stays open until it's answered, so Allow and Deny don't move either. With the conversation hidden, the step is at the right end of the address, and Stop is beside the icon that brings the conversation back. With no page there's no line. In settings, "Every site you haven't set" comes first, and it can only be You drive or Ask me first; under it are the sites that differ.
 
-**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes, and Skink's reason is labeled as its own.
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say, and has Skink's own reason, labeled as its own.
 
 Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
 

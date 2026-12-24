@@ -11,6 +11,18 @@ function Words({ parts }: { parts: Part[] }) {
   return parts.map((part, index) => <Fragment key={index}>{typeof part === "string" ? part : <bdi>“{part.quote}”</bdi>}</Fragment>);
 }
 
+/** The AI's reason or guess, labeled as its own. */
+function Says({ step }: { step: AskedStep }) {
+  const says = agentSays(step);
+  return (
+    says && (
+      <p data-testid="page-question-says" className="skink-ask-says" data-guess={says.guess || undefined}>
+        {says.label} <bdi>“{says.words}”</bdi>
+      </p>
+    )
+  );
+}
+
 function StepList({ steps }: { steps: AskedStep[] }) {
   const listRef = useRef<HTMLOListElement | null>(null);
   // Null when the whole list fits.
@@ -44,6 +56,7 @@ function StepList({ steps }: { steps: AskedStep[] }) {
                   <Words parts={where} />
                 </small>
               )}
+              <Says step={step} />
             </li>
           );
         })}
@@ -60,7 +73,6 @@ function StepList({ steps }: { steps: AskedStep[] }) {
 
 /** What Skink wants to do on a page. Allow and Deny belong to whoever shows it. */
 export function PageQuestion({ ask }: { ask: PageAsk }) {
-  const says = agentSays(ask);
   const several = ask.steps.length > 1;
   return (
     <div data-testid="page-question" className="skink-ask">
@@ -73,12 +85,7 @@ export function PageQuestion({ ask }: { ask: PageAsk }) {
             </p>
           ))}
       </div>
-      {several && <StepList steps={ask.steps} />}
-      {says && (
-        <p data-testid="page-question-says" className="skink-ask-says" data-guess={says.guess || undefined}>
-          {says.label} <bdi>“{says.words}”</bdi>
-        </p>
-      )}
+      {several ? <StepList steps={ask.steps} /> : <Says step={ask.steps[0]} />}
     </div>
   );
 }
