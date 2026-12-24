@@ -95,6 +95,27 @@ export function validStep(step) {
     (step?.do === "press" && Object.hasOwn(KEYS, step.key));
 }
 
+/** Sends a key to one element. False if only a real keyboard would do: Tab
+ * moves the focus, and editing keys work only in a field that has it. */
+function press(target, key) {
+  if (key === "Tab") return false;
+  const win = target.ownerDocument.defaultView;
+  const send = type => win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent(type,
+    { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
+  const before = target.value;
+  let handled;
+  try {
+    handled = !send("keydown");
+    if (!handled && ["Enter", "Space"].includes(key)) handled = !send("keypress");
+    send("keyup");
+  } catch {
+    return false; // it can't be sent into a component's own tree
+  }
+  const edits = target.localName === "textarea" ? ["Enter", "Space", "Backspace", "Delete"] : ["Space", "Backspace", "Delete"];
+  const field = target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type));
+  return handled || !(field && edits.includes(key)) || target.value !== before;
+}
+
 /**
  * Does one step. `taken()` says whether the person has used the page since it
  * began. Between the last look at the target and the action nothing is awaited,
@@ -133,23 +154,16 @@ export async function act(el, step, { expect, approved, taken, acting }) {
       for (const type of ["mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
       return { ok: true };
     }
-    target.focus({ preventScroll: true });
-    if (target.getRootNode().activeElement !== target) return no("unfocused");
-    // The page's own focus handler has run: look once more.
-    const changed = check();
-    if (changed) return no(changed);
+    // Nothing here takes the focus, in the page or the app: the person may be
+    // typing somewhere else, and none of it may land in a page.
     if (step.do === "type") {
       if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type)))) return no("not_text");
-      target.select();
-      if (target.getRootNode().activeElement !== target || secretField(target)) return no("unfocused");
-      return doc.execCommand("insertText", false, step.text) && target.value === step.text ? { ok: true } : no("failed");
+      target.setUserInput(step.text); // as Firefox's own autofill does
+      // Firefox sends this for an input that isn't focused, but not for a textarea.
+      if (target.localName === "textarea") target.dispatchEvent(new win.Event("change", { bubbles: true }));
+      return target.value === step.text ? { ok: true } : no("failed");
     }
-    const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
-    if (!doc.hasFocus() || !tip.beginInputTransactionForTests(win)) return no("unfocused");
-    const event = new win.KeyboardEvent("", { key: step.key === "Space" ? " " : step.key, code: step.key, keyCode: KEYS[step.key] });
-    tip.keydown(event);
-    tip.keyup(event);
-    return { ok: true };
+    return press(target, step.key) ? { ok: true } : no("needs_keyboard");
   } finally {
     acting(false);
   }
