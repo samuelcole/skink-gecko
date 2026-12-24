@@ -5892,7 +5892,7 @@ class UINext(unittest.TestCase):
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
               // It says Send only when there are words to send, so only its end is still.
-              send: (({left, top, width, height}) => ({ left: left + width, top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
