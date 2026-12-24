@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolCallView } from "../src/agent/task.ts";
-import { sortSteps, summary } from "./steps.ts";
+import { eachStep, sortSteps, summary } from "./steps.ts";
 
 let id = 0;
 const call = (title: string, over: Partial<ToolCallView> = {}): ToolCallView => ({ id: `tool-${id++}`, title: `pages__${title}`, kind: "other", status: "completed", ...over });
@@ -72,4 +72,25 @@ test("steps it has no words for are counted", () => {
   assert.equal(line("web_search", "webpane_open", "webpane_act", "webpane_act"), "Searched the web, opened a page and 2 more steps");
   assert.equal(line("webpane_read", "webpane_act"), "Read the page and 1 more step");
   assert.equal(line("webpane_act", "webpane_act"), "2 steps");
+});
+
+const act = (statuses: string[], over: Partial<ToolCallView> = {}) =>
+  call("webpane_act", { step: "Clicking “Pay”", steps: statuses.map((status, index) => ({ text: `Step ${index + 1}`, status })), ...over });
+const lines = (one: ToolCallView) => eachStep([one]).map(({ step }) => step);
+
+test("a call that did several things is a line for each", () => {
+  const { folded, shown } = sortSteps(eachStep([call("webpane_open"), act(["completed", "completed", "failed", "skipped"], { status: "failed" })]));
+  assert.equal(summary(folded), "Opened a page and 2 more steps");
+  assert.deepEqual(shown.map(({ step }) => step), ["Step 3", "Step 4"]);
+  const ids = [...folded, ...shown].map(each => each.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("the call has its own line while it's under way, or when nothing else says it failed", () => {
+  assert.deepEqual(lines(act(["completed"], { status: "in_progress" })), ["Step 1", "Clicking “Pay”"]);
+  assert.deepEqual(lines(act(["completed"], { status: "failed" })), ["Step 1", "Clicking “Pay”"]);
+  assert.deepEqual(lines(act(["completed"], { permission: "denied" })), ["Step 1", "Clicking “Pay”"]);
+  assert.deepEqual(lines(act(["completed"])), ["Step 1"]);
+  assert.deepEqual(lines(act(["completed", "skipped"], { status: "failed", permission: "denied" })), ["Step 1", "Step 2"]);
+  assert.deepEqual(lines(act([])), ["Clicking “Pay”"]);
 });

@@ -24,6 +24,20 @@ function madeUpFor(call: ToolCallView, later: ToolCallView[]): boolean {
   return (moved < 0 ? later : later.slice(0, moved)).some(next => same.includes(next.title) && worked(next));
 }
 
+/** Every step as a line of its own. A call that did several things is a line for
+ * each, and one for itself while it's under way or when it failed and none of
+ * them says so. */
+export function eachStep(calls: ToolCallView[]): ToolCallView[] {
+  return calls.flatMap(call => {
+    if (!call.steps?.length) return [call];
+    const { id, title, kind, steps } = call;
+    const parts = steps.map(({ text, status }, index) => ({ id: `${id}/${index}`, title, kind, status, step: text }));
+    const over = call.status === "completed" || call.status === "failed";
+    const told = worked(call) || steps.some(part => part.status !== "completed");
+    return over && told ? parts : [...parts, call];
+  });
+}
+
 /** A turn's steps: the ones that fold into one line, which worked or were made
  * up for, and the ones that never do. That's the one under way, and any that
  * failed for good, was refused, got no answer or was left to the person. */

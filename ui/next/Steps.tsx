@@ -4,7 +4,7 @@
 
 import { useId, useState } from "react";
 import type { ToolCallView } from "../src/agent/task.ts";
-import { sortSteps, summary } from "./steps.ts";
+import { eachStep, sortSteps, summary } from "./steps.ts";
 
 function Step({ call }: { call: ToolCallView }) {
   return (
@@ -19,7 +19,8 @@ function Step({ call }: { call: ToolCallView }) {
 export function Steps({ calls }: { calls: ToolCallView[] }) {
   const [open, setOpen] = useState(false);
   const list = useId();
-  const { folded, shown } = sortSteps(calls);
+  const all = eachStep(calls);
+  const { folded, shown } = sortSteps(all);
   const folds = folded.length > 1;
   return (
     <div className="skink-steps">
@@ -38,7 +39,7 @@ export function Steps({ calls }: { calls: ToolCallView[] }) {
         </>
       )}
       <ul>
-        {(folds ? shown : calls).map(call => (
+        {(folds ? shown : all).map(call => (
           <Step key={call.id} call={call} />
         ))}
       </ul>
