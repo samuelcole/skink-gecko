@@ -71,10 +71,24 @@ const LocalAddresses = {
   names: new WeakMap(), // browser -> each name the person gave, and whether it led here at first
   passed: new WeakMap(), // browser -> the local sites it has shown, but for those a page went to by itself
 
-  /** Before Skink opens `href`. `given`: the person gave that address. */
+  began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
+
+  /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
   opening(browser, href, given) {
     this.start();
-    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false });
+    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
+  },
+  /** The page in `old` crashed, and Skink opens its address again in `browser`. */
+  crashed(old, browser, url) {
+    for (const known of [this.passed, this.names]) if (known.has(old)) known.set(browser, known.get(old));
+    if (!this.loads.has(old) || !/^https?:/.test(url)) return;
+    const uri = Services.io.newURI(url);
+    this.opening(browser, uri.spec, this.wasShown(old, uri));
+  },
+  /** Skink's step back is over. Refused or not, it says nothing of the page that failed. */
+  wentBack(browser) {
+    const load = this.loads.get(browser);
+    if (load) load.refused = false;
   },
   /** "local", "name" for one that no public site can have, or false. */
   refused(browser) {
@@ -121,10 +135,13 @@ const LocalAddresses = {
     const { acted } = this.loads.get(browser) ?? {};
     return !!marked && (!acted || SkinkAgent.pressedAt.get(browser) > acted);
   },
-  /** The person goes back, forward or reloads, to `uri`. That much is theirs. */
-  moving(browser, uri) {
+  // The person goes back, forward or reloads. That much is theirs, and marked as
+  // such. It gets no pass of its own, since the page on show could use that
+  // first, as when the person then stays after all.
+  moving(browser) {
     const load = this.loads.get(browser);
-    if (load) this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted, to: uri?.asciiHostPort });
+    if (load) this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
+    SkinkAgent.pressedAt.set(browser, Date.now()); // choosing it is a press, however the menu was opened
   },
   /** The person opened something there. */
   release(browser) {
@@ -202,8 +219,15 @@ const LocalAddresses = {
     if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
-    const persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
-    const load = persons ? null : this.loads.get(browser);
+    // Settled when the load begins: a press while it's under way, before a
+    // redirect or an answer, is about something else.
+    let persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
+    if (!loadInfo.redirectChainIncludingInternalRedirects.length && this.began.get(browser)?.id !== subject.channelId) {
+      this.began.set(browser, { id: subject.channelId, persons });
+    }
+    persons &&= this.began.get(browser)?.persons ?? true;
+    const last = this.loads.get(browser);
+    const load = persons ? null : last;
     const guarded = load && load.to !== uri.asciiHostPort && !this.staying(browser, uri);
     const given = guarded && this.given(load, subject);
     // Behind a proxy only the proxy knows where a name leads, and the address
@@ -234,10 +258,8 @@ const LocalAddresses = {
     if (here && guarded && !(given && (this.onlyLocal(uri) || this.led(browser, uri, true)))) {
       this.refuse(subject, load);
     } else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
-      if (load) {
-        load.answered = true;
-        load.to = null; // that was for this one load
-      }
+      if (load) load.answered = true;
+      if (last) last.to = null; // that was for a pop-up's first page
       if (here) {
         this.shown.set(browser, uri.asciiHostPort);
         // Not one that a page went to by itself.
@@ -295,16 +317,16 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
-    if (input && browser.skinkChat) {
-      const url = new URL(browser.currentURI.spec);
-      browser.skinkChat.userActed?.(input, url); // only the old UI's chat is told
-    }
     if (input && browser.skinkTask !== undefined) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.
       const { scheme, prePath, filePath } = browser.currentURI;
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
       this.uses.set(browser.skinkTask, { at: Date.now(), input, url: url.slice(0, 200) });
       browser.documentGlobal.skinkPaneHost?.tellHolder?.();
+    }
+    if (input && browser.skinkChat) {
+      // After the use is kept: the new UI's pane asks about it.
+      browser.skinkChat.userActed?.(input, new URL(browser.currentURI.spec));
     }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();

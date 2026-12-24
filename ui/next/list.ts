@@ -160,6 +160,9 @@ export class TaskList {
   #query = "";
   #finds = 0;
   #suggestionReads = 0;
+  // Suggestions being started. Each stays where it is until its task is there.
+  #accepting = new Set<string>();
+  #accepted = new Set<string>();
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
@@ -385,7 +388,8 @@ export class TaskList {
       const found = this.#state.found.filter(item => !has(item.identifier));
       const visiting = has(this.#state.visiting?.identifier ?? null) ? null : this.#state.visiting;
       const open = has(this.#state.open) || visiting ? this.#state.open : null;
-      this.#set({ items, found, visiting, open });
+      const suggestions = this.#state.suggestions.filter(({ identifier }) => !this.#accepted.has(identifier));
+      this.#set({ items, found, visiting, open, suggestions });
     } catch (error) {
       if (turn === this.#refreshes && !keepError) this.#set({ error: readable(error) });
     }
@@ -480,10 +484,16 @@ export class TaskList {
   }
 
   async #accept(id: string): Promise<Sent> {
+    if (this.#accepting.has(id) || !this.#state.suggestions.some(other => other.identifier === id)) return false;
+    this.#accepting.add(id);
     let item = "";
-    const added = await this.#settleSuggestion(id, async () => {
+    const added = await this.#try(async () => {
       item = (await this.#client.acceptSuggestion(id)).identifier;
+      this.#suggestionReads++; // an answer already on its way still has it
+      this.#accepted.add(id);
     });
+    this.#accepting.delete(id);
+    void this.#refreshSuggestions();
     if (added && this.#item(item)) {
       void this.show(item);
       void this.run(item);

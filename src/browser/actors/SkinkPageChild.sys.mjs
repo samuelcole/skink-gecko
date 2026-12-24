@@ -88,6 +88,16 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
+  async #painted() {
+    const status = this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+    if (status === 404 || status === 410) return false;
+    const win = this.contentWindow;
+    const frame = () => new Promise(resolve => win.requestAnimationFrame(resolve));
+    do await frame(); while (win.windowUtils.paintingSuppressed);
+    await frame();
+    return true;
+  }
+
   #voiceTargets = new Map();
   #voiceIndex = 0;
 
@@ -279,6 +289,9 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voice(data);
       case "Skink:ResponseStatus":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+      // Whether there's a page here, once some of it has been drawn.
+      case "Skink:Painted":
+        return this.#painted();
       case "Skink:RequestSucceeded":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":

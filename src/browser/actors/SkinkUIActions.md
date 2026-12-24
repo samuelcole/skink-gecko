@@ -73,8 +73,8 @@ settings, so it reports `localMemory: false`.
 `open`/`send`/`close` run the host's own, much smaller agent socket: one
 skink-agent process per shell window, started (and read) with
 `SkinkUIParent`'s own `startAgent`/`readAgent`, with `browserApprovals`
-off, so the agent itself asks before every site-tool call. The local model gets
-the memory service, and the host turns memory on before the agent starts; an online model starts with `memory` off. The bundle says
+off, so the agent itself asks before every site-tool call. Every model gets
+the one memory service, and the host turns memory on before the agent starts. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
 as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
@@ -84,10 +84,10 @@ or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
 the page since their message. If so, the page can be handed back. The host answers
 the agent's `_skink/recalled` itself. `memory.getState` answers
-with `{enabled, install}`, and downloads this release's service if the local model
-is there and the service isn't; the shell asks every second during a download.
+with `{enabled, install}`, and downloads this release's service once a model
+is chosen (after the local model's own download) if the service isn't there; the shell asks every second during a download.
 `install.state` is `installing`, `checking` (the agent is starting the
-service, and the host holds chats, messages and removals until it has), `installed`, `failed` (with `reason: "room"` when
+service; messages go ahead meanwhile), `installed`, `failed` (with `reason: "room"` when
 the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
 which the shell replaces once no task is running.
 `memory.retryInstall` tries again. `backgroundLoad` is on for a local model only

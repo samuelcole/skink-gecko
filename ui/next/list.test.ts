@@ -588,8 +588,12 @@ test("starting a suggestion works like starting an item you typed", async () => 
   await list.start();
   await settle();
   void list.accept("g1");
-  assert.deepEqual(offered(list), ["news"], "gone at once, so a second click can't start it twice");
-  assert.equal(await list.accept("g1"), false);
+  assert.deepEqual(offered(list), ["pasta", "news"], "it stays where it is until its task is there");
+  list.subscribe(() => {
+    const { items: now, suggestions } = list.getSnapshot();
+    assert.equal(suggestions.some(({ text }) => text === "pasta"), !now!.some(({ text }) => text === "pasta"), "one or the other, never both or neither");
+  });
+  assert.equal(await list.accept("g1"), false, "a second click doesn't start it twice");
   await settle();
   assert.deepEqual(items.map(item => item.text), ["pasta"]);
   assert.equal(list.getSnapshot().open, items[0]!.identifier);

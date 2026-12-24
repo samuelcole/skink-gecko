@@ -84,16 +84,18 @@ export function installMenu() {
       : context.onTextInput ? [copy(), all()]
       : selectionInfo && !selectionInfo.docSelectionIsCollapsed ? [copy()] : [];
     // The person's own move, wherever it leads. What the page does then isn't.
-    const go = (move, by) => () => {
-      const history = browser.browsingContext?.sessionHistory;
-      const to = history?.count > history?.index + by && history.index + by >= 0 ? history.getEntryAtIndex(history.index + by).URI : null;
-      SkinkAgent.localAddresses.moving(browser, by ? to : browser.currentURI);
+    const go = move => () => {
+      SkinkAgent.localAddresses.moving(browser);
       move();
     };
     const page = [
-      item("Back", go(() => browser.goBack(), -1), browser.canGoBack),
-      item("Forward", go(() => browser.goForward(), 1), browser.canGoForward),
-      item("Reload", go(() => browser.reload(), 0)),
+      item("Back", go(() => browser.goBack()), browser.canGoBack),
+      item("Forward", go(() => browser.goForward()), browser.canGoForward),
+      // Marked as the person's, as Firefox marks going back and forward.
+      item("Reload", go(() => {
+        const history = browser.browsingContext?.sessionHistory;
+        history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
+      })),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
