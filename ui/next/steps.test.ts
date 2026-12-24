@@ -53,8 +53,10 @@ test("a failure stays when nothing made up for it, or that isn't clear", () => {
 
 test("a refused, unanswered or left step stays, whatever worked later", () => {
   for (const over of [{ permission: "denied" }, { permission: "expired" }, { left: true }] as Partial<ToolCallView>[]) {
-    const first = failed("webpane_read", over);
-    assert.deepEqual(shown(first, call("webpane_read")), [first], JSON.stringify(over));
+    for (const title of ["webpane_point", "webpane_open"]) {
+      const first = failed(title, over);
+      assert.deepEqual(shown(first, call(title)), [first], `${title} ${JSON.stringify(over)}`);
+    }
   }
 });
 
