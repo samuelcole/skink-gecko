@@ -968,7 +968,7 @@ class UINext(unittest.TestCase):
         while time.monotonic() < deadline:
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
@@ -8215,6 +8215,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         kinds = lambda: [kind for kind, _ in windows()]
 
         def close_all(keep=("skink:app",)):
+            windows()  # once they've loaded, so that Skink's own is never mistaken for another
             m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
                 if (!arguments[0].includes(w.document.documentElement?.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
             self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
@@ -8296,7 +8297,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             hidden.setTimeout(() => skink.close(), 0);
             hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
-        if find_skink():
+        deadline = time.monotonic() + 15
+        while not (found := find_skink()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
         else:
@@ -8412,7 +8416,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             for handle in m.chrome_window_handles:
                 try:
                     m.switch_to_window(handle)
-                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and asking():
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and asking():
                         return True
                 except errors.MarionetteException:
                     pass  # still opening or closing
