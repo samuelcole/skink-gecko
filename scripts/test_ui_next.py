@@ -5478,7 +5478,11 @@ class UINext(unittest.TestCase):
             self.wait(lambda: not question() and idle(), "the turn to end", timeout=30)
             time.sleep(0.8)
 
-        visit = lambda path: send("Open it.", ("webpane_open", dict(url=origin + path)))
+        def visit(path):
+            before = js("return document.querySelectorAll('[data-testid=turn-text]').length")
+            send("Open it.", ("webpane_open", dict(url=origin + path)))
+            self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + path and idle(), "the page", timeout=30)
+            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn-text]').length") > before, "its answer")
 
         # All of it, line for line, before anything is typed. It can be read to the end.
         visit("/form")
@@ -5623,9 +5627,10 @@ class UINext(unittest.TestCase):
                 self.run_item(m, text)
 
         def visit(path):
-            before = js("return document.querySelectorAll('[data-testid=turn]').length")
+            before = js("return document.querySelectorAll('[data-testid=turn-text]').length")
             send("Open it.", ("webpane_open", dict(url=origin + path)))
-            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn]').length") > before and status() == "idle", "the page", timeout=30)
+            self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + path and status() == "idle", "the page", timeout=30)
+            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn-text]').length") > before, "its answer")
 
         def ask(nth):
             outline = m.execute_async_script("""
