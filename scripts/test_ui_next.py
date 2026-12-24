@@ -5402,7 +5402,7 @@ class UINext(unittest.TestCase):
         press the wrong thing."""
         did = []
         pages = {
-            "/form": "<h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send@' + Date.now())\">Send it</button>",
+            "/form": "<section><h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send@' + Date.now())\">Send it</button></section>",
             "/sign-in": "<h1>Welcome back</h1><p>Sign in to continue</p><form method=post action=/did><label>Email or phone <input id=e name=e autocomplete=username></label>"
                         "<label>Password <input id=p type=password name=p autocomplete=current-password></label><label>6-digit code <input id=c inputmode=numeric autocomplete=one-time-code></label>"
                         "<label>Card number <input id=n autocomplete=cc-number></label><button>Sign in</button></form>",
