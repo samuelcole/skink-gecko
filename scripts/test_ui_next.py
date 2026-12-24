@@ -9895,7 +9895,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m.execute_script(fixture + "fixture.script = arguments[0]", script_args=[script])
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: self.model_named(m)[0] == "ChatGPT", "ChatGPT to be the AI")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "ChatGPT to be the AI")
         self.run_item(m, "Compare both of these.")
         goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
 
