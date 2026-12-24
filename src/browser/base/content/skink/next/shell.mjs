@@ -215,6 +215,7 @@ window.browserDOMWindow = {
   QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
   openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
     const b = create({ task: taskOf(openWindowInfo) });
+    SkinkAgent.localAddresses.popup(b, openWindowInfo?.parent?.top.embedderElement, openWindowInfo);
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
     show(b);
     return b.browsingContext;
@@ -232,6 +233,7 @@ window.browserDOMWindow = {
     }
     const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType,
       task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo) });
+    SkinkAgent.localAddresses.popup(b, params.openerBrowser ?? params.openWindowInfo?.parent?.top.embedderElement, params.openWindowInfo);
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
       show(b);
     } else {
@@ -616,6 +618,7 @@ window.addEventListener("oop-browser-crashed", e => {
   }
   if (!old.skinkReloadedAfterCrash) {
     fresh.skinkReloadedAfterCrash = true;
+    SkinkAgent.localAddresses.crashed(old, fresh, url);
     fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
   }
   wasShown ? show(fresh) : render();
