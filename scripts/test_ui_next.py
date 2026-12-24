@@ -1162,8 +1162,16 @@ class UINext(unittest.TestCase):
                 waits.write(f"{self._testMethodName}\t{selector}\t{first}\t{time.monotonic() - start:.2f}s\t{got}\n")
         self.assertEqual(got, "clicked", f"{selector} can't be clicked")
 
+    def point_away(self, m: Marionette) -> None:
+        """A completed task stays while it's pointed at, for its Undo."""
+        m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
+
     def remove_item(self, m: Marionette, row: str = "[data-testid=item]") -> None:
-        """Remove, and yes to its question."""
+        """Remove, and yes to its question. A task just completed has Undo
+        where that was, so it goes back on the list first."""
+        if m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "done":
+            self.real_click(m, f"{row} [data-testid=item-undo]")
+            self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "open", "undone")
         self.real_click(m, f"{row} [data-testid=item-remove]")
         self.real_click(m, f"{row} [data-testid=item-delete]")
 
@@ -1724,6 +1732,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "the chore to be ticked off")
         self.screenshot(m, f"{self._testMethodName}-ticked")
+        self.point_away(m)
         self.wait(lambda: [r["name"] for r in self.rows(m)] == ["water the plants"], "the chore to leave the list")
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [], "the removed item to go")
@@ -3917,6 +3926,7 @@ class UINext(unittest.TestCase):
             self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
                              "showing a page must not take the keyboard from the box")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
@@ -4081,6 +4091,7 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, "window.open('/popup')")
         self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
         time.sleep(0.5)
@@ -5742,16 +5753,11 @@ class UINext(unittest.TestCase):
          "status": "idle", "sessionId": "s94", "finished_at": "2025-01-09T12:00:00Z"},
     ]
 
-    def point_away(self, m: Marionette) -> None:
-        m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
-
     def test_a_completed_task_is_found_in_the_box(self):
         """Its name or what was said in it finds a completed task, under the
         open ones. It opens, goes back on the list or is deleted from there,
         and its row is as tall whatever it shows."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": self.COMPLETED})
-        app = [m]
-        self.addCleanup(lambda: self.screenshot(app[0], self._testMethodName))
         self.wait_agent_ready(m)
         found = lambda: m.execute_script(self.FOUND)
         heading = lambda: m.execute_script("""
@@ -5870,7 +5876,7 @@ class UINext(unittest.TestCase):
         items += [{**self.COMPLETED[0], "identifier": f"l{n}", "sessionId": f"s2{n}", "text": f"A long list {n}"} for n in range(30)]
         (self.data_root / "items.json").write_text(json.dumps(items))
         m = self.run_app(ui_next=True, again=True)
-        app[0] = m
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         search("walden")
         self.wait(lambda: names() == [walden] and found()[0]["inView"], "found and in view, past a list that fills the window")
