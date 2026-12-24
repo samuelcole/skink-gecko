@@ -5976,6 +5976,8 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
+        self.assertIn("you said no", m.execute_script(
+            "return getComputedStyle(document.querySelector('[data-testid=tool-call]'), '::after').content"))
         self.wait(lambda: not shown(), "the prompt to go away")
         reply = json.loads((self.data_root / "reply").read_text())
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "deny"})
