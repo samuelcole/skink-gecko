@@ -967,6 +967,8 @@ class UINext(unittest.TestCase):
             "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1",
             "MOZ_CRASHREPORTER_DISABLE": "1",
             "MOZ_HEADLESS": "1",
+            # A search in a test with no stand-in for it finds nothing there.
+            "SKINK_TEST_SEARCH_URL": "http://127.0.0.1:9/search",
             **self.extra_env,
         }
         log = self.enterContext((self.output / f"{self._testMethodName}.log").open("a"))
