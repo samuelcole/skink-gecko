@@ -68,9 +68,9 @@ The to-do list, with a scripted agent, needs no model either:
   conversation are both on screen at once, there is no "<- List" button
   anywhere, and a page opening, finishing its own load or closing for the
   currently-open item never moves the list or any other control outside
-  the conversation — the conversation itself moves once, to its own column
-  on the right, without losing its reply draft, the keyboard or being
-  re-created, and stays there when the page closes.
+  the conversation while its page is there — the columns make room for the
+  page when it opens and go back when it closes, without the conversation
+  losing its reply draft, the keyboard or being re-created.
 - test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it: the
   list and the box appear, focused and typeable, with no "Connecting to
   the agent…" text, before a scripted agent's own model ever says it's
@@ -203,6 +203,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -428,6 +429,7 @@ while True:
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
+            if os.path.exists(data + "/slow-add"): time.sleep(1)
             item_seq += 1
             found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
@@ -444,6 +446,7 @@ while True:
             task(status="running")
         if text.startswith(("say ", "ask ", "later ")) and not os.path.exists(data + "/go"):
             held = line
+            open(data + "/held", "w").close()
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
         if text.startswith("use "): use_tools(json.loads(text[4:]))
@@ -462,6 +465,10 @@ while True:
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
             "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
         asking = True
+    elif method == "session/cancel" and held is not None and not os.path.exists(data + "/slow-stop"):
+        held = None
+        task(status="cancelled", stopReason="cancelled")
+        out(id=turn, result={"stopReason": "cancelled"})
     elif method == "session/cancel" and asking:
         # Stop takes the question back and ends the turn, as in the real agent.
         asking = False
@@ -1223,6 +1230,12 @@ class UINext(unittest.TestCase):
                 waits.write(f"{self._testMethodName}\t{selector}\t{first}\t{time.monotonic() - start:.2f}s\t{got}\n")
         self.assertEqual(got, "clicked", f"{selector} can't be clicked")
 
+    @staticmethod
+    def between(color: str, one: str, other: str) -> bool:
+        """Whether a color is part of a fade from one to the other."""
+        channels = [[int(n) for n in re.findall(r"\d+", c)] for c in (color, one, other)]
+        return all(min(a, b) - 2 <= c <= max(a, b) + 2 for c, a, b in zip(*channels))
+
     # The rows by themselves with nothing open in a wide window, and otherwise
     # the list, box and all.
     SCROLLER = """(() => {
@@ -1282,6 +1295,21 @@ class UINext(unittest.TestCase):
             const index = turns.findIndex(t => t.getBoundingClientRect().bottom > box.top);
             return { index, top: turns[index].getBoundingClientRect().top - box.top };
         """)
+
+    def line_read(self, m: Marionette, index: int = None) -> dict:
+        """The first line of words in sight in the transcript, or the one with
+        this index: which it is, and where on screen (its box moves a little
+        between the two layouts)."""
+        return m.execute_script("""
+            const top = document.querySelector('[data-testid=transcript]').getBoundingClientRect().top;
+            const lines = [...document.querySelectorAll('[data-testid=turn-question], [data-testid=turn-text] p')].map(line => {
+                const words = document.createRange();
+                words.selectNodeContents(line);
+                return words.getBoundingClientRect();
+            });
+            const index = arguments[0] ?? lines.findIndex(line => line.bottom > top + 1);
+            return {index, top: lines[index].top};
+        """, script_args=[index])
 
     def turn_top(self, m: Marionette, index: int) -> float:
         """The same turn's own top edge, by the stable index visible_turn
@@ -1903,9 +1931,8 @@ class UINext(unittest.TestCase):
         states = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
         page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
 
-        # The conversation moves once, to the right, when the task's first
-        # page opens. Nothing moves when Complete turns into Clear, or when
-        # the page closes.
+        # The conversation moves to the right when the task's page opens.
+        # Nothing moves when you type, and Complete stays Complete.
         self.run_item(m, "later " + url)
         self.wait(lambda: label() == "Complete", "the Complete button, before the task has answered")
         self.screenshot(m, f"{self._testMethodName}-alone")
@@ -1917,15 +1944,14 @@ class UINext(unittest.TestCase):
         before = places()
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "its answer")
         self.real_type(m, box, "half a reply")
-        self.assertEqual((label(), places()), ("Clear", before), "Complete turning into Clear must not move anything")
+        self.assertEqual((label(), places()), ("Complete", before), "typing must not move anything")
+        # Under the box, not in it, and in line with your words.
+        self.assertEqual(m.execute_script("""
+            const box = document.querySelector("[data-testid=composer]"), done = document.querySelector("[data-testid=composer-done]");
+            return [box.contains(done), done.getBoundingClientRect().top >= box.getBoundingClientRect().bottom, done.getBoundingClientRect().bottom <= innerHeight];"""),
+            [False, True, True])
         self.screenshot(m, f"{self._testMethodName}-with-page")
-
-        # Clear empties the box and leaves the task open.
-        self.real_click(m, done)
-        self.wait(lambda: label() == "Complete", "Clear to empty the box")
-        self.assertEqual(m.execute_script(
-            "const b = document.querySelector('[data-testid=composer-input]'); return [b.value, document.activeElement === b]"),
-            ["", True])
+        self.real_type(m, box, Keys.BACK_SPACE * len("half a reply"))
 
         # Done, with a page open; undo keeps the page and starts nothing.
         self.real_click(m, done)
@@ -1949,12 +1975,10 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "half a reply",
                   "the reply, back with the task")
-        self.real_click(m, done)  # the box has text again ("half a reply"): Clear, not Done.
-        self.wait(lambda: label() == "Complete", "Clear to empty the box again")
 
         # With nothing open, Cmd-W closes the window instead of finishing a
-        # task. Done, now that the box is empty, is what reaches "nothing
-        # open" here: finish() already calls list.show(null) once ticked.
+        # task. Complete reaches "nothing open" here, with words in the box
+        # too: finish() already calls list.show(null) once ticked.
         self.real_click(m, done)
         # !! (not a bare querySelector) so a removal in progress never
         # hands this element back as a live WebElement, which can throw
@@ -1995,12 +2019,8 @@ class UINext(unittest.TestCase):
         self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=add-input]')?.value") or None,
                            "nothing must have landed in the list's own add box")
 
-        # Closed again (Done, twice since there's text — Clear first, then
-        # Done): it does fade on its own, and the five seconds start over
-        # from here, not from whenever it first finished.
-        self.real_click(m, "[data-testid=composer-done]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "",
-                  "Clear first, since there was text")
+        # Closed again: it does fade on its own, and the five seconds start
+        # over from here, not from whenever it first finished.
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
                   "closed again")
@@ -2091,13 +2111,13 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        (self.data_root / "slow-stop").touch()
         self.run_item(m, "say slow")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').innerText") == "Starting…",
                   "the work to start")
-        # "Starting…" shows before the message is sent, and Done until then has
-        # nothing to stop. The agent repeats a message once it has it.
-        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].some(t => t.innerText === 'say slow')"),
-                  "the message to reach the agent")
+        # Both this and the words show before the message is sent, and Complete
+        # has nothing to stop until then.
+        self.wait((self.data_root / "held").exists, "the message to reach the agent")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: [r["state"] for r in self.rows(m)] == ["done"], "the task, ticked, on the list")
         # This agent is slow to stop: longer than a ticked-off task takes to fade.
@@ -2225,13 +2245,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
     def test_one_button_sends_works_and_stops(self):
-        """Send and Stop are one button. Its right end and Skink's spiral never
-        move, and the spiral moves only while Skink works. Stop ends the
-        task, also while a question waits for an answer."""
+        """Send and Stop are one button, whose right end never moves. While
+        Skink thinks, its line goes round the button, never closed, and the
+        button holds still. While a question waits for you there's no Stop,
+        only the question's own buttons, and Escape stops it all."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        line = lambda: m.execute_script("return document.querySelector('.skink-work .skink-line path').getAttribute('d')")
+        spiral = lambda: bool(m.execute_script("return document.querySelector('.skink-work .skink-line path').getAttribute('d')"))
+        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work-round path')].map(p => p.getAttribute('d')).join('')")
         read = lambda: m.execute_script("""
             const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect(), mark = b.querySelector(".skink-line").getBoundingClientRect();
             return {word: b.querySelector("[data-on]")?.textContent ?? "", name: b.getAttribute("aria-label"), test: b.dataset.testid,
@@ -2246,16 +2268,26 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, "say slow")
         self.wait(lambda: read()["word"] == "Stop", "the button to say Stop at once")
-        self.wait(moves, "the spiral to move while it works")
+        self.wait(moves, "the line to go round it while it works")
+        self.wait(lambda: not spiral(), "all of the spiral to be in that line")
         at = read()["at"]
+        around = m.execute_script("""
+            const b = document.querySelector(".skink-work").getBoundingClientRect(), c = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+            const all = [...document.querySelectorAll(".skink-work-round path")].filter(p => p.getAttribute("d"));
+            const x = [], y = []; let long = 0;
+            for (const p of all) { long += p.matches(".skink-line-end") ? p.getTotalLength() / 2 - 2 : p.getTotalLength(); const r = p.getBBox(), s = p.ownerSVGElement.getBoundingClientRect();
+                x.push(s.left + r.x, s.left + r.x + r.width); y.push(s.top + r.y, s.top + r.y + r.height); }
+            return {off: [b.left - Math.min(...x), b.top - Math.min(...y), Math.max(...x) - b.right, Math.max(...y) - b.bottom].map(v => Math.round(v * 10) / 10),
+                    inside: Math.max(...x) + 1 < c.right && Math.max(...y) + 1 < c.bottom, open: 1 - long / (2 * (b.width + b.height + 14) - (8 - 2 * Math.PI) * 11.5)};""")
+        self.assertTrue(around["inside"] and all(3.4 <= off <= 4.6 for off in around["off"]), around)
+        self.assertAlmostEqual(around["open"], 0.09, delta=0.02, msg="it never closes")
         # One name, not both words.
         self.assertEqual((read()["name"], read()["hidden"]), ("Stop", "true"))
         self.screenshot(m, f"{self._testMethodName}-working")
         (self.data_root / "go").touch()
         self.wait(lambda: read()["does"] == "rest", "nothing to press when the answer is there")
         self.assertEqual((read()["word"], read()["can"], read()["at"]), ("", False, at))
-        self.wait(lambda: not moves(), "the spiral to finish its round and rest", timeout=8)
-        self.assertTrue(line(), "the spiral stays")
+        self.wait(lambda: spiral() and not line(), "the spiral again, at rest")
         self.real_type(m, "[data-testid=composer-input]", "ask me")
         self.wait(lambda: read()["does"] == "send", "Send to show")
         self.assertEqual((read()["word"], read()["can"], read()["at"]), ("Send", True, at), "Send, in the same place")
@@ -2263,37 +2295,45 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)  # A press right after the work ends was meant for Stop.
         self.real_click(m, "[data-testid=composer-send]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        self.wait(lambda: not moves(), "the spiral to stop while Skink waits for an answer", timeout=8)
-        self.assertEqual((read()["word"], read()["at"]), ("Stop", at))
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        self.wait(lambda: spiral() and not line(), "the spiral at rest while Skink waits for an answer")
+        self.assertEqual((read()["does"], read()["word"], read()["can"], read()["at"]), ("rest", "", False, at), "no Stop: nothing is under way")
         self.screenshot(m, f"{self._testMethodName}-asking")
-        time.sleep(0.6)  # A press right after Send isn't meant for Stop.
-        self.real_click(m, ".skink-work")
-        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"),
-                  "the question to go")
-        # A press as the work ends was meant for Stop, so it sends nothing,
-        # with words waiting to be sent. The same press later does send.
+        self.real_type(m, "[data-testid=composer-input]", "say no")
+        self.wait(lambda: read()["does"] == "send", "Send, to write back instead")
+        self.assertEqual(read()["at"], at)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        self.wait(lambda: not asks(), "Escape to stop it all")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "say no", "the words stay")
+        # Also from the question's own buttons, and with the keyboard nowhere.
+        for where in ("[data-testid=permission-deny]", None):
+            self.real_type(m, "[data-testid=composer-input]", Keys.BACK_SPACE * 6 + "ask me" + Keys.ENTER)
+            self.wait(asks, "the question again")
+            m.execute_script("const at = arguments[0] && document.querySelector(arguments[0]); at ? at.focus() : document.activeElement?.blur();", script_args=[where])
+            m.execute_script("""
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+                const key = new KeyboardEvent("", {key: "Escape", code: "Escape", keyCode: 27});
+                tip.keydown(key);
+                tip.keyup(key);""")
+            self.wait(lambda: not asks(), f"Escape to stop it from {where}")
+        # A press as the work ends was meant for Stop, so it does nothing.
         (self.data_root / "go").unlink()
         time.sleep(0.6)
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
         self.wait(lambda: read()["test"] == "item-stop", "it to work")
-        self.real_type(m, "[data-testid=composer-input]", "say later")
         m.execute_script("""
             window.pressedAs = null;
             const b = document.querySelector(".skink-work");
             new MutationObserver((_, watch) => {
-              if (b.dataset.testid !== "composer-send") return;
+              if (b.dataset.does === "stop") return;
               watch.disconnect();
-              requestAnimationFrame(() => { window.pressedAs = b.dataset.testid; b.click(); });
+              requestAnimationFrame(() => { window.pressedAs = b.dataset.does; b.click(); });
             }).observe(b, {attributes: true});
         """)
         (self.data_root / "go").touch()
-        self.wait(lambda: m.execute_script("return window.pressedAs") == "composer-send", "a press as the work ends")
-        time.sleep(0.6)
-        draft = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
-        self.assertEqual(draft(), "say later", "that press must not send")
-        self.real_click(m, "[data-testid=composer-send]")
-        self.wait(lambda: draft() == "", "a later press to send")
-        # With Reduce Motion the spiral holds still, and the word says it.
+        self.wait(lambda: m.execute_script("return window.pressedAs") == "rest", "a press as the work ends")
+        # With Reduce Motion the line is there at once, open, and still.
         self.wait(lambda: read()["does"] == "rest", "it to finish")
         m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
         self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
@@ -2301,9 +2341,368 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
         self.wait(lambda: read()["word"] == "Stop", "the button to say Stop under Reduce Motion")
-        self.assertTrue(line(), "the spiral, holding still")
-        self.assertFalse(moves())
+        self.wait(lambda: line() and not spiral(), "the line round it")
+        self.assertFalse(moves(), "holding still")
+        self.screenshot(m, f"{self._testMethodName}-still")
         (self.data_root / "go").touch()
+
+    def test_words_while_skink_works_can_be_sent_and_it_can_still_be_stopped(self):
+        """With words in the box the button is Send, also while Skink works:
+        they wait their turn. Escape stops Skink and keeps them. A press that
+        began on Stop doesn't become Send, or the other way around."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        go, field = self.data_root / "go", "[data-testid=composer-input]"
+        look = lambda: m.execute_script("""
+            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect(), input = document.querySelector("[data-testid=composer-input]");
+            return {does: b.dataset.does, name: b.getAttribute("aria-label"), end: Math.round(r.right), box: input.value, focus: document.activeElement === input,
+                    next: document.querySelector("[data-testid=next-words]")?.textContent ?? null,
+                    busy: document.querySelector("[data-testid=task-status]").dataset.status === "running",
+                    asked: [...document.querySelectorAll("[data-testid=turn-question]")].map(q => q.textContent)};
+        """)
+        mouse = lambda kind: m.execute_script("""
+            const r = document.querySelector(".skink-work").getBoundingClientRect();
+            window.synthesizeMouseEvent(arguments[0], r.right - 12, r.top + r.height / 2, {button: 0, clickCount: 1}, {});""", script_args=[kind])
+
+        self.run_item(m, "say slow")
+        self.wait(lambda: look()["does"] == "stop" and look()["busy"], "it to work")
+        end = look()["end"]
+        self.real_type(m, field, "say next")
+        self.wait(lambda: look()["does"] == "send", "Send, with words in the box")
+        self.assertEqual((look()["name"], look()["end"], look()["busy"]), ("Send", end, True))
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-send")
+        for kind in ("mousedown", "mouseup", "mousedown", "mouseup"):
+            mouse(kind)
+        self.wait(lambda: look()["next"] == "say next", "the words to wait their turn")
+        time.sleep(0.3)
+        self.assertEqual((look()["does"], look()["box"], look()["busy"]), ("stop", "", True), "the second press of a double click doesn't stop it")
+
+        # Escape, with words in the box: it stops, and what waited comes first.
+        self.real_type(m, field, "say more")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: not look()["busy"], "Escape to stop it")
+        self.assertEqual((look()["box"], look()["next"], look()["asked"], look()["focus"]), ("say next\n\nsay more", None, ["say slow"], True))
+
+        # Send and then Stop, for when there's no Escape: the words come back.
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["busy"] and look()["does"] == "stop", "it to work again")
+        self.real_type(m, field, "say last")
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["next"] == "say last", "it to wait")
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: not look()["busy"] and look()["box"] == "say last", "the words back in the box")
+        self.assertEqual(len(look()["asked"]), 2)
+
+        # What it is under a finger is what it stays.
+        time.sleep(0.6)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: look()["busy"] and look()["does"] == "stop", "it to work once more")
+        time.sleep(0.6)
+        mouse("mousedown")
+        self.real_type(m, field, "say no")
+        time.sleep(0.6)
+        self.assertEqual((look()["does"], look()["box"]), ("stop", "say no"), "it must not change under a press")
+        mouse("mouseup")
+        self.wait(lambda: look()["does"] == "send", "Send, once it's let go")
+        time.sleep(0.3)
+        self.assertEqual((look()["busy"], look()["next"], look()["box"]), (True, None, "say no"), "that press does nothing")
+        # The words are still there as it ends, and the button still says so.
+        go.touch()
+        self.wait(lambda: not look()["busy"], "it to end")
+        self.assertEqual((look()["does"], look()["box"]), ("send", "say no"))
+
+        # In a narrow window with the conversation closed, it's Stop.
+        self.run_item(m, f"open {self.serve_notice_pages()[0]}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')") and not look()["busy"], "the page")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+            self.real_click(m, "[data-testid=bar]")
+        time.sleep(0.6)
+        go.unlink()
+        self.real_type(m, field, "say slow" + Keys.ENTER)
+        self.wait(lambda: look()["busy"], "it to work")
+        self.real_type(m, field, "say half")
+        self.wait(lambda: look()["does"] == "send", "Send on a phone too")
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-390")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: look()["does"] == "stop", "Stop, with the box out of sight")
+        time.sleep(0.8)
+        self.screenshot(m, f"{self._testMethodName}-390-closed")
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: not look()["busy"], "it to stop")
+        self.assertEqual(look()["box"], "say half")
+
+        # Open again, Escape stops Skink first, and only then closes it.
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the conversation over the page")
+        time.sleep(0.6)
+        self.real_type(m, field, Keys.ENTER)
+        self.wait(lambda: look()["busy"], "it to work")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: not look()["busy"], "Escape to stop it")
+        self.assertEqual(bar(), "up", "the first Escape doesn't close it")
+        self.real_type(m, field, Keys.ESCAPE)
+        self.wait(lambda: bar() == "away", "the second to close it")
+
+    def test_the_open_task_runs_on_under_its_page(self):
+        """Beside its page the open task's fill goes on to the page's edge,
+        behind its rounded corner too, and stays with its row as the list
+        scrolls. With no page it's a row like any other. Under it all, what
+        you type in the narrow reply is a step smaller, and the word at its
+        left starts where yours do."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # A Mac set to always show scroll bars has one between the row and the page.
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
+        site = self.serve_notice_pages()[0]
+        (self.data_root / "go").touch()
+        self.run_item(m, "say nothing to see")
+        at = lambda: m.execute_script("""
+            const box = s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+            const words = document.createRange(); words.selectNodeContents(document.querySelector("[data-testid=composer-done]"));
+            const input = document.querySelector("[data-testid=composer-input]"), page = document.getElementById("panes");
+            return {row: box("[data-open]"), list: box("#root")[2], page: page.hidden ? null : box("#panes"), scale: devicePixelRatio,
+                    size: getComputedStyle(input).fontSize, yours: input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft),
+                    word: words.getBoundingClientRect().left, says: words.toString()};""")
+
+        def color(name, x, y):
+            shot = self.shot_pixels(m, f"{self._testMethodName}-{name}")
+            return pixel_at(shot, round(x * at()["scale"]), round(y * at()["scale"]))[:3]
+
+        near = lambda one, other: max(abs(a - b) for a, b in zip(one, other)) <= 9
+        PRESS, MAT = (216, 221, 212), (232, 234, 228)
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+        self.wait(lambda: m.execute_script("return !matchMedia('(prefers-color-scheme: dark)').matches"), "light")
+        time.sleep(0.6)
+        now = at()
+        self.assertIsNone(now["page"])
+        self.assertTrue(near(color("no-page", now["list"] - 4, now["row"][1] + 20), MAT), "with no page it ends before the edge")
+        self.assertEqual(now["size"], "17px")
+        self.assertAlmostEqual(now["word"], now["yours"], delta=0.6, msg="Complete starts where your words do, with no page")
+
+        for n in range(3):
+            self.run_item(m, f"open {site}")
+            self.wait(lambda: at()["page"], "its page")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Ready" or self.rows(m)[-1]["open"], "it to end")
+        time.sleep(1)
+        now = at()
+        self.assertGreater(now["row"][1], now["page"][1] + 12, "not the first row")
+        middle = (now["row"][1] + now["row"][3]) / 2
+        for x in (-12, -8, -3):
+            fill, below = color("lower", now["list"] + x, middle), color("lower", now["list"] + x, now["row"][3] + 8)
+            self.assertTrue(all(8 < b - a < 24 for a, b in zip(fill, below)), f"the fill reaches the page: {x} {fill} {below}")
+        self.assertLess(sum(color("lower", now["list"] - 2, middle)), sum(PRESS) - 6, "the page's shadow falls on it")
+        self.assertFalse(near(color("lower", now["list"] + 1, now["page"][1] + 1), PRESS), "nothing behind the corner")
+        # Three lines: smaller, and the word at the left under yours.
+        self.assertEqual(now["size"], "15px")
+        self.real_type(m, "[data-testid=composer-input]", "When does it open on Saturday, and is it open on Sunday?")
+        self.assertAlmostEqual(at()["word"], at()["yours"], delta=0.6, msg="Complete starts where your words do")
+        time.sleep(0.4)
+        self.screenshot(m, f"{self._testMethodName}-typed")
+
+        # The top row: also behind the page's rounded corner.
+        m.execute_script("document.querySelector('.skink-list').style.maxHeight = '90px'")
+        m.execute_script("const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]'); l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top;")
+        self.wait(lambda: abs(at()["row"][1] - now["page"][1]) < 1.5, "the open task at the top")
+        time.sleep(0.4)
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+            time.sleep(0.6)
+            across = [color(f"top-{dark}", now["list"] + x, now["page"][1] + 1) for x in range(-9, 3)]
+            steps = [max(abs(a - b) for a, b in zip(*two)) for two in zip(across, across[1:])]
+            self.assertLessEqual(max(steps), 6, f"one fill, behind the corner too: {across}")
+
+    def test_what_you_ask_goes_to_the_conversation(self):
+        """From Enter on, your words are drawn exactly once, at full strength,
+        in every frame: in the box until the task is saved, on their way, and
+        as the first line of the conversation. The box is never gone, and no
+        row is drawn where it hadn't been. All of it is over in a third of a
+        second, and under Reduce Motion at once."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        site = self.serve_notice_pages()[0]
+        time.sleep(0.5)
+        watch = """
+            const words = arguments[0], see = el => { let o = 1; for (let e = el; e instanceof Element; e = e.parentElement) { const c = getComputedStyle(e); if (c.visibility === "hidden" || c.display === "none") return 0; o *= +c.opacity; } return o; };
+            window.look = () => {
+                const input = document.querySelector("[data-testid=add-input]"), going = [...document.querySelectorAll(".skink-travel-words")], asked = [...document.querySelectorAll("[data-testid=turn-question]")].filter(q => q.textContent === words);
+                const box = document.querySelector(".skink-travel:not(.skink-travel-words)") ?? document.querySelector("[data-testid=add]"), r = box.getBoundingClientRect();
+                const at = going[0]?.firstElementChild.getBoundingClientRect(), row = [...document.querySelectorAll(".skink-rows-travel > .skink-item, .skink-rows:not(.skink-rows-travelling) [data-testid=item]")].find(i => i.textContent.includes(words))?.getBoundingClientRect();
+                return {box: input.value === words ? see(input) : 0, going: going.map(see), asked: asked.map(see), ground: see(box), place: [r.left, r.top, r.width, r.height], words: at && [at.left, at.top], row: row && [row.left, row.top],
+                        open: document.documentElement.hasAttribute("open"), t: performance.now()};
+            };
+        """
+        def once(seen, where):
+            # The conversation fades in only when there's nothing on its way to it.
+            drawn = [seen["box"], *seen["going"], *seen["asked"]]
+            self.assertEqual([round(o, 2) for o in drawn if o > 0], [1], f"{where}: {seen}")
+            self.assertGreater(seen["ground"], 0.99, f"{where}: {seen}")
+
+        cases = [("first", "say When does Fellside Library close?", True), ("later", "say Night trains to Lisbon", False), ("address", site, False)]
+        for name, words, slow in cases:
+            with self.subTest(name):
+                (self.data_root / "slow-add").touch() if slow else (self.data_root / "slow-add").unlink(missing_ok=True)
+                m.execute_script(watch + """
+                    window.seen = []; window.watching = true;
+                    (function each() { window.seen.push(window.look()); if (window.watching) requestAnimationFrame(each); })();
+                """, script_args=[words])
+                self.real_type(m, "[data-testid=add-input]", words)
+                m.execute_script("window.seen.length = 0;")
+                self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+                self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "the conversation")
+                time.sleep(0.8)
+                seen = m.execute_script("window.watching = false; return window.seen")
+                (self.output / f"{self._testMethodName}-{name}.json").write_text(json.dumps(seen))
+                start = next(n for n, f in enumerate(seen) if f["open"])
+                if slow:
+                    self.assertGreater(seen[start]["t"] - seen[0]["t"], 900, "it was slow to save")
+                rows = [f["row"] for f in seen if f["row"]]
+                self.assertTrue(all(abs(row[1] - rows[-1][1]) < 2 for row in rows), f"its row comes in where it stays: {rows[:3]} {rows[-1]}")
+                if name != "address":  # its page has the place, and no words are asked
+                    for n, f in enumerate(seen):
+                        once(f, f"{name}, frame {n} of {len(seen)}, from {start}")
+                self.real_click(m, "[data-testid=composer-done]")
+                self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "home")
+                time.sleep(0.6)
+
+        # Held still along the way, to look at.
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            words = f"say What should I sow in January, and which of those seeds can wait until the frost has gone from the beds, {dark}?"
+            m.execute_script(watch, script_args=[words])
+            self.real_type(m, "[data-testid=add-input]", words)
+            m.execute_script("""
+                window.held = false;
+                new MutationObserver((_, o) => { o.disconnect(); document.getAnimations().forEach(a => a.pause()); window.held = true; }).observe(document.documentElement, {attributes: true, attributeFilter: ["open"]});""")
+            self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.held"), "the move")
+            path = []
+            for at in (0, 75, 150, 225, 299):
+                m.execute_script("for (const a of document.getAnimations()) { a.pause(); if (a.effect.getTiming().duration === 300) a.currentTime = arguments[0]; }", script_args=[at])
+                time.sleep(0.2)
+                self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}-{at:03}")
+                f = m.execute_script("return window.look()")
+                path.append((f["words"][1], f["place"][1], f["place"][3]))
+            for part in zip(*path):
+                self.assertEqual(list(part), sorted(part, reverse=True), "one way, all the way")
+            m.execute_script("document.getAnimations().forEach(a => a.finish())")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-travel')"), "it to be there")
+            self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}-end")
+            asked = m.execute_script("const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-testid=turn-question]')); return r.getBoundingClientRect().top")
+            self.assertAlmostEqual(asked, path[-1][0], delta=3, msg="it lands where the line is")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "home")
+            time.sleep(0.6)
+
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
+        m.execute_script("""
+            window.flew = false;
+            new MutationObserver(() => { window.flew ||= !!document.querySelector(".skink-travel, .skink-rows-travel"); }).observe(document, {childList: true, subtree: true});""")
+        self.run_item(m, "say at once")
+        time.sleep(0.5)
+        self.assertFalse(m.execute_script("return window.flew"))
+
+    def test_new_task_is_on_the_list(self):
+        """Beside a task or a page the list begins with New task, which does
+        what Command-T does. It stays there as the list scrolls. With nothing
+        open, and on a phone, "What's next?" is there already."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        site = self.serve_notice_pages()[0]
+        look = lambda: m.execute_script("""
+            const b = document.querySelector("[data-testid=new-task]"), add = document.querySelector("[data-testid=add]"), r = b?.getBoundingClientRect();
+            const words = b && document.createRange(); words?.selectNodeContents(b.lastChild);
+            const row = document.querySelector("[data-testid=item]"), check = row?.querySelector("input").getBoundingClientRect(), name = document.createRange();
+            if (row) name.selectNodeContents(row.querySelector("[data-testid=item-open]"));
+            const plus = b?.querySelector("svg").getBoundingClientRect(), a = add.getBoundingClientRect();
+            return {shown: !!b?.checkVisibility(), title: b?.title, at: r && [r.left, r.top, r.width, r.height], level: r && Math.abs((r.top + r.bottom) / 2 - (a.top + 16)) < 1,
+                    columns: r && row && [plus.left + plus.width / 2 - check.left - check.width / 2, words.getBoundingClientRect().left - name.getBoundingClientRect().left],
+                    over: add.hasAttribute("data-over"), high: Math.round(a.height), focus: document.activeElement?.dataset.testid};""")
+        self.assertFalse(look()["shown"], "with nothing open the box is the way")
+        self.run_item(m, "say hi")
+        self.wait(lambda: look()["shown"], "New task beside a task")
+        time.sleep(0.6)
+        now = look()
+        self.assertTrue(now["level"], now)
+        for off in now["columns"]:
+            self.assertAlmostEqual(off, 0, delta=0.8, msg=f"in the tasks' own columns: {now}")
+        self.assertIn(now["title"], ("New task (⌘T)", "New task (Ctrl+T)"))
+        self.real_click(m, "[data-testid=new-task]")
+        self.wait(lambda: look()["focus"] == "add-input", "the keyboard in the box")
+
+        for n in range(9):
+            self.run_item(m, f"say number {n}")
+        self.run_item(m, f"open {site}")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('beside')"), "its page")
+        time.sleep(0.8)
+        self.screenshot(m, f"{self._testMethodName}-page")
+        before = look()["at"]
+        m.execute_script("const l = document.querySelector('.skink-list'); l.style.maxHeight = '200px'; l.scrollTop = 150;")
+        self.assertEqual(look()["at"], before, "it stays as the list scrolls")
+        for want in (True, False, True):  # As Command-T: again puts the address back.
+            self.real_click(m, "[data-testid=new-task]")
+            self.wait(lambda: look()["over"] == want, f"the box at its full size: {want}")
+            if want:
+                self.assertEqual(look()["focus"], "add-input")
+            time.sleep(0.5)
+        self.assertGreaterEqual(look()["high"], 104)
+        self.screenshot(m, f"{self._testMethodName}-over")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
+        self.assertFalse(look()["shown"], "on a phone the list has the box itself")
+
+    def test_the_reply_has_room(self):
+        """The reply's words have the same room on every side and clear of the
+        button. It grows upward with them, eased, to six lines, and then
+        scrolls."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        site = self.serve_notice_pages()[0]
+        look = lambda: m.execute_script("""
+            const c = document.querySelector("[data-testid=composer]").getBoundingClientRect(), f = document.querySelector("[data-testid=composer] .skink-field").getBoundingClientRect();
+            const b = document.querySelector(".skink-work").getBoundingClientRect(), t = document.querySelector("[data-testid=composer-input]");
+            const n = v => Math.round(v * 10) / 10;
+            return {room: [f.top - c.top, f.left - c.left, c.right - f.right].map(n), clear: n(b.top - f.bottom), button: [n(c.right - b.right), n(c.bottom - b.bottom), n(b.height)],
+                    bottom: n(c.bottom), high: n(f.height), scrolls: t.scrollHeight > t.clientHeight + 1};""")
+        for name, side, line in (("page", 14, 21), ("alone", 24, 23)):
+            with self.subTest(name):
+                self.run_item(m, f"open {site}" if name == "page" else "say hi")
+                self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('beside')") == (name == "page"), "its layout")
+                time.sleep(0.8)
+                one = look()
+                self.assertEqual((one["room"], one["clear"], one["button"], one["high"]), ([14, side, side], 14, [10, 10, 32], line), one)
+                self.screenshot(m, f"{self._testMethodName}-{name}-1")
+                heights = m.execute_async_script("""
+                    const done = arguments[arguments.length - 1], t = document.querySelector("[data-testid=composer-input]"), f = t.parentElement, seen = [];
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(t, "one\\ntwo\\nthree");
+                    t.dispatchEvent(new Event("input", {bubbles: true}));
+                    const from = performance.now();
+                    (function each() { seen.push(f.getBoundingClientRect().height); performance.now() - from < 600 ? requestAnimationFrame(each) : done(seen); })();""")
+                self.assertEqual(round(heights[-1]), 3 * line)
+                self.assertTrue(any(line + 2 < h < 3 * line - 2 for h in heights), f"it eases: {heights[:12]}")
+                self.assertEqual(look()["bottom"], one["bottom"], "it grows upward")
+                self.real_type(m, "[data-testid=composer-input]", " x" * (200 if name == "page" else 700))
+                time.sleep(0.6)
+                full = look()
+                self.assertEqual((full["high"], full["scrolls"], full["clear"], full["bottom"]), (6 * line, True, 14, one["bottom"]), full)
+                self.screenshot(m, f"{self._testMethodName}-{name}-6")
 
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't
@@ -2326,6 +2725,9 @@ class UINext(unittest.TestCase):
         self.assertIsNone(shown(), "no page, no address")
         self.run_item(m, f"open http://127.0.0.1:{port}/a.html?q=1")
         self.wait(lambda: shown() == f"http://127.0.0.1:{port}/a.html?q=1", "the page's address")
+        # The address is there while its page is still on the way.
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.filePath") == "/a.html", "the page itself")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Skink to be done opening it")
         go = lambda url: m.execute_script("""
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
                 { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
@@ -2516,6 +2918,18 @@ class UINext(unittest.TestCase):
         self.assertEqual(after, [drawn["height"], drawn["size"]], "nothing changes size")
         self.screenshot(m, f"{self._testMethodName}-chosen")
 
+        # The page changes after the click and before the typing.
+        for name in ("b", "a"):
+            m.execute_script("""
+                window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                    { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+            """, script_args=[f"{site}/{name}.html"])
+            self.wait(lambda: look()["value"] == f"{site}/{name}.html", "the new address in the box")
+            self.assertEqual((look()["here"], look()["chosen"]), (True, f"{site}/{name}.html"), "all of it is selected again")
+        self.real_type(m, "[data-testid=add-input]", "L")
+        self.assertEqual(look()["value"], "L", "typing replaces it")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+
         # Escape, or leaving it half changed, puts the real one back.
         self.real_type(m, "[data-testid=add-input]", "nowhere.exam" + Keys.ESCAPE)
         self.wait(lambda: not look()["here"], "Escape to leave the box")
@@ -2685,7 +3099,7 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: seen("composer-send") == [True], "Send")
                 time.sleep(0.4)
                 self.screenshot(m, f"{self._testMethodName}-{width}-up")
-                self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+                self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
                 self.wait(lambda: state() == "away" and ends()[0] == ends()[1] > 700, "Skink put away")
                 self.wait(lambda: seen("bar", "composer-send", "composer-input", "put-away") == [True, True, False, False], "only the bar, with the reply's button")
                 self.assertEqual(m.execute_script("return document.querySelector('.skink-bar-note').textContent"), "half a reply")
@@ -2879,7 +3293,7 @@ class UINext(unittest.TestCase):
         """With nothing open — no conversation, no page — "What's next?"
         sits in the same place whether the list below it has 0, 1 or 30
         tasks: data-home gates that layout on its own, apart from
-        data-empty, which only changes how a suggestion looks.
+        data-empty, which changes nothing about how a suggestion looks.
         The list scrolls under the still box; opening a task moves it to
         the narrow column, and closing it brings the box-on-top layout
         back, in the same place it left."""
@@ -2895,15 +3309,15 @@ class UINext(unittest.TestCase):
         # makes this ever load at all, rather than hang forever).
         early = self.box_rect(m)
         self.wait_agent_ready(m)
-        fill = lambda: m.execute_script(
-            "return getComputedStyle(document.querySelector('[data-testid=suggestion]')).backgroundColor")
+        ghost = lambda: m.execute_script("""
+            const row = document.querySelector('[data-testid=suggestion]'), look = getComputedStyle(row);
+            return [look.backgroundColor, look.color, getComputedStyle(row.querySelector('[data-testid=suggestion-name]')).font];""")
         rows_position = lambda: m.execute_script(
             "return getComputedStyle(document.querySelector('.skink-rows')).position")
 
-        # Nothing on the list yet: box-on-top, and the one suggestion looks
-        # pressable (data-empty), since there's nothing of the
-        # person's own on the list.
-        self.wait(lambda: fill() != "rgba(0, 0, 0, 0)", "the suggestion's own fill, with no tasks at all")
+        # Nothing on the list yet: box-on-top, and a suggestion with no fill.
+        alone = ghost()
+        self.assertEqual(alone[0], "rgba(0, 0, 0, 0)")
         self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
         p0 = self.box_rect(m)
@@ -2930,22 +3344,31 @@ class UINext(unittest.TestCase):
         self.assertAlmostEqual(seen["rowWidth"], p0["width"], delta=1, msg="a task's own row isn't as wide as the box above it")
         self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open")
 
-        # Only then the attribute this layout is actually keyed on, and the
-        # suggestion losing its own fill once a task exists.
+        # Only then the attribute this layout is actually keyed on. The
+        # suggestion looks as it did.
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": False})
-        self.wait(lambda: fill() == "rgba(0, 0, 0, 0)", "the suggestion to lose its fill once a task exists")
+        self.wait(lambda: ghost() == alone, "the suggestion to look as it did")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-rows-travel')"), "the rows to be there")
 
-        # Your own task is stronger than a suggestion beside it, with its
-        # status (if any) at its own right, not under the name.
+        # Your own task is there, and a suggestion only nearly: in the same
+        # columns, as faint as words may be.
         looks = m.execute_script("""
-            const name = document.querySelector('[data-testid=item] .skink-item-name');
-            const suggestion = document.querySelector('[data-testid=suggestion] [data-testid=suggestion-name]');
-            return {
-                nameSize: parseFloat(getComputedStyle(name).fontSize),
-                suggestionSize: parseFloat(getComputedStyle(suggestion).fontSize),
-            };
+            const name = document.querySelector('[data-testid=item] .skink-item-name'), row = document.querySelector('[data-testid=suggestion]');
+            const suggestion = row.querySelector('[data-testid=suggestion-name]'), check = document.querySelector('[data-testid=item] input'), circle = getComputedStyle(row, '::before');
+            const dismiss = row.querySelector('[data-testid=suggestion-dismiss]'), at = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().left; };
+            return {task: getComputedStyle(name).color, ghost: getComputedStyle(suggestion).color, cross: getComputedStyle(dismiss.firstElementChild).stroke, seen: dismiss.checkVisibility({opacityProperty: true}),
+                    mat: getComputedStyle(document.documentElement).backgroundColor,
+                    columns: [at(name) - at(suggestion), check.offsetLeft - parseFloat(circle.left)], faint: +circle.opacity};
         """)
-        self.assertGreater(looks["nameSize"], looks["suggestionSize"], "a task must read stronger than a suggestion beside it")
+        light = lambda color: sum(w * ((c / 12.92) if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+                                  for w, c in zip((0.2126, 0.7152, 0.0722), (int(n) / 255 for n in re.findall(r"\d+", color)[:3])))
+        contrast = lambda a, b: (max(light(a), light(b)) + 0.05) / (min(light(a), light(b)) + 0.05)
+        self.assertGreater(contrast(looks["ghost"], looks["mat"]), 4.5)
+        self.assertGreater(contrast(looks["task"], looks["mat"]), 1.8 * contrast(looks["ghost"], looks["mat"]), "a task must read stronger than a suggestion")
+        self.assertEqual((looks["cross"], looks["seen"]), (looks["ghost"], True), "the x is always there, as strong as the words")
+        self.assertLess(looks["faint"], 0.3)
+        for off in looks["columns"]:
+            self.assertAlmostEqual(off, 0, delta=0.8, msg=str(looks))
         self.screenshot(m, f"{self._testMethodName}-1-task")
 
         # Up to 30: the box still hasn't moved, and the list — not the
@@ -3027,6 +3450,11 @@ class UINext(unittest.TestCase):
                 for (const move of window.held) { move.pause(); move.currentTime = 0; }
             }).observe(document.querySelector('.skink-pane-root'), {childList: true});
         """)
+
+    def columns_settled(self, m: Marionette) -> None:
+        """Until nothing is on its way to a new place."""
+        self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel') && !document.getAnimations().some(move => move.playState === 'running' && move.effect?.getTiming().duration === 300)"),
+                  "the columns to reach their places")
 
     def rows_settled(self, m: Marionette) -> None:
         self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "no copies left")
@@ -3157,6 +3585,9 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.run_item(m, f"open {url}")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
+        grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
+        # On its way up it has no edge of its own yet.
+        self.wait(lambda: grown() and m.execute_script("return !document.querySelector('.skink-travel')"), "the box in its place")
         before_list_rect = m.execute_script(
             "return document.querySelector('.skink-list').getBoundingClientRect().left")
         before_shadow = m.execute_script(
@@ -3189,7 +3620,6 @@ class UINext(unittest.TestCase):
         new_task()
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
                   "the box to take the keyboard")
-        grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
         self.wait(grown, "the box at its size")
         state = box_state()
         # What a person actually sees first: the box grew into its own full
@@ -3477,7 +3907,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
         cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Starting…",
-                 "Will be deleted once Skink stops working.", "This didn't work.", "Stopped.", "Ready"]
+                 "Will be deleted once Skink stops.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
             self.wait(lambda w=width: m.execute_script("return window.innerWidth") == w, f"{width}px")
@@ -3712,16 +4142,18 @@ class UINext(unittest.TestCase):
         # button itself is gone once the conversation closes).
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
-        # The box still has "mid-thought" in it, so this first click reads
-        # Clear, not Done; the second one is the one that closes it.
-        self.real_click(m, "[data-testid=composer-done]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "",
-                  "Clear first, since there was text")
+        # It's Complete whatever is in the box, and the words are kept.
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "mid-thought")
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"),
                   "closed by Done")
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input",
                           "Done, from inside the conversation, still sends the keyboard to the list's own box")
+        self.real_click(m, "[data-testid=item-undo]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "undone")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "mid-thought",
+                  "the words that were in the box, still there")
 
     def test_the_open_rows_bar_survives_forced_colors(self):
         """Every row reserves a transparent 4px
@@ -3768,8 +4200,8 @@ class UINext(unittest.TestCase):
         row_is_marked) read data-open and aria-current, not whether CSS
         actually paints anything different for them — a broken
         [data-open] selector (shell.css) would still pass those. This
-        reads the open row's own fill and name by computed style instead,
-        on the open row alone."""
+        reads the open row's own fill by computed style instead. Its name is
+        in ink like the others: only suggestions are fainter."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -3785,13 +4217,14 @@ class UINext(unittest.TestCase):
         """)
         self.assertEqual([row["open"] for row in look], [False, True])
         self.assertNotEqual(look[0]["fill"], look[1]["fill"], "only the open row gets the fill")
-        self.assertNotEqual(look[0]["name"], look[1]["name"], "only the open row's name is in full ink")
+        self.assertEqual(look[0]["name"], look[1]["name"], "every task's name is in ink")
 
     def test_go_looks_like_send(self):
         """The list's own Go button (add-send) is the same kind of control
         as a conversation's Send (composer-send): the same fill, ink, weight
-        and corners, at rest and on hover, the same focus ring, and out of
-        sight with nothing to send. Their sizes differ, and Send's words are
+        and corners, at rest and on hover, and out of sight with nothing to
+        send. Both show the keyboard, Send with a ring inside it, because
+        Skink's line goes round it. Their sizes differ, and Send's words are
         inside it, because it's also Working and Stop. Not checked: held
         down, where only Go gets lighter still."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -3851,8 +4284,9 @@ class UINext(unittest.TestCase):
                     break
             self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), name)
             rings.append(settled(sel)["ring"])
-        self.assertEqual(rings[0], rings[1], "the focus ring")
-        self.assertNotEqual(rings[0], rest["ring"], "the ring shows")
+        for ring, inside in zip(rings, (False, True)):
+            self.assertTrue(ring.startswith("solid 2px"), "the ring shows")
+            self.assertEqual(ring.endswith(" -5px"), inside, ring)
 
         # With both boxes empty there's nothing to send, and neither shows.
         m.execute_script("""
@@ -3865,10 +4299,10 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not look(go)["seen"] and not look(send)["seen"], "neither to show")
 
     def test_side_columns_depend_only_on_window_width(self):
-        """The list's and the
-        conversation's own widths follow the window's width alone — the
-        same at any given width whether or not a page is shown beside them
-        — and are unchanged at the window's own default size, 1280px.
+        """With a page, the list's and the conversation's own widths follow the
+        window's width alone, and are unchanged at the window's own default
+        size, 1280px. With no page the list has a third, and "What's next?",
+        the conversation and the reply are one column in the middle of the rest.
         From 900px up (test_a_narrow_window has the rest), the controls that never move and each row's own
         name and checkbox stay inside the window, visible, and the
         document itself never grows a horizontal scrollbar."""
@@ -3933,13 +4367,26 @@ class UINext(unittest.TestCase):
             self.run_item(m, "say hi")
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=turn-text]')?.innerText") == "hi", "its answer")
+            self.columns_settled(m)
             open_no_page = measure()
             expected_list = clamp(170, 0.15, 216, width)
             expected_conversation = clamp(220, 0.2, 288, width)
-            self.assertGreater(open_no_page["conversation"]["width"], expected_conversation + 100,
-                               f"{width}px: with no page, the conversation has the open space, not a side column")
-            self.assertAlmostEqual(open_no_page["list"]["width"], expected_list, delta=1,
-                                    msg=f"{width}px, open, no page: list width")
+            rest = width - width / 3
+            column = min(rest - 96, 800)
+            left = width / 3 + (rest - column) / 2
+            self.assertAlmostEqual(open_no_page["list"]["width"], width / 3, delta=1,
+                                    msg=f"{width}px, open, no page: the list has a third")
+            for part, edges in m.execute_script("""
+                const edges = el => { const r = el.getBoundingClientRect(); return [r.left, r.right]; };
+                return {conversation: edges(document.getElementById("conversation-root")), next: edges(document.querySelector("[data-testid=add]")),
+                        reply: edges(document.querySelector("[data-testid=composer]"))};""").items():
+                self.assertAlmostEqual(edges[0], left, delta=1, msg=f"{width}px, no page: {part}'s left edge")
+                self.assertAlmostEqual(edges[1], left + column, delta=1, msg=f"{width}px, no page: {part}'s right edge")
+            words = m.execute_script("""
+                const first = sel => { const el = document.querySelector(sel), r = el.getBoundingClientRect(); return r.left + parseFloat(getComputedStyle(el).paddingInlineStart); };
+                return ["[data-testid=add-input]", "[data-testid=composer-input]", "[data-testid=turn-question]", ".skink-answer > *"].map(first);""")
+            self.assertLess(max(words) - min(words), 1.5, f"{width}px, no page: the words don't line up: {words}")
+            self.screenshot(m, f"{self._testMethodName}-{width}-no-page")
             self.assertFalse(open_no_page["scrollsSideways"], f"{width}px, open, no page: no horizontal scroll")
             self.assertTrue(open_no_page["controlsWithin"], f"{width}px, open, no page: controls stay on screen")
 
@@ -3955,9 +4402,10 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", f"open {url}" + Keys.ENTER)
             self.wait(lambda: url in m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"),
                       f"{width}px: the page to exist")
+            self.columns_settled(m)
             open_with_page = measure()
-            self.assertAlmostEqual(open_with_page["list"]["width"], open_no_page["list"]["width"], delta=1,
-                                    msg=f"{width}px: the list's width must not depend on whether a page is open")
+            self.assertAlmostEqual(open_with_page["list"]["width"], expected_list, delta=1,
+                                    msg=f"{width}px: the list's width beside a page")
             self.assertAlmostEqual(open_with_page["conversation"]["width"], expected_conversation, delta=1,
                                     msg=f"{width}px: the conversation's width beside a page")
             self.assertFalse(open_with_page["scrollsSideways"], f"{width}px, open, with a page: no horizontal scroll")
@@ -4005,6 +4453,136 @@ class UINext(unittest.TestCase):
         self.assertAlmostEqual(measurements[1280]["list"], 192, delta=1, msg="list width at 1280px")
         self.assertAlmostEqual(measurements[1280]["conversation"], 256, delta=1, msg="conversation width at 1280px")
         print("A7 page widths by window width:", {w: v["page"] for w, v in measurements.items()})
+
+    def test_the_columns_move_once_for_a_page(self):
+        """The rows are drawn going to their new place once as a page opens and
+        once as it closes. Changing to a task that has a page already, they
+        never go to the third in between. "What's next?" and the reply start
+        each move where they were, also one that cuts another short, and end it
+        where they stay. The line being read stays, in the middle of a
+        paragraph longer than the view too."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        base = self.pages_server(folder)
+        self.slow.set()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.set_window_rect(width=1280, height=800)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        for text in ("say hi", f"open {base}/hours.html"):
+            self.run_item(m, text)
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the task to stop running")
+        page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        self.wait(lambda: page() == f"{base}/hours.html", "its page")
+        self.rows_settled(m)
+        m.execute_script("""
+            window.widths = [];
+            window.drawings = 0;
+            new ResizeObserver(([{contentRect}]) => window.widths.push(Math.round(contentRect.width))).observe(document.getElementById("root"));
+            new MutationObserver(records => {
+                for (const record of records) for (const node of record.addedNodes) if (node.className === "skink-rows-travel") window.drawings++;
+            }).observe(document.querySelector(".skink-pane-root"), {childList: true});
+            window.boxes = () => Object.fromEntries(["add", "composer"].map(id => {
+                const r = document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
+                return [id, [r.left, r.right, r.bottom]];
+            }));
+            // Where each move of the two starts and ends.
+            window.ways = [];
+            const animate = Element.prototype.animate;
+            Element.prototype.animate = function (...args) {
+                const move = animate.apply(this, args), id = this.dataset?.testid;
+                if (id === "add" || id === "composer") {
+                    move.pause();
+                    const [start, end] = [0, 299.99].map(at => { move.currentTime = at; return window.boxes()[id]; });
+                    window.ways.push({id, start, end});
+                    move.currentTime = 0;
+                    move.play();
+                }
+                return move;
+            };""")
+        boxes = lambda: m.execute_script("return window.boxes()")
+
+        def same_way(before, label, moves=2):
+            ways, after = m.execute_script("return window.ways.splice(0)"), boxes()
+            self.assertEqual(len(ways), moves, label)
+            for way in ways[-2:]:
+                for part, found, wanted in (("start", way["start"], before[way["id"]]), ("end", way["end"], after[way["id"]])):
+                    for a, b in zip(found, wanted):
+                        self.assertAlmostEqual(a, b, delta=1, msg=f"{label}: the {part} of {way['id']}'s move, {found} for {wanted}")
+
+        self.wait(lambda: m.execute_script("return window.widths.length"), "the first measurement, which isn't a move")
+
+        def moved(act, label, width):
+            m.execute_script("window.widths.length = window.drawings = window.ways.length = 0")
+            before = boxes()
+            act()
+            self.wait(lambda: m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)") == width, label)
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script("return [window.widths, window.drawings]"), [[width], 1], label)
+            same_way(before, label)
+
+        click = lambda name: self.real_click(m, f"[data-testid=item][data-row='{name}'] [data-testid=item-open]")
+        rows = m.execute_script("return Object.fromEntries([...document.querySelectorAll('[data-testid=item]')].map(row => [row.querySelector('.skink-item-name').textContent, row.dataset.row]))")
+        plain, paged = rows["say hi"], rows[f"open {base}/hours.html"]
+        moved(lambda: click(plain), "a task with no page", 427)
+        moved(lambda: click(paged), "a task that has a page", 192)
+        # The shell is told directly: opening a task can take longer than the move.
+        cut = m.execute_async_script("""
+            const done = arguments[arguments.length - 1], host = window.skinkPaneHost;
+            const [plain, paged] = [arguments[0], arguments[1]].map(row => row.replace(/^t:/, "item:"));
+            window.ways.length = 0;
+            host.opens(plain);
+            setTimeout(() => {
+                const before = window.boxes(), moving = before.composer[0];
+                host.opens(paged);
+                done([before, moving]);
+            }, 60);""", script_args=[plain, paged])
+        time.sleep(0.6)
+        before, moving = cut
+        self.assertNotAlmostEqual(moving, boxes()["composer"][0], delta=20, msg="cut short while it was on its way")
+        same_way(before, "back before the first move ended", moves=4)
+        click(plain)
+        self.columns_settled(m)
+        click(paged)
+        self.columns_settled(m)
+
+        click(plain)
+        self.columns_settled(m)
+        moved(lambda: self.real_type(m, "[data-testid=composer-input]", f"open {base}/slow.html" + Keys.ENTER), "a page that comes while you look", 192)
+        click(paged)
+        self.columns_settled(m)
+
+        # A paragraph longer than the view, read somewhere in the middle.
+        m.execute_script("""
+            const field = document.querySelector("[data-testid=composer-input]");
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "say " + Array.from({length: 480}, (_, i) => `word${i}`).join(" "));
+            field.dispatchEvent(new Event("input", {bubbles: true}));""")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: "word479" in m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''"), "the long answer")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the task to stop running")
+        line = """
+            const scroll = document.querySelector("[data-testid=transcript]"), text = document.createTreeWalker([...document.querySelectorAll("[data-testid=turn-text]")].at(-1), NodeFilter.SHOW_TEXT).nextNode();
+            const word = document.createRange(), at = text.data.indexOf("word200");
+            word.setStart(text, at);
+            word.setEnd(text, at + 7);
+            const top = () => word.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+        """
+        m.execute_script(line + "scroll.scrollTop += top() - 1;")
+        time.sleep(0.3)
+        self.assertAlmostEqual(m.execute_script(line + "return top()"), 1, delta=2, msg="the word is on the first line in sight")
+        was = m.execute_script(line + "return word.getBoundingClientRect().top")
+        self.hold_rows(m)
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
+        for at in (0, 60, 150, 240):
+            m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) { move.pause(); move.currentTime = arguments[0]; }", script_args=[at])
+            self.screenshot(m, f"{self._testMethodName}-closing-{at}")
+        m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) move.finish()")
+        self.rows_settled(m)
+        self.assertEqual(m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)"), 427, "the page closed")
+        self.assertAlmostEqual(m.execute_script(line + "return word.getBoundingClientRect().top"), was, delta=3, msg="the line being read moved as the page closed")
 
     def test_the_three_columns_run_left_to_right(self):
         """The list sits flush with the window's
@@ -4305,7 +4883,13 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-first-start")
 
         self.real_click(m, ":nth-child(2 of [data-testid=suggestion]) [data-testid=suggestion-dismiss]")
-        self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
+        self.wait(lambda: offered() == [texts[0], texts[2]], "the dismissed one to go")
+        time.sleep(0.8)
+        self.assertEqual(offered(), [texts[0], texts[2]], "nothing new comes in under the pointer")
+        m.execute_script("window.synthesizeMouseEvent('mousemove', 5, innerHeight / 2, {button: 0}, {})")
+        self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the next, once the pointer has left the list")
+        time.sleep(0.5)
+        self.screenshot(m, f"{self._testMethodName}-reason")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
                          "You mentioned this on Tuesday.")
         self.assertEqual(m.execute_script("""
@@ -5022,16 +5606,18 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "Skink to be stopped")
         time.sleep(2)
         self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
-        # It tries another, then goes back to the first.
+        self.assertNotIn(f"{site}/missing", m.execute_script("return window.skinkPaneHost.list().map(page => page.url)"), "nor stay on show")
+        # The page from before is there again, and stays when another is missing.
         (self.data_root / "stop").unlink()
         finish.set()
         go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the page from before")
         self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing-too" + Keys.ENTER)
         self.wait(lambda: "/missing-too" in loads(), "Skink to try another page")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the turn to end")
-        self.wait(lambda: showing() == f"{site}/missing", "the page before it")
+        self.wait(lambda: showing() == f"{site}/two", "the page before it")
         time.sleep(2)
-        self.assertEqual(saved()[1], f"{site}/two", "going back to a page that isn't there must not keep it")
+        self.assertEqual(saved()[1], f"{site}/two", "a second page that isn't there must not be kept either")
         self.quit_app(m)
 
         # Skink tries a page that isn't there, for an item nobody has opened
@@ -5069,7 +5655,15 @@ class UINext(unittest.TestCase):
             "return window.skinkPaneHost.selected()?.documentURI?.spec ?? ''").startswith("about:neterror")
         for row, item, address in ((1, 0, down), (3, 3, refused)):
             go(row)
-            self.wait(failed, "the page that can't load")
+            try:
+                self.wait(failed, "the page that can't load")
+            except AssertionError as error:
+                self.screenshot(m, f"{self._testMethodName}-{item}")
+                raise AssertionError(f"{error}: {address}, " + json.dumps(m.execute_script("""
+                    const page = window.skinkPaneHost.selected();
+                    return {at: page?.currentURI.spec ?? null, document: page?.documentURI?.spec ?? null, loading: page?.webProgress?.isLoadingDocument ?? null,
+                            pages: window.skinkPaneHost.list(), open: document.querySelector("[data-open]")?.innerText ?? null,
+                            rows: [...document.querySelectorAll("[data-testid=item]")].map(r => r.innerText)};""")) + f", asked {asked}") from None
             asked.clear()
             self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing" + Keys.ENTER)
             self.wait(lambda: "/missing" in loads(), "Skink to try the page")
@@ -5120,6 +5714,15 @@ class UINext(unittest.TestCase):
                     # gone back yet for it to go on.
                     slow_requests.append(time.monotonic())
                     slow.wait(60)
+                if self.path == "/gone-slow":  # A 404 that's still arriving.
+                    self.send_response(404)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<!doctype html><title>Gone</title><h1>Not here</h1>" + b" " * 9000)
+                    self.wfile.flush()
+                    slow_requests.append(time.monotonic())
+                    slow.wait(60)
+                    return
                 if self.path == "/nothing":
                     self.send_response(204)
                     self.end_headers()
@@ -5999,7 +6602,7 @@ class UINext(unittest.TestCase):
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return document.getElementById('panes').hidden"), "the page to close")
         time.sleep(0.6)
-        self.screenshot(m, f"{self._testMethodName}-with-a-task-open-and-no-page-the-notice-still-sits-in-the-middle-column")
+        self.screenshot(m, f"{self._testMethodName}-with-a-task-open-and-no-page")
         # The container itself, not a short line centered inside it: a line
         # narrow enough can land inside the middle column by coincidence
         # even when its container reaches past both ends, so this must
@@ -6008,9 +6611,9 @@ class UINext(unittest.TestCase):
             const list = document.getElementById("root").getBoundingClientRect();
             const conv = document.getElementById("conversation-root").getBoundingClientRect();
             const box = document.getElementById("notices").getBoundingClientRect();
-            return box.width > 0 && box.left >= list.right && box.right <= conv.left;
+            return box.width > 300 && box.left >= list.right && box.left >= conv.left && box.right <= conv.right;
         """)
-        self.assertTrue(columns(), "with no page, the line's own box must stay between the list and the conversation, not spill under either")
+        self.assertTrue(columns(), "with no page, the line's own box must keep to the conversation's column, off the list")
         above = lambda name: m.execute_script("""
             const box = document.querySelector(`[data-testid=${arguments[0]}]`).getBoundingClientRect();
             const lines = [...document.querySelectorAll(".notice")].map(n => n.getBoundingClientRect());
@@ -6225,15 +6828,12 @@ class UINext(unittest.TestCase):
         fully replaced — it and the open item's conversation are both on
         screen (non-zero size) at once, and there is no "<- List" button
         anywhere. The list column, its add box and Go, and a row's
-        checkbox, name, Edit and Remove never move for a page appearing,
-        loading (even mid-load, not just after) or going away. The
-        conversation moves once, when the task's first page opens: from the
-        open space to a column at the window's right edge, where it stays
-        after the page closes. Its box, header, reply box, Send and Complete
-        never move otherwise. After that the transcript's scroll position
-        is unchanged throughout, as are the reply draft, the keyboard and the
-        conversation's own DOM node (checked by an identity probe, not
-        just by what's on screen)."""
+        checkbox, name, Edit and Remove never move while a page is there,
+        loading (even mid-load, not just after) or loaded. All of it makes
+        room when the task's page opens, and is back exactly where it was
+        when the page closes. The line being read, the reply draft, the
+        keyboard and the conversation's own DOM node (checked by an identity
+        probe, not just by what's on screen) stay throughout."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
         (folder / "slow.html").write_text("<!doctype html><title>slow</title><h1>Page slow</h1>")
@@ -6364,14 +6964,13 @@ class UINext(unittest.TestCase):
         # that's done avoids comparing a mid-run header against an idle one.
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"),
                   "the open item to stop running")
+        self.columns_settled(m)
         after_open = rects()
         self.screenshot(m, f"{self._testMethodName}-with-page")
-        # The conversation had the space a page now fills, so it moves to its
-        # own column on the right, once. From here on it never moves again.
+        # Everything makes room for the page. While it's there, nothing moves.
         self.assertGreater(after_open["conv"]["left"], before["conv"]["left"], "the conversation makes room for the page")
-        for key in ["conv", "header", "reply", "send", "done"]:
-            before[key] = after_open[key]
-        unmoved(after_open, "a page opens")
+        self.assertLess(after_open["list"]["width"], before["list"]["width"], "the list makes room for the page")
+        alone, before = before, after_open
         within(after_open["reply"], after_open["conv"], "once a page is open")
         identity_kept("once a page is open")
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive a page opening")
@@ -6436,26 +7035,26 @@ class UINext(unittest.TestCase):
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive the page finishing its own load")
         self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page finishes loading")
 
-        # The same page closes again, for the same open item: nothing about
-        # the conversation moved in the first place, so nothing need be put
-        # back — but the draft, the keyboard and the conversation's own
-        # node must all still be there.
+        # The same page closes again, for the same open item: everything is
+        # back where it was, and the draft, the keyboard and the
+        # conversation's own node must all still be there.
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close")
+        self.columns_settled(m)
         after_close = rects()
         self.screenshot(m, f"{self._testMethodName}-page-closed")
-        unmoved(after_close, "a page closes")
+        for key in ["list", "add", "go", "rowCheck", "conv", "reply", "send", "done"]:
+            self.assertEqual(after_close[key], alone[key], f"{key} must be back where it was before the page")
         within(after_close["reply"], after_close["conv"], "once the page is closed again")
         identity_kept("once the page is closed again")
         self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page closing")
         self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box once the page closes")
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive the page closing")
-        self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page closes")
+        self.assertTrue(self.transcript_at_bottom(m), "a transcript at the bottom must stay there once the page closes")
         self.assertEqual(no_back(), 0, "there is still no back button once the page is gone again")
 
-        # Scrolled to the middle instead of the bottom: the scroll position
-        # is simply unchanged across the same page opening and closing
-        # again, since nothing about the conversation ever rewraps. A
+        # Scrolled to the middle instead of the bottom: the words wrap anew
+        # as the page opens and closes, and the line being read stays. A
         # pending update from the page having just closed can still land
         # and re-stick this to the bottom once, shortly after — so this
         # sets it, waits, and sets it again if that happens, rather than
@@ -6476,7 +7075,7 @@ class UINext(unittest.TestCase):
         # comment above), so what must hold here isn't scrollTop's raw
         # number — content growing below a scrolled-up position legitimately
         # moves that — but the line that was on screen before it.
-        visible = self.visible_turn(m)
+        visible = self.line_read(m)
 
         # send_keys only ever adds to what's there — the half-written
         # draft from earlier is still in the box, so this erases it first
@@ -6488,12 +7087,17 @@ class UINext(unittest.TestCase):
                   "the page to reopen for the open item")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.wait(lambda: ready_state(tab) == "complete", "the reopened page to finish its own load")
-        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+        self.columns_settled(m)
+        self.assertAlmostEqual(self.line_read(m, visible["index"])["top"], visible["top"], delta=2,
                                 msg="the line on screen must not move once a page opens")
+        # The words are smaller beside a page, so one more line can fit above.
+        # Then that's the first in sight, and the one that stays.
+        visible = self.line_read(m)
 
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
-        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+        self.columns_settled(m)
+        self.assertAlmostEqual(self.line_read(m, visible["index"])["top"], visible["top"], delta=2,
                                 msg="the line on screen must not move once the page closes again")
 
     def test_a_task_whose_first_page_is_the_slow_one(self):
@@ -7154,6 +7758,7 @@ class UINext(unittest.TestCase):
             {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}, self.COMPLETED[0]]})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        (self.data_root / "slow-stop").touch()
         self.add_item(m, "say something")  # held: there's no "go"
         self.wait_memory(m, "failed", 30)  # its line moves the rows
         self.rows_settled(m)
@@ -7199,7 +7804,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(working())
         self.remove_item(m, "[data-testid=item]:nth-child(3)")
         # This agent is slow to stop, and the row says what it's waiting for.
-        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops working.", "the yes to count")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops.", "the yes to count")
         (self.data_root / "go").touch()
         self.wait(lambda: len(self.rows(m)) == 2, "it to go")
 
@@ -7446,11 +8051,14 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn before to end")
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)  # held: there's no "go"
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to work")
-        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
         self.wait(lambda: bar() == "away", "Skink put away")
-        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path')].map(p => p.getAttribute('d')).join()")
+        # The spiral, and the line it becomes round the button, which goes on.
+        line = lambda: m.execute_script("return [...document.querySelectorAll('.skink-work .skink-line path, .skink-work-round path')].map(p => p.getAttribute('d')).join()")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-work-round path')"), "the line round the button")
+        time.sleep(1)  # It's all the way there: what moves now is the line going round.
         before = line()
-        self.wait(lambda: line() != before, "the spiral to move while it works")
+        self.wait(lambda: line() != before, "the line to go round while it works")
         (self.data_root / "die").touch()
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed", "the agent to stop")
         time.sleep(0.6)  # The site makes room, and the line goes back into its place.
@@ -7501,7 +8109,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=composer-input]", "ask to hold two places" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
         for _ in range(2):
-            self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+            self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
             self.wait(lambda: bar() == "away", "Skink put away")
             time.sleep(1.5)
             # In one go: whether it works at once, and how long until it does.
@@ -11517,10 +12125,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         stopped = "Skink stopped before opening 127.0.0.1."
         self.assertTrue(texts("turn-text")[0].endswith(stopped), texts("turn-text"))
         self.assertEqual((showing(), holder(), told(), button()),
-                         (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
+                         (f"{base}/hours.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"),
+                         "the page you used stays, not the one that was on its way")
 
         # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -11528,7 +12137,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.rows(m), "the list")
         if not m.execute_script("return document.documentElement.hasAttribute('open')"):
             self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
-        self.wait(lambda: showing() == f"{base}/slow.html" and button(), "the page and the offer after a restart", timeout=60)
+        self.wait(lambda: showing() == f"{base}/hours.html" and button(), "the page and the offer after a restart", timeout=60)
         self.assertEqual((holder()["who"], drawn()), ("you", "you"))
         listen()
         self.requests.clear()
@@ -11543,7 +12152,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: idle() and len(texts("turn-text")) == 2, "the rest of the answer", timeout=60)
         # The page that was left opens first, then the question is asked again.
         opened = [r for r in self.requests if r.endswith(".html")]
-        self.assertEqual((opened[0], showing()), ("/next.html", f"{base}/next.html"), opened)
+        self.assertEqual((opened[0], showing()), ("/slow.html", f"{base}/next.html"), opened)
         self.assertEqual(m.execute_script("return window.testDoing"), ["Opening 127.0.0.1"])
         self.assertEqual(texts("doing"), [], "the step itself says it now")
         self.assertEqual((told(), button()), (["skink", "you"], None))
@@ -11634,6 +12243,169 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_pages_place_stays_between_pages(self):
+        """Once Skink is opening a page, its place stays until the answer ends.
+        What's in it is a page that has been drawn, or nothing: never a white
+        flash, and never a page under another one's address."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        color = {"hours": "rgb(200, 40, 40)", "next": "rgb(40, 40, 200)", "slow": "rgb(40, 160, 40)"}
+        for name, paint in color.items():
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><body style='background:{paint}'><h1>{name}</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        other = base.replace("127.0.0.1", "localhost")  # another site, so another process
+        closed = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        closed.server_close()
+        bad = f"http://127.0.0.1:{closed.server_port}/"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        # Every frame: whether the place is open, the address over it, and a pixel of what's in it.
+        watch = lambda: m.execute_script("""
+            const seen = window.testSeen = [], root = document.documentElement;
+            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            canvas.width = canvas.height = 1;
+            const at = canvas.getContext("2d", {willReadFrequently: true});
+            window.testWatching = true;
+            (async () => {
+                while (window.testWatching) {
+                    const r = document.getElementById("panes").getBoundingClientRect();
+                    const now = {open: root.hasAttribute("pages"), beside: root.hasAttribute("beside"), who: window.skinkPaneHost.holder()?.who ?? null,
+                                 address: (a => a && a.site + a.path)(window.skinkPaneHost.address())};
+                    if (now.open) {
+                        const shot = await window.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(r.left + r.width / 2, r.top + r.height / 2, 1, 1), 1, "white");
+                        at.drawImage(shot, 0, 0);
+                        now.pixel = `rgb(${[...at.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ")})`;
+                    }
+                    if (JSON.stringify(now) !== JSON.stringify(seen.at(-1))) seen.push(now);
+                    await new Promise(done => requestAnimationFrame(done));
+                }
+            })();""")
+        mat = "rgb({}, {}, {})".format(*re.findall(r"\d+", self.window_color(m))[:3])
+        site = base.removeprefix("http://")
+        far = other.removeprefix("http://")
+        cases = (("a failed page, then a good one", [bad, f"{base}/hours.html"], f"{base}/hours.html"),
+                 ("two good pages", [f"{base}/hours.html", f"{base}/next.html"], f"{base}/next.html"),
+                 ("two sites", [f"{base}/hours.html", f"{other}/next.html"], f"{other}/next.html"),
+                 ("a good page, then a failed one", [f"{base}/hours.html", bad], f"{base}/hours.html"),
+                 ("a good page, then a missing one", [f"{base}/hours.html", f"{base}/missing.html"], f"{base}/hours.html"),
+                 ("every page failing", [bad, bad + "again"], None))
+        may = {None: {mat}, f"{site}/hours.html": {color["hours"]}, f"{site}/next.html": {color["next"]}, f"{far}/next.html": {color["next"]}}
+        for name, urls, last in cases:
+            with self.subTest(name):
+                watch()
+                calls = [dict(name="pages__webpane_open", arguments=dict(url=url)) for url in urls]
+                self.run_item(m, f"Try {name}. CALL " + json.dumps(calls))
+                self.wait(lambda: m.execute_script("return window.testSeen.some(now => now.who === 'skink')"), "Skink to open a page", timeout=30)
+                self.wait(idle, "the answer to end", timeout=60)
+                time.sleep(0.5)
+                seen = m.execute_script("window.testWatching = false; return window.testSeen")
+                (self.output / f"{self._testMethodName}-{name.replace(', ', '-').replace(' ', '-')}.json").write_text(json.dumps(seen, indent=1))
+                first = next(i for i, now in enumerate(seen) if now["who"] == "skink")
+                opened = seen[first:]
+                closes = [now["open"] for now in opened].index(False) if last is None else len(opened)
+                self.assertTrue(all(now["open"] and now["beside"] and now["address"] for now in opened[:closes]), opened)
+                self.assertFalse(any(now["open"] or now["who"] == "skink" for now in opened[closes:]), "it eases back once, after the answer")
+                # The first page may fade in over the empty mat. From then on, only pages.
+                pages = {pixel for pixels in may.values() for pixel in pixels} - {mat}
+                came = next((i for i, now in enumerate(opened[:closes]) if now["pixel"] in pages), closes)
+                for i, now in enumerate(opened[:closes]):
+                    if i >= came:
+                        self.assertIn(now["pixel"], may[now["address"]], now)
+                    elif now["address"] in may:
+                        self.assertTrue(self.between(now["pixel"], mat, *may[now["address"]]), now)
+                    else:
+                        self.assertEqual(now["pixel"], mat, now)
+                if last:
+                    self.assertLess(came, closes, "a page came")
+                shows = [address for i, now in enumerate(opened[:closes]) if i >= came and (address := now["address"]) != (opened[i - 1]["address"] if i > came else None)]
+                self.assertEqual(shows, [url.removeprefix("http://") for url in urls if url.endswith(("/hours.html", "/next.html"))], "each page once, in order")
+                self.assertEqual(showing(), last)
+
+        # What a restart would bring back, for the task that starts with `text`.
+        kept = self.data_root / "service/native/items/items.json"
+        saved = lambda text: next(i.get("page") or None for i in json.loads(kept.read_text())["items"] if i["text"].startswith(text))
+
+        with self.subTest("used while the next one loads"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+            self.run_item(m, "Try using it. CALL " + json.dumps(calls))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+            self.wait(idle, "the answer to end without the slow page", timeout=30)
+            self.slow.set()
+            time.sleep(1)
+            self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/hours.html", "/hours.html"))
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+            self.wait(lambda: saved("Try using it") == f"{base}/hours.html", f"the page that stayed to be the one saved, not {saved('Try using it')}")
+
+        with self.subTest("another address typed while the next one loads"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+            self.run_item(m, "Try going elsewhere. CALL " + json.dumps(calls))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            self.real_type(m, "[data-testid=add-input]", f"{base}/next.html" + Keys.ENTER)
+            self.wait(idle, "the answer to end", timeout=30)
+            self.slow.set()
+            time.sleep(1)
+            self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/next.html", "/next.html"))
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+            self.wait(lambda: saved("Try going elsewhere") == f"{base}/next.html", f"the typed page to be the one saved, not {saved('Try going elsewhere')}")
+
+        # What's under the cover gets no keys and asks nothing until it shows.
+        with self.subTest("covered"):
+            covered = m.execute_async_script("""
+                const done = arguments[arguments.length - 1];
+                (async () => {
+                const b = window.skinkPaneHost.selected(), at = () => [document.activeElement === b, window.PopupNotifications.tabbrowser.selectedBrowser === b, b.style.opacity];
+                b.focus();
+                const seen = [at()], end = window.skinkPaneHost.hold(b, {covers: true});
+                b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
+                seen.push(at());
+                window.skinkPaneHost.reveal(b);
+                seen.push(at());
+                await end(true);
+                seen.push(at());
+                // One that isn't Skink's to cover stays in sight.
+                const other = window.skinkPaneHost.hold(b);
+                b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
+                seen.push(at());
+                await other(true);
+                return seen;
+                })().then(done, e => done(String(e)));""")
+            self.assertEqual(covered, [[True, True, ""], [False, False, "0"], [False, False, "0"], [True, True, ""], [True, True, ""]])
+
+        for name, first in (("stopped before the first page came", f"{base}/slow.html"), ("stopped after the first page failed", bad),
+                            ("stopped on a page the site doesn't have", f"{base}/gone-slow")):
+            with self.subTest(name):
+                self.slow.clear()
+                self.slow_requests.clear()
+                self.run_item(m, f"Try {name}. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url)) for url in (first, f"{base}/slow.html")]))
+                self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+                time.sleep(0.6)  # A press right after Send isn't meant for Stop.
+                self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "stop")
+                self.real_click(m, ".skink-work")
+                self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "its place to close", timeout=5)
+                self.slow.set()
+                time.sleep(1)
+                self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('pages')"), "it stays closed")
+                self.assertIsNone(saved(f"Try {name}"), "a page that never came isn't saved")
+
+        with self.subTest("completed while a page is coming"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            self.run_item(m, "Try leaving. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/slow.html"))]))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('pages')"))
+            m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+            self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('pages')"), "closing it closes its place at once")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_spiral_goes_around_the_page_while_skink_has_it(self):
         """Skink's one line: in the reply's button, or around the page. The
         button's end never moves, whatever it does."""
@@ -11651,15 +12423,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const word = b.querySelector("[data-on]"), w = word?.getBoundingClientRect(), mark = b.querySelector(".skink-line").getBoundingClientRect();
             return {does: b.dataset.does, name: b.getAttribute("aria-label"), word: word?.textContent ?? "", end: [innerWidth - r.right, innerHeight - r.bottom],
                     spiral: !!b.querySelector(".skink-line path").getAttribute("d"), around: !!svg?.hasAttribute("data-on"),
-                    off: l && [p.left - l.left, p.top - l.top, l.right - p.right].map(Math.round),
+                    off: l && [p.left - l.left, p.top - l.top, l.right - p.right], round: !!document.querySelector(".skink-work-round path"),
+                    line: [...svg?.querySelectorAll("g path") ?? []].map(p => p.getAttribute("d")).join(""),
                     mat: !!svg?.firstElementChild.getAttribute("d"), fits: !w || (w.left > r.left + 6 && w.right < mark.left),
                     bar: document.querySelector("[data-testid=conversation]").dataset.bar ?? null,
                     note: document.querySelector(".skink-bar-note")?.textContent ?? null, row: document.querySelector("[data-testid=item-status]")?.textContent ?? null};
         """)
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
 
-        def there_is(around):
-            self.wait(lambda: (look()["around"], look()["spiral"]) == (around, not around), f"the line to be {'around the page' if around else 'in the button'}")
+        def there_is(around, works=False):
+            """One line: around the page, round the button while Skink works, or a spiral in it."""
+            want = (around, works and not around, not works and not around)
+            self.wait(lambda: (look()["around"], look()["round"], look()["spiral"]) == want, f"the line to be there: {want}")
             return look()
 
         def film(name):
@@ -11707,10 +12482,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
                 there = there_is(True)
                 self.assertEqual((there["does"], there["name"], there["word"], there["spiral"], there["fits"]), ("stop", "Stop", "Stop", False, True), there)
-                self.assertEqual((there["off"], there["mat"]), ([5, 5, 5], False) if width == 1280 else ([-2, -2, -2], True), there)
+                self.assertEqual(there["mat"], width == 390)
+                for off in there["off"]:
+                    self.assertAlmostEqual(off, 5.2 if width == 1280 else -1.8, delta=0.6, msg=str(there["off"]))
                 shot(f"{width}-skink")
+                was = there["line"]
+                self.wait(lambda: look()["line"] != was, "it to go round")
                 if width == 390 and there["bar"] == "up":
-                    self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+                    self.real_click(m, "[data-testid=put-away]")  # Escape would stop Skink.
                     self.wait(lambda: look()["bar"] == "away", "Skink put away")
                     time.sleep(0.6)
                     self.assertEqual(look()["end"], there["end"], "the button stays where it is")
@@ -11718,8 +12497,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     self.assertTrue(look()["note"], look())
                 take() if width == 1280 else self.real_click(m, "#panes")
                 film(f"{width}-taken")
-                yours = there_is(False)
-                self.assertEqual((yours["does"], yours["spiral"], yours["around"], yours["end"]), ("stop", True, False, there["end"]), yours)
+                yours = there_is(False, works=True)
+                self.assertEqual((yours["does"], yours["end"]), ("stop", there["end"]), yours)
                 self.slow.set()
                 self.wait(lambda: idle() and look()["does"] == "back", "the page to be offered back", timeout=30)
                 # Meant for Stop, a moment after Skink finished.
@@ -11890,14 +12669,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         for did, act in (("scrolled", wheel), ("typed", lambda: key("a", "KeyA"))):
             with self.subTest(did):
                 results = ask(steps, act)
-                self.assertEqual(failed(results), [False, False, True, True, False], results)
-                for refused in results[2:4]:
+                self.assertEqual(failed(results), [False, True, True, True, False], results)
+                for refused in results[1:4]:
                     self.assertIn(f"They {did} on {base}/hours.html ", refused["text"])
                     self.assertIn("until they write again", refused["text"])
                     for secret in ("private", "title", "page words"):
                         self.assertNotIn(secret, refused["text"])
-                self.assertIn("slow page words", results[4]["text"])
-                self.assertEqual(showing(), base + "/slow.html")
+                self.assertIn("hours page words", results[4]["text"])
+                self.assertEqual(showing(), base + "/hours.html?private=1")
 
         # None of these is the person using the page: Skink's own scrolling, a modifier pressed alone.
         with self.subTest("not the person"):

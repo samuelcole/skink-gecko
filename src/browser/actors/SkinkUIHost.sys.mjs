@@ -361,6 +361,7 @@ export function connect(window) {
 
   function learnItem(item) {
     if (typeof item?.identifier !== "string") return;
+    if (window.skinkPaneHost) Object.assign(window.skinkPaneHost, { pageComes, nowAt });
     const key = "item:" + item.identifier;
     const session = typeof item.sessionId === "string" ? item.sessionId : null;
     // Its pages were opened before it had a session to keep them by.
@@ -415,16 +416,33 @@ export function connect(window) {
     saveAddress(record);
   }
 
-  // The item's page from before a restart, the first time the item is opened.
-  function bringBack(session) {
+  // The address of an item's page from before a restart, until it's opened.
+  function pageToBringBack(session) {
     const record = addresses.get(session);
     // A pane the agent was stopped in may have nothing in it.
     const browser = panes.get(session)?.browser;
-    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return;
+    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return null;
     const page = record.want === undefined ? record.saved : record.want;
-    const url = typeof page === "string" && parseWebUrl(page);
+    return (typeof page === "string" && parseWebUrl(page)) || null;
+  }
+
+  // Whether an item was started with the page beside the list, and nothing has
+  // changed since.
+  function startedWithPage(session) {
+    return session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page;
+  }
+
+  // Whether opening an item brings a page with it, so its place can be there first.
+  function pageComes(task) {
+    const session = nowAt(task);
+    return startedWithPage(session) || !!pageToBringBack(session);
+  }
+
+  // The item's page from before a restart, the first time the item is opened.
+  function bringBack(session) {
+    const url = pageToBringBack(session);
     if (!url) return;
-    record.opened = true;
+    addresses.get(session).opened = true;
     try {
       startLoad(ensurePane(session).browser, url.href);
     } catch {
@@ -468,8 +486,9 @@ export function connect(window) {
           this.report();
         }
       },
-      userActed() {
+      userActed(input) {
         // SkinkAgent keeps how the page was last used; inUse() asks it.
+        this.onUse?.(input);
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -531,8 +550,11 @@ export function connect(window) {
   async function ensurePaneLoaded(pane, url, signal) {
     const { browser } = pane;
     let onAbort;
+    // Stopped, there may be nothing left that ever loads.
+    const stopped = Promise.withResolvers();
     if (signal) {
       onAbort = () => {
+        stopped.resolve();
         try {
           browser.stop();
         } catch {
@@ -543,7 +565,7 @@ export function connect(window) {
     }
     try {
       startLoad(browser, url);
-      await SkinkAgent._loaded(browser);
+      await Promise.race([SkinkAgent._loaded(browser), stopped.promise]);
     } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);
     }
@@ -582,7 +604,7 @@ export function connect(window) {
     if (index < 0) {
       failing = session;
       try {
-        window.skinkPaneHost.close(String(browser.browserId));
+        window.skinkPaneHost.close(String(browser.browserId), { failed: true });
       } finally {
         failing = null;
       }
@@ -731,6 +753,7 @@ export function connect(window) {
 
   function endTurn() {
     turn = null;
+    window.skinkPaneHost?.noneComing();
     tellHolder();
   }
 
@@ -755,21 +778,59 @@ export function connect(window) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
-    const settle = window.skinkPaneHost.hold(browser);
+    window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
+    const settle = window.skinkPaneHost.hold(browser, { covers: true });
     let there;
+    // Used while the next page is still on its way: the one on show stays, or
+    // the one the person goes to from there.
+    const before = browser.browsingContext?.currentWindowGlobal;
+    const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
+    let taken = null, goes = false;
+    const onUse = pane.onUse = input => {
+      if (!stillBefore()) return;
+      taken ??= inUse(session);
+      if (!taken) return;
+      if (["address", "back", "forward", "reload"].includes(input)) goes = true;
+      else if (!goes) browser.stop();
+    };
+    const kept = () => taken && (goes || stillBefore());
+    // Stopped with nothing there, or on an error page or one the site says it
+    // doesn't have: that goes, as when the page itself fails.
+    const stoppedOn = async () => {
+      const ours = () => signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse;
+      if (webDocument(browser)) {
+        if (await isThere(browser)) return true;
+        if (!ours() || browser.browsingContext?.currentWindowGlobal === before) return false;
+      } else if (!ours()) {
+        return isThere(browser);
+      }
+      await takeAway(session, browser);
+      return isThere(browser);
+    };
     try {
-      const { there: found, ...reply } = await visit(session, pane, url, signal);
+      await window.skinkPaneHost.picture(browser);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
+      const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
       there = found;
       return reply;
     } finally {
-      if (there === undefined) isThere(browser).then(settle, () => settle(false));
-      else settle(there);
+      if (pane.onUse === onUse) pane.onUse = null;
+      if (there === undefined) stoppedOn().then(settle, () => settle(false));
+      else await settle(there); // so the next one opened has this one's picture
     }
   }
 
   // Opens the page for openPane(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
-  async function visit(session, pane, url, signal) {
+  async function visit(session, pane, url, signal, kept) {
     let browser, before, within;
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
@@ -779,6 +840,7 @@ export function connect(window) {
       return { text: "The page pane isn't ready.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
+    if (kept()) return {};
     if (!browser.isConnected || pane.browser !== browser) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
@@ -1910,7 +1972,7 @@ export function connect(window) {
         if (place) {
           // Started with a page beside the list: that page is what it's about.
           // Not one opened there since.
-          if (session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page) adoptPage(null, session);
+          if (startedWithPage(session)) adoptPage(null, session);
           added = null;
           // Before it's viewed: a page that takes the front of the task on
           // show also takes the keyboard.
@@ -1942,7 +2004,10 @@ export function connect(window) {
         const [href, task] = args;
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
-        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
+        const pane = ensurePane(task ? nowAt(task) : viewing);
+        // Instead of the page Skink was opening there.
+        if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
+        startLoad(pane.browser, url.href);
         return { ok: true };
       }
 
