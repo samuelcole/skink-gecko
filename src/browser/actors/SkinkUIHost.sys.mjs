@@ -392,6 +392,9 @@ export function connect(window) {
     if (!uri && !addresses.get(session)?.opened) return;
     const record = addressOf(session);
     record.opened = !!uri;
+    // A page that went to a local address by itself isn't where the task was.
+    const page = panes.get(session)?.browser;
+    if (uri && page && SkinkAgent.localAddresses.strayed(page, uri)) return;
     record.want = uri ? Services.io.createExposableURI(uri).spec : null;
     saveAddress(record);
   }
@@ -678,8 +681,12 @@ export function connect(window) {
       const { there: found, ...reply } = await visit(session, pane, url, signal);
       there = found;
       if (SkinkAgent.localAddresses.refused(browser)) {
-        return { text: "Not opened. The address is on the user's own computer or local network, and the user hasn't given it in this task. " +
-          "Tell them so. They can give the address, or open it themselves.", isError: true };
+        // The same for a name that leads nowhere and one that's there: which it
+        // was is the user's business.
+        const what = SkinkAgent.localAddresses.refused(browser) === "name"
+          ? "Not opened. No public site has that address: it may be mistyped, or on the user's own local network. The user hasn't given it in this task. "
+          : "Not opened. The address is on the user's own computer or local network, and the user hasn't given it in this task. ";
+        return { text: what + "Tell them so. They can give the address, or open it themselves.", isError: true };
       }
       return reply;
     } finally {

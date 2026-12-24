@@ -4535,7 +4535,12 @@ class UINext(unittest.TestCase):
         with self.subTest("a name that leads nowhere"):
             # One that leads nowhere is refused alike if only a local network could
             # have it, so nobody learns which are there. A public one just isn't found.
-            self.assertIn("hasn't given it", ask(go("http://printer/"))[0]["text"])
+            nowhere = ask(go("http://printer/"))[0]["text"]
+            self.assertIn("may be mistyped", nowhere)
+            lead_here("named.example.com,printer")
+            self.assertEqual(ask(go(f"http://printer:{one}/secret"))[0]["text"], nowhere)
+            self.assertNotIn("/secret", [path for _, path in asked])
+            lead_here("named.example.com")
             self.assertNotIn("hasn't given it", ask(go("http://nowhere.example.com/"))[0]["text"])
 
         # The page from before stays, and a public page can't go there later.
@@ -4592,6 +4597,40 @@ class UINext(unittest.TestCase):
                 ask(go("http://shop.example.com/" + page))
                 on_page('for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});')
                 self.wait(lambda: "/secret" in [path for _, path in asked], f"the local page the person clicked to, from {page}")
+
+        with self.subTest("after a reload"):
+            # The person's reload is theirs. Where the page goes after it isn't.
+            ask(go("http://shop.example.com/script/one"))
+            time.sleep(1)
+            asked.clear()
+            m.execute_script("""
+                const at = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent("contextmenu", at.left + 200, at.top + 200, {button: 2, clickCount: 1}, {});
+            """)
+            label = lambda: m.execute_script("return [...document.querySelectorAll('#contentAreaContextMenu menuitem')].map(i => i.getAttribute('label'))")
+            self.wait(lambda: "Reload" in label(), "the page's menu")
+            m.execute_script("""
+                const item = [...document.querySelectorAll("#contentAreaContextMenu menuitem")].find(i => i.getAttribute("label") === "Reload");
+                item.doCommand();
+                document.getElementById("contentAreaContextMenu").hidePopup();
+            """)
+            self.wait(lambda: ("shop.example.com", "/script/one") in asked, "the reload")
+            time.sleep(2)
+            self.assertNotIn("/secret", [path for _, path in asked])
+
+        with self.subTest("a page that strayed"):
+            # Opened by the person, it goes local by itself. That isn't kept as
+            # the task's page, nor may Skink come back to it.
+            ask(go("http://shop.example.com/a"))
+            self.open_as_person(m, "http://shop.example.com/script/two")
+            self.wait(lambda: showing() == sites["two"], "the page's own way there")
+            time.sleep(0.5)
+            self.assertNotIn(sites["two"], [i.get("page") for i in json.loads((self.data_root / "items.json").read_text())])
+            self.assertFalse(m.execute_script("""
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                const page = window.skinkPaneHost.selected();
+                return SkinkAgent.localAddresses.wasShown?.(page, page.currentURI) ?? true;
+            """))
 
         with self.subTest("Skink's acts"):
             # What Skink does on a page the person opened is Skink's, though Firefox

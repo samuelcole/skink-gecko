@@ -69,15 +69,16 @@ const LocalAddresses = {
   loads: new WeakMap(), // browser -> what Skink opened or did there last
   shown: new WeakMap(), // browser -> the local site it shows, with its port
   names: new WeakMap(), // browser -> each name the person gave, and whether it led here at first
-  passed: new WeakMap(), // browser -> the local sites it has shown
+  passed: new WeakMap(), // browser -> the local sites it has shown, but for those a page went to by itself
 
   /** Before Skink opens `href`. `given`: the person gave that address. */
   opening(browser, href, given) {
     this.start();
     this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false });
   },
+  /** "local", "name" for one that no public site can have, or false. */
   refused(browser) {
-    return !!this.loads.get(browser)?.refused;
+    return this.loads.get(browser)?.refused ?? false;
   },
   /** Skink does something on a page, whoever opened it. */
   acting(browser) {
@@ -93,6 +94,10 @@ const LocalAddresses = {
   /** Whether it has shown this local site, so that it may go back to it. */
   wasShown(browser, uri) {
     return !!this.passed.get(browser)?.has(uri.asciiHostPort);
+  },
+  /** Whether it shows a local site that a page went to by itself. */
+  strayed(browser, uri) {
+    return this.shown.get(browser) === uri.asciiHostPort && !this.wasShown(browser, uri);
   },
   /** A name no public site can have, or a local number: only a local page has it. */
   onlyLocal(uri) {
@@ -111,6 +116,11 @@ const LocalAddresses = {
   persons(browser, marked) {
     const { acted } = this.loads.get(browser) ?? {};
     return !!marked && (!acted || SkinkAgent.pressedAt.get(browser) > acted);
+  },
+  /** The person goes back, forward or reloads, to `uri`. That much is theirs. */
+  moving(browser, uri) {
+    const load = this.loads.get(browser);
+    if (load) this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted, to: uri?.asciiHostPort });
   },
   /** The person opened something there. */
   release(browser) {
@@ -176,7 +186,8 @@ const LocalAddresses = {
   },
   refuse(channel, load) {
     // A page that opened, then tried to go there, is told of apart.
-    load[load.answered ? "stopped" : "refused"] = true;
+    if (load.answered) load.stopped = true;
+    else load.refused = this.isLocal(channel.URI) || Services.eTLD.hasKnownPublicSuffix(channel.URI) ? "local" : "name";
     // Aborted, so that the page from before stays and no error page shows.
     channel.cancel(Cr.NS_BINDING_ABORTED);
   },
@@ -187,8 +198,9 @@ const LocalAddresses = {
     if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
-    const load = this.persons(browser, loadInfo.hasValidUserGestureActivation) ? null : this.loads.get(browser);
-    const guarded = load && !this.staying(browser, uri);
+    const persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
+    const load = persons ? null : this.loads.get(browser);
+    const guarded = load && load.to !== uri.asciiHostPort && !this.staying(browser, uri);
     const given = guarded && this.given(load, subject);
     // Behind a proxy only the proxy knows where a name leads, and the address
     // connected to is the proxy's own.
@@ -221,8 +233,11 @@ const LocalAddresses = {
       if (load) load.answered = true;
       if (here) {
         this.shown.set(browser, uri.asciiHostPort);
-        if (!this.passed.has(browser)) this.passed.set(browser, new Set());
-        this.passed.get(browser).add(uri.asciiHostPort);
+        // Not one that a page went to by itself.
+        if (persons || given || !loadInfo.triggeringPrincipal.isContentPrincipal) {
+          if (!this.passed.has(browser)) this.passed.set(browser, new Set());
+          this.passed.get(browser).add(uri.asciiHostPort);
+        }
       } else this.shown.delete(browser);
     }
   },
