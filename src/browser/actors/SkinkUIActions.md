@@ -158,7 +158,9 @@ window only shows the question, and never as a system dialog. There are two:
   closing are all a no; the host pushes `shareQuestion` with `null` once it's
   over. After the yes, the sign-in is checked again, and so is the
   provider's own yes if it had one when the question came. A choice made after
-  that counts from the next message.
+  that counts from the next message. A message that never reached the agent is
+  answered with `error.data.reason` `"not_sent"`, or, if it was stopped, with
+  `_meta.skink.notSent`, so that the window gives the words back.
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
   UI passes a choice from its own menu instead) asks that question before a
   conversation moves to another provider, and returns `null` after a no. Moving to the local model never asks. Another model from

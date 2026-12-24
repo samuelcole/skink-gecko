@@ -700,7 +700,14 @@ export class TaskList {
       if (this.#stopped) return;
       prompted = !this.#client.closed;
       const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
-      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) });
+      try {
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) })) ?? {};
+        if (_meta?.skink?.notSent) prompted = false;
+      } catch (error) {
+        // The browser kept it from the agent, so no conversation has it.
+        if ((error as { reason?: string }).reason === "not_sent") prompted = false;
+        throw error;
+      }
     });
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.

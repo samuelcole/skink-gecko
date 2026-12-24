@@ -261,6 +261,16 @@ test("an item stopped before its chat exists is never sent", async () => {
   assert.equal(list.getSnapshot().running, null);
 });
 
+test("words the browser kept from the agent come back as never sent", async () => {
+  const { list, refused } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  refused.set("kept back", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+  refused.set("went wrong", { code: -32603, message: "No.", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i1", "kept back"), null);
+  assert.equal(list.getSnapshot().runErrors["i1"], "Not sent.");
+  assert.equal(await list.run("i1", "went wrong"), false);
+});
+
 test("an item the browser asks about waits for the person, until that's over", async () => {
   const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
   await list.refresh();

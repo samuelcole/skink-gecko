@@ -10420,6 +10420,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asked()
         self.real_type(m, "[data-testid=composer-input]", "Something else" + Keys.ENTER)  # the button is Stop now
         self.wait(lambda: not self.question(m) and "Go on" in box() and "Something else" in box(), "both texts to come back")
+        self.screenshot(m, f"{self._testMethodName}-instead")
+        # Nor is Stop, with more typed since.
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", "Go on")
+        asked()
+        self.real_type(m, "[data-testid=composer-input]", "and more")
+        self.press_soon(m, "[data-testid=item-stop]")
+        self.wait(lambda: not self.question(m) and "Go on" in box() and "and more" in box(), "both texts to come back after Stop")
         # Neither is a restart.
         m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
         self.real_type(m, "[data-testid=composer-input]", "Go on")

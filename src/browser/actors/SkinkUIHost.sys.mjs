@@ -1273,7 +1273,7 @@ export function connect(window) {
     if (proc !== liveProc || turn !== mine) return;
     if (error || mine.cancelled) {
       endTurn();
-      replyToBundle(mine.id, mine.cancelled ? { result: { stopReason: "cancelled" } } : { error: { code: -32603, message: error } });
+      replyToBundle(mine.id, mine.cancelled ? stoppedUnsent() : notSent(error));
       return;
     }
     mine.recorded = mine.sent = true;
@@ -1281,8 +1281,12 @@ export function connect(window) {
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n").catch(() => {});
   }
 
+  // For a message the agent never had: only the box it came from can keep the words.
+  const notSent = message => ({ error: { code: -32603, message, data: { reason: "not_sent" } } });
+  const stoppedUnsent = () => ({ result: { stopReason: "cancelled", _meta: { skink: { notSent: true } } } });
+
   async function sendPrompt(id, params) {
-    const refuse = message => replyToBundle(id, { error: { code: -32603, message } });
+    const refuse = message => replyToBundle(id, notSent(message));
     check(id != null);
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
@@ -1331,7 +1335,7 @@ export function connect(window) {
     } catch (error) {
       if (turn !== mine) return; // the agent was stopped; nothing is waiting for an answer
       endTurn();
-      if (mine.cancelled) return replyToBundle(id, { result: { stopReason: "cancelled" } });
+      if (mine.cancelled) return replyToBundle(id, stoppedUnsent());
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
@@ -1341,7 +1345,7 @@ export function connect(window) {
     }
     if (mine.cancelled) {
       endTurn();
-      return replyToBundle(id, { result: { stopReason: "cancelled" } });
+      return replyToBundle(id, stoppedUnsent());
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
