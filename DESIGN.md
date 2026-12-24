@@ -212,7 +212,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The open space.** With no page, the middle of the window is nearly empty. Leave it that way. It holds "What's next?", with the suggestions under it on first start, or a conversation that has no page.
 
-**The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
+**The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
 **A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
 
