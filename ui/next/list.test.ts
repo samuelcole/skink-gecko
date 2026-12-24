@@ -997,3 +997,41 @@ test("a waiting task keeps its model when another agent takes over", async () =>
   await settle();
   assert.equal(next.sent.filter(m => m.method === "session/prompt").at(-1)!.params.choice, -2, "what's sent now is for this agent's own");
 });
+
+test("a reply counts as unsent until the agent has it, whatever it waits for", async () => {
+  const { list, finish } = fakeAgent([{ text: "a", sessionId: "s8" }, { text: "b", sessionId: "s9" }], "loading");
+  await list.start();
+  void list.run("i1", "waits for the model");
+  void list.run("i2");
+  assert.deepEqual(list.unsent(), { i1: "waits for the model" }, "a task's own text is on the list already");
+  let renders = 0;
+  list.subscribe(() => renders++);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}], "the agent says it's on it");
+  assert.ok(renders > 0);
+  list.sendNext("i1", "one");
+  list.sendNext("i1", "two");
+  assert.deepEqual(list.unsent(), { i1: "one\n\ntwo" });
+  finish("ok");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", { i1: "one\n\ntwo" }]);
+  finish("ok");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}]);
+  void list.run("i2", "behind another task");
+  assert.deepEqual(list.unsent(), { i2: "behind another task" });
+  list.stop("i2");
+  assert.deepEqual(list.unsent(), {}, "it's back in its box");
+});
+
+test("a reply the agent never answers for is unsent until it fails", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "no" });
+  const sent = list.run("i1", "lost on the way");
+  await Promise.resolve();
+  assert.deepEqual(list.unsent(), { i1: "lost on the way" });
+  assert.equal(await sent, null);
+  assert.deepEqual(list.unsent(), {});
+});

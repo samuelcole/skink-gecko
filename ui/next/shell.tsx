@@ -21,6 +21,7 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
 import { boxTravels } from "./travel.ts";
+import { putBack, together, useUnsent } from "./unsent.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
@@ -434,11 +435,6 @@ function PermissionPrompt({
       </div>
     </div>
   );
-}
-
-/** Text that was never sent, ahead of anything typed since. */
-function putBack(text: string, current: string): string {
-  return current === "" ? text : `${text}\n\n${current}`;
 }
 
 interface PageAddress {
@@ -1299,6 +1295,13 @@ function ListScreen({
     });
   }, [list]);
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
+  const address = usePageAddress();
+  // Half of the page's own address isn't words.
+  const typed = address && !/\s/.test(draft) && addressOver(address, draft) ? "" : draft;
+  useUnsent(agent?.client ?? null, { new: typed, items: together(list?.unsent() ?? {}, replies) }, saved => {
+    setDraft(current => putBack(saved.new, current));
+    setReplies(all => together(saved.items, all));
+  });
 
   // Enter before `list` exists queues the text, sent once it shows up
   // unless setDraftTracked (below) sees a real edit first.
@@ -1306,7 +1309,6 @@ function ListScreen({
   // A real edit (any plain string other than the queued text, "" included
   // — emptying the box is still an edit) abandons the queued send;
   // Composer's own clear/restore are never a plain string at this point.
-  const address = usePageAddress();
   function setDraftTracked(value: SetStateAction<string>): void {
     const pending = pendingSendRef.current;
     if (pending && typeof value === "string" && value !== pending.text) {

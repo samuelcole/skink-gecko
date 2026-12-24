@@ -9,6 +9,7 @@
 
 import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Suggestion, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
+import { putBack } from "./unsent.ts";
 
 export interface ListState {
   /** Null until the agent first answers. */
@@ -97,10 +98,12 @@ export class TaskList {
   #chain: Promise<unknown> = Promise.resolve();
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
-  #tickets = new Map<string, { giveUp(): void }>();
+  #tickets = new Map<string, { giveUp(): void; text: string | undefined }>();
   // The same for what's in `next`, with what was in the line before it.
   // `answered`: the answer before it came while the item wasn't open.
   #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean }>();
+  // A reply on its way to the agent, until it says it's working on it.
+  #sending: { id: string; text: string } | null = null;
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
@@ -130,6 +133,7 @@ export class TaskList {
     this.#modelReady = model !== "loading";
     this.#stopTask = client.onTask((sessionId, task) => {
       const items = this.#state.items;
+      if (task.status === "running" && this.#sending && this.#item(this.#sending.id)?.sessionId === sessionId) this.#sent();
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
       this.#set({ items: items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item)) });
     });
@@ -491,7 +495,7 @@ export class TaskList {
 
   #enqueue(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
     // Settles at Stop, not when its turn would have come.
-    const ticket = { giveUp: () => {} };
+    const ticket = { giveUp: () => {}, text: followUp };
     const stopped = new Promise<null>(resolve => {
       ticket.giveUp = () => resolve(null);
     });
@@ -542,6 +546,25 @@ export class TaskList {
     this.returned?.(id, entry.text, false);
   }
 
+  /** Replies that were sent but that the agent doesn't have yet, by item id.
+   * Only this window has them, whatever they wait for. */
+  unsent(): Record<string, string> {
+    const replies: [string, string | undefined][] = [
+      ...(this.#sending ? [[this.#sending.id, this.#sending.text] as [string, string]] : []),
+      ...[...this.#tickets].map(([id, { text }]): [string, string | undefined] => [id, text]),
+      ...this.#modelWaitingEntries.map(({ id, followUp }): [string, string | undefined] => [id, followUp]),
+      ...[...this.#next].map(([id, { text }]): [string, string | undefined] => [id, text]),
+    ];
+    const words: Record<string, string> = {};
+    for (const [id, text] of replies) if (text) words[id] = putBack(words[id] ?? "", text);
+    return words;
+  }
+
+  #sent(): void {
+    this.#sending = null;
+    this.#set({});
+  }
+
   #line(): ListState["next"] {
     const still = new Set<object>([...this.#tickets.values(), ...this.#next.values()]);
     return Object.fromEntries([...this.#next].map(([id, { text, before }]) => [id, { text, first: !before.some(other => still.has(other)) }]));
@@ -549,6 +572,7 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
+    this.#sending = followUp === undefined ? null : { id, text: followUp };
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
     let prompted = false;
@@ -564,6 +588,7 @@ export class TaskList {
       const typed = followUp !== undefined || this.#typed.get(id) === text;
       await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
     });
+    this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.
     const more = this.#next.get(id);
