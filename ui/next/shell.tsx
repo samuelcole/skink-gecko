@@ -22,6 +22,7 @@ import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
 import { boxTravels } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
@@ -288,15 +289,7 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turn.toolCalls.length > 0 && (
-        <ul className="skink-tool-calls">
-          {turn.toolCalls.map(call => (
-            <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-permission={call.permission ?? ""}>
-              {call.step || call.title}
-            </li>
-          ))}
-        </ul>
-      )}
+      {turn.toolCalls.length > 0 && <Steps calls={turn.toolCalls} />}
     </li>
   );
 }
