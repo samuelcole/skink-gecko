@@ -223,6 +223,13 @@ export interface Item {
 
 export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
 
+/** What the person has typed and not sent: the box for a new item, and each
+ * item's reply by its id. */
+export interface UnsentWords {
+  new: string;
+  items: Record<string, string>;
+}
+
 /** Something Skink offers that isn't on the list (`skink/suggestions`).
  * Only the agent makes one; a client can accept or dismiss it. */
 export interface Suggestion {
@@ -579,6 +586,17 @@ export class AcpClient {
 
   replacePreferences(revision: number, values: unknown): Promise<PreferencesSnapshot> {
     return this.#request("skink/preferences", { revision, values });
+  }
+
+  /** What was typed and not sent, by a window that has since closed. */
+  async readUnsent(): Promise<UnsentWords> {
+    const words = await this.#request<Partial<UnsentWords>>("skink/drafts", {});
+    return { new: words.new ?? "", items: words.items ?? {} };
+  }
+
+  /** The box for a new item, or an item's reply. Empty text clears it. */
+  async saveUnsent(text: string, id?: string): Promise<void> {
+    await this.#request("skink/drafts", { action: "set", ...(id === undefined ? {} : { id }), text });
   }
 
   /** What Skink offers that isn't on the list yet, newest first. */
