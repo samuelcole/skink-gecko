@@ -10,6 +10,8 @@ Skink opens to your to-do list, with a few suggestions the first time. Type some
 
 The parts of this page that mention **Session History**, **Manage providers…** or **Settings → App** are about the old window, which had setup, chats and settings of its own. It opens when `skink.ui.next` is `false`. The new window doesn't show chats made there.
 
+On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
+
 ## Manage saved chats
 
 Open **Session History** to rename a chat with the pencil or delete it with the trash button. Confirm the chat name before deleting. Closing a chat keeps its transcript. Deleting removes the stored transcript from the selected provider on this machine and leaves separate memory entries alone. If the agent cannot save the change, the original chat remains available.
