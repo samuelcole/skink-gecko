@@ -6547,6 +6547,9 @@ class UINext(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "first.html").write_text("<!doctype html><title>First Page</title><p>one")
         (folder / "second.html").write_text("<!doctype html><title>Second Page</title><p>two")
+        (folder / "broken.html").write_text("""<!doctype html><title>Broken Tool</title><p>three<script>
+            document.modelContext.registerTool({name: 'hours', description: 'Opening hours \\ud83d',
+                inputSchema: {type: 'object', properties: {}}, async execute() { return 'ok'; }});</script>""")
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
@@ -6596,8 +6599,19 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Third" in m.execute_script("return window.skinkPaneHost.selected().contentTitle"), "the new title")
         prompt = report()
         self.assertIn("Third", prompt, prompt)
-        self.ui_in_pane(m, tab, "document.title = 'Second Page'")
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page", "the title again")
+        # Nor does half of one in what a page says about its own tool.
+        go = lambda url: m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[url])
+        go(f"http://{host}/broken.html")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;""") == 1, "the page to offer its tool")
+        prompt = report()
+        self.assertIn("Broken Tool", prompt, prompt)
+        go(second)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second Page", "the second page again")
 
         # Another item is never told of this one's page.
         shown = len(self.rows(m))
@@ -6616,10 +6630,7 @@ class UINext(unittest.TestCase):
         with socket.socket() as gone:
             gone.bind(("127.0.0.1", 0))
             closed = f"http://127.0.0.1:{gone.getsockname()[1]}/"
-        m.execute_script("""
-            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
-                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
-        """, script_args=[closed])
+        go(closed)
         self.wait(lambda: m.execute_script("""
             return window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.documentURI.spec""").startswith("about:neterror"),
                    "the page that says it couldn't load")
