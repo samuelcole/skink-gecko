@@ -5368,6 +5368,13 @@ class UINext(unittest.TestCase):
                     return
                 if path.startswith("/script/"):
                     body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
+                if path.startswith("/hop/"):  # by itself to another public site, which then goes there
+                    body += f"<script>setTimeout(() => location = 'http://other.example.com/script/{path[5:]}', 300)</script>"
+                if path.startswith("/sent/"):
+                    self.send_response(302)
+                    self.send_header("Location", "http://other.example.com/script/" + path[6:])
+                    self.end_headers()
+                    return
                 if path.startswith(("/link/", "/tab_/")):
                     target = "target=_blank rel=noopener" if path.startswith("/tab_/") else ""
                     body += f"<a href='{sites[path[6:]]}' {target} style='position:fixed;inset:0'>Go</a>"
@@ -5455,6 +5462,15 @@ class UINext(unittest.TestCase):
             time.sleep(2)
             self.assertEqual(showing(), "http://shop.example.com/script/" + kind)
             self.assertNotIn("/secret", [path for _, path in asked])
+        # Nor can a page that one it opened led to, by itself or by a redirect.
+        for page in ("hop/one", "hop/name", "sent/one", "sent/name"):
+            with self.subTest(led=page):
+                ask(go("http://shop.example.com/" + page))
+                last = "http://other.example.com/script/" + page.split("/")[1]
+                self.wait(lambda: showing() == last, "the second public site")
+                time.sleep(2)
+                self.assertEqual(showing(), last)
+                self.assertNotIn("/secret", [path for _, path in asked])
         with self.subTest("the model hears of it"):
             # The model hears of it, once.
             results = ask(go("http://shop.example.com/script/one"), ["webpane_read", {}], ["wait", 2], ["webpane_read", {}], ["webpane_read", {}])
