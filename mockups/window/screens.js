@@ -77,7 +77,7 @@ if (s.page || s.task) {
   $(".talk").hidden = false; sheet.hidden = !s.page;
   const text = s.reply ?? "", ask = s.permission;
   $(".talk").innerHTML = `<div class="said">${s.said}</div>` + (ask ? `<div class="ask-first" role="group"><p>The agent wants to use <b>${ask.tool}</b> on <b>${ask.site}</b>.</p><dl>${Object.entries(ask.input).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl><div><button class="main">Allow once</button><button class="plain">Deny</button></div></div>` : "")
-    + `<div class="status">${working ? "Working…" : ""}</div><div class="composer"><div class="field">${text ? text + caret : ""}</div><div class="btns"><button>${text ? "Clear" : "Done"}</button><button class="${working ? "" : "off"}">Stop</button><button class="send${text ? "" : " off"}">Send</button></div></div>`;
+    + `<div class="status">${working ? "Working…" : ""}</div><div class="composer"><div class="field">${text ? text + caret : ""}</div><div class="btns"><button>${text ? "Clear" : "Complete"}</button><button class="${working ? "" : "off"}">Stop</button><button class="send${text ? "" : " off"}">Send</button></div></div>`;
   $(".notices").innerHTML = (s.notices ?? []).map(([n, t, failed]) => `<div class="notice"><span><bdi>${n}</bdi> ${t}</span>${failed ? '<button class="strong">Dismiss</button>' : ""}</div>`).join("");
   if (s.page) $("iframe").src = s.page + ".html#" + flags.join("-");
 }
