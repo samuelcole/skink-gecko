@@ -85,8 +85,11 @@ export default function ProviderSelector() {
     setError('');
     try {
       if (disconnect) {
-        if (await api.disconnect(disconnect) === 'failed') setError('Could not disconnect Otari. Try again later.');
+        const result = await api.disconnect(disconnect);
+        if (result === 'failed') setError('Could not disconnect Otari. Try again later.');
+        else if (result === 'locked') setError('Unlock credential storage and try again.');
         else {
+          if (result === 'unrevoked') setError("Otari is disconnected, but its key couldn't be revoked. You can revoke it in Otari.");
           setSignInAgain(false);
           setAddress(HOSTED_OTARI_ADDRESS);
         }
