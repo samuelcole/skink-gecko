@@ -1021,6 +1021,12 @@ function Conversation({
   const trouble = useContext(Trouble);
   const next = state.next[id];
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  /** Writing back closes the question, whatever it's about: nothing it asked
+   * for is done, and Skink answers the message next. Called once the message
+   * is in line, so the turn can't end with nothing after it. */
+  const replyInstead = () => {
+    if (view.waiting) client.answerPermission(view.waiting.requestId, "replied");
+  };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
   const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status);
@@ -1159,8 +1165,15 @@ function Conversation({
         onStop={() => list.stop(id)}
         draft={draft}
         setDraft={setDraft}
-        onSend={text => list.run(id, text)}
-        onNext={waitsForModel ? undefined : text => list.sendNext(id, text)}
+        onSend={text => {
+          const sent = list.run(id, text);
+          replyInstead();
+          return sent;
+        }}
+        onNext={waitsForModel ? undefined : text => {
+          list.sendNext(id, text);
+          replyInstead();
+        }}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled}
         onClose={() => void list.show(null)}

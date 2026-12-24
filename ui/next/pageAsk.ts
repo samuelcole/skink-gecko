@@ -137,9 +137,9 @@ const CLAIMS: [string, string][] = [
 /** The AI isn't sure what the step does. */
 const UNSURE = "Skink can't tell what this does.";
 /** The browser couldn't check the step, whatever the AI says. */
-const UNCHECKED = "Skink can't tell what this does.";
+const UNCHECKED = "Skink couldn't check what this does.";
 /** It sends a form, and the AI didn't say that it sends anything. */
-const FORM = "This sends something.";
+const FORM = "This sends a form.";
 
 /** Why a step gets a question of its own: only the biggest reason, and always
  * the one about a password or card field. */

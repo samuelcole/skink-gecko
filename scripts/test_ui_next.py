@@ -435,7 +435,7 @@ while True:
         asking = False
         open(data + "/reply", "w").write(line)
         task(status="running")
-        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "denied"}}})
+        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "replied" if m["result"].get("_meta") else "denied"}}})
         task(status="idle", stopReason="end_turn")
         out(id=turn, result={"stopReason": "end_turn"})
 """
@@ -1988,6 +1988,34 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["state"] for r in self.rows(m)], ["done"], "it can't leave while it's being stopped")
         (self.data_root / "go").touch()
         self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
+
+    def test_writing_back_closes_the_question(self):
+        """A message written while a question is up closes it, with nothing
+        done, and is what Skink reads next. The words in another box don't."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        turns = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=turn]")].map(t => [
+                t.querySelector("[data-testid=turn-question]")?.textContent, t.querySelector("[data-testid=turn-text]")?.textContent ?? ""])""")
+        self.run_item(m, "hold a place")
+        self.wait(asks, "the question")
+        # Half a message is no answer.
+        self.real_type(m, "[data-testid=composer-input]", "say the blue one")
+        time.sleep(0.5)
+        self.assertTrue(asks(), "the question waits while you write")
+        self.assertFalse((self.data_root / "reply").exists(), "nothing was answered yet")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: not asks(), "the question to go")
+        self.wait(lambda: len(turns()) == 2 and turns()[1][1].strip() == "the blue one", "the answer to what was written")
+        answer = json.loads((self.data_root / "reply").read_text())["result"]
+        self.assertEqual(answer, {"outcome": {"outcome": "selected", "optionId": "deny"}, "_meta": {"skink": {"replied": True}}})
+        self.assertEqual([asked for asked, _ in turns()], ["hold a place", "say the blue one"])
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "")
+        call = m.execute_script("return document.querySelector('[data-testid=tool-call]')?.dataset.permission")
+        self.assertEqual(call, "replied", "the call that was left says why")
 
     def test_a_reply_while_skink_works_is_sent_next(self):
         """Return while Skink is busy doesn't make you wait: the words go to

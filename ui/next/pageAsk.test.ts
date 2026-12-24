@@ -73,19 +73,20 @@ test("only the biggest warning shows, and always the one about a password or car
   assert.deepEqual(warned("deletes", "form"), ["This deletes something."]);
   assert.deepEqual(warned("publishes", "lineBreak"), ["This posts something."]);
   assert.deepEqual(warned("sends"), ["This sends something."]);
-  assert.deepEqual(warned("none", "form"), ["This sends something."]);
+  assert.deepEqual(warned("none", "form"), ["This sends a form."]);
   assert.deepEqual(warned("unsure", "form", "lineBreak"), ["Skink can't tell what this does."]);
   assert.deepEqual(warned("none", "lineBreak"), ["Typing this may send it."]);
   assert.deepEqual(warned("pays", "sensitive"), ["This pays for something.", "This is next to a password or card field."]);
   assert.deepEqual(warned("none", "sensitive"), ["This is next to a password or card field."]);
 });
 
-test("anything Skink doesn't know is something it can't tell", () => {
+test("not sure, and couldn't check, are said apart", () => {
   const unknown = ["Skink can't tell what this does."];
   assert.deepEqual(warned("unsure"), unknown);
   assert.deepEqual(warned("harmless"), unknown);
-  assert.deepEqual(warned("none", "unchecked"), unknown);
-  assert.deepEqual(warned("none", "something new"), unknown);
+  const unchecked = ["Skink couldn't check what this does."];
+  assert.deepEqual(warned("none", "unchecked"), unchecked);
+  assert.deepEqual(warned("none", "something new"), unchecked);
   assert.deepEqual(warnings(read(step({ agent: {} })).steps[0]), unknown);
 });
 
