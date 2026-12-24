@@ -212,7 +212,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The open space.** With nothing open, everything is in one column in the middle: "What's next?", your tasks under it and as wide as it is, then the suggestions. It's the same with no tasks, one or thirty. The box stays where it is, and the list scrolls under it. With a task open, the list is on the left, and the space holds the page, or a conversation that has no page.
 
-**The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
+**The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
 **A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
 
@@ -309,6 +309,8 @@ Once a choice is made the list is back, with any download in it.
 Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
 
 **Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
+
+**When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. It never blames a sign-in that works, and what was typed stays.
 
 **Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
 

@@ -911,6 +911,11 @@
   color: var(--dismiss);
 }
 
+/* Why it's offered, on a line of its own. */
+.skink-suggestion small {
+  display: block;
+}
+
 .skink-suggestion svg {
   width: 10px;
   height: 10px;
@@ -1101,7 +1106,7 @@
 
 /* Failures are in ink: orange means a task needs you. They can take several
    lines, so they have their own room, and the list starts below them. */
-.skink-status:is([data-state="closed"], [data-state="unavailable"]),
+.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]),
 .skink-error {
   position: static;
   flex: none;
@@ -1110,8 +1115,36 @@
   color: var(--ink);
 }
 
-:is(.skink-status:is([data-state="closed"], [data-state="unavailable"]), .skink-error) ~ .skink-list {
+:is(.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]), .skink-error) ~ .skink-list {
   margin-block-start: 0;
+}
+
+/* With nothing open the list is in the middle, and so are these, above the
+   box and in line with its words. */
+@media (min-width: 900px) {
+  :root:not([open], [pages]) #skink-next-shell > :is(.skink-status, .skink-incoming-link, .skink-error) {
+    position: fixed;
+    inset: 12px auto auto var(--open-left);
+    width: var(--open-width);
+    min-height: 0;
+    padding: 8px 24px;
+  }
+
+  :root:not([open], [pages]) #skink-next-shell > .skink-status ~ .skink-error {
+    top: 48px;
+  }
+
+  :root:not([open], [pages]) #skink-next-shell > .skink-status button {
+    display: inline-block;
+    margin-inline-start: 0;
+    padding-block: 0;
+  }
+}
+
+/* Its words line up with the message's, not its edge. */
+.skink-status button {
+  display: block;
+  margin-inline-start: -12px;
 }
 
 /* The task's own row says this in orange, so here it's only spoken, and shown
@@ -1701,6 +1734,99 @@
   margin-inline-start: -12px;
 }
 
+/* --- Settings ----------------------------------------------------------- */
+
+.skink-settings {
+  padding-block: 88px 96px;
+}
+
+.skink-settings > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-block-end: 36px;
+}
+
+.skink-pane-root .skink-settings h2 {
+  margin: 0;
+}
+
+/* The words of these buttons line up with the page's edge. */
+.skink-settings > header > button,
+.skink-setting > button {
+  flex: none;
+  margin-inline-end: -12px;
+}
+
+.skink-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 9px;
+}
+
+/* The words and the note take turns in one place, so a note that's no longer
+   than the words moves nothing. */
+.skink-setting > div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skink-setting p {
+  grid-area: 2 / 1;
+}
+
+.skink-setting p:has(+ .skink-setting-note:not(:empty)) {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-setting h3 {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.skink-setting p {
+  min-height: 21px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-setting .skink-setting-note {
+  min-height: 0;
+  color: var(--ink);
+}
+
+@media (max-width: 899px) {
+  .skink-settings {
+    padding: 64px 20px 72px;
+  }
+
+  .skink-settings > header {
+    margin-block-end: 28px;
+  }
+
+  .skink-pane-root .skink-settings h2 {
+    font-size: 32px;
+    line-height: 40px;
+  }
+
+  .skink-pane-root .skink-settings .skink-plain {
+    height: 44px;
+  }
+
+  .skink-settings > header > button {
+    position: absolute;
+    inset: 12px 20px auto auto;
+  }
+}
+
 /* --- Narrow windows ---------------------------------------------------- */
 
 /* The narrow layout's own parts are laid out below. In a wide window these
@@ -1811,6 +1937,10 @@
       min-height: 44px;
       padding: 13px var(--side) 0;
       font-size: 13px;
+    }
+
+    & .skink-status {
+      padding-inline: var(--side);
     }
 
     & .skink-list {
