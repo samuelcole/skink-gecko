@@ -1226,7 +1226,8 @@ class UINext(unittest.TestCase):
 
     def line_read(self, m: Marionette, index: int = None) -> dict:
         """The first line of words in sight in the transcript, or the one with
-        this index: which it is, and where."""
+        this index: which it is, and where on screen (its box moves a little
+        between the two layouts)."""
         return m.execute_script("""
             const top = document.querySelector('[data-testid=transcript]').getBoundingClientRect().top;
             const lines = [...document.querySelectorAll('[data-testid=turn-question], [data-testid=turn-text] p')].map(line => {
@@ -1235,7 +1236,7 @@ class UINext(unittest.TestCase):
                 return words.getBoundingClientRect();
             });
             const index = arguments[0] ?? lines.findIndex(line => line.bottom > top + 1);
-            return {index, top: lines[index].top - top};
+            return {index, top: lines[index].top};
         """, script_args=[index])
 
     def turn_top(self, m: Marionette, index: int) -> float:
@@ -4081,8 +4082,8 @@ class UINext(unittest.TestCase):
         """
         m.execute_script(line + "scroll.scrollTop += top() - 1;")
         time.sleep(0.3)
-        was = m.execute_script(line + "return top()")
-        self.assertAlmostEqual(was, 1, delta=2, msg="the word is on the first line in sight")
+        self.assertAlmostEqual(m.execute_script(line + "return top()"), 1, delta=2, msg="the word is on the first line in sight")
+        was = m.execute_script(line + "return word.getBoundingClientRect().top")
         self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
@@ -4092,7 +4093,7 @@ class UINext(unittest.TestCase):
         m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) move.finish()")
         self.rows_settled(m)
         self.assertEqual(m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)"), 427, "the page closed")
-        self.assertAlmostEqual(m.execute_script(line + "return top()"), was, delta=3, msg="the line being read moved as the page closed")
+        self.assertAlmostEqual(m.execute_script(line + "return word.getBoundingClientRect().top"), was, delta=3, msg="the line being read moved as the page closed")
 
     def test_the_three_columns_run_left_to_right(self):
         """The list sits flush with the window's
