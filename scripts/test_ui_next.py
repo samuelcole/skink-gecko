@@ -9346,6 +9346,7 @@ class UINext(unittest.TestCase):
         server.hold_answer = threading.Event()
         self.real_type(m, "[data-testid=composer-input]", " done" + Keys.ENTER)
         self.wait(lambda: len(self.chats(server)) == 4, "the model to be asked")
+        self.assertEqual(self.asked(m)[-1:], ["a half done"], "typing goes on where it stopped")
         self.real_type(m, "[data-testid=composer-input]", "This waits" + Keys.ENTER)
         self.wait(lambda: next_words() == "This waits", "it to wait")
         self.real_type(m, "[data-testid=composer-input]", "and this is new")

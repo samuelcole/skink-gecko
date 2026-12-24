@@ -259,6 +259,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
               show();
             }
           }
+          // Replaced already, it would lose them: they're for the next one.
+          if (listRef.current !== starting) return;
           for (const held of heldRef.current.splice(0)) starting.take(held);
         });
       },
@@ -661,6 +663,9 @@ function Composer({
     document.addEventListener("focusin", left);
     return () => document.removeEventListener("focusin", left);
   }, [over]);
+
+  // Words kept from before go on where they stopped.
+  useLayoutEffect(() => cursorAtEnd(inputRef.current), []);
 
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
