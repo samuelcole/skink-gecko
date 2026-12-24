@@ -736,6 +736,37 @@ function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
   );
 }
 
+/** Eases a row, or the first row in `ref`, into view each time `now` becomes
+ * something new. It stays in view when what's said under the list grows and
+ * takes some of its room, but the list is never pulled away from the open
+ * task or from where they scrolled. */
+function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
+  useEffect(() => {
+    const box = ref.current?.closest<HTMLElement>(".skink-list");
+    if (!now || !box) return;
+    const row = () => (ref.current?.matches("li") ? ref.current : ref.current?.querySelector("li"));
+    const show = () => row()?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const raf = requestAnimationFrame(show);
+    const start = performance.now();
+    let height = box.clientHeight;
+    const sized = new ResizeObserver(() => {
+      const was = height;
+      height = box.clientHeight;
+      const at = row()?.getBoundingClientRect();
+      // Out of sight, as in a narrow window: there's nothing to keep.
+      if (!at || !was || !height || box.querySelector("[data-open]")) return;
+      const top = box.getBoundingClientRect().top;
+      // On its way there for the first second, or there.
+      if (performance.now() - start < 1000 || (at.top >= top - 1 && at.bottom <= top + was + 1)) show();
+    });
+    sized.observe(box);
+    return () => {
+      cancelAnimationFrame(raf);
+      sized.disconnect();
+    };
+  }, [ref, now]);
+}
+
 function Row({
   item,
   state,
@@ -797,27 +828,8 @@ function Row({
     return () => cancelAnimationFrame(raf);
   }, [open, narrow]);
 
-  // One that was just completed too, so its Undo is there to be seen. It stays
-  // so when what's said under the list grows and takes some of its room, but
-  // never pulls the list away from the open task or from where they scrolled.
-  useEffect(() => {
-    const row = rowRef.current;
-    const box = row?.closest(".skink-list");
-    if (!done || open || !row || !box) return;
-    const show = () => row.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    const start = performance.now();
-    let height = 0;
-    const sized = new ResizeObserver(() => {
-      const top = box.getBoundingClientRect().top;
-      const at = row.getBoundingClientRect();
-      // On its way there for the first second, or there.
-      const there = performance.now() - start < 1000 || (at.top >= top - 1 && at.bottom <= top + height + 1);
-      if (height === 0 || (there && !box.querySelector("[data-open]"))) show();
-      height = box.clientHeight;
-    });
-    sized.observe(box);
-    return () => sized.disconnect();
-  }, [done, open]);
+  // One that was just completed too, so its Undo is there to be seen.
+  useKeptInView(rowRef, done && !open);
 
   // The question is about the task as it was: completing or reopening it some
   // other way takes the question back.
@@ -1367,12 +1379,7 @@ function ListScreen({
   }, [list, query]);
   const completed = [...state.found, ...(state.visiting && !state.found.some(item => item.identifier === state.visiting!.identifier) ? [state.visiting] : [])];
   const foundRef = useRef<HTMLElement | null>(null);
-  const firstFound = state.found[0]?.identifier;
-  useEffect(() => {
-    if (!firstFound) return;
-    const raf = requestAnimationFrame(() => foundRef.current?.querySelector("li")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
-    return () => cancelAnimationFrame(raf);
-  }, [firstFound]);
+  useKeptInView(foundRef, state.found[0]?.identifier);
   const row = (item: Item) => list && (
     <Row
       key={item.identifier}

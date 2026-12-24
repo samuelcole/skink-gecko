@@ -5736,7 +5736,8 @@ class UINext(unittest.TestCase):
         open ones. It opens, goes back on the list or is deleted from there,
         and its row is as tall whatever it shows."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": self.COMPLETED})
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        app = [m]
+        self.addCleanup(lambda: self.screenshot(app[0], self._testMethodName))
         self.wait_agent_ready(m)
         found = lambda: m.execute_script(self.FOUND)
         heading = lambda: m.execute_script("""
@@ -5855,11 +5856,15 @@ class UINext(unittest.TestCase):
         items += [{**self.COMPLETED[0], "identifier": f"l{n}", "sessionId": f"s2{n}", "text": f"A long list {n}"} for n in range(30)]
         (self.data_root / "items.json").write_text(json.dumps(items))
         m = self.run_app(ui_next=True, again=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        app[0] = m
         self.wait_agent_ready(m)
         search("walden")
         self.wait(lambda: names() == [walden] and found()[0]["inView"], "found and in view, past a list that fills the window")
         self.screenshot(m, f"{self._testMethodName}-long-list")
+        # What's said under the list can grow meanwhile.
+        time.sleep(1.2)
+        m.execute_script("document.querySelector('.skink-list').style.marginBlockEnd = '180px'")
+        self.wait(lambda: found()[0]["inView"], "still in view in a shorter list")
 
     def test_remove_asks_first(self):
         """On a task Skink is working on, nothing stops before the yes. Keep
