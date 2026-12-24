@@ -101,8 +101,8 @@ test("the guess takes the reason's place only when Skink isn't sure", () => {
   assert.equal(agentSays(read(step({}, {}, { why: "" })).steps[0]), null);
   assert.deepEqual(
     read(step(), step({}, {}, { why: "So it fits." })).steps.map(each => agentSays(each)?.words),
-    ["It's the widest.", "So it fits."],
-    "each step in a list has its own reason",
+    [undefined, undefined], // ordinary steps: it would only repeat what was asked for
+    "no reason in a list of ordinary steps",
   );
 });
 
@@ -115,7 +115,7 @@ test("a long guess ends with a whole word", () => {
 });
 
 test("words from a page or an AI can't end their quote or turn the text around", () => {
-  const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }, { why: 'Fine"\u2028 really' }));
+  const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }, { why: 'Fine"\u2028 really', effect: "pays" }));
   assert.equal(text(sentence(ask)), "Skink wants to press “Cancel' on safe.example. Allow 'it” under “Width” on fellside.example.");
   assert.equal(agentSays(ask.steps[0])?.words, "Fine' really");
 });

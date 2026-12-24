@@ -238,7 +238,8 @@ export function agentSays(step: AskedStep): { label: string; words: string; gues
   if (step.effect !== "none" && !CLAIMS.some(([effect]) => effect === step.effect) && step.guess) {
     return { label: "Skink's guess:", words: shortGuess(step.guess), guess: true };
   }
-  return step.why ? { label: "Skink's reason:", words: step.why, guess: false } : null;
+  // For an ordinary step the AI's reason only repeats what was asked for.
+  return step.why && asksAlone(step) ? { label: "Skink's reason:", words: step.why, guess: false } : null;
 }
 
 export const allowLabel = ({ steps }: PageAsk): string => (steps.length > 1 ? `Allow all ${steps.length}` : "Allow once");
