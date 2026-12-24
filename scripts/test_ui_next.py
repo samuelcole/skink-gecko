@@ -11784,6 +11784,69 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertNotIn("warm one", m.execute_script("return document.documentElement.outerHTML"))
         self.assertEqual(stored()[-1]["content"], new, "its words are kept, marked")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_memories_an_online_ai_isnt_given(self):
+        """With Otari in use, the list says which memories it isn't given. The
+        AI on this computer has them all, so there's nothing to say."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        kept = "service/native/memory/fixture-facts.json"
+        said = lambda n, words, **more: {"id": f"m{n}", "content": words, "provenance": {
+            "source": "user_turn", "chat_id": "a", "at": f"2026-11-0{n + 1}T12:00:00Z", "site": None}, **more}
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={
+            kept: [said(0, "I like wool hats.", checked=True), said(1, "The side door is 4417.")]})
+        self.wait_agent_ready(m)
+        rows = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
+              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span").innerText]);""")
+        intro = lambda: m.execute_script("return document.querySelector('.skink-memories > p').innerText")
+        only = "Only used on this computer"
+
+        def open_list():
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, "memories")[2], "what Skink remembers to be counted", timeout=60)
+            self.real_click(m, "[data-testid=settings-memories] button")
+            self.wait(lambda: len(rows()) == 2, "the memories")
+
+        def close():
+            self.real_click(m, "[data-testid=settings-done]")
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=settings]').open"), "Settings to close")
+
+        def edit(words):
+            m.execute_script("document.querySelector('[data-testid=memory]').scrollIntoView()")
+            self.real_click(m, "[data-testid=memory]:nth-child(1) button:first-of-type")
+            self.wait(lambda: m.execute_script("return document.activeElement?.localName") == "textarea", "the words to have the keyboard")
+            m.execute_script("document.activeElement.select()")
+            self.real_type(m, "[data-testid=memory] textarea", words + Keys.ENTER)
+            self.wait(lambda: rows()[0][0] == words and rows()[0][1] not in ("", "Saving…"), "it to be saved", timeout=60)
+
+        open_list()
+        self.assertTrue(all(line.startswith("You said this on ") for _, line in rows()), rows())
+        self.assertNotIn("Otari", intro())
+        close()
+
+        self.use_otari(m, server)
+        open_list()
+        self.assertEqual([rows()[0], rows()[1][0]], [["The side door is 4417.", only], "I like wool hats."])
+        self.assertTrue(rows()[1][1].startswith("You said this on "), rows())
+        self.assertIn("except that Otari only gets what’s been checked for passwords", intro())
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=820)
+            time.sleep(0.5)
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+        m.set_window_rect(width=1280, height=820)
+        edit("The side door has a password.")
+        self.assertEqual(rows()[0][1], only, "nobody could say it's safe")
+        edit("The side door sticks in winter.")
+        self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
+        edit("The side door has a password.")
+        close()
+
+        self.use_local(m)
+        open_list()
+        self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
+        self.assertNotIn("Otari", intro())
+
     def forget_during_a_reply(self, facts, typed, forget):
         """Says `typed`, forgets the memory `forget` in Settings while Skink is
         still answering, lets the reply end and says one more thing. Returns
