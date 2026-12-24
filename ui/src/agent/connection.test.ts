@@ -531,6 +531,36 @@ test("a tool call whose _meta.skink.step isn't text is dropped, not dispatched",
   assert.equal(client.droppedMessageCount, 2);
 });
 
+test("what a call has done so far must be a list of worded steps", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const updates: unknown[] = [];
+  client.onSessionUpdate((sessionId, update) => updates.push([sessionId, update]));
+  const send = (steps: unknown) =>
+    fake.deliverRaw(
+      JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { skink: { steps } } } } }),
+    );
+  for (const steps of ["Clicked “Next”", [{ text: "Clicked “Next”" }], [{ text: 7, status: "completed" }], [null]]) send(steps);
+  assert.equal(updates.length, 0);
+  send([]);
+  send([{ text: "Clicked “Next”", status: "completed" }]);
+  assert.equal(updates.length, 2);
+  assert.equal(client.droppedMessageCount, 4);
+});
+
+test("an answer's _meta.skink.handBack must be the shape this reads, or the push is dropped", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const offers: unknown[] = [];
+  client.onSessionUpdate((_, update) => offers.push(update.sessionUpdate === "agent_message_chunk" && update._meta?.skink?.handBack));
+  for (const handBack of [{}, { page: "shop_example", doing: "Back to shop.example" }, { page: 1 }, { doing: 1 }, "yes"]) {
+    const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." }, _meta: { skink: { handBack } } };
+    fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update } }));
+  }
+  assert.deepEqual(offers, [{}, { page: "shop_example", doing: "Back to shop.example" }]);
+  assert.equal(client.droppedMessageCount, 3);
+});
+
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);

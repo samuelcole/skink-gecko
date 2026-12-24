@@ -78,6 +78,9 @@ export interface PromptParams {
   /** True only if the person typed all of it here. Memory is looked up and
    * saved only for these; anything else may carry a page's words. */
   typed?: boolean;
+  /** The person handed the page back, by pressing a button: the prompt isn't
+   * words of theirs, and the conversation shows none for it. */
+  handBack?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
@@ -85,8 +88,21 @@ export interface PromptResult {
   stopReason: string;
 }
 
+export interface HandBack {
+  page?: string;
+  /** What Skink is doing once the page is handed back, before any step of it. */
+  doing?: string;
+}
+
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
 export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
+
+/** One thing done within a call that does several, in the agent's words.
+ * `status` is "completed", "failed" or "skipped". */
+export interface StepPart {
+  text: string;
+  status: string;
+}
 
 /** One `session/update` push's `update` field. Fields this client doesn't
  * use (a `tool_call_update`'s `content`, anything else the agent adds) are
@@ -96,7 +112,14 @@ export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
  * call's existing status alone (see ./task.ts). */
 export type SessionUpdate =
   | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
-  | { sessionUpdate: "agent_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "agent_message_chunk";
+      content: ChunkContent;
+      /** On the end of an answer that left a step because the person had the
+       * page: there's something to go on with once it's handed back. `page` is
+       * the site it was on, as a tool's name has it, for a step that needs it. */
+      _meta?: { skink?: { handBack?: HandBack } };
+    }
   | {
       sessionUpdate: "tool_call";
       toolCallId: string;
@@ -104,14 +127,14 @@ export type SessionUpdate =
       kind: string;
       status: string;
       rawInput?: unknown;
-      _meta?: { skink?: { step?: string } };
+      _meta?: { skink?: { step?: string; left?: boolean } };
     }
   | {
       sessionUpdate: "tool_call_update";
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -191,6 +214,9 @@ export interface Item {
   taskIdentifier?: string;
   status?: TaskStatus;
   result?: string;
+  /** From `findItems`: who said the words it was found by, and a few of
+   * them. Missing when its own name has them. */
+  match?: { role: "user" | "assistant"; text: string };
 }
 
 export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
@@ -264,8 +290,9 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
 }
 
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
- * the outcomes the wire defines, and `step` (what the call does, in plain
- * words) must be text. Either may be absent. */
+ * the outcomes the wire defines, `step` (what the call does, in plain words)
+ * must be text, and `steps` a list of what it has done so far. An answer's own
+ * may have `handBack`. Any may be absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -274,7 +301,13 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   if (!isRecord(skink)) return false;
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
-    (skink.step === undefined || typeof skink.step === "string")
+    (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.steps === undefined ||
+      (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
+    (skink.handBack === undefined ||
+      (isRecord(skink.handBack) &&
+        (skink.handBack.page === undefined || typeof skink.handBack.page === "string") &&
+        (skink.handBack.doing === undefined || typeof skink.handBack.doing === "string")))
   );
 }
 
@@ -288,8 +321,9 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
     case "user_message_chunk":
-    case "agent_message_chunk":
       return isContentLike(value.content);
+    case "agent_message_chunk":
+      return isContentLike(value.content) && hasValidSkinkMeta(value._meta);
     case "tool_call":
       return (
         typeof value.toolCallId === "string" &&
@@ -564,6 +598,13 @@ export class AcpClient {
    * off it. */
   async listItems(): Promise<Item[]> {
     return (await this.#request<{ items: Item[] }>("skink/items", {})).items;
+  }
+
+  /** What's off the list and holds every word that matters in `query`, in its
+   * name or its chat, the last completed first. It reads every chat each
+   * time, so ask when typing pauses. */
+  async findItems(query: string): Promise<Item[]> {
+    return (await this.#request<{ items: Item[] }>("skink/items", { archived: true, query })).items;
   }
 
   async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {

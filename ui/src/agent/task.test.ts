@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initialTaskView, reduceTask, type AgentEvent, type TaskView } from "./task.ts";
+import { initialTaskView, reduceTask, type AgentEvent, type TaskView, takingUp } from "./task.ts";
 import type { SessionUpdate, TaskNotification } from "./connection.ts";
 import { splitLiveAndReplay, splitTranscript } from "./fixtures.ts";
 
@@ -223,4 +223,59 @@ test("a _skink/task push with no waiting field leaves the view with no waiting k
   });
   assert.deepEqual(view, { identifier: "t1", status: "running", turns: [] });
   assert.equal("waiting" in view, false, "an absent waiting field must not become a present key set to undefined");
+});
+
+test("a step left to the person is marked, and a later update can't unmark it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_read", kind: "other", status: "pending" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, undefined);
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", _meta: { skink: { left: true } } } });
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, true);
+});
+
+test("each list of what a call has done replaces the one before it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_act", kind: "other", status: "pending" } });
+  const one = { text: "Clicked “Next”", status: "completed" };
+  const two = { text: "Left “Pay” alone", status: "skipped" };
+  for (const steps of [[one], [one, two]]) {
+    view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { skink: { steps } } } });
+  }
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" } });
+  assert.deepEqual(view.turns[0]!.toolCalls[0]!.steps, [one, two]);
+});
+
+test("the end of an answer can offer to hand the page back, for that turn only", () => {
+  const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, handBack?: { page?: string; doing?: string }): AgentEvent =>
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } });
+  const { turns } = fold([
+    say("user_message_chunk", "buy the lamp"), say("agent_message_chunk", "Not yet."),
+    say("agent_message_chunk", "\n\nSkink left shop.example to you.", { page: "shop_example" }),
+    // Handed back: a turn of its own, without words.
+    say("user_message_chunk", ""), say("agent_message_chunk", "Bought."),
+  ]);
+  assert.deepEqual(turns, [
+    { question: "buy the lamp", text: "Not yet.\n\nSkink left shop.example to you.", toolCalls: [], handBack: { page: "shop_example" } },
+    { question: "", text: "Bought.", toolCalls: [] },
+  ]);
+});
+
+test("an offer to hand the page back can come without words", () => {
+  const say = (text: string, meta = {}): AgentEvent => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...meta } });
+  const { turns } = fold([say("It closes at eight."), say("", { _meta: { skink: { handBack: { doing: "Back to fellside.example" } } } })]);
+  assert.deepEqual(turns, [{ question: "", text: "It closes at eight.", toolCalls: [], handBack: { doing: "Back to fellside.example" } }]);
+});
+
+test("what's being taken up is said from the hand-back until a step or an answer", () => {
+  const push = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, meta = {}): AgentEvent =>
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...meta } });
+  const left = { ...fold([push("user_message_chunk", "compare them"),
+    push("agent_message_chunk", "Skink stopped before opening oak.example.", { _meta: { skink: { handBack: { doing: "Opening oak.example" } } } })]), status: "running" as const };
+  assert.equal(takingUp(left), undefined);
+  const back = reduceTask(left, push("user_message_chunk", ""));
+  assert.equal(takingUp(back), "Opening oak.example");
+  assert.equal(takingUp({ ...back, status: "idle" }), undefined);
+  assert.equal(takingUp(reduceTask(left, push("user_message_chunk", "thanks"))), undefined);
+  assert.equal(takingUp(reduceTask(back, push("agent_message_chunk", "Oak Hill."))), undefined);
+  const step = { sessionUpdate: "tool_call" as const, toolCallId: "c1", title: "open", kind: "other", status: "pending" };
+  assert.equal(takingUp(reduceTask(back, { kind: "update", update: step })), undefined);
 });
