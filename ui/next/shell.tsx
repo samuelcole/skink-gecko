@@ -22,6 +22,7 @@ import { boot, type ConnectionPhase } from "./boot.ts";
 import { itemOf, TaskList, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
@@ -139,8 +140,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued, next } = list.getSnapshot();
-      return running !== null || queued.length > 0 || Object.keys(next).length > 0;
+      const { running, queued, next, modelWaiting } = list.getSnapshot();
+      // A reply to a task that waits for the model goes to the new one with it.
+      return running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {
@@ -221,7 +223,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
           if (shown) openRef.current = list?.getSnapshot().open ?? null;
         }
         // The agent they were handed to is gone: their text goes back in the box.
-        if (nextPhase === "closed" || nextPhase === "unavailable") for (const { resolve } of heldRef.current.splice(0)) resolve(null);
+        if (nextPhase === "closed" || nextPhase === "unavailable") for (const held of heldRef.current.splice(0)) held.giveUp();
       },
       onReady(client, model, channel) {
         list = new TaskList(client, cwd, model.state,
@@ -254,7 +256,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
               show();
             }
           }
-          for (const { id, followUp, choice, resolve } of heldRef.current.splice(0)) void starting.run(id, followUp, choice).then(resolve);
+          for (const held of heldRef.current.splice(0)) starting.take(held);
         });
       },
       onModelState(model) {
@@ -316,15 +318,7 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turn.toolCalls.length > 0 && (
-        <ul className="skink-tool-calls">
-          {turn.toolCalls.map(call => (
-            <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-permission={call.permission ?? ""}>
-              {call.step || call.title}
-            </li>
-          ))}
-        </ul>
-      )}
+      {turn.toolCalls.length > 0 && <Steps calls={turn.toolCalls} />}
     </li>
   );
 }
@@ -1449,7 +1443,7 @@ function Conversation({
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
-        onNext={waitsForModel ? undefined : text => list.sendNext(id, text)}
+        onNext={text => list.sendNext(id, text)}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled || item.state === "archived"}
         onClose={() => void list.show(null)}
