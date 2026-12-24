@@ -10408,6 +10408,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asked = lambda: self.press_soon(m, "[data-testid=composer-send]") or self.wait(lambda: self.question(m), "the question about sharing")
         asked()
         self.assertIn("Needs your answer", m.execute_script("return document.getElementById('root').innerText"))
+        last = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].at(-1).innerText")
+        self.assertEqual(last(), "Go on", "what it's about stays on show")
         for width, height in ((1280, 800), (390, 844)):
             for dark in (False, True):
                 self.look(m, width, height, dark)
@@ -10415,7 +10417,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.look(m, 1280, 800)
         self.answer_question(m, False)
         self.wait(lambda: "chose not to share" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the no")
-        self.wait(lambda: box() == "Go on", "the words to come back")
+        self.wait(lambda: box() == "Go on" and last() != "Go on", "the words to come back, and only there")
         # Writing instead isn't a yes, and nothing written is lost.
         asked()
         self.real_type(m, "[data-testid=composer-input]", "Something else" + Keys.ENTER)  # the button is Stop now

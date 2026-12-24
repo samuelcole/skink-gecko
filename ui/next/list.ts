@@ -41,6 +41,10 @@ export interface ListState {
   /** A run's own failure, by item id, shown on that item, not the shared
    * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
+  /** What was written that the browser asked about before it goes anywhere,
+   * until that run is over. The agent didn't have it then, with `turns` in the
+   * conversation; once there are more, the conversation shows it itself. */
+  asking: { id: string; text: string; turns: number } | null;
 }
 
 /** Pressed, not written: "Hand back", by the page. */
@@ -102,7 +106,7 @@ export class TaskList {
   #cwd: string;
   #state: ListState = {
     items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-    runErrors: {},
+    runErrors: {}, asking: null,
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -133,6 +137,7 @@ export class TaskList {
   #typed: Map<string, string>;
   // The conversation the browser asks about, and its item's own status.
   #asks: { sessionId: string; status: Item["status"] } | null = null;
+  #sending: string | null = null; // the words of the turn under way
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
@@ -346,6 +351,10 @@ export class TaskList {
     const { items } = this.#state;
     const before = this.#asks;
     this.#asks = sessionId === null ? null : { sessionId, status: items?.find(item => item.sessionId === sessionId)?.status };
+    const { running } = this.#state;
+    if (sessionId !== null && running !== null && this.#sending !== null) {
+      this.#set({ asking: { id: running, text: this.#sending, turns: this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0 } });
+    }
     if (!items) return;
     this.#set({ items: this.#asked(items.map(item => (before && item.sessionId === before.sessionId ? { ...item, status: before.status } : item))) });
   }
@@ -699,6 +708,7 @@ export class TaskList {
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
       prompted = !this.#client.closed;
+      this.#sending = handBack ? null : text;
       const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
       try {
         const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) })) ?? {};
@@ -714,7 +724,7 @@ export class TaskList {
     const more = this.#next.get(id);
     if (more) more.answered = answered;
     const unseen = answered && !more;
-    this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
+    this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     return prompted ? ran : null;
   }
 

@@ -271,6 +271,21 @@ test("words the browser kept from the agent come back as never sent", async () =
   assert.equal(await list.run("i1", "went wrong"), false);
 });
 
+test("what the browser asks about is on show until its run is over", async () => {
+  const { list, finish } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  assert.equal(list.getSnapshot().asking, null);
+  list.asks("s1");
+  assert.equal(list.getSnapshot().asking?.text, "send this");
+  list.asks(null);
+  assert.equal(list.getSnapshot().asking?.text, "send this", "no gap after a yes");
+  finish("Done.");
+  await ran;
+  assert.equal(list.getSnapshot().asking, null);
+});
+
 test("an item the browser asks about waits for the person, until that's over", async () => {
   const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
   await list.refresh();

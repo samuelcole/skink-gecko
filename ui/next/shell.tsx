@@ -345,6 +345,7 @@ function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink:
 function Transcript({
   view,
   unsent,
+  asking,
   next,
   doing,
   onTakeBack,
@@ -353,6 +354,8 @@ function Transcript({
   view: TaskView;
   /** What you asked, until Skink has it. */
   unsent: string;
+  /** What you wrote that waits for your yes to go to another AI. */
+  asking: string | null;
   /** What you wrote while it was busy. */
   next: ListState["next"][string] | undefined;
   /** What Skink is taking up again, until its first step says so. */
@@ -373,6 +376,11 @@ function Transcript({
           // for a view that only ever appends or edits its own last turn.
           <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
         ))}
+        {asking && (
+          <li data-testid="turn">
+            <p data-testid="turn-question">{asking}</p>
+          </li>
+        )}
         {next && (
           <li data-testid="next" className="skink-next">
             <p id="skink-next-words" data-testid="next-words">{next.text}</p>
@@ -1493,7 +1501,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} asking={state.asking?.id === id && view.turns.length <= state.asking.turns ? state.asking.text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
@@ -1551,7 +1559,7 @@ const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-  runErrors: {},
+  runErrors: {}, asking: null,
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
