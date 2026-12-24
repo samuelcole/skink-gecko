@@ -5315,16 +5315,18 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "Skink to be stopped")
         time.sleep(2)
         self.assertEqual(saved()[1], f"{site}/two", "a page that isn't there must not be kept")
-        # It tries another, then goes back to the first.
+        self.assertNotIn(f"{site}/missing", m.execute_script("return window.skinkPaneHost.list().map(page => page.url)"), "nor stay on show")
+        # The page from before is there again, and stays when another is missing.
         (self.data_root / "stop").unlink()
         finish.set()
         go(2)
+        self.wait(lambda: showing() == f"{site}/two", "the page from before")
         self.real_type(m, "[data-testid=composer-input]", f"open {site}/missing-too" + Keys.ENTER)
         self.wait(lambda: "/missing-too" in loads(), "Skink to try another page")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the turn to end")
-        self.wait(lambda: showing() == f"{site}/missing", "the page before it")
+        self.wait(lambda: showing() == f"{site}/two", "the page before it")
         time.sleep(2)
-        self.assertEqual(saved()[1], f"{site}/two", "going back to a page that isn't there must not keep it")
+        self.assertEqual(saved()[1], f"{site}/two", "a second page that isn't there must not be kept either")
         self.quit_app(m)
 
         # Skink tries a page that isn't there, for an item nobody has opened
