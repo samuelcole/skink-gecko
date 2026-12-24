@@ -1847,6 +1847,15 @@
 
     /* One thing at a time has the whole window; the wide layout's own
        open-space centering never applies here. */
+    & .skink-list[data-home] {
+      padding-block-start: 12px;
+    }
+
+    & .skink-list[data-home] .skink-item {
+      font-size: 17px;
+      line-height: 22px;
+    }
+
     & .skink-list[data-home] .skink-rows {
       position: static;
       width: auto;

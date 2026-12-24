@@ -3000,6 +3000,8 @@ class UINext(unittest.TestCase):
         self.add_item(m, "water the plants")
         self.add_item(m, "water the tomatoes")
         self.assertEqual(self.box_rect(m), p0, "the box moved for several tasks, narrow")
+        self.assertGreaterEqual(m.execute_script("return document.querySelector('[data-testid=item]').getBoundingClientRect().top"), 10,
+                                "the list touches the window's top edge")
         self.screenshot(m, f"{self._testMethodName}-3-tasks")
 
     def test_new_task_opens_the_box_fresh_over_a_page(self):
