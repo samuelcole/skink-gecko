@@ -166,7 +166,13 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
     moves.forEach(move => move.cancel());
     layer.remove();
     list.classList.remove("skink-rows-travelling");
+    window.removeEventListener("pointerdown", end, true);
+    window.removeEventListener("resize", end);
   };
   travelling.set(list, end);
+  // The copies don't change, so what a press does, or where a new size puts
+  // the rows, would be out of sight until they've gone.
+  window.addEventListener("pointerdown", end, true);
+  window.addEventListener("resize", end);
   void Promise.allSettled(moves.map(move => move.finished)).then(end);
 }

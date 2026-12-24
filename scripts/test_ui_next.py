@@ -6575,8 +6575,12 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(before), 4)
         for place in before:
             self.assertIn(place, drawn, "each starts from where it was")
-        m.execute_script("for (const move of window.held) move.finish()")
-        self.rows_settled(m)
+        # What a press does is never hidden behind the copies, and nor is where
+        # a new size puts the rows.
+        shown = "return [!!document.querySelector('.skink-rows-travel'), getComputedStyle(document.querySelector('.skink-rows')).opacity]"
+        self.assertEqual(m.execute_script(shown), [True, "0"])
+        m.execute_script("document.querySelector('.skink-rows').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
+        self.assertEqual(m.execute_script(shown), [False, "1"], "a press shows the rows themselves")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.innerText") == walden, "its conversation")
         search("")
         time.sleep(0.6)
@@ -6584,7 +6588,11 @@ class UINext(unittest.TestCase):
         close = "return document.querySelector('[data-testid=composer-done]')?.innerText"
         self.assertEqual(m.execute_script(close), "Close")
         self.screenshot(m, f"{self._testMethodName}-open")
+        self.hold_rows(m)
         self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
+        m.execute_script("window.dispatchEvent(new Event('resize'))")
+        self.assertEqual(m.execute_script(shown), [False, "1"], "so does a new size")
         self.wait(lambda: names() == [] and not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed, and gone")
         self.assertEqual([r["name"] for r in self.rows(m)], openings)
 
@@ -6705,6 +6713,8 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.add_item(m, "say something")  # held: there's no "go"
+        self.wait_memory(m, "failed", 30)  # its line moves the rows
+        self.rows_settled(m)
         working = lambda: m.execute_script("return !!document.querySelector('[data-testid=item]:nth-child(3) [data-testid=item-stop]')")
         self.wait(working, "Skink to work on it")
         focus = "return document.activeElement?.dataset.testid ?? null"
