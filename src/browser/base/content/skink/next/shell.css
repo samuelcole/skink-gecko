@@ -1747,6 +1747,9 @@
 
     & .skink-list {
       margin-block: 0 124px;
+      /* The box is taller with larger text, and the last row still clears it. */
+      padding-block-end: 48px;
+      scroll-padding-block-end: 48px;
       padding-inline: calc(var(--side) - 16px);
     }
 

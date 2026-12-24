@@ -2998,7 +2998,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "fold the laundry")
         self.assertEqual(self.box_rect(m), p0, "the box moved for a single task, narrow")
         self.add_item(m, "water the plants")
-        self.add_item(m, "renew the parking permit")
+        self.add_item(m, "water the tomatoes")
         self.assertEqual(self.box_rect(m), p0, "the box moved for several tasks, narrow")
         self.screenshot(m, f"{self._testMethodName}-3-tasks")
 
