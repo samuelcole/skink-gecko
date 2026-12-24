@@ -96,8 +96,6 @@ async function showOncePainted(b) {
   let there = false;
   try {
     there = await page.getActor("SkinkPage").sendQuery("Skink:Painted");
-    // Drawn there isn't on screen here yet.
-    if (there && !b.hasLayers) await new Promise(ready => b.addEventListener("MozLayerTreeReady", ready, { once: true }));
   } catch {
     // Gone, or not a web page: the end of the hold shows what's there.
   }
@@ -279,7 +277,8 @@ window.addEventListener("DOMWindowClose", e => {
    the page from before has that page's address. Only an empty place has the
    address of what's coming. */
 function address() {
-  const empty = !shown || isBlank(shown) || (shown.skinkCovered && !shown.skinkPicture);
+  // Covered comes first: a pane is blank for a moment as it changes process.
+  const empty = !shown || (shown.skinkCovered ? !shown.skinkPicture : isBlank(shown));
   const uri = empty ? coming.get(viewing) : shown.skinkCovered ? shown.skinkPictureOf : shown.currentURI;
   if (!uri) return null;
   const safe = Services.io.createExposableURI(uri);
