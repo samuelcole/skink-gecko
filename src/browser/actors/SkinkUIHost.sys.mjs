@@ -270,11 +270,11 @@ export function connect(window) {
   let registry = null; // the pages registry bound to the live session, once known
   let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
   // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
-  // so a permission request also carries the page's real address. An answer
-  // counts only for the document the request named: callPageTool() refuses
-  // any other that shares the name.
+  // so a permission request also carries the page's real address. The agent
+  // asks before every call. callPageTool() refuses one unless the last
+  // question about that name was for this document and this offer.
   const pageTools = new Map();
-  const askedFor = new Map(); // tool name -> document its last request named
+  const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
 
   function revokeRegistryRecord(record) {
     if (record) SkinkPagesServer.revoke(record.token);
@@ -309,9 +309,9 @@ export function connect(window) {
         name: exposed,
         description: typeof tool.description === "string" ? tool.description : "",
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
-        binding: { kind: "page", documentId, rawName: tool.name, revision: record.revision },
+        binding: { kind: "page", documentId, rawName: tool.name, version: tool.version },
       });
-      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId });
+      pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId, version: tool.version });
     }
     return tools;
   }
@@ -323,7 +323,10 @@ export function connect(window) {
   // per session, kept open across an agent disconnect or another session's
   // turn; the null one holds links opened from outside.
   const panes = new Map();
-  let viewing = null; // the session on show; "" for an item with no session yet, null for the list
+  let viewing = null; // the session on show, or "item:" and its id for an item with none yet; null for the list
+  const moved = new Map(); // "item:" and an id -> the session that item got since
+  const nowAt = task => moved.get(task) ?? task;
+  let added = null; // the last item added with a page beside the list: { key, page }, until something is opened or it has a session
 
   // The page each session's item is on, for after a restart: `saved` is what
   // the agent has, `want` what it should have (null once closed, undefined
@@ -339,8 +342,17 @@ export function connect(window) {
   }
 
   function learnItem(item) {
-    if (typeof item?.sessionId !== "string" || typeof item.identifier !== "string") return;
-    const record = addressOf(item.sessionId);
+    if (typeof item?.identifier !== "string") return;
+    const key = "item:" + item.identifier;
+    const session = typeof item.sessionId === "string" ? item.sessionId : null;
+    // Its pages were opened before it had a session to keep them by.
+    if (session && !moved.has(key)) {
+      if (panes.has(key) || viewing === key) adoptPage(key, session);
+      moved.set(key, session);
+      if (added?.key === key) added = null;
+      addresses.delete(key);
+    }
+    const record = addressOf(session ?? key);
     record.item = item.identifier;
     record.saved = item.page;
     saveAddress(record);
@@ -466,18 +478,22 @@ export function connect(window) {
     window.skinkPaneHost?.view(session || null);
   }
 
-  // An item opened from the list, with a page beside it, takes that page.
-  // Only the UI knows which item is on show: another one's session can start
-  // first, so this waits for the UI to name the session (pane.place).
-  function adoptPage(sessionId) {
-    if (panes.has(sessionId)) return;
-    const pane = panes.get(null);
+  // The pages of `from` become `to`'s: an item gets its session, or one with
+  // none yet is added with a page beside the list (`from` is null).
+  function adoptPage(from, to) {
+    if (panes.has(to)) return;
+    const pane = panes.get(from);
     if (pane) {
-      panes.delete(null);
-      pane.task = sessionId;
-      panes.set(sessionId, pane);
+      panes.delete(from);
+      pane.task = to;
+      panes.set(to, pane);
     }
-    window.skinkPaneHost?.adopt(sessionId);
+    if (from !== null && addresses.has(from)) {
+      addresses.set(to, addresses.get(from));
+      addresses.delete(from);
+    }
+    if (from !== null && viewing === from) viewing = to;
+    window.skinkPaneHost?.adopt(from, to);
     pane?.report();
   }
 
@@ -705,7 +721,7 @@ export function connect(window) {
   }
 
   async function callPageTool(session, name, binding, args, signal) {
-    const { documentId, rawName, revision } = binding;
+    const { documentId, rawName, version } = binding;
     const browser = panes.get(session)?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
       return { text: "The page is no longer shown.", isError: true };
@@ -715,8 +731,15 @@ export function connect(window) {
       return { text: "The page changed before this tool ran.", isError: true };
     }
     const asked = "pages__" + name;
-    if (askedFor.has(asked) && askedFor.get(asked) !== documentId) {
+    const approved = askedFor.get(asked);
+    if (!approved) {
+      return { text: "Nobody was asked about this tool.", isError: true };
+    }
+    if (approved.documentId !== documentId) {
       return { text: "The permission was for a different page.", isError: true };
+    }
+    if (approved.version !== version) {
+      return { text: "The page changed this tool. Ask again.", isError: true };
     }
     const record = SkinkAgent.page(browser);
     const tool = record?.actor.manager === global && record.tools.find(t => t.name === rawName);
@@ -737,7 +760,7 @@ export function connect(window) {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       const reply = await record.actor.sendQuery("PageActions:Call", {
-        id, tool: rawName, input: asObject(args), revision,
+        id, tool: rawName, input: asObject(args), version: version ?? null,
       });
       if (signal.aborted) return { text: "Stopped", isError: true };
       // The reply is the page's own content: left as the page returned it,
@@ -892,6 +915,10 @@ export function connect(window) {
               removals.delete(parsed.id);
             }
             const { items, item } = asObject(parsed.result);
+            if (typeof item?.identifier === "string" && !item.sessionId && !addresses.has("item:" + item.identifier)) {
+              const page = viewing === null ? window.skinkPaneHost?.selected() : null;
+              added = page ? { key: "item:" + item.identifier, page } : null;
+            }
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
           // Nothing recalled reaches the model until this is answered. The
@@ -931,7 +958,7 @@ export function connect(window) {
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
           if (toolCall) {
             const page = pageTools.get(toolCall.title);
-            askedFor.set(toolCall.title, page?.documentId);
+            askedFor.set(toolCall.title, page);
             toolCall._meta = { skink: { page: page ? { site: page.site, tool: page.tool } : null } };
             text = JSON.stringify(parsed);
           }
@@ -1652,12 +1679,14 @@ export function connect(window) {
       // The item on show changed: its pages come with it. The layout is
       // shell.mjs's, so only whether there is a place matters, not where.
       if (action === "pane.place") {
-        const [session, place] = args;
-        check(typeof session === "string");
-        // "" straight to a session, with no null between, is the item on
-        // show getting its session.
+        const [task, place] = args;
+        check(typeof task === "string" && task);
+        const session = nowAt(task);
         if (place) {
-          if (viewing === "" && session) adoptPage(session);
+          // Started with a page beside the list: that page is what it's about.
+          // Not one opened there since.
+          if (session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page) adoptPage(null, session);
+          added = null;
           // Before it's viewed: a page that takes the front of the task on
           // show also takes the keyboard.
           bringBack(session);
@@ -1670,6 +1699,7 @@ export function connect(window) {
       if (action === "pane.close") {
         const [session] = args;
         check(typeof session === "string" && session);
+        if (moved.has(session)) return; // it has a session now, and its pages with it
         // Gone from the list, not closed: an item put back has its page.
         leaving = session;
         try {
@@ -1681,11 +1711,13 @@ export function connect(window) {
         return;
       }
 
-      // A link the person clicked in an answer opens in that item's page.
+      // A link the person clicked in an answer opens in that item's page, and
+      // so does an address typed over it. One typed for a new item names it.
       if (action === "link") {
-        const url = parseWebUrl(args[0]);
-        check(url);
-        startLoad(ensurePane(viewing || null).browser, url.href);
+        const [href, task] = args;
+        const url = parseWebUrl(href);
+        check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
+        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
         return { ok: true };
       }
 
