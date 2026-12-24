@@ -114,7 +114,13 @@ function press(target, key) {
     { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
   const chosen = () => target.type === "radio" ? target.checked : target.value;
   const before = chosen();
-  let handled;
+  // Firefox presses a button for a key only if it has the focus, so Skink does
+  // it, unless the page has: that's what the key was for, and it was judged so.
+  const presses = (key === "Enter" && target.matches("a[href],button,summary,input:is([type=submit],[type=image],[type=button],[type=reset])")) ||
+    (key === "Space" && target.matches("button,summary,input:is([type=submit],[type=image],[type=button],[type=reset],[type=checkbox],[type=radio])"));
+  let handled, clicked = false;
+  const seen = () => { clicked = true; };
+  if (presses) target.addEventListener("click", seen, { capture: true, once: true });
   try {
     handled = !send("keydown");
     // Radio buttons move on the second event; nothing else needs it for an arrow.
@@ -122,6 +128,12 @@ function press(target, key) {
     send("keyup");
   } catch {
     return false; // it can't be sent into a component's own tree
+  } finally {
+    target.removeEventListener("click", seen, true);
+  }
+  if (presses) {
+    if (!handled && !clicked) target.click();
+    return true;
   }
   const edits = target.localName === "textarea" ? ["Enter", "Space", "Backspace", "Delete"] : ["Space", "Backspace", "Delete"];
   const field = target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type));
