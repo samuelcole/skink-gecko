@@ -316,7 +316,7 @@ With a page open, a quiet line sits right above the reply: "On fellside.example 
 
 **Writing back instead of answering** closes any question. Nothing it asked for is done, and Skink reads your words next. They're never a yes, even "yes, go ahead": Skink asks again before it does anything. They aren't a no that lasts either.
 
-**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say, and has Skink's own reason, labeled as its own.
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say. What the AI says a step is for, or would do, is never shown: nothing checks it, and it can be wrong. (Asking to go further on a site does have Skink's own reason, labeled as its own.)
 
 Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
 
@@ -326,7 +326,7 @@ Anything big gets a question of its own, with Allow once and Deny, and one line 
 - "This sends a form." When Skink calls a step harmless but it sends a form.
 - "This deletes something."
 - "Typing this may send it." For typed text with a new line in it.
-- "Skink can't tell what this does." Also when it sends a form and Skink isn't sure what for. Its guess is under that, in ink and in quotes, in place of its reason: Skink's guess: "This confirms the payment." It's cut at a word, at about 80 characters, so it can't talk anyone into it.
+- "Skink can't tell what this does." Also when it sends a form and Skink isn't sure what for.
 - "Skink couldn't check what this does." When Skink calls a step harmless but the page couldn't be checked.
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.

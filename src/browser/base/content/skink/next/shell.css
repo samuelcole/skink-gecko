@@ -1747,7 +1747,7 @@
   white-space: pre-wrap;
 }
 
-.skink-ask .skink-ask-says:not([data-guess]) {
+.skink-ask .skink-ask-says {
   color: var(--quiet);
   font-size: 12px;
   line-height: 17px;
@@ -1799,10 +1799,6 @@
   width: 16px;
   color: var(--quiet);
   text-align: end;
-}
-
-.skink-ask-steps .skink-ask-says {
-  margin: 0;
 }
 
 .skink-ask-steps small {
@@ -2527,7 +2523,7 @@
       padding-block: 7px 18px;
     }
 
-    & .skink-ask .skink-ask-says:not([data-guess]),
+    & .skink-ask .skink-ask-says,
     & .skink-ask-steps small {
       font-size: 13px;
       line-height: 19px;

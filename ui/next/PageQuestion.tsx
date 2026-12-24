@@ -3,24 +3,12 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { Fragment } from "react";
-import { agentSays, heading, listed, longSentence, longText, sentence, stillEmpty, warnings, type AskedStep, type LevelAsk, type PageAsk, type Part } from "./pageAsk.ts";
+import { heading, listed, longSentence, longText, sentence, stillEmpty, warnings, type AskedStep, type LevelAsk, type PageAsk, type Part } from "./pageAsk.ts";
 
 /** Someone else's words, kept apart from the window's: quoted, as plain text,
  * and unable to turn the words around them around. */
 function Words({ parts }: { parts: Part[] }) {
   return parts.map((part, index) => <Fragment key={index}>{typeof part === "string" ? part : <bdi className={part.own ? "skink-ask-own" : undefined}>“{part.quote}”</bdi>}</Fragment>);
-}
-
-/** The AI's reason or guess, labeled as its own. */
-function Says({ step }: { step: AskedStep }) {
-  const says = agentSays(step);
-  return (
-    says && (
-      <p data-testid="page-question-says" className="skink-ask-says" data-guess={says.guess || undefined}>
-        {says.label} <bdi>“{says.words}”</bdi>
-      </p>
-    )
-  );
 }
 
 function StepList({ steps }: { steps: AskedStep[] }) {
@@ -36,7 +24,6 @@ function StepList({ steps }: { steps: AskedStep[] }) {
                 <Words parts={where} />
               </small>
             )}
-            <Says step={step} />
           </li>
         );
       })}
@@ -91,7 +78,7 @@ export function PageQuestion({ ask }: { ask: PageAsk }) {
         )}
       </div>
       {long !== null && <LongText text={long} />}
-      {several ? <StepList steps={ask.steps} /> : <Says step={ask.steps[0]} />}
+      {several && <StepList steps={ask.steps} />}
     </div>
   );
 }

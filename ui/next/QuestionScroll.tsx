@@ -16,7 +16,8 @@ export function QuestionScroll({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   // Null when all of it fits, "" at its end.
   const [more, setMore] = useState<string | null>(null);
-  // Whether the keyboard needs a stop here to scroll it.
+  // The keyboard needs a stop here to scroll it. Once there it stays, so a
+  // larger window doesn't take the keyboard's place away.
   const [scrolls, setScrolls] = useState(false);
   useLayoutEffect(() => {
     const box = ref.current!;
@@ -32,7 +33,7 @@ export function QuestionScroll({ children }: { children: ReactNode }) {
         words.selectNodeContents(inner);
         inner.style.minHeight = `${Math.min(LEAST, Math.ceil(words.getBoundingClientRect().height))}px`;
       }
-      setScrolls(over(box));
+      if (over(box)) setScrolls(true);
       if (!scrollers.some(over)) return setMore(null);
       const shownTo = Math.min(...scrollers.map(part => part.getBoundingClientRect().bottom));
       const count = moreBelow(steps.map(step => step.getBoundingClientRect().bottom), shownTo);
