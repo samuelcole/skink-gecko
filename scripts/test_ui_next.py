@@ -2017,9 +2017,9 @@ class UINext(unittest.TestCase):
         # The whole name is still there to read, not shortened: the first
         # thing in the conversation, reached from the keyboard. The heading
         # itself is only read out, so it's no invisible Tab stop.
-        m.execute_script("document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')"
+        m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item]) [data-testid=item-open]')"
                           ".scrollIntoView({block: 'center'})")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] h2').tabIndex"), -1)
         first = lambda: m.execute_script("""
@@ -2594,7 +2594,7 @@ class UINext(unittest.TestCase):
                 self.add_item(m, "say hi")
                 self.assertEqual(seen("add", "item-open", "item-check", "model-change"), [True] * 4)
                 self.screenshot(m, f"{self._testMethodName}-{width}-list")
-                self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+                self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
                 self.wait(lambda: seen("to-list", "composer", "add", "bar") == [True, True, False, None], "the conversation alone")
                 time.sleep(0.4)  # It fades in.
                 self.screenshot(m, f"{self._testMethodName}-{width}-conversation")
@@ -2705,11 +2705,11 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
         self.wait(lambda: marks() == [None, "Needs you"], "reading an answer to clear its mark")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: marks() == [None, None], "the open task to have no dot")
         self.assertEqual(self.rows(m)[1]["status"], "Needs your answer", "its words stay while it waits")
         m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth / 2, 20, {button: 0}, {})")
-        self.wait(lambda: m.execute_script("return getComputedStyle(document.querySelector('[data-testid=item]:last-child [data-testid=item-status]')).visibility")
+        self.wait(lambda: m.execute_script("return getComputedStyle(document.querySelector(':nth-last-child(1 of [data-testid=item]) [data-testid=item-status]')).visibility")
                   == "visible", "its words to be on show once the row isn't pointed at")
 
     def test_opening_a_row_brings_it_into_view(self):
@@ -2811,7 +2811,7 @@ class UINext(unittest.TestCase):
         """With nothing open — no conversation, no page — "What's next?"
         sits in the same place whether the list below it has 0, 1 or 30
         tasks: data-home gates that layout on its own, apart from
-        data-empty, which only changes how a suggestion looks (SKK-580).
+        data-empty, which only changes how a suggestion looks.
         The list scrolls under the still box; opening a task moves it to
         the narrow column, and closing it brings the box-on-top layout
         back, in the same place it left."""
@@ -2823,7 +2823,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
         # Nothing flashes or changes size while items is still null: the box
         # is laid out the same before the list ever loads, items undefined,
-        # as it is once it has (SKK-580's SCRIPTED_AGENT_MODEL fix is what
+        # as it is once it has (the scripted agent answering every request is what
         # makes this ever load at all, rather than hang forever).
         early = self.box_rect(m)
         self.wait_agent_ready(m)
@@ -2833,7 +2833,7 @@ class UINext(unittest.TestCase):
             "return getComputedStyle(document.querySelector('.skink-rows')).position")
 
         # Nothing on the list yet: box-on-top, and the one suggestion looks
-        # pressable (SKK-580's data-empty), since there's nothing of the
+        # pressable (data-empty), since there's nothing of the
         # person's own on the list.
         self.wait(lambda: fill() != "rgba(0, 0, 0, 0)", "the suggestion's own fill, with no tasks at all")
         self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
@@ -2844,7 +2844,7 @@ class UINext(unittest.TestCase):
 
         # One task: what a person actually sees first, before any attribute
         # — its own row is under the box, exactly as wide as it, and
-        # Skink's own AI (today's left corner, or SKK-580's box footer) is
+        # Skink's own AI (today's left corner, or the box's footer) is
         # somewhere inside the box's own rect.
         self.add_item(m, "fold the laundry")
         self.assertEqual(self.box_rect(m), p0, "the box moved for a single task")
@@ -2860,7 +2860,7 @@ class UINext(unittest.TestCase):
         """)
         self.assertTrue(seen["rowUnderBox"], "the task's own row must be under the box, not beside or over it")
         self.assertAlmostEqual(seen["rowWidth"], p0["width"], delta=1, msg="a task's own row isn't as wide as the box above it")
-        self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open (SKK-580, part B)")
+        self.assertTrue(seen["nameInBox"], "Skink's own AI must be inside the box with nothing open")
 
         # Only then the attribute this layout is actually keyed on, and the
         # suggestion losing its own fill once a task exists.
@@ -2868,8 +2868,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: fill() == "rgba(0, 0, 0, 0)", "the suggestion to lose its fill once a task exists")
 
         # Your own task is stronger than a suggestion beside it, with its
-        # status (if any) at its own right, not under the name (SKK-580,
-        # part C).
+        # status (if any) at its own right, not under the name.
         looks = m.execute_script("""
             const name = document.querySelector('[data-testid=item] .skink-item-name');
             const suggestion = document.querySelector('[data-testid=suggestion] [data-testid=suggestion-name]');
@@ -2896,7 +2895,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.box_rect(m), p0, "scrolling the list moved the box")
         self.screenshot(m, f"{self._testMethodName}-30-tasks")
 
-        # Typed text survives a resize, box included (SKK-580's "done when" 7).
+        # Typed text survives a resize, box included.
         self.real_type(m, "[data-testid=add-input]", "half a thought, not sent yet")
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
@@ -2931,7 +2930,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-open")
         # The rows ease there with a drawing copy (ui/next/travel.ts,
         # rowsTravel); once it's settled the copy is gone and the real list
-        # is shown again, not stuck invisible (SKK-580, part A).
+        # is shown again, not stuck invisible.
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, opening")
         self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
@@ -3056,7 +3055,7 @@ class UINext(unittest.TestCase):
     def test_the_box_stays_at_the_bottom_narrow_with_any_number_of_tasks(self):
         """Under 900px, "What's next?" is at the bottom by the thumb, in the
         same place whether the list has 0, 1 or several tasks (today's
-        narrow layout, verified rather than rebuilt — SKK-580)."""
+        narrow layout, verified rather than rebuilt)."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -3082,7 +3081,7 @@ class UINext(unittest.TestCase):
         with a shadow, as if sitting on the page, and takes the keyboard
         fresh — not the page's own address, selected, the way a plain
         click would. Command-T again, or Escape, puts it back as the
-        address, whatever's typed kept (SKK-580's "done when" 4, E)."""
+        address, whatever's typed kept."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
         server = self.enterContext(
@@ -3229,7 +3228,7 @@ class UINext(unittest.TestCase):
 
     def test_no_memory_row_with_an_online_model(self):
         """Nothing to say about memory with a model that's really online: no
-        row for it at all in the list, not an empty one (SKK-580). A
+        row for it at all in the list, not an empty one. A
         scripted agent's own fake "model.gguf" (run_app's agent=) is a
         local model whatever it says it's doing, so this goes through an
         actual online choice, as test_memory_after_an_online_model does."""
@@ -3250,7 +3249,7 @@ class UINext(unittest.TestCase):
     def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
         """The memory message is its own row in the list, under your tasks
         and above the suggestions — never a task (no check circle), never
-        filled (SKK-580's settled memory-row design). A model-state of
+        filled. A model-state of
         "ready" here is a local model with no real archive behind it, so
         memory always settles on "failed": exactly the state and the Try
         again button this checks, with no need for a real memory-agent."""
@@ -3330,6 +3329,8 @@ class UINext(unittest.TestCase):
                         ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
                         ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
                     const bad = [], lines = new Set(), names = [];
+                    const first = others[0][1], circle = others[1][1];
+                    if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
                     for (const button of row.querySelectorAll(".skink-item-actions button")) {
                         const boxes = words(button), label = button.innerText;
                         names.push(label);
@@ -3569,7 +3570,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "its question")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: m.execute_script(
-            "return !!document.querySelector('[data-testid=item]:last-child [role=img][aria-label=\"Needs you\"]')"),
+            "return !!document.querySelector(':nth-last-child(1 of [data-testid=item]) [role=img][aria-label=\"Needs you\"]')"),
             "its dot")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: marked()[0], "the first row, open and marked, beside the dot on the last")
@@ -4377,7 +4378,7 @@ class UINext(unittest.TestCase):
         """), 0, "each has no checkbox, and shows all its text")
         self.screenshot(m, f"{self._testMethodName}-first-start")
 
-        self.real_click(m, "[data-testid=suggestion]:nth-of-type(2) [data-testid=suggestion-dismiss]")
+        self.real_click(m, ":nth-child(2 of [data-testid=suggestion]) [data-testid=suggestion-dismiss]")
         self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
                          "You mentioned this on Tuesday.")
@@ -5158,8 +5159,8 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
         self.assertEqual(showing(), shown_before, "a background item must not take over the window")
-        m.execute_script("document.querySelector('[data-testid=item]:last-child').scrollIntoView()")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item])').scrollIntoView()")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
 
@@ -7155,7 +7156,7 @@ class UINext(unittest.TestCase):
         return [path.name for path in (self.data_root / "service/runtimes").glob("*") if not (path / "installed").exists()]
 
     def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
-        """The memory row is a row of its own in the list now (SKK-580),
+        """The memory row is a row of its own in the list now,
         never sharing a place with Skink's own name: there's nothing left
         for it to push there, in the box's own footer or the window's
         corner, wherever that is right now. This instead checks the memory
@@ -7383,7 +7384,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
         self.wait(lambda: self.rows(m)[-1]["status"] == "Starting…", "it to say it's starting")
         self.screenshot(m, f"{self._testMethodName}-waiting")
-        self.real_click(m, "[data-testid=item]:nth-of-type(1) [data-testid=item-remove]")
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-remove]")
         self.assertEqual(self.memory_line(m)[0], "checking", "and this")
         self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
         print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)
@@ -8413,7 +8414,7 @@ class UINext(unittest.TestCase):
     def model_line(self, m):
         """The words about Skink's own AI, wherever they are right now: the
         window's left corner with something open, the box's own footer
-        with nothing open (SKK-580) — never both, so either selector finds
+        with nothing open — never both, so either selector finds
         the one that's there."""
         return m.execute_script("""
             const el = document.querySelector('.skink-model, .skink-box-foot');
