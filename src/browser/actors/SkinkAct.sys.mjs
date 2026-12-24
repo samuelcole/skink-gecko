@@ -102,11 +102,27 @@ async function tree(els) {
   return service;
 }
 
+/**
+ * The boxes beside a button that have nothing in them, by name: in its form, or
+ * in the nearest part of the page that holds any. Only what's there to see: what
+ * it means is for the AI and the person to judge. None that Skink can't fill.
+ */
+export function emptyBeside(el, hidden) {
+  if (!el?.matches?.("button,summary,[role=button],input:is([type=submit],[type=image],[type=button])")) return [];
+  const boxes = place => [...place.querySelectorAll("input,textarea,select")].filter(box =>
+    (box.localName !== "input" || TEXT_TYPES.has(box.type) || TIME_TYPES.has(box.type)) && !box.disabled && !box.readOnly && !secretField(box) &&
+    box.checkVisibility({ visibilityProperty: true }));
+  let place = el.form, found = place ? boxes(place) : [];
+  for (place = el.parentElement; !el.form && !found.length && place && !place.matches("body,main,[role=main],html"); place = place.parentElement) found = boxes(place);
+  return found.filter(box => !box.value).slice(0, 5).map(box =>
+    plain(conceal(box.labels?.[0]?.innerText || box.getAttribute("aria-label") || box.placeholder || "", hidden)).slice(0, 60) || "a box with no name");
+}
+
 /** What each of these is now. null for any that can't be used. Changes nothing. */
 export async function targets(document, els) {
   const service = await tree(els);
   const hidden = privateFields(document);
-  return els.map(el => describe(el, service, hidden));
+  return { targets: els.map(el => describe(el, service, hidden)), empty: els.map(el => emptyBeside(el, hidden)) };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */

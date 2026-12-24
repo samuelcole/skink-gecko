@@ -694,11 +694,11 @@ export function connect(window) {
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
-    const targets = await askPage(shown.global, "Skink:ActTargets", refs, signal);
-    if (!targets || webDocument(panes.get(session)?.browser)?.global !== shown.global) {
+    const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
+    if (!found || webDocument(panes.get(session)?.browser)?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { text: "", structuredContent: { ...documentOf(shown), targets } };
+    return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty } };
   }
 
   // One step, already decided by the agent for the document and the target it

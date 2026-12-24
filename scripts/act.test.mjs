@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { describe, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { describe, emptyBeside, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -88,4 +88,25 @@ test("the question says what a button shows, when its label says something else"
   assert.equal(named("Menu", ""), "Menu");
   assert.equal(named("Search", "typed words", { localName: "textarea" }), "Search", "what's in a field isn't its name");
   assert.ok(named("Open", "x".repeat(500)).length <= 256);
+});
+
+test("the empty boxes beside a button, by name", () => {
+  const hidden = { values: new Set(), all: new Set(), around: new Set() };
+  const box = (name, value = "", more = {}) => ({ localName: "input", type: "text", value, labels: name ? [{ innerText: name }] : [], placeholder: "", disabled: false, readOnly: false,
+    getAttribute: () => null, checkVisibility: () => true, ...more });
+  const place = (fields, parentElement = null, more = {}) => ({ localName: "div", parentElement, matches: () => false, querySelectorAll: () => fields, ...more });
+  const button = (parentElement, more = {}) => ({ localName: "button", type: "button", form: null, parentElement, matches: () => true, closest: () => null, ...more });
+  const body = place([box("Search the site")], null, { matches: what => what.includes("body") });
+  const near = (...fields) => emptyBeside(button(place([], place(fields, body))), hidden);
+  assert.deepEqual(near(box("Book"), box("Your review", "it was lovely")), ["Book"]);
+  assert.deepEqual(near(box("Book", "Moss")), []);
+  assert.deepEqual(near(box("", "", { placeholder: "Your name" }), box("", "")), ["Your name", "a box with no name"]);
+  // What can't be typed in, or isn't Skink's to fill, isn't worth a word.
+  assert.deepEqual(near(box("Old", "", { disabled: true }), box("Fixed", "", { readOnly: true }), box("Tick", "", { type: "checkbox" }),
+    box("Password", "", { type: "password" }), box("Gone", "", { checkVisibility: () => false })), []);
+  // Nothing beside it: the page's other boxes have nothing to do with it.
+  assert.deepEqual(emptyBeside(button(place([], body)), hidden), []);
+  assert.deepEqual(emptyBeside(button(body, { form: place([box("Message")]) }), hidden), ["Message"]);
+  assert.deepEqual(emptyBeside({ ...button(place([box("Book")], body)), matches: () => false }, hidden), [], "only a button");
+  assert.equal(near(...Array.from({ length: 9 }, (_, i) => box("Box " + i))).length, 5);
 });
