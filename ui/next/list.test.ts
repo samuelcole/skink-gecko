@@ -1111,3 +1111,23 @@ test("only completed tasks count as found, whatever the agent answers", async ()
   await finding;
   assert.deepEqual(names(list.getSnapshot().found), [walden.text], "the other one is on this window's list");
 });
+
+test("deleting a task while another search is out doesn't lose that search", async () => {
+  const { list, sent } = fakeAgent([walden, { ...walden, text: "Pottery class" }]);
+  await list.start();
+  await list.find("Walden");
+  const removing = list.remove("i1");
+  // Asked for just before the delete is done.
+  const push = sent.push.bind(sent);
+  let finding: Promise<void> | undefined;
+  sent.push = message => {
+    const length = push(message);
+    if (message.params?.action === "remove") finding = list.find("Pottery");
+    return length;
+  };
+  assert.equal(await removing, true);
+  await finding;
+  await settle();
+  const { found, foundFor } = list.getSnapshot();
+  assert.deepEqual([names(found), foundFor], [["Pottery class"], "Pottery"]);
+});

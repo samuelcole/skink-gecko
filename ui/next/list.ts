@@ -480,6 +480,8 @@ export class TaskList {
         this.#stores.delete(session);
       }
       this.#set({ removing: this.#state.removing.filter(other => other !== id) });
+      // That answer was let go, so ask again.
+      if (removed && this.#state.foundFor !== this.#query) void this.find(this.#query);
       return removed;
     });
   }
