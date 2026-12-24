@@ -2866,6 +2866,7 @@ class UINext(unittest.TestCase):
         # elsewhere) and the list eases to the narrow column; the home
         # layout is off while something's open.
         self.assertEqual(rows_position(), "fixed", "box-on-top while nothing is open")
+        m.execute_script("document.querySelector('.skink-rows').scrollTop = 0")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "a task open")
         self.assertEqual(rows_position(), "static", "the narrow-column layout once a task is open")
@@ -2889,6 +2890,22 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, closing the task")
 
+    def hold_rows(self, m: Marionette) -> None:
+        """Stops the next move of the list's rows at its start, in window.held."""
+        m.execute_script("""
+            window.held = null;
+            new MutationObserver((records, observer) => {
+                const layer = document.querySelector('.skink-rows-travel');
+                if (!layer) return;
+                observer.disconnect();
+                window.held = layer.getAnimations({subtree: true});
+                for (const move of window.held) { move.pause(); move.currentTime = 0; }
+            }).observe(document.querySelector('.skink-pane-root'), {childList: true});
+        """)
+
+    def rows_settled(self, m: Marionette) -> None:
+        self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "no copies left")
+
     def test_the_list_eases_between_the_middle_and_the_left(self):
         """Opening a task and completing it both draw each row going from the
         place it had, looking as it did there. Held still at the start and
@@ -2904,18 +2921,8 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "failed", 30)
         for name in ("fold the laundry", "water the plants", "renew the parking permit"):
             self.add_item(m, name)
-        settled = lambda: self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "no copies left")
+        settled = lambda: self.rows_settled(m)
         settled()
-        hold = """
-            window.held = null;
-            new MutationObserver((records, observer) => {
-                const layer = document.querySelector('.skink-rows-travel');
-                if (!layer) return;
-                observer.disconnect();
-                window.held = layer.getAnimations({subtree: true});
-                for (const move of window.held) { move.pause(); move.currentTime = 0; }
-            }).observe(document.querySelector('.skink-pane-root'), {childList: true});
-        """
         real = """return [...document.querySelectorAll('[data-testid=item]')].map(row => {
             const r = row.getBoundingClientRect(), name = row.querySelector('.skink-item-name');
             return [row.querySelector('.skink-item-name').textContent, Math.round(r.left), Math.round(r.top), Math.round(r.width),
@@ -2925,7 +2932,7 @@ class UINext(unittest.TestCase):
 
         def check(act, label):
             before = m.execute_script(real)
-            m.execute_script(hold)
+            self.hold_rows(m)
             act()
             self.wait(lambda: m.execute_script("return !!window.held"), f"{label}: the rows on their way")
             drawn = m.execute_script(copies)
@@ -2948,7 +2955,7 @@ class UINext(unittest.TestCase):
         check(lambda: self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]"), "opening")
         check(lambda: self.real_click(m, "[data-testid=composer-done]"), "closing")
         # Typing measures and draws nothing.
-        m.execute_script(hold)
+        self.hold_rows(m)
         self.real_type(m, "[data-testid=add-input]", "abc")
         self.assertFalse(m.execute_script("return !!window.held"), "typing moved the rows")
         self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 3)
@@ -3172,7 +3179,9 @@ class UINext(unittest.TestCase):
         "ready" here is a local model with no real archive behind it, so
         memory always settles on "failed": exactly the state and the Try
         again button this checks, with no need for a real memory-agent."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, memory=folder / "Skink-Memory.zip", files={
             "suggestions": [{"text": "Try something you haven't before."}],
             "model-state": {"state": "ready"}})
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -3200,17 +3209,23 @@ class UINext(unittest.TestCase):
         self.assertEqual(row["index"], row["itemCount"], "the memory row sits right after your tasks")
         self.screenshot(m, f"{self._testMethodName}-failed")
 
-        # Try again: it eases to a different state and back (there's no
-        # real archive behind this model, so it settles on "failed" again),
-        # never an empty row in between, and no drawing copy left once
-        # it's all settled (SKK-580, part D).
+        # Beside a task the words take more lines, so Try again changes how
+        # tall the row is, and what's under it eases to its new place.
+        broken = folder / "broken.zip"
+        broken.write_bytes(b"not the archive")
+        self.serve_memory(m, broken)
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "open")
+        self.rows_settled(m)
+        self.hold_rows(m)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait(lambda: self.memory_line(m)[0] != "failed", "memory to try again")
+        self.wait_memory(m, "installing")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way")
+        m.execute_script("for (const move of window.held) move.finish()")
+        self.rows_settled(m)
+        self.let_memory_through(m)  # and it isn't what was asked for
         self.wait_memory(m, "failed", 30)
-        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
-                  "the rows to settle, after Try again")
-        self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
-                          "a drawing copy left behind, after Try again")
+        self.rows_settled(m)
 
     def test_a_rows_actions_stay_in_it(self):
         """Pointing at a task shows what can be done with it, in its own row:
