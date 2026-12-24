@@ -750,7 +750,8 @@ export function connect(window) {
     if (!tool) {
       return { text: "This tool is no longer offered. List the page's tools again.", isError: true };
     }
-    const busy = tool.annotations?.readOnlyHint !== true && inUse(session);
+    // The page's own label for a tool never lifts this.
+    const busy = inUse(session);
     if (busy) return busy;
     if (signal.aborted) return { text: "Stopped", isError: true };
     const id = Services.uuid.generateUUID().toString();
