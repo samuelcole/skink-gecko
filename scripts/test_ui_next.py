@@ -824,7 +824,7 @@ class Scripted(StandIn):
         if "/oauth/" in self.path:
             return super().do_POST()
         self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        step = self.server.script.pop(0)
+        step = self.server.script.pop(0) if self.server.script else "Asked once too often."
         delta = {"content": step}
         if step.startswith("http"):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
@@ -9402,7 +9402,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const r = window.skinkPaneHost.selected().getBoundingClientRect();
             for (let i = 0; i < 3; i++)
                 window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
-        self.wait(lambda: holder()["who"] == "you", "the page to be yours")
+        # Told, not asked: holder() works it out afresh.
+        self.wait(lambda: told() == ["skink", "you"], "the window to be told the page is yours")
+        self.assertEqual(holder()["who"], "you")
         since = holder()["since"]
         self.assertLess(abs(time.time() * 1000 - since), 5000)
         self.assertIsNone(button(), "Skink is still answering")
@@ -9414,6 +9416,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual((showing(), holder(), told(), button()),
                          (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
 
+        # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -9449,7 +9453,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             addEventListener("scroll", () => fetch("/scrolled"), { once: true });
             addEventListener("mousedown", () => fetch("/pressed"));
             setInterval(() => scrollBy(0, 2), 50);</script>""")
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
         self.slow.clear()
         self.slow_requests.clear()
         self.requests.clear()
@@ -9462,7 +9465,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const {right, top, height} = window.skinkPaneHost.selected().getBoundingClientRect();
             for (const type of ["mousedown", "mouseup"])
               window.synthesizeMouseEvent(type, right - 6, top + height * 0.8, {button: 0, clickCount: 1}, {});""")
-        self.wait(lambda: holder()["who"] == "you", "the scroll bar to take the page")
+        self.wait(lambda: told() == ["skink", "you"], "the scroll bar to take the page")
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertNotIn("/pressed", self.requests, "the press was on the page, not the scroll bar")

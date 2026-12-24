@@ -72,7 +72,9 @@ as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left. Who
 has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
-or null, and a `skink-holder` event whenever that changes. The host answers
+or null, and a `skink-holder` event whenever that changes. As it ends an answer
+the agent asks the page server `skink/page_used`: whether the person has used
+the page since their message. If so, the page can be handed back. The host answers
 the agent's `_skink/recalled` itself. `memory.getState` answers
 with `{enabled, install}`, and downloads this release's service if the local model
 is there and the service isn't; the shell asks every second during a download.

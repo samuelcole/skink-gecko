@@ -873,7 +873,7 @@ export function connect(window) {
     }
     const record = { sessionId: null };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
-      () => openPage(record.sessionId));
+      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
