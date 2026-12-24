@@ -4448,7 +4448,7 @@ class UINext(unittest.TestCase):
             + prize("cover", "Best Cover", "Ada Brisk") + prize("story", "Best Story", "Jon Tarrow")
             + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p class=reader>Tickets are $8.</p>"
             "<p id=price>Tickets are $8.</p><p style='display:none'>Nine Bells</p><p>Bo Aster, Bo Aster</p>"
-            "<h3>Extra</h3><p>Kite Club</p><p>Extra</p><p>Kite Club</p>")
+            "<h3>Extra</h3><p>Kite Club</p><p>Extra</p><p>Kite Club</p><h2>Many</h2>" + "<i>zebra</i> " * 201)
         url = self.pages_server(folder) + "/prizes.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -4499,6 +4499,7 @@ class UINext(unittest.TestCase):
             self.assertEqual(point("Harbor Glass", near), [False, True, ["$8", "price"]], near)
         self.assertEqual(point("Bo Aster")[:2], [False, True])
         self.assertEqual(point("Kite Club", "Extra")[:2], [False, True], "a heading doesn't settle a tie")
+        self.assertEqual(point("zebra", "Many")[:2], [False, True], "too many to check")
 
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

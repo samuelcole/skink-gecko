@@ -507,8 +507,9 @@ export class SkinkPageChild extends JSWindowActorChild {
     const joined = (one, other) => !!other && inWord.test(one) && inWord.test(other);
     const letterAt = (at, by = 0) => nodes[at].data[offsets[at] + by];
     prefer(start => !joined(letterAt(start), letterAt(start, -1)) && !joined(letterAt(last(start)), letterAt(last(start), 1)));
-    // With more than this, they aren't told apart by the few that are hidden.
-    if (places.length <= 200) prefer(start => this.#shown(nodes[start].parentElement));
+    // Too many to look at each one, and not words that point at anything.
+    if (places.length > 200) return { count: places.length, range: null };
+    prefer(start => this.#shown(nodes[start].parentElement));
     let one = places.length === 1 ? places[0] : null;
     if (one === null && places.length && near) {
       const beside = all(fold(String(near)).trim());
