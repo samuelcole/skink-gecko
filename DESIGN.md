@@ -200,7 +200,7 @@ Text has a contrast of at least 4.5:1, including the hint in "What's next?", whi
 
 ## Typography
 
-Your words are in Georgia, wherever they're read as writing: the box, the conversation, the reply. So are "What's next?" and a question that takes the whole window. Skink's answers, and everything you scan, are in the system font.
+Your words are in Georgia, wherever they're read as writing: the box, the conversation, the reply. In the narrow reply beside a page, what you type is a step smaller, 15px, so more fits on a line. In a narrow window it's never under 16px. So are "What's next?" and a question that takes the whole window. Skink's answers, and everything you scan, are in the system font.
 
 The list is for scanning, so tasks there use the system font too. The open task looks heavier without real bold, because bold changes where lines break and would move the list.
 
@@ -271,7 +271,7 @@ The list goes between the middle and the left column when a task opens or closes
 
 **Suggestions** are rows under the box, as wide as it is. A click anywhere on the row starts it; there's no Start button. The x at the end has its own target, at least 32px wide, so a near miss doesn't start a task, and its own name: "Dismiss:" and the suggestion. In the list they have no fill until you point at them, because there a fill means "this task is open" and nothing else. What sets them apart is the x and the missing check circle: they aren't yours yet, so a click starts one, where a click on your own task only opens it. With tasks on the list, they're small, gray and have no fill there either.
 
-**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed.
+**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed.
 
 **Complete, reopen, delete.** The words for a task are Complete and Completed everywhere, never Finish, Finished or Done. Completing one goes back to the list at once. Its circle is filled in and its name struck through, and it says "Completed" with Undo beside it, on show without pointing at it. After five seconds it leaves the list, but not while you're pointing at it or it has the keyboard. Remove asks first, on every task that has it and in the same line: Delete, or Keep. Keep is exactly where Remove was, so a second press changes nothing, and Skink goes on working until you say Delete. A row is as tall when it asks as before.
 
@@ -281,7 +281,7 @@ The list goes between the middle and the left column when a task opens or closes
 
 Under the answer is what Skink did, in small quiet type. Steps that worked fold into one line, "Searched the web and opened 3 pages", which opens to show each one. A failed try folds with them once a later one did the same thing. What stays on its own line is a failure nothing made up for, or that isn't clearly made up for, a step you said no to, one that got no answer, one left to you, and the one under way. When Skink does several things on a page in one go, each is a step of its own.
 
-**The reply** is one field with Complete at its left, which completes the task. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. It's Close on a completed task too. The field grows with your words, then scrolls.
+**The reply** is one field with Complete at its left, which completes the task. The word starts where your words do. When you type, Send appears at the right and Complete becomes Clear. If the agent has stopped, it's Close, which goes back to the list and completes nothing. It's Close on a completed task too. The field grows with your words, then scrolls.
 
 **The reply's button** does one thing at a time, and Skink's spiral is in it.
 

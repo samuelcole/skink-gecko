@@ -985,6 +985,33 @@ function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
   );
 }
 
+/** The open task's fill behind the page's rounded corner, when its row is right
+ * beside it. It can't be the row's own: the list is cut off where it scrolls. */
+function UnderPage() {
+  const ref = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const under = ref.current!;
+    const list = under.parentElement!.querySelector<HTMLElement>(".skink-list")!;
+    const draw = () => {
+      const row = list.querySelector("[data-open]")?.getBoundingClientRect();
+      const { top } = under.getBoundingClientRect();
+      const at = (y: number | undefined) => `${Math.min(10, Math.max(0, (y ?? top) - top))}px`;
+      under.style.setProperty("--from", at(row?.top));
+      under.style.setProperty("--to", at(row?.bottom));
+    };
+    draw();
+    const sized = new ResizeObserver(draw);
+    sized.observe(list);
+    for (const row of list.querySelectorAll("li")) sized.observe(row);
+    list.addEventListener("scroll", draw, { passive: true });
+    return () => {
+      sized.disconnect();
+      list.removeEventListener("scroll", draw);
+    };
+  });
+  return <i ref={ref} className="skink-under" aria-hidden="true" />;
+}
+
 /** Eases a row, or the first row in `ref`, into view each time `now` becomes
  * something new. It stays in view when what's said under the list grows and
  * takes some of its room, but the list is never pulled away from the open
@@ -1848,6 +1875,7 @@ function ListScreen({
           )}
         </div>
       </main>
+      <UnderPage />
       {
         // Something open: the window's own left corner, as today — never
         // both at once, so model-change/model-progress/model-error never

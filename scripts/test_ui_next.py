@@ -2426,6 +2426,68 @@ class UINext(unittest.TestCase):
         self.real_type(m, field, Keys.ESCAPE)
         self.wait(lambda: bar() == "away", "the second to close it")
 
+    def test_the_open_task_runs_on_under_its_page(self):
+        """Beside its page the open task's fill goes on to the page's edge,
+        behind its rounded corner too, and stays with its row as the list
+        scrolls. With no page it's a row like any other. Under it all, what
+        you type in the narrow reply is a step smaller, and the word at its
+        left starts where yours do."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        site = self.serve_notice_pages()[0]
+        (self.data_root / "go").touch()
+        self.run_item(m, "say nothing to see")
+        at = lambda: m.execute_script("""
+            const box = s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+            const words = document.createRange(); words.selectNodeContents(document.querySelector("[data-testid=composer-done]"));
+            const input = document.querySelector("[data-testid=composer-input]"), page = document.getElementById("panes");
+            return {row: box("[data-open]"), list: box("#root")[2], page: page.hidden ? null : box("#panes"), scale: devicePixelRatio,
+                    size: getComputedStyle(input).fontSize, yours: input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft),
+                    word: words.getBoundingClientRect().left, says: words.toString()};""")
+
+        def color(name, x, y):
+            shot = self.shot_pixels(m, f"{self._testMethodName}-{name}")
+            return pixel_at(shot, round(x * at()["scale"]), round(y * at()["scale"]))[:3]
+
+        near = lambda one, other: max(abs(a - b) for a, b in zip(one, other)) <= 9
+        PRESS, MAT = (216, 221, 212), (232, 234, 228)
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+        self.wait(lambda: m.execute_script("return !matchMedia('(prefers-color-scheme: dark)').matches"), "light")
+        time.sleep(0.6)
+        now = at()
+        self.assertIsNone(now["page"])
+        self.assertTrue(near(color("no-page", now["list"] - 4, now["row"][1] + 20), MAT), "with no page it ends before the edge")
+        self.assertEqual(now["size"], "17px")
+        self.assertAlmostEqual(now["word"], now["yours"], delta=0.6, msg="Complete starts where your words do, with no page")
+
+        for n in range(3):
+            self.run_item(m, f"open {site}")
+            self.wait(lambda: at()["page"], "its page")
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Ready" or self.rows(m)[-1]["open"], "it to end")
+        time.sleep(1)
+        now = at()
+        self.assertGreater(now["row"][1], now["page"][1] + 12, "not the first row")
+        middle = (now["row"][1] + now["row"][3]) / 2
+        for x in (-12, -8, -3):
+            self.assertTrue(near(color("lower", now["list"] + x, middle), PRESS), f"the fill reaches the page: {x}")
+        self.assertFalse(near(color("lower", now["list"] + 1, now["page"][1] + 1), PRESS), "nothing behind the corner")
+        # Three lines: smaller, and the word at the left under yours.
+        self.assertEqual(now["size"], "15px")
+        for words, says in (("", "Complete"), ("When does it open on Saturday, and is it open on Sunday?", "Clear")):
+            if words:
+                self.real_type(m, "[data-testid=composer-input]", words)
+            self.wait(lambda: at()["says"] == says, says)
+            self.assertAlmostEqual(at()["word"], at()["yours"], delta=0.6, msg=f"{says} starts where your words do")
+        self.screenshot(m, f"{self._testMethodName}-typed")
+
+        # The top row: also behind the page's rounded corner.
+        m.execute_script("document.querySelector('.skink-list').style.maxHeight = '90px'")
+        m.execute_script("const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]'); l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top;")
+        self.wait(lambda: abs(at()["row"][1] - now["page"][1]) < 1.5, "the open task at the top")
+        time.sleep(0.4)
+        self.assertTrue(near(color("top", now["list"] + 1, now["page"][1] + 1), PRESS), "behind the corner")
+
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't
         in use: no user name or password, the hint again with no page, and

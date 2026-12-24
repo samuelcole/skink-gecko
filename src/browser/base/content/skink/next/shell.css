@@ -644,6 +644,31 @@
   -webkit-text-stroke: 0.45px;
 }
 
+/* Beside its page the fill goes on under the page's edge, so the two read as
+   one. The page keeps its own thin edge, and .skink-under is behind its
+   rounded corner. */
+.skink-under {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  :root[beside] .skink-item[data-open] {
+    border-radius: 7px 0 0 7px;
+    box-shadow: 9px 0 var(--press);
+  }
+
+  :root[beside] .skink-under {
+    display: block;
+    position: absolute;
+    z-index: -1;
+    left: 100%;
+    top: var(--above-page);
+    width: 10px;
+    height: 10px;
+    background: linear-gradient(transparent var(--from, 10px), var(--press) var(--from, 10px) var(--to, 10px), transparent var(--to, 10px));
+  }
+}
+
 /* High contrast removes fills, so there a bar marks it. Its place is always
    held, in the window's own color: "transparent" would show. */
 @media (forced-colors: active) {
@@ -1622,6 +1647,15 @@
   letter-spacing: -0.01em;
 }
 
+/* Beside a page the box is narrow, so more words fit on a line. */
+@media (min-width: 900px) {
+  :root:not([open]:not([beside])) [data-testid="composer"] .skink-field {
+    font-size: 15px;
+    line-height: 21px;
+    letter-spacing: 0;
+  }
+}
+
 .skink-composer-buttons {
   display: flex;
   justify-content: space-between;
@@ -1633,7 +1667,8 @@
 .skink-pane-root [data-testid="composer-done"] {
   min-width: 80px;
   min-height: 26px;
-  padding: 0 10px;
+  /* Its word starts where yours do. */
+  padding: 0 6px;
   font-weight: 500;
 }
 
@@ -1690,6 +1725,10 @@
 
 :root[open]:not([beside]) .skink-composer-buttons {
   padding: 0 14px 10px;
+}
+
+:root[open]:not([beside]) .skink-pane-root [data-testid="composer-done"] {
+  padding-inline: 10px;
 }
 
 @media (min-width: 900px) {
