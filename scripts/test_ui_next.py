@@ -4213,7 +4213,7 @@ class UINext(unittest.TestCase):
         self.assertRegex(shop["text"], r'checkbox "Keep me signed in" \[checked=false\] \[required\]')
         # Every private field is named, the ones in the frame too, and none says more.
         for name in ("Password", "Card", "Shown", "Expiry", "Number", "Inner", "Inner card"):
-            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])*$')
+            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]$')
         for never in ("made-up", "4111", "\u2022\u2022", "$999", "Hidden words", "[ref="):
             self.assertNotIn(never, shop["text"])
         # Firefox lets go at its own next clean-up; nothing here asks for one.

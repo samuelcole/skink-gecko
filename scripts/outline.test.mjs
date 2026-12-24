@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -153,7 +153,7 @@ test("what a private field holds never shows, wherever the field is and however 
     "a card number in a text area": field("textarea", { autocomplete: "cc-number" }),
   })) {
     const out = readAll(acc("form", "", { kids: [acc("textbox", "Private", { DOMNode: node, value: "hunter2x", kids: [leaf("hunter2x")] })] }));
-    assert.ok(out.includes('"Private"') && !out.includes("hunter2x"), `${why}: ${out}`);
+    assert.equal(out, '- form\n  - textbox "Private" [private]', why);
   }
 });
 
@@ -167,7 +167,7 @@ test("a card number shows nowhere, even in a field that doesn't say it's one", (
   const node = field("input", { type: "text" });
   for (const value of ["4111 1111 1111 1111", "4111-1111-1111-1111", "378282246310005"]) {
     const out = readAll(acc("textbox", "Number", { DOMNode: node, value }));
-    assert.equal(out, '- textbox "Number"', value);
+    assert.equal(out, '- textbox "Number" [private]', value);
   }
   assert.ok(readAll(acc("textbox", "Order", { DOMNode: node, value: "4111 1111 1111 1112" })).includes("1112"));
 });
@@ -214,4 +214,23 @@ test("a title can't pass for an address", () => {
 test("a kept part says which page it's from, and that the page may have changed", () => {
   const parts = outlineParts('- text "a"');
   assert.match(partReply({ url: "https://a.example/b", parts }, 1), /https:\/\/a\.example\/b[^]*may have changed/);
+});
+
+test("ordinary long numbers stay readable, and card numbers don't", () => {
+  // The card networks' published test numbers.
+  for (const card of ["4111111111111111", "4222222222222", "5555555555554444", "2223003122003222", "378282246310005", "30569309025904",
+    "3530111333300000", "6011111111111117", "6200000000000005"]) assert.ok(cardNumber(card), card);
+  let seed = 7;
+  const digits = n => Array.from({ length: n }, () => (seed = (seed * 48271) % 2147483647) % 10).join("");
+  const hidden = make => Array.from({ length: 20000 }, make).filter(cardNumber).length / 20000;
+  assert.equal(hidden(() => "978" + digits(10)), 0, "ISBNs");
+  assert.equal(hidden(() => "94" + digits(20)), 0, "USPS tracking");
+  assert.equal(hidden(() => digits(12)), 0, "FedEx tracking");
+  assert.equal(hidden(() => "11" + digits(1) + "-" + digits(7) + "-" + digits(7)), 0, "Amazon orders");
+  assert.equal(hidden(() => "2" + digits(13)), 0, "14-digit library cards");
+  for (const n of [13, 14, 15, 16, 17, 18, 19]) {
+    const share = hidden(() => digits(n));
+    if (process.env.SHOW) console.log(n, "digits:", (share * 100).toFixed(1) + "%");
+    assert.ok(share < 0.05, `${n} digits: ${share}`);
+  }
 });

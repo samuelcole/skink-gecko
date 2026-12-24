@@ -67,11 +67,15 @@ export function secretField(el) {
     /(^|\s)(cc-\S+|current-password|new-password|one-time-code)(\s|$)/i.test(el.getAttribute("autocomplete") || ""));
 }
 
-// Many card fields don't say so. Card numbers carry a check digit; the few
-// other long numbers that pass it only lose their value here.
-function cardNumber(value) {
+// Many card fields don't say so. A card number has its network's start and
+// length (Visa; Mastercard; American Express; Diners; JCB; Discover, UnionPay
+// and Maestro) and a check digit. The check alone would also hide one in ten
+// ISBNs, order numbers and tracking numbers.
+const CARD = /^(?:4(?:\d{12}|\d{15}|\d{18})|(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}|3[47]\d{13}|3(?:0[0-5]|[689]\d)\d{11}|35\d{14}|6\d{15,18}|5[06-8]\d{14,17})$/;
+
+export function cardNumber(value) {
   const digits = value.replace(/[\s-]/g, "");
-  if (!/^\d{13,19}$/.test(digits)) return false;
+  if (!CARD.test(digits)) return false;
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
     const digit = +digits.at(-1 - i) * (i % 2 ? 2 : 1);
@@ -273,8 +277,10 @@ export function readNode(acc, document, R, S, hidden = []) {
   const value = secret ? "" : acc.value || "";
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
   const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "");
-  return { role, name, value: cardNumber(value) ? "" : value, element, field: FIELDS.has(node?.localName),
-    states: stateNames(bits.value, S, { role, level }) };
+  const isPrivate = secret || cardNumber(value);
+  // Said whether or not anything is typed there: only that it's withheld.
+  return { role, name, value: isPrivate ? "" : value, element, field: FIELDS.has(node?.localName),
+    states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : [])] };
 }
 
 /**
