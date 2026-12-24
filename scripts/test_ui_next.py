@@ -5060,13 +5060,19 @@ class UINext(unittest.TestCase):
         return (m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip()
 
-    def pages_server(self, folder: Path) -> str:
-        """Serves `folder`, with a check-you're-human page at /check."""
+    def pages_server(self, folder: Path, name: str = None) -> str:
+        """Serves `folder`, with a check-you're-human page at /check.
+
+        name: a made-up public address for it, for pages that Skink finds by
+        itself: it opens none on this computer that the person didn't give.
+        Start the app with extra_prefs=self.public_prefs."""
         class Handler(SimpleHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
+                if self.path.startswith("http://"):  # asked for through the proxy
+                    self.path = urlsplit(self.path)._replace(scheme="", netloc="").geturl()
                 requests.append(self.path)
                 if self.path == "/slow.html":
                     # Set before the wait, not after: a browser's own
@@ -5093,6 +5099,10 @@ class UINext(unittest.TestCase):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
+        if name:
+            self.public_prefs = {"network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+                                 "network.proxy.http_port": server.server_port, "dom.security.https_first": False}
+            return f"http://{name}"
         return f"http://127.0.0.1:{server.server_port}"
 
     def pointed(self, m: Marionette) -> dict:
@@ -6016,8 +6026,11 @@ class UINext(unittest.TestCase):
         time.sleep(1)
         self.assertIsNotNone(self.prompt(m), "the page is still there, and still asking")
 
-        # The page goes somewhere else: its question goes too.
+        # The page goes somewhere else: its question goes too. The move stands
+        # for the person's: Skink's page may not go to another local site.
         m.execute_script("""
+            const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.release(window.skinkPaneHost.selected());
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
               {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
         """, script_args=[f"http://127.0.0.1:{port}/quiet.html"])
@@ -8906,7 +8919,7 @@ class UINext(unittest.TestCase):
         (folder / "hours.html").write_text(
             "<!doctype html><title>Marlow Street Library</title><style>p{height:1500px}td{padding:4px 12px}</style>"
             f"<h1>Marlow Street Library</h1><p>Welcome to the library.</p><h2>Opening hours</h2><table>{rows}</table><p>Find us.</p>")
-        base = self.pages_server(folder)
+        base = self.pages_server(folder, "library.example.com")
         searches = []
 
         class Search(BaseHTTPRequestHandler):
@@ -8927,7 +8940,7 @@ class UINext(unittest.TestCase):
         search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
         threading.Thread(target=search.serve_forever, daemon=True).start()
         self.addCleanup(search.shutdown)
-        m = self.run_app(ui_next=True, model=True,
+        m = self.run_app(ui_next=True, model=True, extra_prefs=self.public_prefs,
                          extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -10703,7 +10716,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         (folder / "hours.html").write_text(
             "<!doctype html><title>Marlow Street Library</title><style>p{height:1500px}td{padding:4px 12px}</style>"
             f"<h1>Marlow Street Library</h1><p>Welcome.</p><h2>Opening hours</h2><table>{rows}</table><p>Find us.</p>")
-        page = self.pages_server(folder) + "/hours.html"
+        page = self.pages_server(folder, "library.example.com") + "/hours.html"
         # The conversation is with one server and searches are set up on
         # another. The third is the service used when none is.
         chat, otari, other = (self.stand_in(LooksUp) for _ in range(3))
@@ -10712,7 +10725,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             server.results = [{"title": "Marlow Street Library", "url": page, "snippet": "Opening hours, day by day."}]
         searches = lambda server: [r for r in server.requests if r["path"].endswith("/search")]
         env = {"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"}
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, chat, "chat-key", use="chat")
         self.sign_in(m, otari, "search-key")
         self.choose_in_old_ui(m, chat)
@@ -10794,11 +10807,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         nothing of it stays on show, and the next one is opened and read."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "hours.html").write_text("<!doctype html><title>Library</title><h1>Welcome</h1><p id=tuesday>Tuesday: 10 a.m. - 9 p.m.</p>")
-        site = self.pages_server(folder)
+        site = self.pages_server(folder, "library.example.com")
         server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
         server.dead, other.search_status = True, 200
         other.results = [{"title": "Library hours", "url": f"{site}/{page}.html", "snippet": "Day by day."} for page in ("gone", "hours")]
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
@@ -10809,7 +10822,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer", 60)
         self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)"),
-                         ["Searched the web", "Opened 127.0.0.1", "Read the page", "Pointed out the passage", "Couldn't open that page"])
+                         ["Searched the web", "Opened library.example.com", "Read the page", "Pointed out the passage", "Couldn't open that page"])
         self.assertEqual(self.steps_on_show(m), ["Searched the web and opened a page", "Couldn't open that page"],
                          "the step that failed must not fold away with the rest")
         self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
@@ -10821,7 +10834,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         page and answer from it, with no question from Gecko. That
         sign-in is for chats, so searches go to the other service."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        site = self.pages_server(folder)
+        site = self.pages_server(folder, "library.example.com")
         server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
         server.issues, other.search_status = "first-key", 200
         server.topics = [
@@ -10834,7 +10847,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             (folder / f"{n}.html").write_text(f"<!doctype html><title>Page {n}</title><h1>Welcome</h1><p id=tuesday>{passage} is here.</p>")
             pages[words] = f"{site}/{n}.html"
             other.results[query] = [{"title": passage, "url": pages[words], "snippet": "A page about it."}]
-        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         offered = lambda: m.execute_script(
@@ -11641,11 +11654,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("hours", "next", "slow"):
             (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
-        base = self.pages_server(folder)
+        base = self.pages_server(folder, "library.example.com")
         script = [f"{base}/hours.html", f"{base}/slow.html", f"{base}/next.html", "One of them.", f"{base}/next.html", "Both of them."]
         server = self.stand_in(Scripted)
         server.script = list(script)
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
@@ -11673,7 +11686,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
             self.slow.set()
             self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
-            self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening 127.0.0.1.")
+            self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening library.example.com.")
             time.sleep(0.7)  # A press right after the work ends was meant for Stop.
             before = len(sent())
             m.execute_script("document.querySelector('[data-testid=hand-back]').click()")

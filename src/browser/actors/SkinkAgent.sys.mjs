@@ -106,8 +106,12 @@ const LocalAddresses = {
   /** A page in `from` opened `browser`: still Skink's, unless the person clicked. */
   popup(browser, from, info) {
     const load = from && this.loads.get(from);
+    // It may open more of the local site it's on.
+    const now = from?.currentURI;
+    const site = now && /^https?$/.test(now.scheme) && this.staying(from, now) ? now.asciiHostPort : null;
+    if (site && this.passed.get(from)?.has(site)) this.passed.set(browser, new Set([site]));
     if (!load || this.persons(from, info?.hasValidUserGestureActivation)) return;
-    this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
+    this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted, to: site });
   },
   // What a click or a key press on the page led to is the person's own. Firefox
   // marks each load that came from one: not from a scroll, nor after five
@@ -230,7 +234,10 @@ const LocalAddresses = {
     if (here && guarded && !(given && (this.onlyLocal(uri) || this.led(browser, uri, true)))) {
       this.refuse(subject, load);
     } else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
-      if (load) load.answered = true;
+      if (load) {
+        load.answered = true;
+        load.to = null; // that was for this one load
+      }
       if (here) {
         this.shown.set(browser, uri.asciiHostPort);
         // Not one that a page went to by itself.
