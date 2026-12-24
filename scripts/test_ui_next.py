@@ -6069,10 +6069,16 @@ class UINext(unittest.TestCase):
         self.quit_app(m)
         items = json.loads((self.data_root / "items.json").read_text())
         items += [{**self.COMPLETED[0], "identifier": f"l{n}", "sessionId": f"s2{n}", "text": f"A long list {n}"} for n in range(30)]
+        # Completed just before Skink closed: it leaves, and the list doesn't go to it.
+        items.append({**self.COMPLETED[0], "identifier": "late", "sessionId": "s299", "text": "Completed late", "state": "done"})
         (self.data_root / "items.json").write_text(json.dumps(items))
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        scrolled = lambda: m.execute_script("return document.querySelector('.skink-list').scrollTop")
+        self.wait(lambda: self.rows(m)[-1]["name"] == "A long list 29", "the one completed late to leave")
+        time.sleep(1.2)
+        self.assertEqual(scrolled(), 0, "the list opens at its top")
         search("walden")
         self.wait(lambda: names() == [walden] and found()[0]["inView"], "found and in view, past a list that fills the window")
         self.screenshot(m, f"{self._testMethodName}-long-list")
@@ -6080,6 +6086,16 @@ class UINext(unittest.TestCase):
         time.sleep(1.2)
         m.execute_script("document.querySelector('.skink-list').style.marginBlockEnd = '180px'")
         self.wait(lambda: found()[0]["inView"], "still in view in a shorter list")
+        # One that's completed while its words are in the box is found once it
+        # leaves the list, and the list stays where they are.
+        search("passport")
+        self.wait(lambda: names() == [], "nothing found")
+        m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.point_away(m)
+        self.wait(lambda: names() == ["Renew passport"], "found once it leaves the list")
+        time.sleep(1.2)
+        self.assertEqual((scrolled(), found()[0]["inView"]), (0, False), "the list stays where it was")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_finds_a_completed_task_after_a_restart(self):
@@ -6087,7 +6103,6 @@ class UINext(unittest.TestCase):
         chats, where the checks above have a stand-in for both."""
         m = self.run_app(ui_next=True, scripted_model=True)
         app = [m]
-        self.addCleanup(lambda: self.screenshot(app[0], self._testMethodName))
         self.wait_agent_ready(m)
         said = lambda: app[0].execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
         idle = lambda: app[0].execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
@@ -6110,6 +6125,7 @@ class UINext(unittest.TestCase):
 
         self.quit_app(m)
         app[0] = m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.assertEqual(self.rows(m), [])
         search("marrow")
