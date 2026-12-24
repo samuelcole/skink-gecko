@@ -20,7 +20,8 @@ export interface BootCallbacks {
    * opening the channel was refused with one (SkinkUIHost's own words, for
    * something the person can act on); an initialize failure or any other
    * transport trouble carries none, leaving shell.tsx's own CANT_START.
-   * `signIn` comes with it when signing in again is what helps. */
+   * `signIn` comes with it when signing in again, or only choosing that
+   * provider here, is what helps. */
   onPhase(phase: ConnectionPhase, message?: string, signIn?: SignIn): void;
   /** Called exactly once, the moment the phase first becomes "ready", with
    * the channel's number and the model's own starting state (read from `initialize`'s result; never
@@ -58,8 +59,8 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
 
   // Pushed before "open" is refused, so it's here by then.
   let signIn: SignIn | undefined;
-  const stopSignIn = wire.providers.onSignInNeeded((place, server) => {
-    signIn = { place, server };
+  const stopSignIn = wire.providers.onSignInNeeded((place, server, yes) => {
+    signIn = yes ? { place, server, yes } : { place, server };
   });
 
   function setPhase(next: ConnectionPhase, message?: string): void {

@@ -261,6 +261,20 @@ test("an item stopped before its chat exists is never sent", async () => {
   assert.equal(list.getSnapshot().running, null);
 });
 
+test("an item the browser asks about waits for the person, until that's over", async () => {
+  const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
+  await list.refresh();
+  const statuses = () => list.getSnapshot().items!.map(item => item.status);
+  const before = statuses();
+  list.asks(list.getSnapshot().items![0]!.sessionId!);
+  assert.equal(statuses()[0], "waiting");
+  assert.equal(statuses()[1], before[1]);
+  await list.refresh();
+  assert.equal(statuses()[0], "waiting", "a new read of the list doesn't end the question");
+  list.asks(null);
+  assert.deepEqual(statuses(), before);
+});
+
 test("a follow-up stopped while waiting stays stopped when another is queued after it", async () => {
   const { list, finish, prompts } = fakeAgent([{ text: "long" }, { text: "b" }]);
   await list.start();

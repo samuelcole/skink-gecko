@@ -298,6 +298,8 @@ For half a second after it starts or ends being Stop, a press does nothing: it w
 
 **Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
+**Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. Writing something else is Not now. Skink never asks anything in a system dialog.
+
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
 
 - **You drive:** "You click and type. Skink points things out, and never touches the page."

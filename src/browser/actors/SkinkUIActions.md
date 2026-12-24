@@ -110,8 +110,7 @@ is run before it's loaded, a `session/prompt` that fails in-band with
 host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
-conversation moves to one, only after a yes to one of `SkinkProviders`'
-questions (see the module's own comment at the top of this file); `open`
+conversation moves to one, only after a yes (see "Online models" below); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
@@ -139,25 +138,28 @@ removed or replaced Otari sign-in stops one that was using it. A
 agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
 answer counts only for that document.
 
-**Online models.** Nothing goes to one without a yes to one of
-`SkinkProviders.sys.mjs`'s questions, which are Gecko's own prompts over the
-window. There are two:
+**Online models.** Nothing goes to one without a yes. The host checks it; the
+window only shows the question, and never as a system dialog. There are two:
 
 - `chooseProvider` needs no question: the person has just chosen that provider
   in Skink's window. It records the yes itself (`saveYes`) once the choice is
-  complete, not if it was stopped. If Otari's server isn't the one whose
-  address was on the screen, it asks "Use Otari?" first, and that answer counts
-  at once.
-- `open` asks "Use Otari?" or "Use ChatGPT?" before it starts the agent with
-  that provider. `startAgent` refuses an online provider without the grant
-  that a yes returns. The latest yes is kept in `skink.next.onlineYes` with
-  its provider, server and account, so any change asks again. After a no,
-  `open` fails, no agent starts and no request is made. A yes in the old UI
-  doesn't count.
+  complete, not if it was stopped. If the saved sign-in is for another address
+  than the one on the screen (http, say), it fails and names that address.
+  The latest yes is kept in `skink.next.onlineYes` with its provider, server
+  and account, so any change needs the choice again. Without it `open` pushes
+  `signInNeeded` with a third argument, `true`, and fails: no agent starts and
+  no request is made. `startAgent` refuses an online provider without the
+  grant that the yes gives. A yes in the old UI doesn't count.
+- Before a conversation goes to another provider, the host pushes
+  `shareQuestion` (`{id, session, provider}`) and waits. The window shows it
+  above the reply and sends `answerShare` (`id`, `true` or `false`). Only
+  `true` with the open question's own `id` is a yes. `session/cancel`, a
+  reply sent instead, `close`, another question and the window closing are all
+  a no; the host pushes `shareQuestion` with `null` once it's over. The
+  sign-in is checked again after the yes.
 - `selectChatModel` (`session`, `{provider, destination?, model?}`; the old
-  UI passes a choice from its own menu instead) asks "Share this
-  conversation?" before a conversation moves to another provider, and returns
-  `null` after a no. Moving to the local model never asks. Another model from
+  UI passes a choice from its own menu instead) asks that question before a
+  conversation moves to another provider, and returns `null` after a no. Moving to the local model never asks. Another model from
   the same provider and account doesn't either, as long as there's a record of
   which model had the conversation, or none has had it yet.
 
@@ -231,6 +233,7 @@ returns `null`/throws if no pane is attached.
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
+| `answerShare` | `id`, `yes` | nothing | The answer to the open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
 | `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
 | `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
@@ -361,7 +364,8 @@ is `{channel, type, text}`.
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
-| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. New UI only. |
+| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
+| `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |

@@ -2070,7 +2070,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           <>
             {" "}
             <button ref={retryRef} type="button" className="skink-plain" data-testid="agent-sign-in" aria-disabled={choosing.working !== null} onClick={() => choice.change(signIn)}>
-              Sign in again
+              {signIn.yes ? "Choose where it runs" : "Sign in again"}
             </button>
           </>
         )}

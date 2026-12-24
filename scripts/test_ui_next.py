@@ -110,8 +110,8 @@ record every request, need no model either:
   still one when the sign-in or the server isn't what was chosen.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
-- test_sharing_names_where_otari_is_now: "Share this conversation?" names
-  the server messages go to, for a sign-in from before Otari moved.
+- test_sharing_names_where_otari_is_now: sharing needs a yes for a sign-in
+  from before Otari moved too, and goes to where Otari is now.
 - test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_an_online_model_asks_first: a provider chosen in the old UI starts
@@ -3300,7 +3300,6 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         self.wait_memory(m, "failed", 30)
@@ -4555,9 +4554,6 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: self.question(m) or self.said(m).get("state") == "unavailable", "a question or an answer")
-        if self.question(m):
-            self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: self.said(m).get("retry"), "Try again")
         self.assertIn("Skink’s AI", self.said(m)["text"])
         self.assertNotIn("sign-in", self.said(m)["text"])
@@ -7909,7 +7905,6 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api, "things Skink remembers")
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         self.download_memory(m, archive)
@@ -8406,9 +8401,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
-        # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
-        # saved yes for this exact account skips the dialog, which nothing
-        # here could otherwise click.
+        # The new UI's own yes for this exact account, as choosing it saves.
         m.execute_script("""
             const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
             const account = gatewayIdentity(arguments[0]);
@@ -8780,15 +8773,18 @@ class UINext(unittest.TestCase):
             Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
         """, script_args=[server.api, key, use])
 
-    def choose_in_old_ui(self, m, server):
-        """What the old UI saves after a yes to its own question."""
-        # The window's own start reads the choice too. If that were still under way, it would ask as well as the test's own.
+    def choose_in_old_ui(self, m, server, yes=True):
+        """What the old UI saves after a yes to its own question, and unless told not to, this UI's own yes to the same."""
+        # The window's own start reads the choice too.
         # Some tests have an agent that can't start, so either end will do.
         self.wait(lambda: (self.said(m) or {}).get("state") in ("ready", "unavailable"), "the window's own start to end", 90)
         m.execute_script("""
-            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            const [api, yes] = arguments;
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api, model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
-        """, script_args=[server.api])
+            const {gatewayIdentity} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            if (yes) Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+        """, script_args=[server.api, yes])
 
     def restart(self, m, extra_env=None):
         """Quit and start again with the old UI's choice in place. Marionette
@@ -8815,24 +8811,35 @@ class UINext(unittest.TestCase):
             "the shell to reload")
         return m
 
+    def look(self, m, width, height, dark=False):
+        m.set_window_rect(width=width, height=height)
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[int(dark)])
+        self.wait(lambda: m.execute_script("return innerWidth === arguments[0] && matchMedia('(prefers-color-scheme: dark)').matches === arguments[1]",
+                                           script_args=[width, dark]), "the window's size and colors")
+        time.sleep(0.8)  # the panes move
+
     def question(self, m):
-        """The text of Gecko's own prompt, if one is open."""
-        return m.execute_script("""
-            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
-            const accept = win?.document.getElementById("commonDialog")._buttons?.accept;
-            return accept && !accept.disabled ? win.document.documentElement.innerText || win.document.documentElement.textContent : null;
+        """The words of the question about sharing, in the conversation or as connect()'s own host asks it. Never a system dialog."""
+        dialog, asked = m.execute_script("""
+            const dialog = [...Services.wm.getEnumerator(null)].some(w => w.document.getElementById("commonDialog"));
+            const asked = window.onlineTest?.asked;
+            return [dialog, asked ? `Share this conversation with ${asked.provider}?` : document.querySelector("[data-testid=share-question]")?.innerText ?? null];
         """)
+        self.assertFalse(dialog, "a system dialog is open")
+        return asked
 
     def answer_question(self, m, yes, *says):
-        self.wait(lambda: self.question(m), "Gecko's question")
-        text = self.question(m)
-        for words in says:
-            self.assertIn(words, text)
-        m.execute_script("""
-            const dialog = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("commonDialog")).find(Boolean);
-            if (arguments[0]) dialog.acceptDialog(); else dialog.cancelDialog();
-        """, script_args=[yes])
-        self.wait(lambda: self.question(m) != text, "the question to close")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        for words in ("Share this conversation with ", *says):
+            self.assertIn(words, self.question(m))
+        asked = m.execute_script("return window.onlineTest?.asked?.id ?? null")
+        if asked is not None:
+            self.request(m, "answerShare", asked, yes)()
+        else:
+            button = "[data-testid=share-question] " + (".skink-main" if yes else "[data-testid=share-no]")
+            self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[button]), "the button to take a press")
+            self.real_click(m, button)
+        self.wait(lambda: not self.question(m), "the question to close")
 
     def agents(self):
         """pid and command line of every skink-agent under this test's own
@@ -8870,6 +8877,7 @@ class UINext(unittest.TestCase):
             const test = window.onlineTest = {host: connect(window), results: {}, replies: {}, events: []};
             test.host.subscribe(event => {
               test.events.push(event.type);
+              if (event.pane === "shareQuestion") test.asked = event.args[0];
               if (event.type !== "message") return;
               const message = JSON.parse(event.text);
               if (!message.method) test.replies[message.id] = message;
@@ -8920,40 +8928,23 @@ class UINext(unittest.TestCase):
         server = self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, "first-key")
-        self.choose_in_old_ui(m, server)
+        self.choose_in_old_ui(m, server, yes=False)
 
-        # No: the old UI's yes doesn't count, and nothing leaves.
+        # The old UI's yes doesn't count, and nothing leaves. No dialog asks
+        # for one: choosing it in this window does.
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.assertEqual(self.agents(), [], "no agent may start before the answer")
-        shot = m.execute_async_script("""
-            const done = arguments[0];
-            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
-            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
-            const [width, height] = [win.innerWidth, win.innerHeight];
-            win.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, width, height), 2,
-                // Its text is white in dark mode.
-                win.matchMedia("(prefers-color-scheme: dark)").matches ? "rgb(45,45,45)" : "white").then(image => {
-              [canvas.width, canvas.height] = [image.width, image.height];
-              canvas.getContext("2d").drawImage(image, 0, 0);
-              done(canvas.toDataURL().split(",")[1]);
-            }, error => done("error " + error));
-        """)
-        self.assertFalse(shot.startswith("error"), shot)
-        (self.output / "online-question.png").write_bytes(base64.b64decode(shot))
-        # The question is Firefox's own dialog, a separate top-level window
-        # from the shell's own — this is the shell's own layout underneath
-        # it, which must not move or resize while it's up.
-        self.screenshot(m, "online-question-shell")
-        self.answer_question(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
         self.wait(lambda: "needs your OK to use Otari" in self.status(m), "the shell to say why there's no agent")
+        self.assertIsNone(self.question(m))
         self.screenshot(m, "online-no")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=agent-sign-in]')?.innerText"), "Choose where it runs")
+        self.press_soon(m, "[data-testid=agent-sign-in]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice")
         self.assertEqual(self.agents(), [])
-        self.assertEqual(server.requests, [], "a no must send nothing")
+        self.assertEqual(server.requests, [], "nothing may be sent without a yes")
 
-        # Yes: only what the person runs is sent.
+        # Chosen here: only what the person runs is sent.
+        self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(server.requests, [], "a yes alone sends nothing either")
         self.run_item(m, "Name a flower")
@@ -8978,8 +8969,7 @@ class UINext(unittest.TestCase):
         self.assertIn("closed", self.status(m))
         before = len(server.requests)
         m = self.restart(m)
-        self.answer_question(m, False, "Use Otari?")
-        self.wait(lambda: "needs your OK" in self.status(m), "the second no")
+        self.wait(lambda: "needs your OK" in self.status(m), "it to need another yes")
         self.assertEqual(len(server.requests), before)
 
     def check_places(self, m):
@@ -9014,8 +9004,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=choice-connect]")
 
     def press_soon(self, m, selector):
-        """For a button that can bring up one of Gecko's questions at once:
-        that would hold up a script that waits for the click. The button that
+        """Doesn't wait for what the click does. The button that
         was just Stop takes a press half a second later, so not at once."""
         time.sleep(0.6)
         m.execute_script("setTimeout(() => document.querySelector(arguments[0]).click(), 0)".replace("arguments[0]", json.dumps(selector)))
@@ -9123,12 +9112,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
         self.real_type(m, reply, "And a tree")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.wait(lambda: "You chose not to share" in said(), "the no to show")
         self.assertEqual((len(self.chats(first)), self.chats(second)), (1, []))
         self.real_type(m, reply, "And a bird")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.wait(lambda: self.chats(second), "the message to go to the new server")
         self.assertIn("Name a flower", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), 1)
@@ -9149,11 +9138,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: "Share this conversation?" in (self.question(m) or ""), "the question about the first server")
+        self.wait(lambda: self.question(m), "the question about the first server")
         second.hold_models.set()
         # The page can't be asked while the question holds it up.
         time.sleep(2)
-        self.answer_question(m, True, "Share this conversation?", first.api)
+        self.answer_question(m, True)
         self.wait(lambda: len(self.chats(first)) == 2, "it to go to the server that was asked about")
         self.assertIn("And a cat", self.chats(first)[1]["body"])
         self.wait(lambda: said().count("Noted.") == 3, "its answer")
@@ -9161,7 +9150,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not working(), "the choice to end")
         self.real_type(m, reply, "And a cow")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.wait(lambda: len(self.chats(second)) == 2, "it to go once that one is agreed to")
         self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
 
@@ -9189,7 +9178,7 @@ class UINext(unittest.TestCase):
         if not m.execute_script("return document.querySelector('[data-testid=composer-input]').value"):
             self.real_type(m, reply, "And a dog")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.wait(lambda: len(self.chats(second)) == 3, "it to go back online")
         self.wait(lambda: said().count("Noted.") == 5, "the fifth answer")
 
@@ -9675,16 +9664,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         before = saved()
         self.choose_in_old_ui(m, old)
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.assertEqual(there.log, [], "nothing goes out before the yes")
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using",
-                             f"the search words go to https://{otari.NOW}/api/v1,")
         self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.screenshot(m, "otari-refused")
         self.assertEqual((self.agents(), saved()), ([], before))
         there.sign_in(js, "old-key")
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
         # The yes is kept as it was before the question named the new address, so an earlier one counts.
@@ -9791,7 +9775,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         before = saved()
         self.choose_in_old_ui(m, SimpleNamespace(api=otari.SAVED))
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
         self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.assertEqual(saved(), before)
         choose_otari()
@@ -9902,15 +9885,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m.execute_script('Services.prefs.clearUserPref("skink.next.onlineYes")')
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, SimpleNamespace(api=server.api.replace("http://", "https://")))
-        self.answer_question(m, False, "Use Otari?", f"send it to {server.api} using")
+        self.wait(lambda: f"Your sign-in is for {server.api.rsplit('/', 1)[0]}. Enter that address to use it." in
+                  (m.execute_script("return document.querySelector('[data-testid=choice-error]')?.innerText") or ""), "it to say which address that is")
+        self.screenshot(m, f"{self._testMethodName}-other-address")
+        self.assertIsNone(self.question(m))
         self.assertEqual((yes(), models()), ("", 2))
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice again")
         self.real_click(m, "[data-testid=choice-cancel]")
 
         # Another sign-in, not chosen here.
         self.sign_in(m, server, "another-key")
         m = self.restart(m)
-        self.answer_question(m, False, "Use Otari?", server.api)
+        self.wait(lambda: "needs your OK to use Otari" in self.status(m), "it to need a yes")
         self.assertEqual((yes(), models(), self.chats(server)), ("", 2, []))
 
     def test_sharing_names_where_otari_is_now(self):
@@ -9925,15 +9910,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, first, "first-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?", first.api)
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         to = {"provider": "Otari", "destination": otari.SAVED, "model": "mistralai/mistral-large-4"}
         for yes in (False, True):
             moved = self.request(m, "selectChatModel", session, to)
-            self.answer_question(m, yes, "Share this conversation?", f"at https://{otari.NOW}/api/v1?",
-                                 "Replies may include things Skink remembered.")
+            self.answer_question(m, yes, "with Otari?")
             self.assertEqual(moved(), {"value": "Otari · mistralai/mistral-large-4" if yes else None})
         self.assertEqual(self.request(m, "selectChatModel", session, to)(), {"value": "Otari · mistralai/mistral-large-4"})
         self.assertIsNone(self.question(m))
@@ -10115,7 +10097,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
 
         asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
@@ -10410,7 +10391,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, second, "second-key")
         self.choose_in_old_ui(m, first)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", first.api)
         self.wait_agent_ready(m)
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
@@ -10418,18 +10398,43 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         self.choose_in_old_ui(m, second)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", second.api)
         self.wait_agent_ready(m)
         before = len(self.chats(first))
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: answers() == 1, "the conversation from the first server")
         self.real_type(m, "[data-testid=composer-input]", "Go on")
-        for yes in (False, True):
-            self.press_soon(m, "[data-testid=composer-send]")
-            self.answer_question(m, yes, "Share this conversation?", second.api)
-            if not yes:
-                self.wait(lambda: "chose not to share" in self.status(m) + m.execute_script("return document.getElementById('conversation-root').innerText"), "the no")
-                self.assertEqual(self.chats(second), [])
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+        asked = lambda: self.press_soon(m, "[data-testid=composer-send]") or self.wait(lambda: self.question(m), "the question about sharing")
+        asked()
+        self.assertIn("Needs your answer", m.execute_script("return document.getElementById('root').innerText"))
+        for width, height in ((1280, 800), (390, 844)):
+            for dark in (False, True):
+                self.look(m, width, height, dark)
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
+        self.answer_question(m, False)
+        self.wait(lambda: "chose not to share" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the no")
+        self.wait(lambda: box() == "Go on", "the words to come back")
+        # Writing instead isn't a yes, and nothing written is lost.
+        asked()
+        self.real_type(m, "[data-testid=composer-input]", "Something else")
+        self.press_soon(m, "[data-testid=composer-send]")
+        self.wait(lambda: not self.question(m) and "Go on" in box() and "Something else" in box(), "both texts to come back")
+        # Neither is a restart.
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", "Go on")
+        asked()
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertIsNone(self.question(m))
+        self.assertEqual(self.chats(second), [])
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: answers() == 1, "the conversation again")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", "Go on")
+        asked()
+        self.assertEqual(self.chats(second), [])
+        self.answer_question(m, True)
         self.wait(lambda: answers() == 2, "the second answer")
         self.assertIn("marigold", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), before)
@@ -10457,9 +10462,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, chat)
         m = self.restart(m, extra_env=env)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        question = self.question(m)
-        self.answer_question(m, True, "Use Otari?", chat.api)
         self.wait_agent_ready(m)
 
         def ask(words):
@@ -10484,7 +10486,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual([(r["key"], json.loads(r["body"])) for r in searches(otari)],
                          [("Bearer search-key", {"query": "Marlow Street Library opening hours", "max_results": 5})])
         self.assertEqual((searches(chat), other.requests), ([], []))
-        self.assertIn("search words go to " + otari.api, question)
 
         # One it turns down isn't tried anywhere else.
         otari.search_status = 402
@@ -10542,7 +10543,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, server)
         m = self.restart(m, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
@@ -10606,9 +10606,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, second, "second-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?", first.api)
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         # On the list, but never run: no server may ever see it.
         self.assertIn("result", self.rpc(m, "skink/items", {"action": "add", "text": "Buy stamps"})())
@@ -10618,7 +10616,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # No: the next message still goes to the first server only.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages", "search words go to")
+        self.answer_question(m, False)
         self.assertEqual(moved(), {"value": None})
         # A prompt that names a route of its own doesn't get it.
         self.assertIn("result", self.say(m, session, "Still here",
@@ -10633,7 +10631,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # Yes: the second server gets the conversation, and the first no more of it.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
         self.assertIn("result", self.say(m, session, "Hello there")())
@@ -10645,11 +10643,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # A replaced sign-in there asks again before the next message.
         self.sign_in(m, second, "third-key")
         reply = self.say(m, session, "Must stay private")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.assertIn("Not sent.", reply()["error"]["message"])
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
         reply = self.say(m, session, "Go ahead")
-        self.answer_question(m, True, "Share this conversation?")
+        self.answer_question(m, True)
         self.assertIn("result", reply())
         self.assertEqual((len(second.requests), second.requests[-1]["key"]), (2, "Bearer third-key"))
         self.assertNotIn("Must stay private", second.requests[-1]["body"])
@@ -10665,7 +10663,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             save(session, {provider: "Otari", destination, account: gatewayIdentity(destination), model: "second-model", name: "second-model"});
         """, script_args=[old, second.api])
         reply = self.say(m, old, "From the old UI")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.assertIn("error", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
 
@@ -10719,8 +10717,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
-        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.",
-                             "Your other chats aren’t sent, but Skink may send things it remembers from them that seem related to what you say. Your sign-ins stay private.")
+        self.answer_question(m, True, "with Otari?")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
         self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
         self.assertEqual(len(server.requests), 1)
@@ -10738,42 +10735,31 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m = self.run_app(ui_next=True)
         baseline = self.shells_own_local_agent()
         self.sign_in(m, first, "first-key")
-        self.choose_in_old_ui(m, first)
+        self.choose_in_old_ui(m, first, yes=False)
         self.connect(m)
 
-        # Closed while the question is up: a late yes starts nothing.
-        opened = self.request(m, "open", 1)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.request(m, "close", 1)()
-        self.answer_question(m, True, "Use Otari?")
-        opened()
+        # The old UI's yes doesn't count, and nothing asks for one: the choice does that.
+        self.assertIn("needs your OK to use Otari", self.request(m, "open", 1)()["error"])
         self.assertEqual(self.agents(), baseline)
-        m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
 
-        # Signed in as someone else while it's up: that yes was for the old one.
-        opened = self.request(m, "open", 1)
-        self.wait(lambda: self.question(m), "Gecko's question")
+        # Signed in as someone else since: that yes was for the old one.
+        self.choose_in_old_ui(m, first)
         self.sign_in(m, first, "replaced-key")
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened()["error"], "Skink couldn’t sign in to Otari.")
+        self.assertIn("needs your OK to use Otari", self.request(m, "open", 1)()["error"])
         self.assertEqual(self.agents(), baseline)
 
-        # A yes to another server, from another window, ends this one's.
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened(), {"value": None})
+        # A yes to another server since the agent started ends this one's.
+        self.choose_in_old_ui(m, first)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         m.execute_script("""
             Services.prefs.setStringPref("skink.next.onlineYes",
               JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
         """, script_args=[second.api])
-        reply = self.say(m, session, "Must stay private")
-        self.answer_question(m, False, "Use Otari?", first.api)
-        self.assertIn("needs your OK", reply()["error"]["message"])
+        self.assertIn("needs your OK", self.say(m, session, "Must stay private")()["error"]["message"])
         self.assertEqual((first.requests, second.requests), ([], []))
-        reply = self.say(m, session, "Go ahead")
-        self.answer_question(m, True, "Use Otari?")
-        self.assertIn("result", reply())
+        self.choose_in_old_ui(m, first)
+        self.assertIn("result", self.say(m, session, "Go ahead")())
         self.assertEqual(len(first.requests), 1)
         self.assertNotIn("Must stay private", first.requests[0]["body"])
 
@@ -10790,28 +10776,54 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m.execute_script("Services.prefs.clearUserPref('skink.chatRoute.' + arguments[0])", script_args=[session])
         there = {"provider": "Otari", "destination": first.api, "model": "fixture"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertEqual(moved(), {"value": None})
         # The same for a message: the agent knows the server that had it, but
         # not whose sign-in that was.
         reply = self.say(m, session, "Only with a yes")
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertIn("chose not to share", reply()["error"]["message"])
         # Nor does one go without a yes because the model for everything is
         # now another from the same provider, which the agent wouldn't refuse.
         first.issues, first.lists = "replaced-key", "third-model"
         self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
         reply = self.say(m, session, "Only with a yes")
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertIn("chose not to share", reply()["error"]["message"])
         self.assertNotIn("Only with a yes", json.dumps(first.requests))
+        # A yes to a question that's over, or under another number, is none. Stop is a no.
+        for end in ("another number", "stop"):
+            reply = self.say(m, session, "Only with a yes")
+            self.wait(lambda: self.question(m), "the question about sharing")
+            asked = m.execute_script("return window.onlineTest.asked.id")
+            for number in (asked - 1, asked + 1, None, str(asked)):
+                self.request(m, "answerShare", number, True)()
+            self.request(m, "answerShare", asked, "yes")() if end == "another number" else self.request(
+                m, "send", self.channel, json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}))()
+            self.wait(lambda: not self.question(m), "the question to close")
+            self.request(m, "answerShare", asked, True)()
+            answer = reply()
+            if end == "stop":
+                self.assertEqual(answer["result"], {"stopReason": "cancelled"})
+            else:
+                self.assertIn("chose not to share", answer["error"]["message"])
+        # Nor is one when the agent stops meanwhile.
+        self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        asked = m.execute_script("return window.onlineTest.asked.id")
+        self.request(m, "close", 1)()
+        self.wait(lambda: not self.question(m), "the question to close")
+        self.request(m, "answerShare", asked, True)()
+        self.assertNotIn("Only with a yes", json.dumps(first.requests))
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        self.new_session(m)
         # One that no model has seen has nothing to share yet.
         self.assertEqual(self.request(m, "selectChatModel", self.new_session(m), there)(), {"value": "Otari · fixture"})
         self.assertIsNone(self.question(m))
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
-        self.wait_agent_ready(m)  # its own start would ask too, as in choose_in_old_ui
+        self.wait_agent_ready(m)  # its own start reads the choice too, as in choose_in_old_ui
         baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
@@ -10832,13 +10844,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(connected, "connected")
         sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
-        self.assertIn("needs your OK to use ChatGPT", opened()["error"])
+        self.assertIn("needs your OK to use ChatGPT", self.request(m, "open", 1)()["error"])
         self.assertEqual((self.agents(), sent()), (baseline, "[]"))
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use ChatGPT?")
-        self.assertEqual(opened(), {"value": None})
+        self.assertIsNone(self.question(m))
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[0];
+            const {onlineRoute, saveYes} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            onlineRoute({provider: "ChatGPT"}).then(saveYes).then(() => done("saved"), error => done(String(error)));
+        """), "saved")
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         self.assertEqual(sent(), "[]")
         self.assertIn("result", self.say(m, session, "Name a flower")())
@@ -10863,19 +10877,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         server = self.stand_in()
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
-        opened = self.request(m, "open", 2)
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 2)(), {"value": None})
         session = self.new_session(m, 2)
         self.assertIn("result", self.say(m, session, "My code word is marigold")())
         there = {"provider": "ChatGPT", "model": "second"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", "OpenAI", "earlier messages")
+        self.answer_question(m, False, "with ChatGPT?")
         self.assertEqual(moved(), {"value": None})
         self.assertIn("result", self.say(m, session, "Still here")())
         self.assertNotIn("marigold", sent())
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, True, "Share this conversation?")
+        self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "ChatGPT · second"})
         before = len(server.requests)
         self.assertIn("result", self.say(m, session, "Hello there")())
@@ -10900,11 +10912,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             use_account(client, label)
             before = sent()
             reply = self.say(m, session, "Hello, " + label)
-            self.answer_question(m, False, "Share this conversation?", label)
+            self.answer_question(m, False)
             self.assertIn("chose not to share", reply()["error"]["message"])
             self.assertEqual(sent(), before)
             reply = self.say(m, session, "Hello, " + label)
-            self.answer_question(m, True, "Share this conversation?", label)
+            self.answer_question(m, True)
             self.assertIn("result", reply(), label)
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
@@ -11392,8 +11404,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");

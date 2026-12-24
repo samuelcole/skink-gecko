@@ -33,8 +33,9 @@
 // search, unless an Otari server is set up for it. Then web_search is offered
 // here too, and wins, because the sign-in key never leaves this process.
 //
-// An online model starts, and a conversation moves to one, only after a yes
-// to one of SkinkProviders' questions. Which model gets a message is decided
+// An online model starts only once the person has chosen it in this UI, and a
+// conversation moves to one only after a yes to the question in the
+// conversation. Neither is ever a system dialog. Which model gets a message is decided
 // here for every prompt; the bundle can't name one in a prompt.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
@@ -1802,7 +1803,10 @@ export function connect(window) {
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
                 { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
-          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Choose it again where Skink’s AI runs.");
+          if (!started) {
+            emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server, true] });
+            throw new Told("Skink needs your OK to use " + provider + ".");
+          }
         } catch (error) {
           onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
