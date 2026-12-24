@@ -729,6 +729,43 @@
   }
 }
 
+/* --- The memory row ----------------------------------------------------- */
+
+/* Under your tasks, above the suggestions: never a task, so no check
+   circle, and never the fill a row only has while it's open. Nothing at
+   all (shell.tsx) while there's nothing to say, so this never holds an
+   empty row's own place. */
+.skink-row-memory {
+  margin-block-end: 2px;
+  padding: 5px 8px 5px 32px;
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 18px;
+  transition: opacity 0.4s;
+}
+
+.skink-item + .skink-row-memory {
+  margin-block-start: 14px;
+}
+
+.skink-row-memory + .skink-suggestion {
+  margin-block-start: 14px;
+}
+
+.skink-pane-root .skink-row-memory button {
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skink-row-memory {
+    transition: none;
+  }
+}
+
 /* --- Suggestions ------------------------------------------------------- */
 
 /* A click on the row starts it, and the x has a target of its own. No circle
@@ -785,33 +822,42 @@
   outline-offset: -2px;
 }
 
-/* First start: nothing on the list, so they're under the box, as wide as it
-   is and readable from there. */
-:root:not([open], [pages]) .skink-list[data-first] ul {
+/* Nothing open: the box is on top, your tasks under it — exactly as wide as
+   the box, and readable from there — then the memory row, then
+   suggestions, however many tasks there are. The box's own position never
+   moves; this scrolls under it instead. */
+:root:not([open], [pages]) .skink-list[data-home] .skink-rows {
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
   top: calc(var(--open-line) + 12px);
+  bottom: 12px;
+  overflow-y: auto;
 }
 
-:root:not([open], [pages]) .skink-list[data-first] .skink-suggestion {
+/* No tasks at all (not just "nothing open" — a suggestion can sit beside an
+   open task too): a suggestion carries the fill that elsewhere means "this
+   task is open", since there's nothing else on the list yet to look
+   pressable. With any task on the list it's a plain row, as quiet as any
+   other suggestion beside your own work. */
+:root:not([open], [pages]) .skink-list[data-empty] .skink-suggestion {
   margin-block-end: 4px;
   border-radius: 10px;
   background: var(--offer);
   color: var(--ink);
 }
 
-:root:not([open], [pages]) .skink-list[data-first] .skink-suggestion:hover {
+:root:not([open], [pages]) .skink-list[data-empty] .skink-suggestion:hover {
   background: var(--press);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-first] [data-testid="suggestion-accept"] {
+:root:not([open], [pages]) .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-accept"] {
   padding: 13px 0 14px 24px;
   border-radius: 10px;
   font: 17px / 23px var(--serif);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-first] [data-testid="suggestion-dismiss"] {
+:root:not([open], [pages]) .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-dismiss"] {
   width: 50px;
   border-radius: 10px;
 }
@@ -882,7 +928,9 @@
   font-weight: 600;
 }
 
-/* Always there, so a download's progress moves nothing. */
+/* Always there, so a download's progress moves nothing. The memory line
+   used to live here too; it's its own row in the list now (below), under
+   your tasks and above the suggestions. */
 .skink-model {
   flex: none;
   display: flex;
@@ -897,17 +945,6 @@
 
 .skink-pane-root .skink-model button {
   font-weight: 500;
-}
-
-/* Its words grow upward, so what's below them stays where it is. */
-.skink-model:has(.skink-memory) {
-  flex-wrap: wrap-reverse;
-  padding-bottom: 26px;
-}
-
-.skink-memory {
-  flex: 0 0 100%;
-  min-width: 0;
 }
 
 /* --- A conversation ---------------------------------------------------- */
@@ -1561,12 +1598,6 @@
       font-size: 13px;
     }
 
-    /* At the top here, so they grow downward. */
-    & .skink-model:has(.skink-memory) {
-      flex-wrap: wrap;
-      padding-bottom: 8px;
-    }
-
     & .skink-list {
       margin-block: 0 94px;
       padding-inline: calc(var(--side) - 16px);
@@ -1652,13 +1683,15 @@
       width: 48px;
     }
 
-    & .skink-list[data-first] ul {
+    /* One thing at a time has the whole window; the wide layout's own
+       open-space centering never applies here. */
+    & .skink-list[data-home] .skink-rows {
       position: static;
       width: auto;
       padding-inline: 16px;
     }
 
-    & .skink-list[data-first] .skink-suggestion [data-testid="suggestion-accept"] {
+    & .skink-list[data-empty] .skink-suggestion [data-testid="suggestion-accept"] {
       padding: 13px 0 14px 16px;
       font-size: 17px;
       line-height: 23px;

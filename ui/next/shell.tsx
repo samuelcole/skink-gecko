@@ -501,6 +501,7 @@ function Composer({
   onDone,
   doneDisabled = false,
   address = null,
+  fresh,
   bar = null,
   onClose,
 }: {
@@ -508,6 +509,11 @@ function Composer({
   bar?: { up: boolean; site: string; working: boolean; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
   address?: PageAddress | null;
+  /** New Task (Command-T): a number that changes each time it's pressed,
+   * undefined until the first one. Only the list's own "add" box takes
+   * this: it focuses fresh, rather than selecting the page's address the
+   * way a plain click would. */
+  fresh?: number;
   /** The list's "add an item" box and a conversation's reply box can both
    * be on screen at once, so each needs its own test-id; "composer" stays
    * the default for the reply box. */
@@ -547,6 +553,8 @@ function Composer({
   const [changing, setChanging] = useState(false);
   const fromAddressRef = useRef(false);
   const keptRef = useRef(false); // some of the page's address is still in the draft
+  // New Task's own focus, consumed by the very onFocus it causes, below.
+  const freshRef = useRef(false);
   const whole = wholeAddress(address);
   const showsAddress = changing && draft === "" && whole !== "";
 
@@ -562,6 +570,20 @@ function Composer({
     mountedRef.current = true;
     if (!disabled && !away && !typing) inputRef.current?.focus();
   }, [disabled, away]);
+
+  useEffect(() => {
+    // undefined on mount: nothing happens before the first real press.
+    if (fresh === undefined || disabled) return;
+    const input = inputRef.current;
+    if (!input) return;
+    // Already focused: no new focus event is coming to read the ref below,
+    // so there's nothing to bypass but the one this box is already in.
+    if (document.activeElement === input) setChanging(false);
+    else {
+      freshRef.current = true;
+      input.focus();
+    }
+  }, [fresh, disabled]);
 
   async function submit(send = onSend) {
     if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
@@ -587,7 +609,10 @@ function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Escape" && (showsAddress || fromAddressRef.current) && !event.nativeEvent.isComposing) {
+    // New Task, nothing typed yet: Escape puts the page's own address back,
+    // the same way leaving the box always does.
+    const freshOverPage = !showsAddress && !fromAddressRef.current && address !== null && draft === "";
+    if (event.key === "Escape" && (showsAddress || fromAddressRef.current || freshOverPage) && !event.nativeEvent.isComposing) {
       event.preventDefault();
       // Asks for the address back, so what looks like half of one goes too.
       if (/[.:/]/.test(draft)) keptRef.current = true;
@@ -667,6 +692,11 @@ function Composer({
             event.currentTarget.focus();
           }}
           onFocus={event => {
+            // New Task: fresh, not the page's address selected for editing.
+            if (freshRef.current) {
+              freshRef.current = false;
+              return;
+            }
             if (whole === "" || draft !== "") return;
             const input = event.currentTarget;
             flushSync(() => setChanging(true));
@@ -1216,6 +1246,11 @@ function ListScreen({
   setDraft,
   permissionRequest,
   setPermissionRequest,
+  hostWire,
+  memoryAbout,
+  memoryHidden,
+  replaceAgent,
+  fresh,
 }: {
   agent: Agent | null;
   choice: ModelChoice;
@@ -1224,12 +1259,28 @@ function ListScreen({
   setDraft: Dispatch<SetStateAction<string>>;
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
+  /** The chrome-host connection, for the memory row: it reads straight off
+   * the host, so it has something to say even before any agent connects. */
+  hostWire: SkinkWireClient;
+  memoryAbout: string;
+  memoryHidden: boolean;
+  replaceAgent: () => Promise<void>;
+  /** Changes on New Task (Command-T): the box takes the keyboard fresh,
+   * rather than selecting a page's address the way a plain click would. */
+  fresh: number | undefined;
 }) {
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
   const trouble = useContext(Trouble);
   const state = useUnmoved(list, useListState(list), choice);
   const open = state.items?.find(item => item.identifier === state.open);
+  // Nothing open at all — no conversation, no page (a page only ever shows
+  // for the open item) — gates the box-on-top, always-the-same-place layout,
+  // whatever the list holds. "No tasks at all" is its own, narrower
+  // condition: it only changes how a suggestion looks (DESIGN.md, "What's
+  // next?"), since a suggestion can still be offered beside an open task.
+  const nothingOpen = open === undefined;
+  const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? pagesOf(open) : null;
   const openId = open?.identifier;
@@ -1362,7 +1413,7 @@ function ListScreen({
         // conversations is clicking a different row, below, which stays
         // on screen the whole time.
       }
-      <main className="skink-list" data-first={(state.items?.length === 0 && state.suggestions.length > 0) || undefined}>
+      <main className="skink-list" data-home={nothingOpen || undefined} data-empty={noTasks || undefined}>
         <h1 data-testid="list-heading" className="skink-visually-hidden">What’s next?</h1>
         <Composer
           testId="add"
@@ -1372,27 +1423,37 @@ function ListScreen({
           draft={draft}
           setDraft={setDraftTracked}
           address={address}
+          fresh={fresh}
           onSend={text => trySend(text, false)}
           onStay={text => trySend(text, true)}
         />
-        <ul data-testid="list">
-          {list &&
-            state.items?.map(item => (
-              <Row
-                key={item.identifier}
-                item={item}
-                state={state}
-                list={list}
-                disabled={disabled}
-                draft={edits[item.identifier] ?? null}
-                setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
-              />
-            ))}
-          {list &&
-            state.suggestions.map(suggestion => (
-              <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
-            ))}
-        </ul>
+        {
+          // Nothing open: the box is on top, your tasks under it, then the
+          // memory row, then suggestions — whether there are 0, 1 or 30
+          // tasks. With a task open, this wrapper carries no layout of its
+          // own: the list is the narrow column it always was.
+        }
+        <div className="skink-rows">
+          <ul data-testid="list">
+            {list &&
+              state.items?.map(item => (
+                <Row
+                  key={item.identifier}
+                  item={item}
+                  state={state}
+                  list={list}
+                  disabled={disabled}
+                  draft={edits[item.identifier] ?? null}
+                  setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+                />
+              ))}
+            <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            {list &&
+              state.suggestions.map(suggestion => (
+                <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
+              ))}
+          </ul>
+        </div>
       </main>
       {open &&
         agent &&
@@ -1432,9 +1493,14 @@ const MEMORY_WORDS = {
   room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
 };
 
-/** Whether Skink can remember, or "" when the model is online or isn't there.
- * `about` is whatever changes that. */
-function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
+/** A quiet row in the list, under your tasks and above the suggestions:
+ * whether Skink can remember, with Try again on a failure, inline. Never a
+ * task (no check circle — there's nothing to complete), and never an empty
+ * row: nothing at all once there's nothing to say, which is the usual case
+ * once the model isn't local. `hidden` covers what's already said elsewhere
+ * (a download in progress, an online model's own error). `about` is
+ * whatever changes what there is to say. */
+function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
   const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
   const [tries, setTries] = useState(0);
   useEffect(() => {
@@ -1461,23 +1527,26 @@ function MemoryLine({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClie
     };
   }, [wire, about, tries]);
   const shown = hidden ? "" : words;
+  if (!shown) return null;
   return (
-    <span role="status" data-testid="memory-state" data-state={shown} className={shown ? "skink-memory" : undefined}>
-      {shown && MEMORY_WORDS[shown]}
-      {(shown === "failed" || shown === "room" || shown === "start") && (
-        <>
-          {" "}
-          <button
-            type="button"
-            data-testid="memory-retry"
-            aria-label="Try downloading memory again"
-            onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
-          >
-            Try again
-          </button>
-        </>
-      )}
-    </span>
+    <li data-testid="memory-row" className="skink-row-memory">
+      <span role="status" data-testid="memory-state" data-state={shown}>
+        {MEMORY_WORDS[shown]}
+        {(shown === "failed" || shown === "room" || shown === "start") && (
+          <>
+            {" "}
+            <button
+              type="button"
+              data-testid="memory-retry"
+              aria-label="Try downloading memory again"
+              onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
+            >
+              Try again
+            </button>
+          </>
+        )}
+      </span>
+    </li>
   );
 }
 
@@ -1499,6 +1568,25 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       }),
     [agent, ready],
   );
+
+  // New Task (Command-T, Control-T elsewhere): DESIGN.md, "A new task" —
+  // the same box, in the same place, with the list still there. undefined
+  // until the first press, so Composer's own effect (below) never fires on
+  // mount. Counts rather than toggles: a second press while the box is
+  // already fresh must still take the keyboard back, say from the page.
+  const [fresh, setFresh] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    const mac = navigator.platform.startsWith("Mac");
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFresh(count => (count ?? 0) + 1);
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   return (
     <div id="skink-next-shell" className="skink-pane-root" data-goose-version={version}>
@@ -1526,6 +1614,11 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             setDraft={setDraft}
             permissionRequest={permissionRequest}
             setPermissionRequest={setPermissionRequest}
+            hostWire={wire}
+            memoryAbout={`${phase} ${model} ${choosing.working}`}
+            memoryHidden={!!choosing.working || (!!choosing.error && !choosing.asking)}
+            replaceAgent={replaceAgent}
+            fresh={fresh}
           />
         </Trouble>
       </WaitingNote>
@@ -1555,7 +1648,6 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             </button>
           </>
         )}
-        <MemoryLine wire={wire} replaceAgent={replaceAgent} about={`${phase} ${model} ${choosing.working}`} hidden={!!choosing.working || (!!choosing.error && !choosing.asking)} />
       </p>
       <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>

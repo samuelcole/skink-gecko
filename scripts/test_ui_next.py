@@ -2678,10 +2678,12 @@ class UINext(unittest.TestCase):
             self.screenshot(m, f"{self._testMethodName}-{width}-clicked")
 
             # Scrolled away, then a new task (opened as soon as it's
-            # added) must bring its own row into view too.
+            # added) must bring its own row into view too. Nothing is open
+            # right here (SKK-580: the box-on-top layout), so it's
+            # .skink-rows that actually scrolls, not .skink-list itself.
             self.real_click(m, "[data-testid=composer-done]")
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
-            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            m.execute_script("document.querySelector('.skink-rows').scrollTop = 0")
             self.real_type(m, "[data-testid=add-input]", "say a new one" + Keys.ENTER)
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=conversation] h2')?.innerText") == "say a new one", "new, open")
@@ -2701,12 +2703,13 @@ class UINext(unittest.TestCase):
 
             # Not scrolled at any other time: ticking a row off, without
             # opening it, must not move the list at all, even though
-            # that row is sitting well below the top.
-            m.execute_script("document.querySelector('.skink-list').scrollTop = 1")
-            before = m.execute_script("return document.querySelector('.skink-list').scrollTop")
+            # that row is sitting well below the top. Nothing is open here
+            # either, so .skink-rows is the one that scrolls.
+            m.execute_script("document.querySelector('.skink-rows').scrollTop = 1")
+            before = m.execute_script("return document.querySelector('.skink-rows').scrollTop")
             self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
             time.sleep(0.5)
-            self.assertEqual(m.execute_script("return document.querySelector('.skink-list').scrollTop"), before,
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-rows').scrollTop"), before,
                               "ticking a row off, without opening it, must not scroll the list")
             self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
             # Remove everything before the next width, so item counts and
@@ -2716,6 +2719,246 @@ class UINext(unittest.TestCase):
                 self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
                 self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
             self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
+
+    def box_rect(self, m: Marionette) -> dict:
+        return m.execute_script("""
+            const r = document.querySelector('[data-testid=add]').getBoundingClientRect();
+            return {left: r.left, top: r.top, width: r.width, height: r.height};
+        """)
+
+    def list_attrs(self, m: Marionette) -> dict:
+        return m.execute_script("""
+            const el = document.querySelector('.skink-list');
+            return {home: 'home' in el.dataset, empty: 'empty' in el.dataset};
+        """)
+
+    def test_the_box_never_moves_with_any_number_of_tasks(self):
+        """With nothing open — no conversation, no page — "What's next?"
+        sits in the same place whether the list below it has 0, 1 or 30
+        tasks: data-home gates that layout on its own, apart from
+        data-empty, which only changes how a suggestion looks (SKK-580).
+        The list scrolls under the still box; opening a task moves it to
+        the narrow column, and closing it brings the box-on-top layout
+        back, in the same place it left."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "suggestions": [{"text": "Try something you haven't before."}],
+            "model-state": {"state": "ready"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.set_window_rect(width=1280, height=500)  # short, so 30 tasks must scroll
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
+        self.wait_agent_ready(m)
+        fill = lambda: m.execute_script(
+            "return getComputedStyle(document.querySelector('[data-testid=suggestion]')).backgroundColor")
+        rows_position = lambda: m.execute_script(
+            "return getComputedStyle(document.querySelector('.skink-rows')).position")
+
+        # Nothing on the list yet: box-on-top, and the one suggestion looks
+        # pressable (SKK-580's data-empty), since there's nothing of the
+        # person's own on the list.
+        self.wait(lambda: fill() != "rgba(0, 0, 0, 0)", "the suggestion's own fill, with no tasks at all")
+        self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
+        p0 = self.box_rect(m)
+        self.assertGreater(p0["width"], 0, "the box must actually be laid out")
+        self.screenshot(m, f"{self._testMethodName}-0-tasks")
+
+        # One task: the box stays exactly where it was; the suggestion is a
+        # plain row now, as quiet as any other beside the person's own work.
+        self.add_item(m, "fold the laundry")
+        self.assertEqual(self.box_rect(m), p0, "the box moved for a single task")
+        self.assertEqual(self.list_attrs(m), {"home": True, "empty": False})
+        self.wait(lambda: fill() == "rgba(0, 0, 0, 0)", "the suggestion to lose its fill once a task exists")
+        self.screenshot(m, f"{self._testMethodName}-1-task")
+
+        # Up to 30: the box still hasn't moved, and the list — not the
+        # window, not the box — is what scrolls.
+        for i in range(2, 31):
+            self.add_item(m, f"water the plants, time {i}")
+        self.assertEqual(self.box_rect(m), p0, "the box moved once there were many tasks")
+        self.assertEqual(len(self.rows(m)), 30)
+        overflows = m.execute_script("""
+            const el = document.querySelector('.skink-rows');
+            return el.scrollHeight > el.clientHeight;
+        """)
+        self.assertTrue(overflows, "30 tasks must need scrolling under a short window")
+        m.execute_script("document.querySelector('.skink-rows').scrollTop = 1000")
+        self.assertEqual(self.box_rect(m), p0, "scrolling the list moved the box")
+        self.screenshot(m, f"{self._testMethodName}-30-tasks")
+
+        # Typed text survives a resize, box included (SKK-580's "done when" 7).
+        self.real_type(m, "[data-testid=add-input]", "half a thought, not sent yet")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
+        m.set_window_rect(width=1280, height=500)
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px again")
+        typed = "half a thought, not sent yet"
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), typed)
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len(typed))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value") == "", "the box cleared again")
+
+        # Box, then tasks, then suggestions: DOM order (so tab order and a
+        # screen reader's order match the visual one) is unaffected by any
+        # of the above.
+        order = m.execute_script("""
+            const box = document.querySelector('[data-testid=add]');
+            const item = document.querySelector('[data-testid=item]');
+            const suggestion = document.querySelector('[data-testid=suggestion]');
+            const before = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+            return [before(box, item), before(item, suggestion)];
+        """)
+        self.assertEqual(order, [True, True], "box, then tasks, then suggestions, in the document itself")
+
+        # Opening a task: the box becomes the address box (no page here, so
+        # it's simply focused fresh — SkinkBar's own page case is covered
+        # elsewhere) and the list eases to the narrow column; the home
+        # layout is off while something's open.
+        self.assertEqual(rows_position(), "fixed", "box-on-top while nothing is open")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "a task open")
+        self.assertEqual(rows_position(), "static", "the narrow-column layout once a task is open")
+        self.screenshot(m, f"{self._testMethodName}-open")
+
+        # Closing it again: the box-on-top layout is back, box included,
+        # exactly where it was.
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "closed")
+        self.assertEqual(rows_position(), "fixed", "box-on-top again once nothing is open")
+        self.assertEqual(self.box_rect(m), p0, "the box came back somewhere else")
+
+    def test_the_box_stays_still_in_dark_mode_and_reduced_motion(self):
+        """The same layout — box on top, unmoving — in dark mode and under
+        Reduce Motion, with several tasks on the list."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "suggestions": [{"text": "Try something you haven't before."}],
+            "model-state": {"state": "ready"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        for i in range(3):
+            self.add_item(m, f"water the plants, time {i}")
+        p0 = self.box_rect(m)
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"), "Reduce Motion")
+        self.add_item(m, "a fourth one, added under Reduce Motion")
+        self.assertEqual(self.box_rect(m), p0, "Reduce Motion must not move the box either")
+        self.screenshot(m, f"{self._testMethodName}-reduced-motion")
+        m.execute_script("Services.prefs.clearUserPref('ui.prefersReducedMotion')")
+
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches"), "dark mode")
+        self.assertEqual(self.box_rect(m), p0, "dark mode must not move the box")
+        self.screenshot(m, f"{self._testMethodName}-dark")
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+
+    def test_the_box_stays_at_the_bottom_narrow_with_any_number_of_tasks(self):
+        """Under 900px, "What's next?" is at the bottom by the thumb, in the
+        same place whether the list has 0, 1 or several tasks (today's
+        narrow layout, verified rather than rebuilt — SKK-580)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
+        p0 = self.box_rect(m)
+        self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
+        self.screenshot(m, f"{self._testMethodName}-0-tasks")
+        self.add_item(m, "fold the laundry")
+        self.assertEqual(self.box_rect(m), p0, "the box moved for a single task, narrow")
+        self.add_item(m, "water the plants")
+        self.add_item(m, "renew the parking permit")
+        self.assertEqual(self.box_rect(m), p0, "the box moved for several tasks, narrow")
+        self.screenshot(m, f"{self._testMethodName}-3-tasks")
+
+    def test_new_task_opens_the_box_fresh_over_a_page(self):
+        """Command-T (Control-T elsewhere), with a page already open: the
+        list stays on the left, and the box takes the keyboard fresh — not
+        the page's own address, selected, the way a plain click would.
+        Escape puts the page's address back (SKK-580's "done when" 4)."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('browser')?.currentURI?.spec") == url, "the page")
+        before_list_rect = m.execute_script(
+            "return document.querySelector('.skink-list').getBoundingClientRect().left")
+
+        def new_task():
+            m.execute_script("""
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+                const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+                const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
+                tip.keydown(modifier);
+                tip.keydown(t);
+                tip.keyup(t);
+                tip.keyup(modifier);
+            """, script_args=["Meta" if MAC else "Control"])
+
+        new_task()
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                  "the box to take the keyboard")
+        state = m.execute_script("""
+            const field = document.querySelector('[data-testid=add-input]');
+            return {value: field.value, selected: field.selectionStart !== field.selectionEnd,
+                    listLeft: document.querySelector('.skink-list').getBoundingClientRect().left};
+        """)
+        self.assertEqual(state["value"], "", "fresh: not the page's address")
+        self.assertFalse(state["selected"], "nothing selected the way a plain click over the address would")
+        self.assertEqual(state["listLeft"], before_list_rect, "the list stayed exactly where it was")
+        self.screenshot(m, f"{self._testMethodName}-fresh")
+
+        # Escape puts the page's own address back.
+        self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=address]')?.textContent"), "the address back", timeout=5)
+        self.assertIn(f"127.0.0.1:{server.server_port}", m.execute_script(
+            "return document.querySelector('[data-testid=address]').textContent"))
+
+    def test_no_memory_row_with_an_online_model(self):
+        """Nothing to say about memory with an online (or no) model: no row
+        for it at all in the list, not an empty one (SKK-580)."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={
+            "suggestions": [{"text": "Try something you haven't before."}],
+            "model-state": {"state": "ready"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"),
+                           "an online/no model must show no memory row at all")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
+        """The memory message is its own row in the list, under your tasks
+        and above the suggestions — never a task (no check circle), never
+        filled (SKK-580's settled memory-row design)."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "checking")
+        self.add_item(m, "fold the laundry")
+        self.wait(lambda: len(self.rows(m)) == 1, "the task")
+        row = m.execute_script("""
+            const row = document.querySelector('[data-testid=memory-row]');
+            const list = document.querySelector('[data-testid=list]');
+            const items = [...list.children];
+            return row && {
+                tag: row.tagName, hasCheckbox: !!row.querySelector('input[type=checkbox]'),
+                fill: getComputedStyle(row).backgroundColor,
+                index: items.indexOf(row), itemCount: items.filter(el => el.matches('[data-testid=item]')).length,
+            };
+        """)
+        self.assertIsNotNone(row, "a memory row once there's something to say")
+        self.assertEqual(row["tag"], "LI", "a real row in the list")
+        self.assertFalse(row["hasCheckbox"], "never a task: no check circle")
+        self.assertEqual(row["fill"], "rgba(0, 0, 0, 0)", "never filled")
+        # Right after your tasks (there's one here) and before the
+        # suggestions — none offered in this setup, so simply last.
+        self.assertEqual(row["index"], row["itemCount"], "the memory row sits right after your tasks")
+        self.screenshot(m, f"{self._testMethodName}-checking")
 
     def test_a_rows_actions_stay_in_it(self):
         """Pointing at a task shows what can be done with it, in its own row:

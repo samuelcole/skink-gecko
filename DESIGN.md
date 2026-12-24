@@ -210,7 +210,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
 
-**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. It holds "What's next?", with the suggestions under it on first start, or a conversation that has no page.
+**The open space.** With no page, the middle of the window is nearly empty. Leave it that way. With nothing open at all — no conversation, no page — it holds "What's next?", with your tasks under it, exactly as wide as the box, then the suggestions after them, whatever the list holds: none, one or thirty. Opening a task, or a conversation that has no page, takes the open space instead.
 
 **The whole window.** Only a question that has to be settled first takes over everything: no list, address or page, just the question and the window's own three buttons. It's the same mat, not a box over a dimmed window.
 
@@ -218,7 +218,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.
 
-**Controls never move,** with the two exceptions under Motion. Go has a place of its own, held open while it's hidden. So does the one button that is Send, Working and Stop. A status, or a row's buttons on hover, fits in a second line every row already has.
+**Controls never move,** with the two exceptions under Motion. "What's next?" keeps the same place with nothing open, whether the list under it is empty, has one task or has thirty; the list scrolls there, never the box. Go has a place of its own, held open while it's hidden. So does the one button that is Send, Working and Stop. A status, or a row's buttons on hover, fits in a second line every row already has.
 
 ### Narrow windows
 
@@ -249,7 +249,7 @@ The reply: when a page opens beside a conversation that had none, the reply ease
 
 ## Components
 
-**What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works.
+**What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works. With nothing open — no conversation, no page — it's always on top of the list, in the same place whether the list is empty, has one task or has thirty, which scrolls under it instead. Your tasks come first, in their usual look; a line about memory, when there's something to say about it, sits under them with no check circle of its own, since it isn't a task; suggestions come last, and look pressable, with a fill, only when there's nothing of your own on the list yet — otherwise they're as quiet as any other row.
 
 **The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 
