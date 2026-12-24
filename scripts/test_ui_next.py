@@ -9164,8 +9164,10 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m) or route() == "Local", "the message to go to the local model")
         self.assertIsNone(self.question(m), "the local model needs no yes")
+        # macOS compiles the agent's graphics code the first time it loads any
+        # model: 30 seconds in a new virtual Mac, and under half a second after.
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "failed",
-                  "the file that isn't a model to fail")
+                  "the file that isn't a model to fail", 90)
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, second)
         self.wait(lambda: not choice_open() and not working() and "Otari" in self.model_line(m), "the second server again")
