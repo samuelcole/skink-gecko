@@ -23,7 +23,7 @@ import { TaskList, type ListState, type Sent } from "./list.ts";
 import { boxTravels } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { WorkButton } from "./WorkButton.tsx";
-import { Markdown, onlyAddress } from "./markdown.ts";
+import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
@@ -445,14 +445,39 @@ interface PageAddress {
   before: string;
   site: string;
   path: string;
+  /** What `path` leaves out of a very long one. */
+  rest?: string;
+}
+
+interface PaneHost {
+  address?(): PageAddress | null;
+  selected?(): HTMLElement | null;
+}
+const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
+
+/** Where words typed over a page's address go. Its own site needs no
+ * http:// and can have any name: localhost, or a number. */
+function addressOver(page: PageAddress | null, words: string): string | null {
+  const text = words.trim();
+  const same = page?.site && page.before === "" && text.startsWith(page.site) && /^($|[/?#])/.test(text.slice(page.site.length));
+  return typedAddress(same ? `https://${text}` : text);
+}
+
+/** An address to type over. Only a web page has one. */
+function wholeAddress(address: PageAddress | null): string {
+  return address?.site ? address.before + address.site + address.path + (address.rest ?? "") : "";
+}
+
+/** What the host keeps an item's pages by. */
+function pagesOf(item: Item): string {
+  return item.sessionId ?? `item:${item.identifier}`;
 }
 
 /** The address of the page on show, as the shell reads it from the browser. */
 function usePageAddress(): PageAddress | null {
   const [address, setAddress] = useState<PageAddress | null>(null);
   useEffect(() => {
-    const host = (window as { skinkPaneHost?: { address?(): PageAddress | null } }).skinkPaneHost;
-    setAddress(host?.address?.() ?? null);
+    setAddress(paneHost()?.address?.() ?? null);
     const told = (event: Event) => setAddress((event as CustomEvent<PageAddress | null>).detail);
     window.addEventListener("skink-address", told);
     return () => window.removeEventListener("skink-address", told);
@@ -517,6 +542,13 @@ function Composer({
   const [sending, setSending] = useState(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // In the box, with nothing written in it, over a page: its address is there
+  // to change, all of it selected, so typing replaces it.
+  const [changing, setChanging] = useState(false);
+  const fromAddressRef = useRef(false);
+  const keptRef = useRef(false); // some of the page's address is still in the draft
+  const whole = wholeAddress(address);
+  const showsAddress = changing && draft === "" && whole !== "";
 
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
@@ -532,8 +564,11 @@ function Composer({
   }, [disabled, away]);
 
   async function submit(send = onSend) {
+    if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
     const text = draft.trim();
     if (!text || disabled) return;
+    fromAddressRef.current = false;
+    setChanging(false);
     // First: the reply before this one counts as being sent until it's answered.
     if (busy) {
       if (!onNext) return;
@@ -552,6 +587,13 @@ function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Escape" && (showsAddress || fromAddressRef.current) && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      // Asks for the address back, so what looks like half of one goes too.
+      if (/[.:/]/.test(draft)) keptRef.current = true;
+      event.currentTarget.blur();
+      return;
+    }
     if (event.key !== "Enter" || (event.shiftKey && !onStay)) return;
     if (event.nativeEvent.isComposing || composingRef.current) return;
     event.preventDefault();
@@ -562,6 +604,12 @@ function Composer({
     <form
       data-testid={testId}
       className="skink-composer"
+      onMouseDown={event => {
+        // The box's own edge, and the place kept for its button.
+        if (event.target !== event.currentTarget || event.button !== 0) return;
+        event.preventDefault();
+        inputRef.current?.focus();
+      }}
       onSubmit={event => {
         event.preventDefault();
         void submit();
@@ -598,12 +646,38 @@ function Composer({
           data-testid={`${testId}-input`}
           className="skink-composer-input"
           rows={1}
-          value={draft}
+          value={showsAddress ? whole : draft}
+          data-address={showsAddress || undefined}
           placeholder={bar ? "Reply to Skink" : onDone ? undefined : label}
           aria-describedby={address ? `skink-${testId}-address` : undefined}
           disabled={disabled}
           ref={inputRef}
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => {
+            const { value } = event.target;
+            if (showsAddress) fromAddressRef.current = keptRef.current = true;
+            // Everything there was just put in: typed over, not changed.
+            if (value === "" || value === (event.nativeEvent as InputEvent).data) keptRef.current = false;
+            setChanging(false);
+            setDraft(value);
+          }}
+          onMouseDown={event => {
+            // The click would put the cursor somewhere in the address instead.
+            if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
+            event.preventDefault();
+            event.currentTarget.focus();
+          }}
+          onFocus={event => {
+            if (whole === "" || draft !== "") return;
+            const input = event.currentTarget;
+            flushSync(() => setChanging(true));
+            input.select();
+          }}
+          onBlur={() => {
+            setChanging(false);
+            // An address isn't where the page is, whole or half changed. Words stay.
+            if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
+            fromAddressRef.current = false;
+          }}
           onKeyDown={onKeyDown}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -701,12 +775,19 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  // A page to look at: there's nothing to start.
+  if (!item.sessionId && typedAddress(name) !== null) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
       {label}
     </button>
   );
+}
+
+// A textarea starts with its cursor before the words.
+function cursorAtEnd(field: HTMLTextAreaElement | null) {
+  field?.setSelectionRange(field.value.length, field.value.length);
 }
 
 function Row({
@@ -818,20 +899,27 @@ function Row({
               {name}
             </button>
           ) : (
-            <input
-              data-testid="item-edit-input"
-              aria-label={`Edit: ${name}`}
-              className="skink-item-edit"
-              autoFocus
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              onBlur={() => void save(false)}
-              onKeyDown={event => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter") void save(true);
-                if (event.key === "Escape") close(true);
-              }}
-            />
+            // The old name, unseen, keeps its room, so the rows below stay still.
+            <div className="skink-item-edit" data-name={name}>
+              <textarea
+                data-testid="item-edit-input"
+                aria-label={`Edit: ${name}`}
+                rows={1}
+                ref={cursorAtEnd}
+                autoFocus
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                onBlur={() => void save(false)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void save(true);
+                  }
+                  if (event.key === "Escape") close(true);
+                }}
+              />
+            </div>
           )}
           <div className="skink-item-second">
             {/* A download's every percent would be read aloud. */}
@@ -986,7 +1074,7 @@ function Conversation({
   const others = state.items?.filter(other => other !== item && other.state === "open") ?? [];
   const elsewhere = others.some(other => other.status === "waiting") ? "asks" : others.some(other => state.unseen.includes(other.identifier)) ? "ready" : undefined;
   // Stopped before it started: there's no conversation to reply to.
-  const unstarted = !busy && !item.sessionId;
+  const unstarted = !busy && !item.sessionId && typedAddress(itemName(item)) === null;
   useEffect(() => {
     // The reply box had the keyboard and can't keep it.
     const focused = document.activeElement;
@@ -1143,22 +1231,22 @@ function ListScreen({
   const state = useUnmoved(list, useListState(list), choice);
   const open = state.items?.find(item => item.identifier === state.open);
   // An item's pages show with it, and close when it leaves the list.
-  const viewed = open ? (open.sessionId ?? "") : null;
+  const viewed = open ? pagesOf(open) : null;
   const openId = open?.identifier;
   const viewedRef = useRef<string | null>(null);
   useEffect(() => {
     viewedRef.current = viewed;
     if (wire && viewed !== null) void wire.panes.place(viewed, HERE).catch(() => {});
   }, [wire, viewed, openId]);
-  // Only when the item changes, not when it gets its session: that is how
-  // the host knows a page beside the list now belongs to this item.
+  // Only when the item changes, not when it gets its session: its pages stay
+  // on show.
   useEffect(() => () => {
     if (wire && viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
   }, [wire, openId]);
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const sessions = state.items.flatMap(item => item.sessionId ?? []);
+    const sessions = state.items.map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
@@ -1231,11 +1319,24 @@ function ListScreen({
     if (!list || !pending) return;
     pendingSendRef.current = null;
     setDraft("");
-    void list.ask(pending.text, pending.stay).then(sent => {
+    void trySend(pending.text, pending.stay).then(sent => {
       if (!sent) setDraft(current => putBack(pending.text, current));
     });
   }, [list, setDraft]);
   function trySend(text: string, stay: boolean): Promise<Sent> {
+    const url = addressOver(address, text);
+    // Typed over a page: it goes there, in the same task.
+    if (url && address && wire && !stay) {
+      return wire.links.open(url).then(
+        () => {
+          paneHost()?.selected?.()?.focus();
+          return true;
+        },
+        () => null,
+      );
+    }
+    // A page opens at once, whatever Skink is doing and with no AI chosen.
+    if (url && list && wire) return list.ask(text, stay, id => void wire.links.open(url, `item:${id}`).catch(() => {}));
     if (list) return list.ask(text, stay);
     pendingSendRef.current = { text, stay };
     return Promise.resolve(false); // Composer restores the text; the effect above sends it for real
