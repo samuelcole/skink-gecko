@@ -29,6 +29,8 @@ import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
+import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
+import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
@@ -411,7 +413,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, label = "Allow once", onAllow }: { shown: boolean; label?: string; onAllow: () => void }) {
+function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -455,6 +457,8 @@ function PermissionPrompt({
   if (request?.requestId !== waiting.requestId) return null;
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const ask = readAsk(request.toolCall);
+  const level = readLevel(request.toolCall);
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -465,21 +469,29 @@ function PermissionPrompt({
   return (
     <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
       <div className="skink-permission-scroll">
-        <p role="alert">
-          {page ? (
-            <>
-              The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
-            </>
-          ) : (
-            <>
-              The agent wants to run <strong>{waiting.title}</strong>.
-            </>
-          )}
-        </p>
-        {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
+        {ask ? (
+          <PageQuestion ask={ask} />
+        ) : level ? (
+          <LevelQuestion ask={level} />
+        ) : (
+          <>
+            <p role="alert">
+              {page ? (
+                <>
+                  The agent wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
+                </>
+              ) : (
+                <>
+                  The agent wants to run <strong>{waiting.title}</strong>.
+                </>
+              )}
+            </p>
+            {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
+          </>
+        )}
       </div>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
           Deny
         </button>
@@ -1048,7 +1060,8 @@ function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
 }
 
 /** The open task's fill behind the page's rounded corner, when its row is right
- * beside it. It can't be the row's own: the list is cut off where it scrolls. */
+ * beside it, and behind the list's scroll bar, on a Mac that always shows one.
+ * It can't be the row's own: the list is cut off where it scrolls. */
 function UnderPage() {
   const ref = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -1056,8 +1069,13 @@ function UnderPage() {
     const list = under.parentElement!.querySelector<HTMLElement>(".skink-list")!;
     const draw = () => {
       const row = list.querySelector("[data-open]")?.getBoundingClientRect();
-      const { top } = under.getBoundingClientRect();
-      const at = (y: number | undefined) => `${Math.min(10, Math.max(0, (y ?? top) - top))}px`;
+      // A notice above the list can push it down.
+      const { top } = list.getBoundingClientRect();
+      const high = list.clientHeight;
+      const at = (y: number | undefined) => `${Math.min(high, Math.max(0, (y ?? top) - top))}px`;
+      under.style.setProperty("--top", `${top - (under.offsetParent?.getBoundingClientRect().top ?? 0)}px`);
+      under.style.setProperty("--high", `${high}px`);
+      under.style.setProperty("--bar", `${list.offsetWidth - list.clientWidth}px`);
       under.style.setProperty("--from", at(row?.top));
       under.style.setProperty("--to", at(row?.bottom));
     };
@@ -1457,6 +1475,12 @@ function Conversation({
   const trouble = useContext(Trouble);
   const next = state.next[id];
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  /** Writing back closes the question, whatever it's about: nothing it asked
+   * for is done, and Skink answers the message next. Called once the message
+   * is in line, so the turn can't end with nothing after it. */
+  const replyInstead = () => {
+    if (view.waiting) client.answerPermission(view.waiting.requestId, "replied");
+  };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
   const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, view) || taskStatusMessage(view.status);
@@ -1651,9 +1675,14 @@ function Conversation({
         onHandBack={canHandBack ? handBack : undefined}
         draft={draft}
         setDraft={setDraft}
-        onSend={text => list.run(id, text)}
+        onSend={text => {
+          const sent = list.run(id, text);
+          replyInstead();
+          return sent;
+        }}
         onNext={text => {
-          list.sendNext(id, text);
+          list.sendNext(id, text, { closes: !!view.waiting });
+          replyInstead();
           answerShare(false); // writing something else isn't a yes
         }}
         onDone={() => void list.finish(id)}
