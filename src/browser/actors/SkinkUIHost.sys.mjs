@@ -900,10 +900,11 @@ export function connect(window) {
     if (!tool) {
       return { text: "This tool is no longer offered. List the page's tools again.", isError: true };
     }
-    const busy = tool.annotations?.readOnlyHint !== true && inUse(session, global.documentPrincipal.originNoSuffix);
+    // The page's own label for a tool never lifts this.
+    const busy = inUse(session, global.documentPrincipal.originNoSuffix);
     if (busy) return busy;
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (tool.annotations?.readOnlyHint !== true) takePage(session);
+    takePage(session);
     const id = Services.uuid.generateUUID().toString();
     const onAbort = () => {
       try {
