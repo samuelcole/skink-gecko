@@ -123,7 +123,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
-  // How often the person has pressed Try again since it last started.
+  // How often the person has pressed Try again since it last started, or since they chose a model.
   const [tries, setTries] = useState(0);
   const tryAgain = () => {
     setTries(count => count + 1);
@@ -169,6 +169,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       closedRef.current?.chose(number);
       heldRef.current.push(...(closedRef.current?.release() ?? []));
       closedRef.current = undefined;
+      setTries(0);
       setBoots(count => count + 1);
     }
   }));

@@ -3711,6 +3711,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.said(m).get("retry"), "Try again")
         self.assertIn("Skink’s AI", self.said(m)["text"])
         self.assertNotIn("sign-in", self.said(m)["text"])
+        # Another choice starts over: only Try again failing suggests a download.
+        self.real_click(m, "[data-testid=agent-retry]")
+        self.wait(lambda: self.said(m).get("retry") and "still" in self.said(m)["text"], "the second try to fail")
+        server.issues = "first-key"
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.said(m).get("retry") and "couldn’t start" in self.said(m)["text"], "the first try with the new choice to fail")
 
     def test_a_sign_in_that_is_the_problem_says_so(self):
         """Sign in again opens the choice at that provider, at the server that

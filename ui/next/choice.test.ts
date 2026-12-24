@@ -169,3 +169,12 @@ test("signing in again opens the question at that place, until something is chos
   // Asked again, at what was typed rather than where it first opened.
   assert.deepEqual([choice.getSnapshot().asking, choice.at], [true, null]);
 });
+
+test("signing in again waits for what's already under way", async () => {
+  const { choice, calls } = setup();
+  const chosen = choice.choose("local");
+  choice.change({ place: "otari", server: null });
+  assert.deepEqual([choice.getSnapshot().asking, choice.getSnapshot().working, choice.at], [false, "local", null]);
+  calls[0].end.resolve(true);
+  await chosen;
+});
