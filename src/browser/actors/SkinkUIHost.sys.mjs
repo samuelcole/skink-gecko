@@ -414,6 +414,7 @@ export function connect(window) {
   // per session, kept open across an agent disconnect or another session's
   // turn; the null one holds links opened from outside.
   const panes = new Map();
+  SkinkAgent.localAddresses.start();
   let viewing = null; // the session on show, or "item:" and its id for an item with none yet; null for the list
   const moved = new Map(); // "item:" and an id -> the session that item got since
   const nowAt = task => moved.get(task) ?? task;
@@ -484,6 +485,9 @@ export function connect(window) {
     if (!uri && !addresses.get(session)?.opened) return;
     const record = addressOf(session);
     record.opened = !!uri;
+    // A page that went to a local address by itself isn't where the task was.
+    const page = panes.get(session)?.browser;
+    if (uri && page && SkinkAgent.localAddresses.strayed(page, uri)) return;
     record.want = uri ? Services.io.createExposableURI(uri).spec : null;
     saveAddress(record);
   }
@@ -499,7 +503,13 @@ export function connect(window) {
     if (!url) return;
     record.opened = true;
     try {
-      startLoad(ensurePane(session).browser, url.href);
+      const { browser: page } = ensurePane(session);
+      // A public name may lead here by now, whoever gave it.
+      const { localAddresses } = SkinkAgent;
+      localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
+      startLoad(page, url.href);
+      // Refused, it leaves no empty page behind.
+      SkinkAgent._loaded(page).then(() => localAddresses.refused(page) && takeAway(session, page)).catch(() => {});
     } catch {
       // The conversation shows without it.
     }
@@ -663,6 +673,8 @@ export function connect(window) {
     }
     // Waits for it: a page opened meanwhile would leave this one in the history,
     // and the next failure would come back to it.
+    const { URI: from } = history.getEntryAtIndex(index);
+    SkinkAgent.localAddresses.opening(browser, from.spec, SkinkAgent.localAddresses.wasShown(browser, from));
     browser.gotoIndex(index);
     await SkinkAgent._loaded(browser);
   }
@@ -741,7 +753,9 @@ export function connect(window) {
     if (signal.aborted || (turn?.session === session && turn.stopping)) return { text: "Stopped", isError: true };
     // Its parts describe the page before this step.
     pane.outline = null;
-    SkinkAgent.actedAt.set(pane.browser, Date.now());
+    // Firefox takes what follows for the person's own doing. It's Skink's, so it
+    // can't lead to an address on their computer or home network.
+    SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
     if (!done) stopActing(session); // stopped, or out of time
@@ -848,7 +862,8 @@ export function connect(window) {
     tellHolder();
   }
 
-  async function openPane(session, args, signal) {
+  // `typed`: the agent found this address's site in the person's own messages.
+  async function openPane(session, args, signal, typed) {
     if (!args || typeof args.url !== "string") {
       return { text: "webpane_open requires an http or https url.", isError: true };
     }
@@ -872,8 +887,17 @@ export function connect(window) {
     const settle = window.skinkPaneHost.hold(browser);
     let there;
     try {
+      SkinkAgent.localAddresses.opening(browser, url.href, typed);
       const { there: found, ...reply } = await visit(session, pane, url, signal);
       there = found;
+      if (SkinkAgent.localAddresses.refused(browser)) {
+        // The same for a name that leads nowhere and one that's there: which it
+        // was is the user's business.
+        const what = SkinkAgent.localAddresses.refused(browser) === "name"
+          ? "Not opened. No public site has that address: it may be mistyped, or on the user's own local network. The user hasn't given it in this task. "
+          : "Not opened. The address is on the user's own computer or local network, and the user hasn't given it in this task. ";
+        return { text: what + "Tell them so. They can give the address, or open it themselves.", isError: true };
+      }
       return reply;
     } finally {
       if (there === undefined) isThere(browser).then(settle, () => settle(false));
@@ -966,6 +990,7 @@ export function connect(window) {
       }
     };
     signal.addEventListener("abort", onAbort, { once: true });
+    SkinkAgent.localAddresses.acting(browser);
     try {
       const reply = await record.actor.sendQuery("PageActions:Call", {
         id, tool: rawName, input: asObject(args), version: version ?? null,
@@ -1052,13 +1077,22 @@ export function connect(window) {
 
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
-  async function dispatchTool(session, name, args, binding, signal, order) {
+  async function dispatchTool(session, name, args, binding, signal, meta) {
+    const result = await runTool(session, name, args, binding, signal, meta);
+    if (binding?.kind !== "open" && SkinkAgent.localAddresses.stopped(panes.get(session)?.browser)) {
+      result.text = "Skink's note, not the page's: this page tried to go to an address on the user's own computer or local network, " +
+        "and was stopped. Tell the user so.\n\n" + result.text;
+    }
+    return result;
+  }
+
+  async function runTool(session, name, args, binding, signal, meta) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
-    if (binding?.kind === "open") return openPane(session, asObject(args), signal);
+    if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
-    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, order?.online === true);
+    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, meta?.online === true);
     if (binding?.kind === "targets") return describeTargets(session, asObject(args), signal);
-    if (binding?.kind === "act") return actOnPage(session, asObject(args), order, signal);
+    if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);
     if (binding?.kind === "search") return searchOtari(asObject(args), signal);
     if (binding?.kind === "page") return callPageTool(session, name, binding, asObject(args), signal);
@@ -1568,7 +1602,9 @@ export function connect(window) {
     const url = parseWebUrl(raw);
     if (url) {
       try {
-        startLoad(ensurePane(null).browser, url.href);
+        const { browser } = ensurePane(null);
+        SkinkAgent.localAddresses.release(browser);
+        startLoad(browser, url.href);
       } catch {
         // Best effort: still tell the shell a link arrived even if the pane didn't accept it.
       }
@@ -2061,7 +2097,9 @@ export function connect(window) {
         const [href, task] = args;
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
-        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
+        const { browser } = ensurePane(task ? nowAt(task) : viewing);
+        SkinkAgent.localAddresses.release(browser);
+        startLoad(browser, url.href);
         return { ok: true };
       }
 
