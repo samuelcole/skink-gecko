@@ -1,0 +1,66 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import type { ToolCallView } from "../src/agent/task.ts";
+
+const SEARCH = "pages__web_search";
+const OPEN = "pages__webpane_open";
+const READ = ["pages__webpane_read", "pages__webpane_snapshot"];
+const POINT = "pages__webpane_point";
+
+const answered = (call: ToolCallView) => call.permission === undefined || call.permission === "allowed";
+const worked = (call: ToolCallView) => call.status === "completed" && answered(call);
+
+/** Whether a later step did what this one tried to: a search after a search,
+ * and reading or pointing while the page stayed the same. Two addresses can be
+ * two different pages, and nothing says what another tool was for, so those
+ * failures are never made up for. */
+function madeUpFor(call: ToolCallView, later: ToolCallView[]): boolean {
+  if (call.status !== "failed" || !answered(call) || call.left) return false;
+  if (call.title === SEARCH) return later.some(next => next.title === SEARCH && worked(next));
+  const same = READ.includes(call.title) ? READ : call.title === POINT ? [POINT] : [];
+  const moved = later.findIndex(next => next.title === OPEN);
+  return (moved < 0 ? later : later.slice(0, moved)).some(next => same.includes(next.title) && worked(next));
+}
+
+/** Every step as a line of its own. A call that did several things is a line for
+ * each, and one for itself while it's under way or when it failed and none of
+ * them says so. */
+export function eachStep(calls: ToolCallView[]): ToolCallView[] {
+  return calls.flatMap(call => {
+    if (!call.steps?.length) return [call];
+    const { id, title, kind, steps } = call;
+    const parts = steps.map(({ text, status }, index) => ({ id: `${id}/${index}`, title, kind, status, step: text }));
+    const over = call.status === "completed" || call.status === "failed";
+    const told = worked(call) || steps.some(part => part.status !== "completed");
+    return over && told ? parts : [...parts, call];
+  });
+}
+
+/** A turn's steps: the ones that fold into one line, which worked or were made
+ * up for, and the ones that never do. That's the one under way, and any that
+ * failed for good, was refused, got no answer or was left to the person. */
+export function sortSteps(calls: ToolCallView[]): { folded: ToolCallView[]; shown: ToolCallView[] } {
+  const folds = calls.map((call, index) => worked(call) || madeUpFor(call, calls.slice(index + 1)));
+  return { folded: calls.filter((_, index) => folds[index]), shown: calls.filter((_, index) => !folds[index]) };
+}
+
+/** What the folded steps got done, in one line. Reading goes unsaid beside a page that
+ * was opened, and pointing beside anything else: they're in the list, and the
+ * line stays short. */
+export function summary(folded: ToolCallView[]): string {
+  const done = folded.filter(worked);
+  const of = (...titles: string[]) => done.filter(call => titles.includes(call.title));
+  const parts: string[] = [];
+  if (of(SEARCH).length) parts.push("searched the web");
+  const opened = of(OPEN);
+  if (opened.length > 1) parts.push(`opened ${opened.length} pages`);
+  else if (opened.length) parts.push("opened a page");
+  else if (of(...READ).length) parts.push("read the page");
+  const rest = done.length - of(SEARCH, OPEN, ...READ, POINT).length;
+  if (rest) parts.push(`${rest} ${parts.length ? "more " : ""}step${rest > 1 ? "s" : ""}`);
+  if (!parts.length) parts.push("pointed out the passage");
+  const line = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  return line[0].toUpperCase() + line.slice(1);
+}

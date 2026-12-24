@@ -88,6 +88,13 @@ export interface PromptResult {
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
 export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
 
+/** One thing done within a call that does several, in the agent's words.
+ * `status` is "completed", "failed" or "skipped". */
+export interface StepPart {
+  text: string;
+  status: string;
+}
+
 /** One `session/update` push's `update` field. Fields this client doesn't
  * use (a `tool_call_update`'s `content`, anything else the agent adds) are
  * still accepted here — unused, never invented — so an unrecognized extra
@@ -104,14 +111,14 @@ export type SessionUpdate =
       kind: string;
       status: string;
       rawInput?: unknown;
-      _meta?: { skink?: { step?: string } };
+      _meta?: { skink?: { step?: string; left?: boolean } };
     }
   | {
       sessionUpdate: "tool_call_update";
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -264,8 +271,8 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
 }
 
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
- * the outcomes the wire defines, and `step` (what the call does, in plain
- * words) must be text. Either may be absent. */
+ * the outcomes the wire defines, `step` (what the call does, in plain words)
+ * must be text, and `steps` a list of what it has done so far. Any may be absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -274,7 +281,9 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   if (!isRecord(skink)) return false;
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
-    (skink.step === undefined || typeof skink.step === "string")
+    (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.steps === undefined ||
+      (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string")))
   );
 }
 
