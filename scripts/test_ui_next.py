@@ -634,6 +634,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   const cyclic = {}; cyclic.self = cyclic;
   got["cyclic schema"] = await answer(() => mc.registerTool(tool("s2", {inputSchema: cyclic})));
   got["bigint schema"] = await answer(() => mc.registerTool(tool("s3", {inputSchema: {n: 1n}})));
+  const long = {type: "object", description: "x".repeat(16000)};
+  got["long schema"] = await answer(() => mc.registerTool(tool("s5", {inputSchema: long})));
+  got["long label"] = await answer(() => mc.registerTool(tool("s6", {annotations: long})));
   got["schema says undefined"] = await answer(() => mc.registerTool(tool("s4", {inputSchema: {toJSON() {}}})));
   const reason = {why: "the page's own"};
   got.aborted = await answer(() => mc.registerTool(tool("a1"), {signal: AbortSignal.abort(reason)}), reason);
@@ -9347,6 +9350,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
             "pretend signal": ["TypeError", True],
             "false signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "long schema": ["QuotaExceededError", True], "long label": ["QuotaExceededError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
             "bad unregisterTool": "undefined", "assigned": True, "listening": "true", "again": "resolved",
@@ -9629,12 +9633,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
         self.assertEqual((used, showing(), errors), ([], base + "/", []))
 
-        # Looking is fine.
-        click_page()
+        # The page says this one only looks. That's its own word for it, so it waits too.
         done = send("Look around.", tool("look"))
-        allow()
+        allow(click_page)
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look"])
+        self.assertEqual(used, [])
 
         # Asked for after using the page, another one opens.
         clicked = time.monotonic()
@@ -9650,7 +9653,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         done = send("Buy it.", tool("buy"))
         allow()
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look", "/used/buy"])
+        self.assertEqual(used, ["/used/buy"])
 
         # The click opened a page of its own: the one behind it is in use too.
         done = send("Open the one with a link.", opening("/link"))
@@ -9662,7 +9665,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, f"{self._testMethodName}-popup")
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
-                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
+                         (["/used/buy"], base + "/popup", True), pages)
 
 
 def alive(pid):
