@@ -2517,7 +2517,16 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=add-input]", "say a new one" + Keys.ENTER)
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=conversation] h2')?.innerText") == "say a new one", "new, open")
+            # What's said under the list can take a line of its room while
+            # the row is on its way, and again once it's there.
+            shorter = "document.querySelector('.skink-list').style.marginBlockEnd = arguments[0]"
+            m.execute_script(shorter, script_args=["18px"])
             self.wait(lambda: in_view(-1), f"at {width}px, a newly added (and opened) task's own row to come into view too")
+            time.sleep(1.2)
+            self.assertTrue(in_view(-1), f"at {width}px, and to stay there")
+            m.execute_script(shorter, script_args=["36px"])
+            self.wait(lambda: in_view(-1), f"at {width}px, still in view in a shorter list")
+            m.execute_script(shorter, script_args=[""])
             self.screenshot(m, f"{self._testMethodName}-{width}-new")
 
             # So does a narrow window made wide again: the list was out of sight.

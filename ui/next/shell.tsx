@@ -739,7 +739,8 @@ function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
 /** Eases a row, or the first row in `ref`, into view each time `now` becomes
  * something new. It stays in view when what's said under the list grows and
  * takes some of its room, but the list is never pulled away from the open
- * task or from where they scrolled. */
+ * task or from where they scrolled. A frame later, when the rows have wrapped
+ * to the list's new width. Firefox makes this instant under Reduce Motion. */
 function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
   useEffect(() => {
     const box = ref.current?.closest<HTMLElement>(".skink-list");
@@ -752,9 +753,11 @@ function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
     const sized = new ResizeObserver(() => {
       const was = height;
       height = box.clientHeight;
-      const at = row()?.getBoundingClientRect();
+      const kept = row();
+      const at = kept?.getBoundingClientRect();
+      const opened = box.querySelector("[data-open]");
       // Out of sight, as in a narrow window: there's nothing to keep.
-      if (!at || !was || !height || box.querySelector("[data-open]")) return;
+      if (!at || !was || !height || (opened && opened !== kept)) return;
       const top = box.getBoundingClientRect().top;
       // On its way there for the first second, or there.
       if (performance.now() - start < 1000 || (at.top >= top - 1 && at.bottom <= top + was + 1)) show();
@@ -819,14 +822,8 @@ function Row({
   // A task becoming open, by a click, by Enter adding it or any other way,
   // eases its own row into view, moving as little as possible. So does a
   // narrow window made wide with a task open: the list was out of sight.
-  // A frame later, when the rows have wrapped to the list's new width.
-  // Firefox makes this instant under Reduce Motion.
   const narrow = useNarrow();
-  useEffect(() => {
-    if (!open || narrow) return;
-    const raf = requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
-    return () => cancelAnimationFrame(raf);
-  }, [open, narrow]);
+  useKeptInView(rowRef, open && !narrow);
 
   // One that was just completed too, so its Undo is there to be seen.
   useKeptInView(rowRef, done && !open);
