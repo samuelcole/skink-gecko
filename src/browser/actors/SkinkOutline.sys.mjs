@@ -279,7 +279,10 @@ export function readNode(acc, document, R, S, hidden = { values: [], all: [], ar
   }
   const node = acc.DOMNode;
   const element = node?.nodeType === 1 && node.ownerDocument === document ? node : undefined;
-  const role = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole;
+  // ARIA has no name for a password or a date field, so Firefox gives "".
+  const isField = FIELDS.has(node?.localName);
+  const role = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole ||
+    (!isField ? "" : secretField(node) ? "textbox" : node.type || "textbox");
   const bits = {}, extra = {};
   acc.getState(bits, extra);
   let level;
@@ -297,7 +300,7 @@ export function readNode(acc, document, R, S, hidden = { values: [], all: [], ar
   const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   // Said whether or not anything is typed there: only that it's withheld.
-  return { role, name, value: isPrivate ? "" : value, element, field: FIELDS.has(node?.localName),
+  return { role, name, value: isPrivate ? "" : value, element, field: isField,
     states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : [])] };
 }
 

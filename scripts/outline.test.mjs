@@ -254,3 +254,13 @@ test("a value that won't be shown isn't read", () => {
   for (const role of ["generic", "link"]) readAll({ ...acc(role, "x"), get value() { asked++; return "x"; } });
   assert.equal(asked, 0);
 });
+
+test("a field Firefox has no role name for is still a field, never what's inside it", () => {
+  // Seen in the app: a password's computedARIARole is "", with its dots as text inside.
+  for (const doc of [here, framed]) {
+    const node = field("input", { type: "password" }, doc);
+    assert.equal(readAll(acc("", "Password", { DOMNode: node, kids: [leaf("\u2022\u2022\u2022\u2022")] })), '- textbox "Password" [private]');
+  }
+  assert.equal(readAll(acc("", "Pick-up day", { DOMNode: field("input", { type: "date" }), value: "2027-01-06", kids: [leaf("2027")] })),
+    '- date "Pick-up day" value="2027-01-06"');
+});
