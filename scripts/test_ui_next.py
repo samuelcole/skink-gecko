@@ -1175,6 +1175,12 @@ class UINext(unittest.TestCase):
                 waits.write(f"{self._testMethodName}\t{selector}\t{first}\t{time.monotonic() - start:.2f}s\t{got}\n")
         self.assertEqual(got, "clicked", f"{selector} can't be clicked")
 
+    @staticmethod
+    def between(color: str, one: str, other: str) -> bool:
+        """Whether a color is part of a fade from one to the other."""
+        channels = [[int(n) for n in re.findall(r"\d+", c)] for c in (color, one, other)]
+        return all(min(a, b) - 2 <= c <= max(a, b) + 2 for c, a, b in zip(*channels))
+
     def window_color(self, m: Marionette) -> str:
         """The color everything in the window lies on."""
         return m.execute_script("""
@@ -9958,12 +9964,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 closes = [now["open"] for now in opened].index(False) if last is None else len(opened)
                 self.assertTrue(all(now["open"] and now["beside"] and now["address"] for now in opened[:closes]), opened)
                 self.assertFalse(any(now["open"] or now["who"] == "skink" for now in opened[closes:]), "it eases back once, after the answer")
-                for now in opened[:closes]:
-                    # Its own color, or the empty mat before anything has come.
-                    self.assertIn(now["pixel"], may.get(now["address"], set()) | {mat}, now)
-                pixels = [now["pixel"] for now in opened[:closes]]
-                came = next((i for i, pixel in enumerate(pixels) if pixel != mat), len(pixels))
-                self.assertNotIn(mat, pixels[came:], "once a page is there, it isn't empty again")
+                # The first page may fade in over the empty mat. From then on, only pages.
+                pages = {pixel for pixels in may.values() for pixel in pixels} - {mat}
+                came = next((i for i, now in enumerate(opened[:closes]) if now["pixel"] in pages), closes)
+                for i, now in enumerate(opened[:closes]):
+                    if i >= came:
+                        self.assertIn(now["pixel"], may[now["address"]], now)
+                    elif now["address"] in may:
+                        self.assertTrue(self.between(now["pixel"], mat, *may[now["address"]]), now)
+                    else:
+                        self.assertEqual(now["pixel"], mat, now)
+                if last:
+                    self.assertLess(came, closes, "a page came")
+                shows = [address for i, now in enumerate(opened[:closes]) if i >= came and (address := now["address"]) != (opened[i - 1]["address"] if i > came else None)]
+                self.assertEqual(shows, [url.removeprefix("http://") for url in urls if url.endswith(("/hours.html", "/next.html"))], "each page once, in order")
                 self.assertEqual(showing(), last)
 
         with self.subTest("used while the next one loads"):

@@ -84,7 +84,8 @@ function drawCover() {
     b.style.opacity = b === shown && covered ? "0" : "";
     b.style.pointerEvents = b === shown && covered ? "none" : "";
   }
-  const picture = covered ? shown.skinkPicture : null;
+  // Behind the page the whole time it's kept, so there's no gap as it's covered.
+  const picture = shown?.skinkPicture;
   document.mozSetImageElement(PICTURE, picture ?? null);
   panes.style.backgroundImage = picture ? `-moz-element(#${PICTURE})` : "";
 }
@@ -167,6 +168,10 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
+  // A page from another site can be drawn before the change of address is known.
+  b.addEventListener("WillChangeBrowserRemoteness", () => {
+    if (b.skinkHeld) cover(b);
+  });
   return b;
 }
 
