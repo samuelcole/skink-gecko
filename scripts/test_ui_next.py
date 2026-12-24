@@ -4458,6 +4458,9 @@ class UINext(unittest.TestCase):
                     return
                 if path.startswith("/script/"):
                     body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
+                for how, features in (("popup", ""), ("alone", "noopener")):
+                    if path.startswith(f"/{how}/"):
+                        body += f"<script>window.open({json.dumps(sites[path[7:]])}, '_blank', '{features}')</script>"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
@@ -4475,7 +4478,7 @@ class UINext(unittest.TestCase):
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": proxy,
             # Not this one: it's a public name that leads to this computer.
             "network.proxy.no_proxies_on": "named.example", "network.dns.localDomains": "named.example",
-            "dom.security.https_first": False})
+            "dom.security.https_first": False, "dom.disable_open_during_load": False})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
         self.wait_agent_ready(m)
@@ -4511,6 +4514,14 @@ class UINext(unittest.TestCase):
             time.sleep(2)
             self.assertEqual(showing(), "http://shop.example/script/" + kind)
             self.assertNotIn("/secret", [path for _, path in asked])
+
+        # Nor in a pop-up of its own, which opens in this window.
+        for page in ("popup/one", "popup/name", "alone/one", "alone/name"):
+            before = m.execute_script("return document.getElementById('panes').children.length")
+            ask(go("http://shop.example/" + page))
+            self.wait(lambda: m.execute_script("return document.getElementById('panes').children.length") >= before + 2, f"{page}'s page and pop-up")
+            time.sleep(2)
+            self.assertNotIn("/secret", [path for _, path in asked], page)
 
         # Given by the person: that site, and where it leads on the same computer.
         results = ask(go(here(one, "/x"), True), go(here(one, "/y")), read, go(here(two)))

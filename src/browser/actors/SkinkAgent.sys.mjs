@@ -77,6 +77,13 @@ const LocalAddresses = {
   refused(browser) {
     return !!this.loads.get(browser)?.refused;
   },
+  /** A page in `from` opened `browser`: still Skink's, unless the person clicked. */
+  popup(browser, from) {
+    const load = from && this.loads.get(from);
+    const used = SkinkAgent.usedAt.get(from);
+    if (!load || (used > load.at && SkinkAgent.holds(used))) return;
+    this.loads.set(browser, { given: null, at: Date.now(), answered: true, refused: false });
+  },
   /** The person opened something there. */
   release(browser) {
     this.start();
