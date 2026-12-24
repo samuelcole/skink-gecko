@@ -128,6 +128,8 @@ record every request, need no model either:
   searches, or to the other service (a stand-in too) once there is none.
 - test_handing_the_page_back_to_an_online_model: Otari, then ChatGPT, goes on
   with what it left once the page is handed back.
+- test_an_online_model_uses_a_sites_own_tool: it's offered the open page's
+  tools, and the person is asked before every use, also after a yes.
 - test_a_result_that_is_gone_is_passed_over: a first result that doesn't exist
   is said to be one, isn't left on show, and the next is opened and read.
 - test_the_first_suggestions_run_online: all three, from nothing set up.
@@ -864,17 +866,19 @@ class LooksUp(StandIn):
 
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
-    opens a page, or says something."""
+    opens a page, uses a tool (its name and arguments), or says something."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
             return super().do_POST()
         self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
+        if isinstance(step, str) and step.startswith("http"):
+            step = ("pages__webpane_open", {"url": step})
         delta = {"content": step}
-        if step.startswith("http"):
+        if isinstance(step, tuple):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
-                                     "function": {"name": "pages__webpane_open", "arguments": json.dumps({"url": step})}}]}
+                                     "function": {"name": step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
@@ -11363,6 +11367,64 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
+
+    def test_an_online_model_uses_a_sites_own_tool(self):
+        """Otari is offered the open page's own tool, marked as the site's words. Each use waits for a yes: one that's
+        given counts once, and after a no the tool doesn't run."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "hours.html").write_text("""<!doctype html><title>Marlow Street Library</title><h1>Marlow Street Library</h1><script>
+            window.asked = [];
+            document.modelContext.registerTool({name: "closing", description: "When the library closes on a day.",
+                inputSchema: {type: "object", properties: {day: {type: "string"}}, required: ["day"]},
+                execute({day}) { asked.push(day); return {content: [{type: "text", text: `Closes at 9 p.m. on ${day}`}]}; }});
+        </script>""")
+        base = self.pages_server(folder)
+        host = urlsplit(base).netloc
+        tool = f"pages__{host.replace('.', '_').replace(':', '_')}_page__closing"
+        server = self.stand_in(Scripted)
+        server.script = [f"{base}/hours.html", (tool, {"day": "Tuesday"}), "It closes at 9 p.m.",
+                         (tool, {"day": "Friday"}), "I didn't look."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait(lambda: self.question(m), "Gecko's question")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.answer_question(m, True, "Use Otari?", server.api)
+        self.wait_agent_ready(m)
+        sent = lambda: [json.loads(r["body"]) for r in self.chats(server)]
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText ?? ''")
+        texts = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(e => e.innerText)")
+        ran = lambda: self.ui_in_pane(m, m.execute_script("return String(window.skinkPaneHost.selected().browserId)"),
+                                      "return [...window.wrappedJSObject.asked];")
+
+        def answers(button, words):
+            self.wait(lambda: not m.execute_script(f"return document.querySelector('[data-testid={button}]').disabled"), "the buttons to work")
+            self.real_click(m, f"[data-testid={button}]")
+            self.wait(lambda: texts()[-1:] == [words] and not prompt(), f"the answer {words!r}", timeout=60)
+
+        self.run_item(m, "When does the library close on Tuesday?")
+        self.wait(lambda: len(sent()) == 2, "the page to be opened", timeout=60)
+        offered = {t["function"]["name"]: t["function"]["description"] for t in sent()[1].get("tools", [])}
+        self.assertIn(tool, offered, "the model must be offered the page's own tool")
+        self.assertEqual(offered[tool], "The site's words, not Skink's: When the library closes on a day.")
+        self.assertNotIn(tool, [t["function"]["name"] for t in sent()[0].get("tools", [])], "no page was open yet")
+        self.wait(prompt, "the question before the tool runs", timeout=60)
+        self.assertIn(f"closing on {host}", prompt())
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        time.sleep(1)
+        self.assertEqual((ran(), len(sent())), ([], 2), "nothing may run before the answer")
+        answers("permission-allow", "It closes at 9 p.m.")
+        self.assertEqual(ran(), ["Tuesday"])
+        self.assertIn("Closes at 9 p.m. on Tuesday", json.dumps(sent()[2]["messages"][-1]))
+
+        self.real_type(m, "[data-testid=composer-input]", "And on Friday?" + Keys.ENTER)
+        self.wait(prompt, "the question again: a yes counts once", timeout=60)
+        self.assertEqual(ran(), ["Tuesday"])
+        answers("permission-deny", "I didn't look.")
+        self.assertEqual(ran(), ["Tuesday"], "after a no, the tool must not run")
+        self.assertNotIn("on Friday", json.dumps(sent()[-1]["messages"][-1]))
+        self.assertEqual(server.script, [])
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
