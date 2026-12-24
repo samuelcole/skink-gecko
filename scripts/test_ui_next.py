@@ -10688,6 +10688,51 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/hours.html", "/hours.html"))
             self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
 
+        with self.subTest("another address typed while the next one loads"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+            self.run_item(m, "Try going elsewhere. CALL " + json.dumps(calls))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            self.real_type(m, "[data-testid=add-input]", f"{base}/next.html" + Keys.ENTER)
+            self.wait(idle, "the answer to end", timeout=30)
+            self.slow.set()
+            time.sleep(1)
+            self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/next.html", "/next.html"))
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+
+        # What's under the cover gets no keys and asks nothing until it shows.
+        with self.subTest("covered"):
+            covered = m.execute_script("""
+                const b = window.skinkPaneHost.selected(), at = () => [document.activeElement === b, window.PopupNotifications.tabbrowser.selectedBrowser === b, b.style.opacity];
+                b.focus();
+                const seen = [at()], end = window.skinkPaneHost.hold(b, {covers: true});
+                b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
+                seen.push(at());
+                end(true);
+                seen.push(at());
+                // One that isn't Skink's to cover stays in sight.
+                const other = window.skinkPaneHost.hold(b);
+                b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
+                seen.push(at());
+                other(true);
+                return seen;""")
+            self.assertEqual(covered, [[True, True, ""], [False, False, "0"], [True, True, ""], [True, True, ""]])
+
+        for name, first in (("stopped before the first page came", f"{base}/slow.html"), ("stopped after the first page failed", bad)):
+            with self.subTest(name):
+                self.slow.clear()
+                self.slow_requests.clear()
+                self.run_item(m, f"Try {name}. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url)) for url in (first, f"{base}/slow.html")]))
+                self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+                time.sleep(0.6)  # A press right after Send isn't meant for Stop.
+                self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "stop")
+                self.real_click(m, ".skink-work")
+                self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "its place to close", timeout=5)
+                self.slow.set()
+                time.sleep(1)
+                self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('pages')"), "it stays closed")
+
         with self.subTest("completed while a page is coming"):
             self.slow.clear()
             self.slow_requests.clear()

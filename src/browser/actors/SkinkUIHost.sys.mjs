@@ -730,14 +730,14 @@ export function connect(window) {
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
     window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
-    const settle = window.skinkPaneHost.hold(browser);
+    const settle = window.skinkPaneHost.hold(browser, { covers: true });
     let there;
     // Used while the next page is still on its way: the one on show stays, or
     // the one the person goes to from there.
     const before = browser.browsingContext?.currentWindowGlobal;
     const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
     let taken = null, goes = false;
-    pane.onUse = input => {
+    const onUse = pane.onUse = input => {
       if (!stillBefore()) return;
       taken ??= inUse(session);
       if (!taken) return;
@@ -745,6 +745,14 @@ export function connect(window) {
       else if (!goes) browser.stop();
     };
     const kept = () => taken && (goes || stillBefore());
+    // Stopped with nothing there, or on an error page: that goes, as when the
+    // page itself fails.
+    const stoppedOn = async () => {
+      if (signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse && !webDocument(browser)) {
+        await takeAway(session, browser);
+      }
+      return isThere(browser);
+    };
     try {
       await window.skinkPaneHost.picture(browser);
       if (signal.aborted) return { text: "Stopped", isError: true };
@@ -760,8 +768,8 @@ export function connect(window) {
       there = found;
       return reply;
     } finally {
-      pane.onUse = null;
-      if (there === undefined) isThere(browser).then(settle, () => settle(false));
+      if (pane.onUse === onUse) pane.onUse = null;
+      if (there === undefined) stoppedOn().then(settle, () => settle(false));
       else settle(there);
     }
   }
@@ -1834,7 +1842,10 @@ export function connect(window) {
         const [href, task] = args;
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
-        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
+        const pane = ensurePane(task ? nowAt(task) : viewing);
+        // Instead of the page Skink was opening there.
+        if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
+        startLoad(pane.browser, url.href);
         return { ok: true };
       }
 

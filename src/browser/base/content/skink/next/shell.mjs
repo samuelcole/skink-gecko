@@ -47,6 +47,11 @@ const isBlank = b => !b.currentURI || b.currentURI.spec === "about:blank";
 function cover(b) {
   if (b.skinkCovered) return;
   b.skinkCovered = true;
+  // Keys don't go to a page nobody can see. They're back with it once it shows.
+  if (document.activeElement === b) {
+    b.skinkHadKeys = true;
+    b.blur();
+  }
   render();
 }
 
@@ -54,6 +59,9 @@ function uncover(b) {
   if (!b.skinkCovered) return;
   b.skinkCovered = false;
   render();
+  const nowhere = [null, document.body, document.documentElement].includes(document.activeElement);
+  if (b.skinkHadKeys && b === shown && nowhere) b.focus();
+  b.skinkHadKeys = false;
 }
 
 function drawCover() {
@@ -138,7 +146,7 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
         if (!b.skinkHeld) landed(b, uri);
       }
-      if (webProgress.isTopLevel && b.skinkHeld && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+      if (webProgress.isTopLevel && b.skinkHeld?.covers && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
         cover(b);
         if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
       }
@@ -148,7 +156,7 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
   // A page from another site can be drawn before the change of address is known.
   b.addEventListener("WillChangeBrowserRemoteness", () => {
-    if (b.skinkHeld) cover(b);
+    if (b.skinkHeld?.covers) cover(b);
   });
   return b;
 }
@@ -172,7 +180,7 @@ window.PopupNotifications = new PopupNotifications(
     documentGlobal: window,
     tabContainer,
     get selectedBrowser() {
-      return shown ?? noPage;
+      return asking() ?? noPage;
     },
     selectedTab: pageCorner,
   },
@@ -183,6 +191,10 @@ window.PopupNotifications = new PopupNotifications(
   { getVisibleAnchorElement: () => pageCorner }
 );
 let prompting = null; // the page whose prompts may show
+// A covered page's prompts wait too: another one's picture and address are up.
+function asking() {
+  return shown?.skinkCovered ? null : shown;
+}
 
 // Takes a page's pane away, and withdraws whatever it was asking.
 function discard(b) {
@@ -320,9 +332,9 @@ function render() {
   find.follow(shown);
   tellAddress();
   tellHolder();
-  if (prompting !== shown) {
+  if (prompting !== asking()) {
     menu.close();
-    prompting = shown;
+    prompting = asking();
     // A form's list belongs to the page that was in front, which may not close it itself.
     document.getElementById("PopupAutoComplete").hidePopup();
     // PopupNotifications hides one page's prompts and shows another's on this event.
@@ -484,10 +496,11 @@ const host = {
   // Keeps where a page goes to itself, while it isn't known whether there is
   // anything there. The function it returns ends that: with true the page on
   // show there counts as its task's, otherwise the one before still does. A
-  // later hold on the same page takes over from this one.
-  hold(b) {
-    const held = (b.skinkHeld = {});
-    if (isBlank(b)) cover(b);
+  // later hold on the same page takes over from this one. `covers`: what the
+  // pane goes through meanwhile isn't shown, as above.
+  hold(b, { covers = false } = {}) {
+    const held = (b.skinkHeld = { covers });
+    if (covers && isBlank(b)) cover(b);
     return good => {
       if (b.skinkHeld !== held) return;
       b.skinkHeld = null;
@@ -512,7 +525,15 @@ const host = {
     const page = b.browsingContext?.currentWindowGlobal;
     const of = b.currentURI;
     try {
-      const bitmap = await page.drawSnapshot(null, window.devicePixelRatio, "white");
+      // A page that's stuck can't be drawn, and mustn't hold up the next one.
+      let late = false;
+      const drawn = page.drawSnapshot(null, window.devicePixelRatio, "white");
+      const timer = new Promise(done => setTimeout(done, 1000)).then(() => {
+        late = true;
+      });
+      drawn.then(bitmap => late && bitmap.close(), () => {});
+      const bitmap = await Promise.race([drawn, timer]);
+      if (!bitmap) return;
       if (b.browsingContext?.currentWindowGlobal !== page) return bitmap.close();
       const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
       canvas.width = bitmap.width;
