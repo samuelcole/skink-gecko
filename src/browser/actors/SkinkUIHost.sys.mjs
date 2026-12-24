@@ -562,6 +562,8 @@ export function connect(window) {
     }
     // Waits for it: a page opened meanwhile would leave this one in the history,
     // and the next failure would come back to it.
+    // It was let through once already, a local page too.
+    SkinkAgent.localAddresses.opening(browser, history.getEntryAtIndex(index).URI.spec, true);
     browser.gotoIndex(index);
     await SkinkAgent._loaded(browser);
   }
