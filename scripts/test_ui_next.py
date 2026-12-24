@@ -131,6 +131,7 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_no_open_page_is_named_with_nothing_shown,
   test_the_open_page_is_named_and_updates_after_navigation: the local model is
   told which page is open beside its chat, and only then.
+  test_an_online_model_is_told_which_page_is_open needs no test build.
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
@@ -6789,8 +6790,7 @@ class UINext(unittest.TestCase):
             return said()[-1]
 
         prompt = report()
-        self.assertIn(host, prompt, prompt)
-        self.assertIn("First Page", prompt, prompt)
+        self.assertIn(f'A page is already open: {host}/first.html, "First Page"', prompt, prompt)
 
         # Navigated: the next turn names the new page, not the one it replaced.
         m.execute_script("""
@@ -6848,19 +6848,20 @@ class UINext(unittest.TestCase):
         self.assertIn("Today is", prompt)
         self.assertNotIn("A page is already open", prompt, prompt)
 
-    def test_an_online_turn_learns_only_that_a_page_is_open(self):
-        """The browser offers the open page to every agent turn; the agent tells
-        an online model only that a page is open. So this checks both halves
-        for the same message: this chat's own tools/list named the page, and
-        what's sent to the provider says one is open, without its address or
-        title."""
+    def test_an_online_model_is_told_which_page_is_open(self):
+        """What reaches the online model with a message: the site, path and
+        title of the page open beside that chat, as the page is then. Never the
+        address's query or fragment, even from a title that repeats them, and
+        nothing about a page once it's closed."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "page.html").write_text("<!doctype html><title>Secret Page Title</title><p>hello")
+        (folder / "hours.html").write_text("<!doctype html><title>Opening hours</title><p>hello<script>"
+                                           "document.title += ' ' + location.href</script>")
+        (folder / "rooms.html").write_text("<!doctype html><title>Reading rooms</title><p>hello")
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         host = f"127.0.0.1:{server.server_port}"
-        url = f"http://{host}/page.html"
+        url = f"http://{host}/hours.html?card=8841#mine"
 
         gateway = self.stand_in()
         # Launched local-first (no gateway prefs yet), same as restart():
@@ -6872,21 +6873,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
-        # Keep what each tools/list says about the open page.
-        m.execute_script("""
-            const { SkinkPagesServer } = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
-            const bind = SkinkPagesServer.bindRegistry;
-            SkinkPagesServer.skinkTestOffered = [];
-            SkinkPagesServer.bindRegistry = function(registry, frame, openPage) {
-                return bind.call(this, registry, frame, () => {
-                    const page = openPage();
-                    SkinkPagesServer.skinkTestOffered.push(page);
-                    return page;
-                });
-            };
-        """)
-        offered = lambda: m.execute_script("""
-            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.skinkTestOffered;""")
         # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
         # saved yes for this exact account skips the dialog, which nothing
         # here could otherwise click.
@@ -6912,19 +6898,45 @@ class UINext(unittest.TestCase):
             links.pending.push(arguments[0]);
             links.ready();
         """, script_args=[url])
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Secret Page Title",
-                   "the page beside the list")
+        title = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") or ""
+        self.wait(lambda: title().startswith("Opening hours http"), "the page beside the list")
         self.assertEqual(gateway.requests, [], "nothing should have been asked yet")
-        self.run_item(m, "What does this page say?")
-        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length") == 1, "the answer")
+        answers = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
 
-        self.assertIn({"host": host, "title": "Secret Page Title"}, offered(),
-                      "the page was never offered to this chat, so the check below would prove nothing")
-        self.assertTrue(any("What does this page say?" in r["body"] for r in gateway.requests), "the message went elsewhere")
-        self.assertTrue(any("A page is open beside this chat" in r["body"] for r in gateway.requests), "it wasn't told that a page is open")
+        def sent(words, first=False):
+            """The request that carried these words, and its last message."""
+            before = 0 if first else answers()
+            if first:
+                self.run_item(m, words)
+            else:
+                self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+            self.wait(lambda: answers() > before, "the answer")
+            body = next(r["body"] for r in reversed(gateway.requests) if words in r["body"])
+            return body, json.loads(body)["messages"][-1]["content"]
+
+        body, message = sent("What does this page say?", first=True)
+        self.assertIn(f'A page is already open: {host}/hours.html, "Opening hours http://{host}/hours.html"', message)
+        for kept_back in ("8841", "mine"):
+            self.assertNotIn(kept_back, body)
+
+        # Another page: only that one, in this message and the earlier ones.
+        m.execute_script("""
+            window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, script_args=[f"http://{host}/rooms.html"])
+        self.wait(lambda: title() == "Reading rooms", "the second page")
+        body, message = sent("And this one?")
+        self.assertIn(f'A page is already open: {host}/rooms.html, "Reading rooms"', message)
+        self.assertNotIn("hours.html", body)
+
+        # Closed: nothing is left of either page.
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: not title(), "the page to close")
+        body, message = sent("And now?")
+        self.assertEqual(message, "And now?")
+        self.assertNotIn(host, body)
         for request in gateway.requests:
-            for private in (host, "Secret Page Title", "page.html"):
-                self.assertNotIn(private, request["body"], request["body"])
+            self.assertNotIn("8841", request["body"])
 
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes

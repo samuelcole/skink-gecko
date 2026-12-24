@@ -188,8 +188,9 @@ shown, that the document is the one the tool was listed from, and that the
 tool is still offered, so a navigation or a tool change while a permission
 prompt is open can't reach the page. While a web page is on show beside the
 chat, each `tools/list` reply also names it, as `_meta.skink.openPage`
-(`{host, title}`, the site's own words). The agent tells the local model, and
-tells an online one only that a page is open. No other page tool exists here: no
+(`{host, path, title}`, the site's own words, without the address's sign-in
+part, query or fragment). The agent tells the model the person chose, local or
+online. No other page tool exists here: no
 reads, no snapshots, no clicks, no linked sites.
 
 ## Actions
