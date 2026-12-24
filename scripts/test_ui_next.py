@@ -4595,14 +4595,23 @@ class UINext(unittest.TestCase):
         self.assertFalse(asks())
         self.assertEqual(value("#q"), "ferns")
 
-        # The person is in the page: Skink stays off it.
+        # The person uses the page partway through a list: the rest is left to them, and Skink says so.
+        many = act("Next")
+        many["arguments"]["actions"] *= 8
+        before = len(said())
+        self.real_type(m, "[data-testid=composer-input]", "Press it eight times. CALL " + json.dumps([many]) + Keys.ENTER)
+        self.wait(lambda: int(value("#n")) >= 4, "it to be partway", timeout=30)
         page("Skink:SimUser")
+        self.wait(lambda: len(said()) > before and idle(), "the turn to end", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-left")
+        done = int(value("#n"))
+        self.assertLess(done, 10, "it went on after the person used the page")
+        time.sleep(1.5)
+        self.assertEqual(int(value("#n")), done, "it stopped when it said so")
+        self.assertIn("to you.", said()[-1])
+        # Writing again hands it back.
         ask("Go on.", act("Next"))
-        self.assertEqual(value("#n"), "2")
-        self.wait(lambda: m.execute_script("""
-            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
-            return !SkinkAgent.holds();
-        """), "the page to be free again")
+        self.assertEqual(int(value("#n")), done + 1)
 
         ask("Hold it.", act("Place hold"))
         self.assertTrue(asks(), "a form that sends must ask, whatever the person allows")
