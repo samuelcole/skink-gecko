@@ -1,0 +1,105 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import { memoryLine, type Memories, type MemoriesState, type MemoryRow } from "./memories.ts";
+
+function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; online: string }) {
+  const { key, memory, editing, busy, gone, note } = row;
+  const text = row.draft ?? memory.content;
+  const field = useRef<HTMLTextAreaElement | null>(null);
+  const edit = useRef<HTMLButtonElement | null>(null);
+  const was = useRef(editing);
+  useEffect(() => {
+    if (was.current === editing) return;
+    was.current = editing;
+    if (!editing) return edit.current?.focus();
+    field.current?.focus();
+    field.current?.setSelectionRange(-1, -1);
+  }, [editing]);
+
+  const save = () => void memories.save(key, field.current?.value ?? "");
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return;
+    // Escape is for these words here, not for the whole page.
+    if (event.key === "Escape") memories.edit(key, false);
+    else if (event.key === "Enter" && !event.shiftKey) save();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // A second click of a double one would take back what the first did.
+  const once = (act: () => unknown) => ({ detail }: { detail: number }) => void (detail < 2 && !busy && act());
+  const named = (what: string) => `${what}: ${text}`;
+
+  return (
+    <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} aria-busy={busy}>
+      {editing ? <textarea ref={field} aria-label="Memory" rows={2} defaultValue={text} onKeyDown={onKeyDown} /> : <p>{text}</p>}
+      <div>
+        <span>{busy ? (row.draft === null ? "" : "Saving…") : gone ? "Marked as forgotten" : editing ? "" : memoryLine(memory, online)}</span>
+        {editing ? (
+          <>
+            <button type="button" className="skink-plain" onClick={save}>Save</button>
+            <button type="button" className="skink-plain" onClick={() => memories.edit(key, false)}>Cancel</button>
+          </>
+        ) : (
+          <>
+            {!gone && <button ref={edit} type="button" className="skink-plain" aria-label={named("Edit")} aria-disabled={busy} onClick={once(() => memories.edit(key))}>Edit</button>}
+            {/* One button for both, so the keyboard stays on it. */}
+            <button
+              key="forget"
+              type="button"
+              className="skink-plain"
+              aria-label={named(gone ? "Undo forgetting" : "Forget")}
+              aria-disabled={busy}
+              onClick={once(() => (gone ? memories.undo(key) : memories.forget(key)))}
+            >
+              {gone ? "Undo" : "Forget"}
+            </button>
+          </>
+        )}
+      </div>
+      <p role="alert" className="skink-memory-note">{note}</p>
+    </li>
+  );
+}
+
+/** `online` is the name of the online AI in use, or "". */
+export function MemoryList({ memories, state, online }: { memories: Memories; state: MemoriesState; online: string }) {
+  const { status, rows, query } = state;
+  // Skink's AI, or its memory, may only be starting.
+  useEffect(() => {
+    if (status !== "away") return;
+    const timer = setInterval(() => memories.retry(), 3000);
+    return () => clearInterval(timer);
+  }, [status, memories]);
+  const kept = online && rows.some(row => !row.memory.checked);
+
+  return (
+    <div className="skink-memories">
+      <p>
+        The same for every AI you use{kept ? `, except that ${online} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as
+        forgotten, so that Skink knows not to bring it up.
+      </p>
+      <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} onChange={event => memories.search(event.target.value)} />
+      <p role="status" className="skink-memory-note">
+        {state.note || {
+          reading: "",
+          away: "You can see this once Skink’s AI and memory are ready.",
+          failed: "Skink couldn’t read this.",
+          ready: rows.length ? "" : query.trim() ? "Nothing with those words." : "Nothing yet. Tell Skink something in a task, and it’s kept here.",
+        }[status]}
+      </p>
+      {status === "failed" && <button type="button" className="skink-plain" onClick={() => memories.retry()}>Try again</button>}
+      <ul>
+        {rows.map(row => <Row key={row.key} row={row} memories={memories} online={online} />)}
+      </ul>
+      {state.more && (
+        <button type="button" className="skink-plain" data-testid="memory-more" aria-disabled={state.adding} onClick={() => void memories.more()}>
+          Show more
+        </button>
+      )}
+    </div>
+  );
+}

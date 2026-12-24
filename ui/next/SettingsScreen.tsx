@@ -3,6 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { MemoryList } from "./MemoryList.tsx";
+import type { Memories } from "./memories.ts";
 import { accountLine, type Settings } from "./settings.ts";
 
 function Line({ id, name, children, note, action }: { id: string; name: string; children: ReactNode; note?: string; action?: ReactNode }) {
@@ -21,17 +23,46 @@ function Line({ id, name, children, note, action }: { id: string; name: string; 
 
 /** `ai` is where Skink's AI runs, or "" when nobody has chosen. `change` asks
  * for another. `busy` while one is being set up. */
-export function SettingsScreen({ settings, ai, busy, change }: { settings: Settings; ai: string; busy: boolean; change: () => void }) {
+export function SettingsScreen({ settings, memories, ai, busy, change }: { settings: Settings; memories: Memories; ai: string; busy: boolean; change: () => void }) {
   const state = useSyncExternalStore(settings.subscribe, settings.getSnapshot);
+  const list = useSyncExternalStore(memories.subscribe, memories.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
+  const show = useRef<HTMLButtonElement | null>(null);
+  const back = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!state.open) return ref.current?.close();
     ref.current?.showModal();
-    const refresh = () => void settings.refresh();
+    void memories.recount();
+    const refresh = () => {
+      void settings.refresh();
+      void memories.recount();
+    };
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [state.open, settings]);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      memories.close();
+    };
+  }, [state.open, settings, memories]);
+
+  // Skink's AI, or its memory, may only be starting.
+  const unknown = state.open && !list.open && list.count === null;
+  useEffect(() => {
+    if (!unknown) return;
+    const timer = setInterval(() => void memories.recount(), 3000);
+    return () => clearInterval(timer);
+  }, [unknown, memories]);
+
+  // The keyboard goes with what's shown, to the list and back to its line.
+  const listed = useRef(false);
+  useEffect(() => {
+    if (listed.current === list.open) return;
+    listed.current = list.open;
+    if (!state.open) return;
+    ref.current?.scrollTo(0, 0);
+    (list.open ? back : show).current?.focus();
+  }, [list.open, state.open]);
+  const online = state.accounts?.find(account => account.inUse)?.provider ?? "";
 
   const accounts = (["Otari", "ChatGPT"] as const).flatMap(provider => {
     const signedIn = state.accounts?.filter(account => account.provider === provider) ?? [];
@@ -71,12 +102,18 @@ export function SettingsScreen({ settings, ai, busy, change }: { settings: Setti
       // Escape. Never prevent this one: see ChoiceScreen.
       onCancel={() => settings.close()}
     >
+      {list.open && (
+        <button ref={back} type="button" data-testid="settings-back" className="skink-plain skink-settings-back" onClick={() => memories.close()}>
+          ‹ Settings
+        </button>
+      )}
       <header>
-        <h2 id="skink-settings-title">Settings</h2>
+        <h2 id="skink-settings-title">{list.open ? "What Skink remembers" : "Settings"}</h2>
         <button type="button" data-testid="settings-done" className="skink-plain" onClick={() => settings.close()}>
           Done
         </button>
       </header>
+      {list.open ? <MemoryList memories={memories} state={list} online={online} /> : <>
       <Line
         id="ai"
         name="Where Skink’s AI runs"
@@ -90,6 +127,19 @@ export function SettingsScreen({ settings, ai, busy, change }: { settings: Setti
       </Line>
       {accounts}
       <Line
+        id="memories"
+        name="What Skink remembers"
+        action={
+          list.count !== null && (
+            <button ref={show} type="button" className="skink-plain" aria-label="Show what Skink remembers" onClick={() => memories.open()}>
+              Show
+            </button>
+          )
+        }
+      >
+        {list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}, the same for every AI you use`}
+      </Line>
+      <Line
         id="browser"
         name="Default browser"
         action={
@@ -102,6 +152,7 @@ export function SettingsScreen({ settings, ai, busy, change }: { settings: Setti
       >
         {state.isDefault === null ? "" : state.isDefault ? "Links open in Skink." : "Links open in another browser."}
       </Line>
+      </>}
     </dialog>
   );
 }

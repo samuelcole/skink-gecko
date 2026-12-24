@@ -12,6 +12,49 @@ memories = json.loads(store.read_text()) if store.exists() else []
 map_store = store.with_name("fixture-maps.json")
 maps = {} if Path(__file__).with_name("maps").exists() else None
 MAP_TOOLS = ("map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete")
+# The person's own list (skink-memory's CONTRACT.md). Oldest first here; a
+# retired memory keeps its place, so a page can go on from it.
+LIST_TOOLS = ("memory_list", "memory_edit", "memory_forget", "memory_restore")
+
+
+def save():
+    tmp = store.with_suffix(".tmp")
+    tmp.write_text(json.dumps(memories))
+    tmp.replace(store)
+
+
+def view(memory):
+    return {key: memory[key] for key in ("id", "content", "provenance", "checked") if key in memory}
+
+
+def person_list(name, args, meta):
+    shown = lambda memory: not memory.get("forgotten") and not memory.get("replaced")
+    if name == "memory_list":
+        newest = memories[::-1]
+        start = next((i + 1 for i, m in enumerate(newest) if m["id"] == args["after"]), len(newest)) if "after" in args else 0
+        found = lambda some: [m for m in some if shown(m) and args.get("query", "").strip().casefold() in m["content"].casefold()]
+        rest, limit = found(newest[start:]), args.get("limit", 50)
+        return {"memories": [view(m) for m in rest[:limit]], "total": len(found(newest)), "more": len(rest) > limit}
+    memory = next((m for m in memories if m["id"] == args["id"]), None)
+    if name == "memory_restore":
+        back = memory if memory and memory.pop("forgotten", False) else None
+        save()
+        return {"memory": back and view(back)}
+    there = bool(memory) and shown(memory)
+    if name == "memory_forget":
+        if there:
+            memory["forgotten"] = True
+            save()
+        return {"forgotten": there}
+    assert meta["skink/provenance"]["source"] == "user_turn" and 0 < len(args["content"]) <= 4000
+    if not there:
+        return {"memory": None}
+    memory["replaced"] = True
+    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], "checked": True})
+    save()
+    return {"memory": view(memories[-1])}
+
+
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -23,7 +66,7 @@ for line in sys.stdin:
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                            for name in ("retain", "recall", "delete", "consolidate", *(MAP_TOOLS if maps is not None else ()))]}
+                            for name in ("retain", "recall", "delete", "consolidate", *LIST_TOOLS, *(MAP_TOOLS if maps is not None else ()))]}
     elif method == "tools/call" and params["name"] in MAP_TOOLS:
         origin = params["arguments"].get("origin")
         if params["name"] == "map_put":
@@ -35,6 +78,11 @@ for line in sys.stdin:
         content = {"map_list": {"maps": [{"origin": o, "body": b} for o, b in maps.items()]},
                    "map_get": {"map": kept and {"origin": origin, "body": kept}}}.get(params["name"], {})
         result = {"content": [], "structuredContent": content}
+    elif method == "tools/call" and params["name"] in LIST_TOOLS:
+        if Path(__file__).with_name("refuse").exists():
+            print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)
+            continue
+        result = {"content": [], "structuredContent": person_list(params["name"], params["arguments"], params.get("_meta", {}))}
     elif method == "tools/call":
         if params["name"] == "retain":
             # Keeps the message's turn going, for checks of what waits for it.
@@ -49,10 +97,8 @@ for line in sys.stdin:
                 answer = json.loads(next(sys.stdin))
                 assert "marigold" in answer["result"]["content"]["text"].lower()
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
-            memories.append({"content": params["arguments"]["content"], "provenance": provenance})
-            tmp = store.with_suffix(".tmp")
-            tmp.write_text(json.dumps(memories))
-            tmp.replace(store)
+            memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance})
+            save()
         if params["name"] == "delete":
             memories = [m for m in memories if params["arguments"]["query"] not in m["content"]]
             store.write_text(json.dumps(memories))

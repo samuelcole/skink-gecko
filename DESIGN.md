@@ -214,6 +214,8 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
+**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Each memory is a sentence with one quiet line under it: where it's from, or that the AI in use doesn't get it. Edit and Forget come out when you point at a memory, and are always there in a narrow window or by touch. Editing happens in place, in the same type, so nothing moves. A forgotten one goes quiet where it is and says "Marked as forgotten", with Undo, until the list closes.
+
 **A conversation with no page** is in the open space, in larger type and no wider than is comfortable to read, with the reply below it. When a page opens, the conversation moves to its place on the right, and stays there for that task even if the page closes.
 
 **A page with no conversation** keeps the conversation's place empty, with the reply at the bottom. The page doesn't take the room, because it would have to give it back, and move, just as you ask about it.

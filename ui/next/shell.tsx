@@ -31,6 +31,7 @@ import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
+import { Memories } from "./memories.ts";
 import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
@@ -193,6 +194,12 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     },
     ask: () => choice.change(),
   }));
+  const [memories] = useState(() => new Memories({
+    list: (query, after) => wire.page.memories(query, after),
+    edit: (id, words) => wire.page.editMemory(id, words),
+    forget: id => wire.page.forgetMemory(id),
+    restore: id => wire.page.restoreMemory(id),
+  }));
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
@@ -305,7 +312,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, memories, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -2011,7 +2018,7 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, signIn, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain } = useShell(wire, cwd);
+  const { phase, phaseMessageText, signIn, agent, choice, settings, memories, model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
   const said = phaseMessage(phase, phaseMessageText, tries);
@@ -2121,6 +2128,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       </WaitingNote>
       <SettingsScreen
         settings={settings}
+        memories={memories}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {
