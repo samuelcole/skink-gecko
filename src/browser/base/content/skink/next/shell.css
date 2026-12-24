@@ -1577,6 +1577,16 @@
   line-height: 17px;
 }
 
+/* A long text to be typed scrolls by itself, with room for the scroll bar. */
+.skink-ask-text {
+  max-height: 212px;
+  margin: 8px 0 0;
+  padding-inline-end: 12px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
 /* Three steps and part of the next show; the rest scroll. */
 .skink-ask-steps {
   max-height: 212px;

@@ -160,6 +160,18 @@ export function sentence({ site, steps: [step] }: PageAsk): Part[] {
   return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
+/** Text to be typed that won't fit in a line or two, or has lines of its own.
+ * Then the question says where it goes first, and shows it below. */
+export const longText = ({ steps }: PageAsk): string | null => {
+  const [step] = steps;
+  return steps.length === 1 && step!.act === "type" && (step!.text.length > 80 || /[\r\n]/.test(step!.text)) ? step!.text : null;
+};
+
+/** What comes before a long text: "Skink wants to type this into “Message” on …:" */
+export function longSentence({ site, steps: [step] }: PageAsk): Part[] {
+  return ["Skink wants to type this into ", ...thing(step!), ...(under(step!).length ? [" ", ...under(step!)] : []), ` on ${site}:`];
+}
+
 export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do ${steps.length} things on ${site}`;
 
 /** A step's line in a list, and the quieter line that says where it is. */

@@ -5492,7 +5492,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
-        self.assertIn("in “Message”", flat(shown))
+        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertIn("More below", shown)
         reach = js("""
             const question = document.querySelector("[data-testid=page-question]"), walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
             let node, last; while ((node = walk.nextNode())) if (node.data.includes("THE VERY END")) last = node;
@@ -5502,6 +5503,11 @@ class UINext(unittest.TestCase):
             const allow = document.querySelector("[data-testid=permission-allow]").getBoundingClientRect();
             return [!!hit && question.contains(hit), allow.bottom <= innerHeight && allow.top >= 0];
         """)
+        self.wait(lambda: "More below" not in question(), "nothing more to be below")
+        self.assertTrue(js("""
+            const p = document.querySelector("[data-testid=page-question] p").getBoundingClientRect(), box = document.querySelector(".skink-permission-scroll").getBoundingClientRect();
+            return p.top >= box.top - 1 && p.bottom <= box.bottom + 1;
+        """), "where it goes stays in view")
         self.screenshot(m, f"{self._testMethodName}-long-end")
         self.assertEqual(reach, [True, True], "the end can be read, and Allow stays in reach")
         self.assertEqual(page("return document.getElementById('t').value"), "")
@@ -5603,7 +5609,19 @@ class UINext(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         origin = f"http://127.0.0.1:{server.server_port}"
-        m = self.run_app(ui_next=True, scripted_model=True)
+        slow, searching = threading.Event(), threading.Event()
+
+        class Search(Shop):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                searching.set()
+                slow.wait(30)
+                self.reply('{"results": []}')
+
+        search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
+        threading.Thread(target=search.serve_forever, daemon=True).start()
+        self.addCleanup(search.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         js = m.execute_script
@@ -5681,6 +5699,29 @@ class UINext(unittest.TestCase):
         m.execute_async_script("const done = arguments[0]; window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage').sendQuery('Skink:SimUser', {}).then(done, () => done());")
         self.wait(lambda: not any(outlined()), "the outline to go once the person uses the page", timeout=5)
         self.assertTrue(question(), "the question stays")
+        press("permission-deny")
+        gone("a no")
+
+        # Another task's question is about its own page, never the one on show.
+        ref = re.findall(r'button "Remove".*\[ref=(e\d+)\]', m.execute_async_script("""
+            const done = arguments[0];
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+        """)["outline"])[0]
+        self.run_item(m, "Another. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + "/twins"))]))
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/twins" and status() == "idle", "the other task's page", timeout=30)
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/basket", "the first task")
+        slow.clear()
+        send("Take it out.", ("web_search", dict(query="nothing")), ("webpane_act", dict(actions=[dict(ref=ref, do="click", why="You asked", happens="It goes", effect="none")])))
+        self.wait(lambda: searching.is_set(), "the slow search", timeout=30)
+        self.real_click(m, ":nth-child(2 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/twins", "the other task")
+        slow.set()
+        self.wait(lambda: "Needs your answer" in js("return document.querySelector('[data-testid=list]')?.innerText ?? document.body.innerText"), "the first task to ask", timeout=30)
+        time.sleep(1)
+        self.assertEqual(outlined(), [False, False], "it outlined the wrong task's page")
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(question, "its question")
         press("permission-deny")
         gone("a no")
 

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentSays, allowLabel, heading, listed, moreBelow, readAsk, readLevel, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
+import { agentSays, allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, shortGuess, warnings, type Part } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -162,4 +162,12 @@ test("one of several with the same name is told apart", () => {
   assert.equal(says({ alike: 3, nth: 2, near: "" }), "Skink wants to press the 2nd of 3 “Remove” buttons under “Your list” on fellside.example.");
   assert.equal(says({ alike: 12, nth: 11, name: "" }), "Skink wants to press the 11th of 12 buttons with no name under “Your list” on fellside.example.");
   assert.equal(says({ alike: "3", nth: -1 }), "Skink wants to press “Remove” under “Your list” on fellside.example.");
+});
+
+test("a long text comes after where it goes", () => {
+  const ask = (text: string) => readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "type", text, browser: { alwaysAsks: [] }, page: { role: "textbox", name: "Message", under: "Write to us" }, agent: { why: "", effect: "none" } }] } } } })!;
+  assert.equal(longText(ask("ferns")), null);
+  assert.equal(longText(ask("Hello,\nthank you")), "Hello,\nthank you");
+  assert.equal(longText(ask("x".repeat(81))), "x".repeat(81));
+  assert.equal(longSentence(ask("a\nb")).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join(""), "Skink wants to type this into “Message” under “Write to us” on fellside.example:");
 });
