@@ -8222,9 +8222,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         def find_skink():
             for handle in m.chrome_window_handles:
-                m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
-                    return True
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
             return False
 
         problems = []
