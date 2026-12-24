@@ -64,11 +64,8 @@ function memoryDownload() {
   });
 }
 
-// The ids of the host's own requests, and how long the first may take. It took
-// 21 seconds on a busy Mac, the first time.
+// The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
-const MEMORY_STOP = "skink-memory-stop";
-const MEMORY_START_MS = 45000;
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -837,8 +834,8 @@ export function connect(window) {
 
   function disconnectAgent() {
     attempt = null;
-    memoryStarting?.resolve();
-    memoryStarting = memoryWorks = null;
+    memoryStarting = false;
+    memoryWorks = null;
     const pending = starting;
     starting = null;
     proc = null;
@@ -875,9 +872,9 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
-          if (parsed.method === undefined && (parsed.id === MEMORY_START || parsed.id === MEMORY_STOP)) {
-            // One given up on answers too, but the agent is free only after the other.
-            if (parsed.id === MEMORY_STOP || memoryOn) memoryStarted(parsed.id === MEMORY_START && !parsed.error);
+          if (parsed.method === undefined && parsed.id === MEMORY_START) {
+            memoryStarting = false;
+            memoryWorks = !parsed.error;
             return;
           }
           if (parsed.method === undefined) {
@@ -1003,7 +1000,7 @@ export function connect(window) {
   async function startOnline(route, token, onSpawn) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
-    const options = { browserApprovals: false, onSpawn, grant };
+    const options = { browserApprovals: false, onlineMemory: true, onSpawn, grant };
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
       const { key } = gatewayCredentials(api);
@@ -1098,7 +1095,7 @@ export function connect(window) {
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
     if (turn) return refuse("Skink is still working on something else.");
-    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, stopped: Promise.withResolvers(), at: Date.now() };
+    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now() };
     const { choice } = params;
     delete params.choice;
     // One that doesn't say belongs to the model that's chosen now.
@@ -1111,12 +1108,6 @@ export function connect(window) {
     const current = () => check(proc === liveProc && turn === mine);
     let method = "session/prompt";
     try {
-      await Promise.race([memoryReady(), mine.stopped.promise]);
-      current();
-      if (mine.cancelled) {
-        turn = null;
-        return replyToBundle(id, { result: { stopReason: "cancelled" } });
-      }
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
@@ -1233,12 +1224,10 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
-      turn.stopped.resolve();
       return;
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
     const opens = msg.method === "session/new" || msg.method === "session/load";
-    if (removes || opens) await memoryReady();
     if (opens) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
@@ -1274,9 +1263,9 @@ export function connect(window) {
 
   let modelJob = null;
   let memoryOn = false; // for the agent that's running
-  // The agent starting its memory service: null, a promise while it does,
-  // then whether it worked.
-  let memoryStarting = null;
+  // Whether the agent is starting its memory service, and then whether it
+  // worked: null until it's known.
+  let memoryStarting = false;
   let memoryWorks = null;
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
@@ -1465,42 +1454,12 @@ export function connect(window) {
     return { enabled: true, install: { state: "checking" } };
   }
 
-  // Starting the service takes the agent seconds, so not at the first message.
-  // Until it answers, the agent refuses chats, messages and removing an item:
-  // they wait here. A running turn starts the service itself, so this waits for it.
+  // Starting the service can take the agent a minute, so not at the first
+  // message. The agent goes on meanwhile, and answers once it works or doesn't.
   function startMemory() {
-    if (memoryStarting || turn || !proc) return;
-    const starting = memoryStarting = Promise.withResolvers();
-    askMemory(MEMORY_START, "connect");
-    setTimeout(() => {
-      if (memoryStarting !== starting) return;
-      // This frees the agent, which goes on without memory. "Try again"
-      // starts another agent, with it.
-      memoryOn = memoryWorks = false;
-      askMemory(MEMORY_STOP, "disable");
-      // It answers at once. If not even that comes, waiting longer won't help.
-      setTimeout(() => {
-        if (memoryStarting === starting) memoryStarted(false);
-      }, 5000);
-    }, MEMORY_START_MS);
-  }
-
-  // Holds what the agent would refuse.
-  async function memoryReady() {
-    if (!memoryStarting) return;
-    const liveProc = proc;
-    await memoryStarting.promise;
-    check(proc === liveProc);
-  }
-
-  function askMemory(id, action) {
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory", params: { action } }) + "\n").catch(() => {});
-  }
-
-  function memoryStarted(works) {
-    memoryWorks = works;
-    memoryStarting?.resolve();
-    memoryStarting = null;
+    if (memoryStarting || !proc) return;
+    memoryStarting = true;
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: MEMORY_START, method: "_skink/memory", params: { action: "connect" } }) + "\n").catch(() => {});
   }
 
   window.addEventListener("unload", () => {
@@ -1564,7 +1523,7 @@ export function connect(window) {
           if (attempt !== token) return onSpawn(null);
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
-                { browserApprovals: false, backgroundLoad: true, onSpawn }) };
+                { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
           if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Choose where Skink’s AI runs to be asked again.");
         } catch (error) {
           onSpawn(null);

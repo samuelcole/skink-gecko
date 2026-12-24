@@ -178,7 +178,7 @@ export function agentEnvironment(testRoot, home) {
 export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;
+  const { browserApprovals = true, memory = true, onlineMemory = false, backgroundLoad = false, onSpawn, grant } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   // An online model starts only with the person's yes, whoever calls this.
@@ -205,6 +205,9 @@ export async function startAgent(model, gateway, options = {}) {
     environment: {
       ...environment,
       ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}),
+      // Lets an online model have what Skink remembers. Only for a window whose
+      // questions say so: the old UI's memory stays with the local model.
+      ...(onlineMemory ? { SKINK_ONLINE_MEMORY: "1" } : {}),
       // Only the new UI opts in: it alone reads the model's own background
       // state through initialize's _meta.skink.model and the later
       // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own

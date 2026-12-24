@@ -137,8 +137,9 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   item's chat is recalled in another's. A stand-in memory service (Mac only).
 - test_each_item_goes_to_the_model_it_was_sent_to,
   test_an_item_whose_model_is_gone_stays: the model changes while items wait.
-- test_memory_that_never_answers: a stand-in service that says nothing.
-- test_nothing_is_refused_while_memory_starts, test_memory_for_a_new_person,
+- test_nothing_waits_while_memory_starts, test_memory_starts_on_a_second_try: a
+  stand-in service.
+- test_memory_for_a_new_person,
   test_memory_with_only_an_online_model, test_memory_after_an_online_model,
   test_memory_downloads_by_itself, test_memory_download_interrupted,
   test_memory_after_an_update, test_memory_that_cannot_start,
@@ -6294,10 +6295,8 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        # Sent while the service is still starting: it waits, and isn't refused.
-        self.wait_memory(m, "checking")
+        self.wait_memory(m, "installed", 60)
         self.assertTrue(self.recalls(m, "restarted"), "nothing was recalled after a restart")
-        self.wait_memory(m, "installed")
         # Forgetting is the newest memory about it. It deletes nothing.
         self.ask_scripted(m, "Forget that I prefer cedar bookshelves.")
         self.assertTrue(self.kept("Forget that I prefer"), "the request to forget wasn't saved")
@@ -6449,61 +6448,28 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.wait_memory(m, "start", 30)
 
-    @REAL_MEMORY
-    def test_nothing_is_refused_while_memory_starts(self):
-        """The agent can't take a message, open a chat or remove an item while
-        its memory service starts. Each waits, and says "Working"."""
-        self.open_shop()
-        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True) if "SKINK_MEMORY_ARCHIVE_NEXT" in os.environ else None
-        if not archive:
-            self.skipTest("needs SKINK_MEMORY_ARCHIVE_NEXT")
-        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
-        self.wait_agent_ready(m)
-        self.wait_memory(m, "failed", 30)
-        self.ask_scripted(m, "Plan a desk.")
-        self.ask_scripted(m, "Name a flower.")
-        self.quit_app(m)
-        self.put_memory(archive)
-        m = self.run_app(ui_next=True, again=True)
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_nothing_waits_while_memory_starts(self):
+        """The service can take a minute to start. Meanwhile messages are
+        answered and items removed, and what was said is remembered after."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "checking")
-        self.wait(lambda: len(self.rows(m)) == 2, "the two items")
         started = time.monotonic()
-        self.run_item(m, "I prefer cedar bookshelves over walnut ones. CALL []")
-        self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
-        self.wait(lambda: self.rows(m)[-1]["status"].startswith("Working"), "it to say it's working")
-        self.screenshot(m, f"{self._testMethodName}-waiting")
+        for words in ("Plan a desk.", "I like birch spoons."):
+            self.ask_scripted(m, words)
+        print(f"two answers after {time.monotonic() - started:.1f} s", flush=True)
         self.real_click(m, "[data-testid=item]:nth-of-type(1) [data-testid=item-remove]")
-        self.assertEqual(self.memory_line(m)[0], "checking", "and this")
-        self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
-        print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)
-        self.wait_memory(m, "installed")
-        self.wait(lambda: len(self.rows(m)) == 2, "the first item to go")
-        self.assertNotIn("Plan a desk. CALL []", [row["name"] for row in self.rows(m)])
-
-    def start_silent_memory(self) -> Marionette:
-        """The app, with a memory service that starts and never says a word."""
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        python = root / "runtime/python/bin/python3.12"
-        python.parent.mkdir(parents=True)
-        python.write_text("#!/bin/sh\nexec sleep 600\n")
-        python.chmod(0o700)
-        archive = root / "silent.zip"
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", root / "runtime", archive], check=True)
-        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
-        self.wait_agent_ready(m)
-        self.quit_app(m)
-        self.put_memory(archive)
-        m = self.run_app(ui_next=True, again=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        self.wait_memory(m, "checking")
-        return m
+        self.wait(lambda: len(self.rows(m)) == 1, "the first item to go")
+        self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
+        self.assertEqual(self.facts(), [])
+        self.wait_memory(m, "installed", 60)
+        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
-        """Items wait while memory starts, and the model changes twice. Each
+        """Items wait for an answer, and the model changes twice. Each
         runs, in order, on the one that was chosen when it was sent. They all
         share one memory: the online one gets what the local one was told."""
         server = self.stand_in()
@@ -6515,28 +6481,28 @@ class UINext(unittest.TestCase):
         self.run_item(m, "Name a flower. CALL []")
         self.use_local(m)
         self.run_item(m, "I like pine shelves. CALL []")
-        self.assertEqual((self.typed_turns(), self.chats(server)), ([], []), "this has to happen while they wait")
+        self.assertEqual((self.typed_turns(), len(self.chats(server))), ([], 1), "this has to happen while they wait")
         names = [row["name"] for row in self.rows(m)]
         self.screenshot(m, f"{self._testMethodName}-waiting")
 
-        facts = lambda: [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
-        self.wait(lambda: len(facts()) == 5, "all five to be done", 90)
-        self.assertEqual(facts(), [*(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
+        server.hold_answer.set()
+        self.wait(lambda: len(self.facts()) == 6, "all of them to be done", 90)
+        self.assertEqual(self.facts(), ["Name a lake. CALL []", *(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
                                    "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
-        self.assertEqual(len(self.chats(server)), 1)
-        self.assertIn("Name a flower", self.chats(server)[0]["body"])
+        self.assertEqual(len(self.chats(server)), 2)
+        self.assertIn("Name a flower", self.chats(server)[1]["body"])
         for wood in ("birch", "maple", "oak"):
-            self.assertIn(wood, self.chats(server)[0]["body"])
-        self.assertNotIn("pine", self.chats(server)[0]["body"], "that was sent later")
+            self.assertIn(wood, self.chats(server)[1]["body"])
+        self.assertNotIn("pine", self.chats(server)[1]["body"], "that was sent later")
         self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
         self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
-        self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
-        self.wait(lambda: len(facts()) == 6, "that one to be remembered too")
+        self.wait(lambda: len(self.chats(server)) == 3, "the next one to go online")
+        self.wait(lambda: len(self.facts()) == 7, "that one to be remembered too")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_an_item_whose_model_is_gone_stays(self):
@@ -6551,22 +6517,34 @@ class UINext(unittest.TestCase):
         self.run_item(m, "I like pine shelves. CALL []")
         m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
         status = lambda: [row["status"] or "" for row in self.rows(m)]
-        self.wait(lambda: status()[1] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
+        server.hold_answer.set()
+        self.wait(lambda: status()[2] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
         self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
-        self.assertEqual(self.chats(server), [])
+        self.assertEqual(len(self.chats(server)), 1)
         self.assertEqual([row["name"] for row in self.rows(m)],
-                         ["I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
+                         ["Name a lake. CALL []", "I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.screenshot(m, f"{self._testMethodName}-not-sent")
 
     def start_waiting(self, server) -> Marionette:
-        """The app, signed in to `server`, with memory still starting."""
+        """The app on the local model, signed in to `server`, with an item sent
+        there that isn't answered until `server.hold_answer` is set."""
         server.issues = "first-key"
-        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.wait_memory(m, "checking")
+        self.wait_memory(m, "installed", 30)
         self.sign_in(m, server, "first-key")
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        self.use_otari(m, server)
+        self.run_item(m, "Name a lake. CALL []")
+        self.wait(lambda: len(self.chats(server)) == 1, "the first item to be on its way")
+        self.use_local(m)
         return m
+
+    def facts(self) -> list:
+        """What the stand-in memory service has kept, oldest first."""
+        return [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
 
     def use_otari(self, m, server) -> None:
         self.real_click(m, "[data-testid=model-change]")
@@ -6581,22 +6559,27 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Otari" not in self.model_line(m), "the local model")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
-    def test_memory_that_never_answers(self):
-        """What's sent waits for memory only so long, then goes on without it,
-        and the line says so. Try again starts it anew."""
-        m = self.start_silent_memory()
-        agents = self.agents()
-        started = time.monotonic()
-        self.run_item(m, "I like birch spoons. CALL []")
-        self.assertEqual(self.typed_turns(), [])
-        self.wait(lambda: len(self.typed_turns()) == 1, "the message to go on without memory", 70)
-        self.assertGreater(time.monotonic() - started, 30, "it was meant to wait for memory first")
+    def test_memory_starts_on_a_second_try(self):
+        """Messages go on without it and the line says so. Try again starts
+        it, in the same agent."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.quit_app(m)
+        python = next(self.data_root.rglob("python3.12"))
+        works = python.read_text()
+        python.write_text("#!/bin/sh\nexit 1\n")
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
         self.wait_memory(m, "start")
+        agents = self.agents()
+        self.ask_scripted(m, "I like birch spoons.")
+        python.write_text(works)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installed", 30)
         self.assertEqual(self.agents(), agents, "the same agent goes on")
         self.ask_scripted(m, "I like maple bowls.")
-        self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "checking", 30)
-        self.assertNotEqual(self.agents(), agents, "another agent, which can have memory")
+        self.assertIn("I like maple bowls. CALL []", self.facts())
 
     @REAL_MEMORY
     def test_memory_download_interrupted(self):
