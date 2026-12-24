@@ -279,6 +279,15 @@ export function unbuilt(document, service, depth = 0) {
     .some(frame => frame.contentDocument && unbuilt(frame.contentDocument, service, depth + 1));
 }
 
+/** What to call a plain element that a page made into a button, as many
+ * calendars do with their days. "" for any other, or one around a lot. */
+function clickableName(acc, element) {
+  if (element.getAttribute("tabindex") === null && !acc.actionCount) return "";
+  if (element.childElementCount > 5) return "";
+  const text = plain(element.getAttribute("aria-label") || element.textContent || "").trim();
+  return text.length <= 80 ? text : "";
+}
+
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
   const shown = (text, values = hidden.values) =>
@@ -297,7 +306,8 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
   const isField = FIELDS.has(node?.localName);
   // A page can also call a field decoration. It's a field all the same.
   const given = kind === R.ROLE_DOCUMENT ? "document" : acc.computedARIARole;
-  const role = isField && FLATTENED.has(given) ? (secretField(node) ? "textbox" : node.type || "textbox") : given;
+  const label = !isField && given === "generic" && element ? clickableName(acc, element) : "";
+  const role = isField && FLATTENED.has(given) ? (secretField(node) ? "textbox" : node.type || "textbox") : label ? "clickable" : given;
   const bits = {}, extra = {};
   acc.getState(bits, extra);
   let level;
@@ -314,11 +324,12 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
   const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => node.ownerDocument.getElementById?.(id));
   const near = [NAMED_FROM_INSIDE.has(role) && node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
-  const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
+  const name = label ? shown(label, hidden.all) : FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each
   // Said whether or not anything is typed there: only that it's withheld.
-  return { role, name, value: isPrivate ? "" : value, element, field: isField && !choices,
+  return { role, name, value: isPrivate ? "" : value, element,
+    field: (isField && !choices) || (!!label && !element.childElementCount),
     states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : []),
       ...(kind === R.ROLE_DOCUMENT && node !== document && !acc.firstChild && node && holds(node) ? ["what's inside isn't shown here"] : [])] };
 }
