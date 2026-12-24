@@ -879,16 +879,18 @@ test("a reply written while its task waits for a model is sent after that task, 
   void list.run("i2");
   list.sendNext("i1", "one");
   list.sendNext("i1", "two");
+  list.sendNext("i2", "last");
   await settle();
-  assert.deepEqual([list.getSnapshot().next, prompts(), back], [{ i1: { text: "one\n\ntwo", first: false } }, [], []]);
+  const last = { text: "last", first: false };
+  assert.deepEqual([list.getSnapshot().next, prompts(), back], [{ i1: { text: "one\n\ntwo", first: false }, i2: last }, [], []]);
   list.setModelState("ready");
   await settle();
-  assert.deepEqual([prompts(), list.getSnapshot().next.i1!.first], [["a"], true]);
-  for (let i = 0; i < 2; i++) {
+  assert.deepEqual([prompts(), list.getSnapshot().next], [["a"], { i1: { text: "one\n\ntwo", first: true }, i2: last }]);
+  for (let i = 0; i < 3; i++) {
     finish("ok");
     await settle();
   }
-  assert.deepEqual([prompts(), list.getSnapshot().next, back], [["a", "one\n\ntwo", "b"], {}, []]);
+  assert.deepEqual([prompts(), list.getSnapshot().next, back], [["a", "one\n\ntwo", "b", "last"], {}, []]);
 });
 
 test("a reply waiting for a model goes back in the box if it's taken back, stopped, or no model comes", async () => {
@@ -900,6 +902,7 @@ test("a reply waiting for a model goes back in the box if it's taken back, stopp
     void list.run("i1");
     list.sendNext("i1", "more");
     await settle();
+    assert.deepEqual([list.getSnapshot().next.i1?.text, back], ["more", []], `${how}: it waits first`);
     if (how === "take back") list.takeBack("i1");
     if (how === "stop") list.stop("i1");
     if (how === "no model") answers[0]!(false);

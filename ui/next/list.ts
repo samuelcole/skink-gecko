@@ -563,7 +563,7 @@ export class TaskList {
   #lineUp(id: string): void {
     const entry = this.#next.get(id)!;
     entry.held = false;
-    entry.before = [...this.#tickets.values(), ...this.#next.values()].filter(other => other !== entry);
+    entry.before = [...this.#tickets.values(), ...[...this.#next.values()].filter(other => other !== entry && !other.held)];
     this.#set({ next: this.#line() });
     void this.#inTurn(async () => {
       if (this.#next.get(id) !== entry) return; // taken back
