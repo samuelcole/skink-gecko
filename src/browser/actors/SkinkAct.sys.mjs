@@ -104,18 +104,32 @@ function press(target, key) {
   const win = target.ownerDocument.defaultView;
   const send = type => win.windowUtils.dispatchDOMEventViaPresShellForTesting(target, new win.KeyboardEvent(type,
     { key: key === "Space" ? " " : key, code: key, keyCode: KEYS[key], bubbles: true, cancelable: true, composed: true, view: win }));
-  const before = target.value;
+  const chosen = () => target.type === "radio" ? target.checked : target.value;
+  const before = chosen();
   let handled;
   try {
     handled = !send("keydown");
-    if (!handled && ["Enter", "Space"].includes(key)) handled = !send("keypress");
+    // Radio buttons move on the second event; nothing else needs it for an arrow.
+    if (!handled && (["Enter", "Space"].includes(key) || (target.type === "radio" && key.startsWith("Arrow")))) handled = !send("keypress");
     send("keyup");
   } catch {
     return false; // it can't be sent into a component's own tree
   }
   const edits = target.localName === "textarea" ? ["Enter", "Space", "Backspace", "Delete"] : ["Space", "Backspace", "Delete"];
   const field = target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type));
-  return handled || !(field && edits.includes(key)) || target.value !== before;
+  // An arrow in a list or radio group that changed nothing didn't work either.
+  const picks = key.startsWith("Arrow") && (target.localName === "select" || target.type === "radio");
+  const wrote = target.isContentEditable && ["Enter", "Space", "Backspace", "Delete"].includes(key);
+  if (wrote) return handled; // only the page's own code could have acted on it
+  return handled || !((field && edits.includes(key)) || picks) || chosen() !== before;
+}
+
+/** Replaces what a rich text box holds, as execCommand does for a page's own toolbar. */
+function write(target, text) {
+  const { ownerDocument: doc } = target;
+  doc.getSelection().selectAllChildren(target);
+  const plain = value => value.replace(/\s+/g, " ").trim();
+  return doc.execCommand(text ? "insertText" : "delete", false, text) && plain(target.innerText) === plain(text);
 }
 
 /**
@@ -143,8 +157,10 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   if (refused) return no(refused);
   const target = used(el);
   if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
-  if (!inSight(el)) return no("covered");
-  const box = el.getBoundingClientRect();
+  // A checkbox drawn by its label is clicked there, as a person would.
+  const shown = inSight(el) ? el : step.do === "click" && [...(target.labels ?? [])].find(inSight);
+  if (!shown) return no("covered");
+  const box = shown.getBoundingClientRect();
   const x = box.left + box.width / 2, y = box.top + box.height / 2;
   const hit = el.getRootNode().elementFromPoint(x, y);
   // Whatever is under the pointer has to be what was judged.
@@ -153,12 +169,13 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   acting(true);
   try {
     if (step.do === "click") {
-      for (const type of ["mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
+      for (const type of ["mousemove", "mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
       return { ok: true };
     }
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.
     if (step.do === "type") {
+      if (target.isContentEditable) return write(target, step.text) ? { ok: true } : no("failed");
       if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type)))) return no("not_text");
       target.setUserInput(step.text); // as Firefox's own autofill does
       // Firefox sends this for an input that isn't focused, but not for a textarea.
