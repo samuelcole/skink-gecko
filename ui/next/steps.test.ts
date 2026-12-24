@@ -4,8 +4,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ToolCallView } from "../src/agent/task.ts";
-import { eachStep, sortSteps, summary } from "./steps.ts";
+import type { TaskView, ToolCallView, TurnView } from "../src/agent/task.ts";
+import { eachStep, sortSteps, summary, underWay } from "./steps.ts";
 
 let id = 0;
 const call = (title: string, over: Partial<ToolCallView> = {}): ToolCallView => ({ id: `tool-${id++}`, title: `pages__${title}`, kind: "other", status: "completed", ...over });
@@ -93,4 +93,16 @@ test("the call has its own line while it's under way, or when nothing else says 
   assert.deepEqual(lines(act(["completed"])), ["Step 1"]);
   assert.deepEqual(lines(act(["completed", "skipped"], { status: "failed", permission: "denied" })), ["Step 1", "Step 2"]);
   assert.deepEqual(lines(act([])), ["Clicking “Pay”"]);
+});
+
+test("what's under way is said in the words of its step", () => {
+  const view = (over: Partial<TurnView>, status: TaskView["status"] = "running"): TaskView => ({ identifier: "i1", status, turns: [{ question: "q", text: "", toolCalls: [], ...over }] });
+  assert.equal(underWay({ identifier: "i1", status: "idle", turns: [] }), "Starting…");
+  assert.equal(underWay(view({})), "Starting…");
+  const search = call("web_search", { step: "Searched the web" });
+  assert.equal(underWay(view({ toolCalls: [search] }, "idle")), "Starting…", "a turn that's over isn't this one");
+  assert.equal(underWay(view({ toolCalls: [search] })), "Searched the web");
+  const opening = call("webpane_open", { status: "pending", step: "Opening oakhill.example" });
+  assert.equal(underWay(view({ toolCalls: [opening, search] })), "Opening oakhill.example");
+  assert.equal(underWay(view({ text: "Oak Hill" })), "Answering…");
 });

@@ -1107,6 +1107,40 @@ test("a reply the agent never answers for is unsent until it fails", async () =>
   assert.deepEqual(list.unsent(), {});
 });
 
+test("handing the page back leaves no unsent words, wherever it waits", async () => {
+  const { list, finish } = fakeAgent([{ text: "a", sessionId: "s8" }, { text: "b", sessionId: "s9" }], "loading");
+  await list.start();
+  void list.handBack("i1");
+  assert.deepEqual([list.getSnapshot().modelWaiting, list.unsent()], [["i1"], {}], "for the model");
+  list.setModelState("ready");
+  await settle();
+  void list.handBack("i2");
+  assert.deepEqual([list.getSnapshot().queued, list.unsent()], [["i2"], {}], "behind another task");
+  finish("ok");
+  await Promise.resolve();
+  assert.deepEqual(list.unsent(), {});
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", {}]);
+});
+
+test("handing the page back isn't something the person typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "compare them" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  finish("One.");
+  await settle();
+  void list.handBack("i1");
+  void list.handBack("i1"); // pressed twice
+  await settle();
+  finish("Two.");
+  await settle();
+  void list.run("i1", "Handed back the page");
+  await settle();
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => [m.params.typed, m.params.handBack]),
+    [[false, undefined], [false, true], [true, undefined]]);
+});
+
 const walden = { text: "What's Walden about?", state: "archived" as const, sessionId: "s9", finished_at: "2026-12-02T10:00:00Z" };
 const names = (items: Item[]) => items.map(item => item.text);
 

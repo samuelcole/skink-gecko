@@ -44,9 +44,13 @@ export interface ListState {
   runErrors: Record<string, string>;
 }
 
+/** Pressed, not written: "Hand back", by the page. */
+const HAND_BACK = Symbol("hand back");
+type FollowUp = string | typeof HAND_BACK;
+
 export interface ModelWaitingEntry {
   id: string;
-  followUp: string | undefined;
+  followUp: FollowUp | undefined;
   choice: number;
   resolve(sent: Sent): void;
 }
@@ -65,15 +69,16 @@ export interface HeldEntry extends ModelWaitingEntry {
   giveUp(): void;
 }
 
-function wordsOf(replies: [string, string | undefined][]): Record<string, string> {
+/** Only what was written: handing the page back isn't words. */
+function wordsOf(replies: [string, FollowUp | undefined][]): Record<string, string> {
   const words: Record<string, string> = {};
-  for (const [id, text] of replies) if (text) words[id] = putBack(words[id] ?? "", text);
+  for (const [id, text] of replies) if (typeof text === "string" && text) words[id] = putBack(words[id] ?? "", text);
   return words;
 }
 
 /** The replies among what one agent's list left for the next, by item id. */
 export function unsentIn(held: HeldEntry[]): Record<string, string> {
-  return wordsOf(held.flatMap(({ id, followUp, next }): [string, string | undefined][] => [[id, followUp], [id, next?.text]]));
+  return wordsOf(held.flatMap(({ id, followUp, next }): [string, FollowUp | undefined][] => [[id, followUp], [id, next?.text]]));
 }
 
 /** Whether an item waits for the person: it's open, and Skink isn't on it,
@@ -130,7 +135,7 @@ export class TaskList {
   #chain: Promise<unknown> = Promise.resolve();
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
-  #tickets = new Map<string, { giveUp(): void; text: string | undefined }>();
+  #tickets = new Map<string, { giveUp(): void; text: FollowUp | undefined }>();
   // The same for what's in `next`, with what was in the line before it.
   // `answered`: the answer before it came while the item wasn't open.
   // `held`: its item still waits for the model, so it has no place yet.
@@ -565,7 +570,7 @@ export class TaskList {
    * model already is left alone. While the model is still loading, this
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
-  run(id: string, followUp?: string, choice = this.#choice): Promise<Sent> {
+  run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
@@ -584,6 +589,12 @@ export class TaskList {
     return this.#enqueue(id, followUp, choice);
   }
 
+  /** Gives the page back to Skink, which goes on with what it left: see
+   * `TurnView.handBack`. */
+  handBack(id: string): Promise<Sent> {
+    return this.run(id, HAND_BACK);
+  }
+
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
   chose(choice: number): void {
@@ -596,9 +607,9 @@ export class TaskList {
     }
   }
 
-  #enqueue(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
+  #enqueue(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
     // Settles at Stop, not when its turn would have come.
-    const ticket = { giveUp: () => {}, text: followUp };
+    const ticket: { giveUp(): void; text: FollowUp | undefined } = { giveUp: () => {}, text: followUp };
     const stopped = new Promise<null>(resolve => {
       ticket.giveUp = () => resolve(null);
     });
@@ -663,9 +674,9 @@ export class TaskList {
   unsent(): Record<string, string> {
     return wordsOf([
       ...(this.#sending ? [[this.#sending.id, this.#sending.text] as [string, string]] : []),
-      ...[...this.#tickets].map(([id, { text }]): [string, string | undefined] => [id, text]),
-      ...this.#modelWaitingEntries.map(({ id, followUp }): [string, string | undefined] => [id, followUp]),
-      ...[...this.#next].map(([id, { text }]): [string, string | undefined] => [id, text]),
+      ...[...this.#tickets].map(([id, { text }]): [string, FollowUp | undefined] => [id, text]),
+      ...this.#modelWaitingEntries.map(({ id, followUp }): [string, FollowUp | undefined] => [id, followUp]),
+      ...[...this.#next].map(([id, { text }]): [string, FollowUp | undefined] => [id, text]),
     ]);
   }
 
@@ -680,14 +691,16 @@ export class TaskList {
   }
 
   /** One turn, once it's an item's place in the line. */
-  async #work(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
-    this.#sending = followUp === undefined ? null : { id, text: followUp };
+  async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
     let prompted = false;
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
-      const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      const handBack = followUp === HAND_BACK;
+      // The words are for the model: the conversation doesn't show them.
+      const text = handBack ? "Handed back the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -697,8 +710,8 @@ export class TaskList {
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
       prompted = !this.#client.closed;
-      const typed = followUp !== undefined || this.#typed.get(id) === text;
-      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
+      const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
+      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) });
     });
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
