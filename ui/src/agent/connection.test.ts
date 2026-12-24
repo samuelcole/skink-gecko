@@ -194,6 +194,42 @@ test("answering a permission request with allow=false sends the deny option", ()
   });
 });
 
+test("a message written instead of an answer is a Deny with a mark on it, so an agent that doesn't know the mark does nothing", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const ask = (id: string) =>
+    fake.deliverRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "session/request_permission",
+        params: { sessionId: "s", toolCall: { toolCallId: "c" }, options: [{ optionId: "allow" }, { optionId: "deny" }] },
+      }),
+    );
+  ask("req-8");
+  assert.equal(client.answerPermission("req-8", "replied"), true);
+  assert.deepEqual(fake.sent.at(-1), {
+    jsonrpc: "2.0",
+    id: "req-8",
+    result: { outcome: { outcome: "selected", optionId: "deny" }, _meta: { skink: { replied: true } } },
+  });
+  // Allow was pressed first: that's the answer, and the message waits its turn.
+  ask("req-9");
+  client.answerPermission("req-9", true);
+  assert.equal(client.answerPermission("req-9", "replied"), false);
+  assert.equal(fake.sent.length, 2);
+});
+
+test("a call that ended with a message instead of an answer is shown, not dropped", () => {
+  const fake = createFakeTransport();
+  const client = new AcpClient(fake.transport);
+  const seen: unknown[] = [];
+  client.onSessionUpdate((_, update) => seen.push(update));
+  const update = { sessionUpdate: "tool_call_update", toolCallId: "c", status: "failed", _meta: { skink: { permission: "replied" } } };
+  fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update } }));
+  assert.deepEqual(seen, [update]);
+});
+
 test("answering an unknown or already-answered requestId is a silent no-op, reported through the return value", () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);

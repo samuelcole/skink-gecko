@@ -82,6 +82,8 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
       usedAt = Date.now();
+      this.#unshow?.();
+      this.#unshow = null;
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
   }
@@ -244,6 +246,18 @@ export class SkinkPageChild extends JSWindowActorChild {
     win.dispatchEvent(new win.CustomEvent("skink-permissions-ready"));
   }
 
+  /** Runs something that switches accessibility on, and lets go of it after. */
+  async #withAccessibility(run) {
+    const request = cleanUp(this.contentWindow.windowUtils);
+    const accessibility = letGoOfAccessibility();
+    accessibility.reading();
+    try {
+      return await run();
+    } finally {
+      accessibility.done(request);
+    }
+  }
+
   async receiveMessage({ name, data }) {
     // Embedded documents report takeover only. Inspection and input stay
     // on the top-level HTTP(S) page.
@@ -284,16 +298,34 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const request = cleanUp(this.contentWindow.windowUtils);
-        const accessibility = letGoOfAccessibility();
-        accessibility.reading();
-        try {
-          const read = await readOutline(doc, { withRefs: false });
-          return read && { outline: read.outline, stopped: read.stopped };
-        } finally {
-          accessibility.done(request);
-        }
+        const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef }));
+        if (!read) return null;
+        // Never used again: a ref from an older read finds nothing, not something else.
+        this.#nextRef += read.refs.size;
+        this.#outlined = new Map([...read.refs].map(([ref, { el }]) => [ref, el]));
+        return { outline: read.outline, stopped: read.stopped };
       }
+      case "Skink:ActTargets": {
+        const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
+      }
+      case "Skink:ActStep": {
+        const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        const epoch = this.#inputEpoch, stops = this.#stops;
+        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
+      }
+      case "Skink:ActShow": {
+        const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        this.#unshow?.();
+        this.#unshow = null;
+        const els = (data.refs ?? []).map(ref => this.#outlined.get(ref)).filter(el => el?.isConnected);
+        if (els.length) this.#unshow = outline(els, data.mayScroll === true);
+        return null;
+      }
+      case "Skink:ActStop":
+        this.#stops++;
+        return null;
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
@@ -344,6 +376,10 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   #refs = new Map();
+  #outlined = new Map(); // ref -> element, from the latest webpane_snapshot
+  #nextRef = 1;
+  #unshow = null; // takes the outlines of an open question away
+  #stops = 0; // steps begun before the last one are given up
   #inputEpoch = 0;
 
   #describe(el) {

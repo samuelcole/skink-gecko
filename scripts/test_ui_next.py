@@ -349,7 +349,7 @@ MODEL_STEP = 120
 # Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, threading, time, urllib.request
+import json, os, select, sys, threading, time, urllib.parse, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -370,10 +370,12 @@ items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.j
 item_seq = 0
 said = {}
 pages = {}
-def use(name, args):
+def use(name, args, typed=None):
+    # As the real agent does: an address that's in the message was typed.
+    if typed is None: typed = urllib.parse.urlsplit(args.get("url") or "").netloc in line
     server = pages[sid]
     headers = {"Content-Type": "application/json", **{h["name"]: h["value"] for h in server["headers"]}}
-    for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args})):
+    for method, params in (("tools/list", {}), ("tools/call", {"name": name, "arguments": args, "_meta": {"skink": {"typed": typed}}})):
         call = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
         ask = lambda call: urllib.request.urlopen(urllib.request.Request(server["url"], json.dumps(call).encode(), headers), timeout=20).read()
         got = []
@@ -391,11 +393,18 @@ def use(name, args):
 def open_page(url): use("webpane_open", {"url": url})
 def use_tools(calls):
     # Each call is announced as the real agent does, with its own words for it.
-    for i, (name, args) in enumerate(calls):
+    for i, (name, args, *typed) in enumerate(calls):
+        if name in ("wait", "turn"):  # not a call: time passes, or a test changes something meanwhile
+            if name == "wait": time.sleep(args)
+            else:
+                with open(data + "/turn", "w") as f: f.write(args)
+                while os.path.exists(data + "/turn"): time.sleep(0.05)
+            with open(data + "/used", "a") as f: f.write(json.dumps({"failed": False, "text": ""}) + "\\n")
+            continue
         call = f"tool-{n}-{i}"
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": "pages__" + name,
                 "toolCallId": call, "rawInput": args, "_meta": {"skink": {"step": f"Doing step {i}"}}})
-        got = use(name, args)
+        got = use(name, args, *typed)
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
                 "_meta": {"skink": {"step": f"Did step {i}"}}})
@@ -486,7 +495,7 @@ while True:
         asking = False
         open(data + "/reply", "w").write(line)
         task(status="running")
-        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "denied"}}})
+        update({"sessionUpdate": "tool_call_update", "status": "failed", "toolCallId": call, "_meta": {"skink": {"permission": "replied" if m["result"].get("_meta") else "denied"}}})
         task(status="idle", stopReason="end_turn")
         out(id=turn, result={"stopReason": "end_turn"})
 """
@@ -887,17 +896,22 @@ class LooksUp(StandIn):
 
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
-    opens a page, or says something."""
+    opens a page, calls a tool (its name and arguments), or says something. An
+    entry can be a function that makes one from the messages so far."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
             return super().do_POST()
         self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
+        if callable(step):
+            step = step(json.loads(self.server.requests[-1]["body"])["messages"])
         delta = {"content": step}
-        if step.startswith("http"):
+        if isinstance(step, str) and step.startswith("http"):
+            step = ("webpane_open", {"url": step})
+        if isinstance(step, tuple):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
-                                     "function": {"name": "pages__webpane_open", "arguments": json.dumps({"url": step})}}]}
+                                     "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
@@ -2146,6 +2160,71 @@ class UINext(unittest.TestCase):
         (self.data_root / "go").touch()
         self.wait(lambda: self.rows(m) == [], "the task to leave once it has stopped")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skinks_click_opens_no_local_address(self):
+        """Firefox takes what a click leads to for the person's doing. After
+        Skink's click a page can't go to an address on this computer, also a
+        few seconds later. After the person's own click it can."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site = self.pages_server(folder, "shop.example.com")
+        secret = f"http://127.0.0.1:{self.public_prefs['network.proxy.http_port']}/secret.html"
+        (folder / "secret.html").write_text("<!doctype html><title>Local</title><h1>Local</h1>")
+        (folder / "index.html").write_text(f"""<!doctype html><title>Shop</title><h1>Your basket</h1>
+            <button style="position:fixed;inset:100px 0 0 0;width:100%" onclick="setTimeout(() => location = '{secret}', 3000)">Continue</button>""")
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs=self.public_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        call = lambda name, args: "CALL " + json.dumps([dict(name=f"pages__{name}", arguments=args)])
+        asked = lambda: any(path.startswith("/secret") for path in self.requests)
+        self.run_item(m, "Open it. " + call("webpane_open", dict(url=site + "/index.html")))
+        self.wait(lambda: showing() == site + "/index.html" and idle(), "the shop")
+        self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([
+            dict(name="pages__webpane_snapshot", arguments={}),
+            dict(name="pages__webpane_act", arguments=dict(actions=[
+                dict(ref="e2", do="click", why="You asked", happens="It goes on", effect="none")]))]) + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')"), "the question")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(idle, "the click")
+        time.sleep(5)
+        self.assertEqual((showing(), asked()), (site + "/index.html", False), "Skink's click led to an address on this computer")
+        m.execute_script("""
+            const {left, top, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousemove", "mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, left + width / 2, top + height / 2 + 40, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: showing() == secret, "the person's own click to get through", timeout=15)
+
+    def test_writing_back_closes_the_question(self):
+        """A message written while a question is up closes it, with nothing
+        done, and is what Skink reads next. The words in another box don't."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        turns = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=turn]")].map(t => [
+                t.querySelector("[data-testid=turn-question]")?.textContent, t.querySelector("[data-testid=turn-text]")?.textContent ?? ""])""")
+        self.run_item(m, "hold a place")
+        self.wait(asks, "the question")
+        # Half a message is no answer.
+        self.real_type(m, "[data-testid=composer-input]", "say the blue one")
+        time.sleep(0.5)
+        self.assertTrue(asks(), "the question waits while you write")
+        self.assertFalse((self.data_root / "reply").exists(), "nothing was answered yet")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: not asks(), "the question to go")
+        self.wait(lambda: len(turns()) == 2 and turns()[1][1].strip() == "the blue one", "the answer to what was written")
+        answer = json.loads((self.data_root / "reply").read_text())["result"]
+        self.assertEqual(answer, {"outcome": {"outcome": "selected", "optionId": "deny"}, "_meta": {"skink": {"replied": True}}})
+        self.assertEqual([asked for asked, _ in turns()], ["hold a place", "say the blue one"])
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "")
+        call = m.execute_script("return document.querySelector('[data-testid=tool-call]')?.dataset.permission")
+        self.assertEqual(call, "replied", "the call that was left says why")
+        shown = m.execute_script("return getComputedStyle(document.querySelector('[data-testid=tool-call]'), '::after').content")
+        self.assertIn("you wrote instead", shown, "nothing failed")
+
     def test_a_reply_while_skink_works_is_sent_next(self):
         """Return while Skink is busy doesn't make you wait: the words go to
         the end of the conversation, quiet, and are sent when it's done. Take
@@ -2768,6 +2847,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.filePath") == "/a.html", "the page itself")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Skink to be done opening it")
         go = lambda url: m.execute_script("""
+            // The person's own doing, not Skink's: some of these are local.
+            const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.release(window.skinkPaneHost.selected());
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
                 { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
         """, script_args=[url])
@@ -5731,13 +5813,19 @@ class UINext(unittest.TestCase):
         return (m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") or "").strip()
 
-    def pages_server(self, folder: Path) -> str:
-        """Serves `folder`, with a check-you're-human page at /check."""
+    def pages_server(self, folder: Path, name: str = None) -> str:
+        """Serves `folder`, with a check-you're-human page at /check.
+
+        name: a made-up public address for it, for pages that Skink finds by
+        itself: it opens none on this computer that the person didn't give.
+        Start the app with extra_prefs=self.public_prefs."""
         class Handler(SimpleHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
+                if self.path.startswith("http://"):  # asked for through the proxy
+                    self.path = urlsplit(self.path)._replace(scheme="", netloc="").geturl()
                 requests.append(self.path)
                 if self.path == "/slow.html":
                     # Set before the wait, not after: a browser's own
@@ -5780,6 +5868,10 @@ class UINext(unittest.TestCase):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
+        if name:
+            self.public_prefs = {"network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+                                 "network.proxy.http_port": server.server_port, "dom.security.https_first": False}
+            return f"http://{name}"
         return f"http://127.0.0.1:{server.server_port}"
 
     def pointed(self, m: Marionette) -> dict:
@@ -5877,8 +5969,8 @@ class UINext(unittest.TestCase):
         self.assertRegex(shop["text"], r'checkbox "Keep me signed in" \[checked=false\] \[required\]')
         # Every private field is named, the ones in the frame too, and none says more.
         for name in ("Password", "Card", "Shown", "Expiry", "Number", "Inner", "Inner card"):
-            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]$')
-        for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words", "[ref="):
+            self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]( \[ref=e\d+\])?$')
+        for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words"):
             self.assertNotIn(never, shop["text"])
         # A page this small gives Firefox no reason to clean up: Skink asks it to.
         self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=60)
@@ -5927,6 +6019,643 @@ class UINext(unittest.TestCase):
         time.sleep(3)
         self.assertTrue(listening(), "a read must not switch off somebody's screen reader")
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_clicks_and_types_within_the_limits(self):
+        """The whole way from a model's call to the page: what's allowed, what
+        asks and what's refused, at each limit, in the shipped agent's code."""
+        posted = []
+
+        class Library(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><title>Library</title><h1>Your visit</h1><button onclick='n.value++'>Next</button>"
+                           "<output id=n></output><label>Search <input id=q></label>"
+                           "<form method=post><button>Place hold</button></form>")
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                posted.append(self.path)
+                self.reply("<!doctype html><title>Held</title><h1>On hold</h1><label>Password <input id=p type=password></label>")
+
+            def reply(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Library))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before, text = len(said()), words + " CALL " + json.dumps(calls)
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        def answer(yes):
+            before = len(said())
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        def page(message, data=None):
+            return m.execute_async_script("""
+                const [message, data, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data).then(done, e => done(String(e)));
+            """, [message, data or {}])
+
+        def act(name, do="click", **more):
+            """The call a model would make after reading the page."""
+            outline = page("Skink:Outline")["outline"]
+            ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(ref, outline)
+            return dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                dict(ref=ref[1], do=do, why="To carry on", happens="It goes on", effect="none"), **more)]))
+
+        def value(selector):
+            return m.execute_async_script("""
+                const [selector, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript("return document.querySelector(arguments[0]).value", [selector], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [selector])
+
+        def limit(level):
+            """What the person chose for this site, as it's saved. None is the usual, Ask me first."""
+            folder = self.data_root / "service/native/permissions"
+            folder.mkdir(parents=True, exist_ok=True)
+            acting = dict(ceiling=3, origins={origin: level} if level else {})
+            (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={}, acting=acting)))
+            os.replace(folder / "new", folder / "grants.json")
+
+        # Ask me first: a no does nothing, a yes does it once.
+        ask("Open it.", dict(name="pages__webpane_open", arguments=dict(url=origin + "/")))
+        ask("Go on.", act("Next"))
+        self.assertTrue(asks(), said())
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        answer(False)
+        self.assertEqual(value("#n"), "")
+        ask("Go on.", act("Next"))
+        self.assertEqual(value("#n"), "", "it clicked before the answer")
+        answer(True)
+        self.assertEqual(value("#n"), "1")
+
+        # You drive: refused, without a question.
+        limit(dict(ceiling=1, useAsDefault=False))
+        ask("Go on.", act("Next"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#n"), "1")
+
+        # Do it for me isn't offered in this window: saved by the old one, it still asks.
+        limit(dict(ceiling=4, useAsDefault=True))
+        ask("Go on.", act("Next"))
+        self.assertTrue(asks(), "a level saved in the old window let it act unasked")
+        self.assertEqual(value("#n"), "1")
+        answer(True)
+        self.assertEqual(value("#n"), "2")
+        ask("Look for ferns.", act("Search", "type", text="ferns"))
+        self.assertTrue(asks())
+        self.assertEqual(value("#q"), "")
+        answer(True)
+        self.assertEqual(value("#q"), "ferns")
+
+        # The person uses the page partway through a list: the rest is left to them, and Skink says so.
+        many = act("Next")
+        many["arguments"]["actions"] *= 8
+        before = len(said())
+        self.real_type(m, "[data-testid=composer-input]", "Press it eight times. CALL " + json.dumps([many]) + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "one question for the list")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: int(value("#n")) >= 4, "it to be partway", timeout=30)
+        page("Skink:SimUser")
+        self.wait(lambda: len(said()) > before and idle(), "the turn to end", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-left")
+        done = int(value("#n"))
+        self.assertLess(done, 10, "it went on after the person used the page")
+        time.sleep(1.5)
+        self.assertEqual(int(value("#n")), done, "it stopped when it said so")
+        self.assertIn("to you.", said()[-1])
+        # Writing again hands it back.
+        ask("Go on.", act("Next"))
+        answer(True)
+        self.assertEqual(int(value("#n")), done + 1)
+
+        ask("Hold it.", act("Place hold"))
+        self.assertTrue(asks(), "a form that sends must ask, whatever the person allows")
+        self.assertEqual(posted, [])
+        answer(True)
+        self.wait(lambda: posted == ["/"], "the form to be sent")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Held", "the next page")
+
+        # Never into a password field, and no question about it either.
+        ask("Sign in.", act("Password", "type", text="made-up"))
+        self.assertFalse(asks())
+        self.assertEqual(value("#p"), "")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_on_pages_as_they_really_are(self):
+        """At the usual limit: everything it would type is shown first, a
+        sign-in page's secrets are left to the person, a no lasts until they
+        write again, and a banner or a page that redraws itself never makes it
+        press the wrong thing."""
+        did = []
+        pages = {
+            "/form": "<section><h1>Write to us</h1><label>Message <textarea id=t></textarea></label><button type=button onclick=\"tell('send@' + Date.now())\">Send it</button></section>",
+            "/sign-in": "<h1>Welcome back</h1><p>Sign in to continue</p><form method=post action=/did><label>Email or phone <input id=e name=e autocomplete=username></label>"
+                        "<label>Password <input id=p type=password name=p autocomplete=current-password></label><label>6-digit code <input id=c inputmode=numeric autocomplete=one-time-code></label>"
+                        "<label>Card number <input id=n autocomplete=cc-number></label><button>Sign in</button></form>",
+            "/banner": "<h1>Today</h1><button onclick=\"tell('more')\">Show more</button><div style='position:fixed;inset:0;background:#fffc'><p>We value your privacy</p>"
+                       "<button onclick=\"tell('accept all')\">Accept all</button><button onclick=\"tell('only needed')\">Only what's needed</button></div>",
+            # Many a chat: it sends on Enter, doesn't say it took the key, and empties its box a moment later.
+            "/chat": "<h1>Fern</h1><div id=b contenteditable role=textbox aria-label=Reply style='border:1px solid;min-height:40px'>On my way</div>"
+                     "<script>b.onkeydown = e => { if (e.key === 'Enter') setTimeout(() => { tell('said ' + b.textContent.trim()); b.textContent = ''; }, 150); }</script>",
+            # Another takes its box away as it sends.
+            "/note": "<h1>Fern</h1><div id=b contenteditable role=textbox aria-label=Reply style='border:1px solid;min-height:40px'>On my way</div>"
+                     "<script>b.onkeydown = e => { if (e.key === 'Enter') { tell('said ' + b.textContent.trim()); b.remove(); } }</script>",
+            # As a live page does: every row is made again, and they change places.
+            "/redraws": "<h1>Scores</h1><div id=r></div><script>let n = 0; const draw = () => { n++; const names = n % 2 ? ['Follow', 'Buy tickets'] : ['Buy tickets', 'Follow'];"
+                        "r.innerHTML = names.map(x => `<p><button onclick=\"tell('${x}')\">${x}</button></p>`).join(''); }; draw(); setInterval(draw, 700)</script>",
+        }
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><meta charset=utf-8><title>Made up</title><script>const tell = what => navigator.sendBeacon('/did', what)</script>" + pages.get(self.path, ""))
+
+            def do_POST(self):
+                did.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+                self.reply("<title>Sent</title>")
+
+            def reply(self, body):
+                body = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        question = lambda: js("return document.querySelector('[data-testid=page-question]')?.innerText")
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: js("return [...document.querySelectorAll('[data-testid=turn]')].map(t => t.innerText)")
+
+        def page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        def refs(*names):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            found = [re.search(rf'"{re.escape(name)}".*\[ref=(e\d+)\]', outline) for name in names]
+            self.assertTrue(all(found), outline)
+            return [ref[1] for ref in found]
+
+        def step(ref, do="click", **more):
+            return dict(dict(ref=ref, do=do, why="You asked for it", happens="It goes on", effect="none"), **more)
+
+        def send(words, *calls):
+            before = len(turns())
+            text = words + " CALL " + json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: question() or (len(turns()) > before and idle()), "a question or the end", timeout=30)
+
+        def answer(yes):
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not question() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.8)
+
+        def visit(path):
+            before = js("return document.querySelectorAll('[data-testid=turn-text]').length")
+            send("Open it.", ("webpane_open", dict(url=origin + path)))
+            self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + path and idle(), "the page", timeout=30)
+            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn-text]').length") > before, "its answer")
+
+        # All of it, line for line, before anything is typed. It can be read to the end.
+        visit("/form")
+        letter = "Hello,\n\nthe tap on the second floor has been dripping since Monday. " + "It drips all night. " * 40 + "\nThank you, THE VERY END"
+        send("Write it.", ("webpane_act", dict(actions=[step(refs("Message")[0], "type", text=letter)])))
+        shown = question()
+        self.screenshot(m, f"{self._testMethodName}-long")
+        flat = lambda text: re.sub(r"\s+", " ", text)
+        self.assertIn(flat(letter), flat(shown))
+        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertIn("More below", shown)
+        reach = js("""
+            const question = document.querySelector("[data-testid=page-question]"), walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
+            let node, last; while ((node = walk.nextNode())) if (node.data.includes("THE VERY END")) last = node;
+            const at = last.data.indexOf("THE VERY END"), range = document.createRange(); range.setStart(last, at); range.setEnd(last, at + 12);
+            last.parentElement.scrollIntoView({block: "end"});
+            const r = range.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const allow = document.querySelector("[data-testid=permission-allow]").getBoundingClientRect();
+            return [!!hit && question.contains(hit), allow.bottom <= innerHeight && allow.top >= 0];
+        """)
+        self.wait(lambda: "More below" not in question(), "nothing more to be below")
+        self.assertTrue(js("""
+            const p = document.querySelector("[data-testid=page-question] p").getBoundingClientRect(), box = document.querySelector(".skink-permission-scroll").getBoundingClientRect();
+            return p.top >= box.top - 1 && p.bottom <= box.bottom + 1;
+        """), "where it goes stays in view")
+        self.screenshot(m, f"{self._testMethodName}-long-end")
+        self.assertEqual(reach, [True, True], "the end can be read, and Allow stays in reach")
+        self.assertEqual(page("return document.getElementById('t').value"), "")
+        answer(True)
+        self.assertEqual(page("return document.getElementById('t').value"), letter)
+
+        # Its secrets are the person's, and it says so. The rest it can do.
+        visit("/sign-in")
+        email, secret, code, card = refs("Email or phone", "Password", "6-digit code", "Card number")
+        send("Sign me in.", ("webpane_act", dict(actions=[step(email, "type", text="reader@example.test"), step(secret, "type", text="made-up"),
+                                                          step(code, "type", text="123456"), step(card, "type", text="4111")])))
+        self.assertIsNone(question(), "nothing to say yes to")
+        said = flat(turns()[-1])
+        self.screenshot(m, f"{self._testMethodName}-sign-in")
+        self.assertIn("Skink never types passwords, codes or card numbers", said)
+        for name in ("Password", "6-digit code", "Card number"):
+            self.assertIn(f"“{name}”", said)
+        self.assertEqual(page("return ['e', 'p', 'c', 'n'].map(id => document.getElementById(id).value)"), ["", "", "", ""])
+        self.assertEqual(did, [])
+
+        # A box left empty is said to the AI once, and to the person when it goes on anyway.
+        visit("/form")
+        press = step(refs("Send it")[0])
+        send("Send it.", ("webpane_act", dict(actions=[press])), ("webpane_act", dict(actions=[press])))
+        self.assertIn("Still empty: “Message”.", flat(question()))
+        self.screenshot(m, f"{self._testMethodName}-empty")
+        answer(False)
+        self.assertEqual(did, [])
+
+        # A no holds for whatever is tried next in that answer.
+        visit("/form")
+        press = step(refs("Send it")[0])
+        send("Go on.", ("webpane_act", dict(actions=[press])), ("webpane_act", dict(actions=[press])), ("set_site_level", dict(level="act_on_own", reason="to go on")))
+        answer(False)
+        self.assertIsNone(question())
+        self.assertEqual(did, [])
+
+        # Sent, though nothing showed it yet: it may not be called undone, or it goes out twice.
+        for path in ("/chat", "/note"):
+            visit(path)
+            send("Send it.", ("webpane_act", dict(actions=[step(refs("Reply")[0], "press", key="Enter", effect="sends")])))
+            answer(True)
+            self.assertEqual(did, ["said On my way"])
+            self.screenshot(m, f"{self._testMethodName}-{path[1:]}")
+            self.assertNotIn("Nothing was done", flat(turns()[-1]))
+            self.assertIn("Skink couldn't tell whether that worked.", flat(turns()[-1]))
+            did.clear()
+
+        # What's under a banner isn't pressed, and neither is the banner.
+        visit("/banner")
+        send("Go on.", ("webpane_act", dict(actions=[step(refs("Show more")[0])])))
+        answer(True)
+        self.assertEqual(did, [])
+        self.screenshot(m, f"{self._testMethodName}-banner")
+        self.assertIn("Skink couldn't press “Show more”. Nothing was done.", flat(turns()[-1]))
+
+        # Stop holds for a step that was already on its way.
+        visit("/form")
+        folder = self.data_root / "service/native/permissions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={}, acting=dict(ceiling=3, origins={origin: dict(ceiling=4, useAsDefault=True)}))))
+        os.replace(folder / "new", folder / "grants.json")
+        before = len(turns())
+        press = step(refs("Send it")[0])
+        self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[press] * 8))]) + Keys.ENTER)
+        self.wait(lambda: question() or len(did) >= 2, "a question, or it to be under way", timeout=30)
+        if question():  # "Do it for me" isn't offered in this window, whatever was saved
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
+        time.sleep(0.6)  # A press right after the button changes isn't meant for Stop.
+        self.wait(lambda: len(did) >= 2, "it to be under way", timeout=30)
+        js("""window.stoppedAt = 0; document.addEventListener("click", e => { if (e.target.closest("[data-testid=item-stop]")) window.stoppedAt = Date.now(); }, {capture: true, once: true})""")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: idle() or js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "cancelled", "it to stop", timeout=30)
+        time.sleep(1.5)
+        # The page's own clock, which is the window's too. A press and Stop can cross by a hair.
+        late = [int(what.split("@")[1]) - js("return window.stoppedAt") for what in did]
+        self.assertLess(max(late), 60, f"a press came after Stop: {late}")
+        did.clear()
+        (folder / "grants.json").unlink()
+
+        # Its buttons are never the ones that were shown, and they swap places.
+        visit("/redraws")
+        for _ in range(4):
+            send("Go on.", ("webpane_act", dict(actions=[step(refs("Follow")[0])])))
+            if question():
+                answer(True)
+        self.assertNotIn("Buy tickets", did)
+        self.screenshot(m, f"{self._testMethodName}-redraws")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_question_says_which_button(self):
+        """Several with one name are told apart in words, and outlined on the
+        page only while their own task's question is open."""
+        did = []
+        row = lambda words, what: f"<li>{words} <button onclick=\"navigator.sendBeacon('/did', '{what}')\">Remove</button></li>"
+        style = "<style>body{font:16px sans-serif;margin:24px}li{margin:14px 0}</style>"
+        pages = {
+            "/basket": style + "<h1>Your basket</h1><ul>" + row("<b>Blue tent</b>, two people, $40", "tent") + row("<b>Camp stove</b>, $25", "stove") + "</ul>",
+            "/twins": style + "<style>html{background:#111;color:#eee}</style><h1>Your basket</h1><ul>" + row("Blue tent, $40", "one") + row("Blue tent, $40", "two") + "</ul>",
+            "/far": style + "<h1>Your basket</h1><ul>" + row("Blue tent", "near") + "<li style='height:2500px'>Gap</li>" + row("Camp stove", "far") + "</ul>",
+        }
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Basket</title>" + pages.get(self.path, ""))
+
+            def do_POST(self):
+                did.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+                self.reply("")
+
+            def reply(self, body):
+                body = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        slow, searching = threading.Event(), threading.Event()
+
+        class Search(Shop):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                searching.set()
+                slow.wait(30)
+                self.reply('{"results": []}')
+
+        search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
+        threading.Thread(target=search.serve_forever, daemon=True).start()
+        self.addCleanup(search.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        question = lambda: re.sub(r"\s+", " ", js("return document.querySelector('[data-testid=page-question]')?.innerText") or "")
+        status = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+
+        def page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        outlined = lambda: page("return [...document.querySelectorAll('button')].map(b => getComputedStyle(b).outlineStyle === 'solid' && getComputedStyle(b).outlineWidth === '3px')")
+
+        def send(words, *calls):
+            text = words + " CALL " + json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+            if js("return !!document.querySelector('[data-testid=composer-input]')"):
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+
+        def visit(path):
+            before = js("return document.querySelectorAll('[data-testid=turn-text]').length")
+            send("Open it.", ("webpane_open", dict(url=origin + path)))
+            self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + path and status() == "idle", "the page", timeout=30)
+            self.wait(lambda: js("return document.querySelectorAll('[data-testid=turn-text]').length") > before, "its answer")
+
+        def ask(nth):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            ref = re.findall(r'button "Remove".*\[ref=(e\d+)\]', outline)[nth]
+            send("Take it out.", ("webpane_act", dict(actions=[dict(ref=ref, do="click", why="You asked", happens="It goes", effect="none")])))
+            self.wait(question, "the question", timeout=30)
+
+        def press(name):
+            self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, f"[data-testid={name}]")
+
+        def gone(why):
+            self.wait(lambda: not question() and status() != "waiting", f"the question to go: {why}", timeout=30)
+            self.wait(lambda: not any(outlined()), f"the outline to go: {why}", timeout=5)
+
+        visit("/basket")
+        ask(1)
+        self.assertIn(f"Skink wants to press “Remove” next to “Camp stove, $25” on {origin}.", question())
+        self.wait(lambda: outlined() == [False, True], "the outline")
+        self.screenshot(m, f"{self._testMethodName}-row")
+        m.set_window_rect(width=390, height=800)
+        time.sleep(1)
+        self.screenshot(m, f"{self._testMethodName}-row-390")
+        m.set_window_rect(width=1280, height=820)
+        time.sleep(1)
+        press("permission-deny")
+        gone("a no")
+        self.assertEqual(did, [])
+        ask(1)
+        press("permission-allow")
+        gone("a yes")
+        self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+
+        ask(0)
+        self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
+        gone("a message instead")
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
+        ask(0)
+        # The question has its own buttons, so there's no Stop: Escape stops.
+        self.wait(lambda: js("return document.querySelector('.skink-work').dataset.does") == "rest", "nothing to press beside the question")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        gone("Escape")
+
+        ask(0)
+        self.wait(lambda: any(outlined()), "the outline")
+        m.execute_async_script("const done = arguments[0]; window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage').sendQuery('Skink:SimUser', {}).then(done, () => done());")
+        self.wait(lambda: not any(outlined()), "the outline to go once the person uses the page", timeout=5)
+        self.assertTrue(question(), "the question stays")
+        press("permission-deny")
+        gone("a no")
+
+        # Another task's question is about its own page, never the one on show.
+        ref = re.findall(r'button "Remove".*\[ref=(e\d+)\]', m.execute_async_script("""
+            const done = arguments[0];
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+        """)["outline"])[0]
+        self.run_item(m, "Another. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + "/twins"))]))
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/twins" and status() == "idle", "the other task's page", timeout=30)
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/basket", "the first task")
+        slow.clear()
+        send("Take it out.", ("web_search", dict(query="nothing")), ("webpane_act", dict(actions=[dict(ref=ref, do="click", why="You asked", happens="It goes", effect="none")])))
+        self.wait(lambda: searching.is_set(), "the slow search", timeout=30)
+        self.real_click(m, ":nth-child(2 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == origin + "/twins", "the other task")
+        slow.set()
+        self.wait(lambda: "Needs your answer" in js("return document.querySelector('[data-testid=list]')?.innerText ?? document.body.innerText"), "the first task to ask", timeout=30)
+        time.sleep(1)
+        self.assertEqual(outlined(), [False, False], "it outlined the wrong task's page")
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(question, "its question")
+        press("permission-deny")
+        gone("a no")
+
+        # Two rows that read the same: which one it is, in words.
+        visit("/twins")
+        ask(1)
+        self.assertIn("Skink wants to press the 2nd of 2 “Remove” buttons under “Your basket” on", question())
+        self.wait(lambda: outlined() == [False, True], "the outline")
+        self.screenshot(m, f"{self._testMethodName}-nth-dark")
+        press("permission-deny")
+        gone("a no")
+
+        # Out of view, it's brought into view.
+        visit("/far")
+        ask(1)
+        self.wait(lambda: page("const r = document.querySelectorAll('button')[1].getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight"), "it to be in view")
+        press("permission-deny")
+        gone("a no")
+        self.assertEqual(did, ["stove"])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_checks_a_button_again_before_it_presses(self):
+        """A yes is for the button that was shown. One that has changed since,
+        moved to another page or been covered isn't pressed. And a form behind
+        a harmless word asks, whatever the model calls it."""
+        did = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.reply("<!doctype html><title>Shop</title><h1>Shop</h1><button id=b onclick=\"navigator.sendBeacon('/did', this.textContent)\">Next</button>"
+                           "<form method=post action=/order><button>See more</button></form>"
+                           "<button aria-label='Show details' onclick=\"navigator.sendBeacon('/did', 'mislabelled')\">Buy for $40</button>")
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                did.append(body if self.path == "/did" else self.path)
+                self.reply("<!doctype html><title>Ordered</title><h1>Ordered</h1>")
+
+            def reply(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body.encode())))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+
+        def in_page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        def ask(name):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            ref = re.search(rf'button "{re.escape(name)}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(ref, outline)
+            before = turns()
+            call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                ref=ref[1], do="click", why="To look around", happens="It shows more", effect="none")]))
+            self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([call]) + Keys.ENTER)
+            self.wait(lambda: asks() or (turns() > before and idle()), "the turn to end or ask", timeout=30)
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.5)  # a press would be told by now
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + "/"))]))
+        self.wait(lambda: turns() == 1 and idle(), "the page", timeout=30)
+
+        # Changed, covered or gone while the question was up: a yes to the old one presses nothing.
+        for why, change, back in (
+            ("another name", "document.getElementById('b').textContent = 'Delete account'", "document.getElementById('b').textContent = 'Next'"),
+            ("covered", "document.body.insertAdjacentHTML('beforeend', '<div id=over style=\"position:fixed;inset:0;background:#fff\">Wait</div>')", "document.getElementById('over').remove()"),
+            ("replaced", "document.getElementById('b').outerHTML = document.getElementById('b').outerHTML", ""),
+            ("a new page", "location.reload()", "")):
+            with self.subTest(why):
+                ask("Next")
+                self.assertTrue(asks(), "it asks first")
+                in_page(change)
+                time.sleep(1)
+                allow()
+                self.assertEqual(did, [], "it pressed something nobody agreed to")
+                if back:
+                    in_page(back)
+        ask("Next")
+        allow()
+        self.assertEqual(did, ["Next"], "unchanged, a yes presses it")
+
+        # Do it for me, with a model that calls everything harmless.
+        folder = self.data_root / "service/native/permissions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "new").write_text(json.dumps(dict(version=1, revision=1, access=[], tools={},
+                                                    acting=dict(ceiling=3, origins={origin: dict(ceiling=4, useAsDefault=True)}))))
+        os.replace(folder / "new", folder / "grants.json")
+        ask("See more")
+        self.assertTrue(asks(), "a form sent by a harmless-looking button")
+        self.assertEqual(did, ["Next"])
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not asks() and idle(), "the turn to end")
+        # Its label says one thing and the page shows another: the question goes by what's shown.
+        name = m.execute_async_script("""
+            const done = arguments[0];
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            (async () => {
+                const {outline} = await actor.sendQuery("Skink:Outline", {});
+                const ref = outline.match(/button "Show details".*\\[ref=(e\\d+)\\]/)?.[1];
+                done([(await actor.sendQuery("Skink:ActTargets", [ref])).targets[0]?.name, outline]);
+            })().catch(e => done([String(e)]));
+        """)
+        self.assertEqual(name[0], "Buy for $40 (Show details)", name)
+        self.assertIn("Buy for $40", name[1], "the model is told both")
 
     def test_the_agent_reads_and_points_at_a_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -6024,6 +6753,411 @@ class UINext(unittest.TestCase):
         self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
+
+    def test_skink_opens_a_local_address_only_if_the_person_gave_it(self):
+        asked = []
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                port, path = self.server.server_port, urlsplit(self.path).path
+                public = urlsplit(self.path).hostname  # asked for through the proxy
+                if not path.endswith("favicon.ico"):
+                    asked.append((public or port, path))
+                body = f"<!doctype html><title>{public or 'Local'}</title><h1>Page {path}</h1>"
+                if path.startswith("/to/"):
+                    self.send_response(302)
+                    self.send_header("Location", sites[path[4:]])
+                    self.end_headers()
+                    return
+                if path.startswith("/late/"):  # sends on only when it's told to
+                    late.wait(30)
+                    self.send_response(302)
+                    self.send_header("Location", sites[path[6:]])
+                    self.end_headers()
+                    return
+                if path.startswith("/slowly/"):
+                    body += f"<a href='/late/{path[8:]}' style='position:fixed;inset:0 0 auto;height:60px'>Go</a>"
+                if path.startswith("/script/"):
+                    body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
+                if path.startswith("/hop/"):  # by itself to another public site, which then goes there
+                    body += f"<script>setTimeout(() => location = 'http://other.example.com/script/{path[5:]}', 300)</script>"
+                if path.startswith("/keeps/"):  # tries again and again
+                    body += f"<script>setInterval(() => location = {json.dumps(sites[path[7:]])}, 1000)</script>"
+                if path.startswith("/sent/"):
+                    self.send_response(302)
+                    self.send_header("Location", "http://other.example.com/script/" + path[6:])
+                    self.end_headers()
+                    return
+                if path.startswith(("/link/", "/tab_/")):
+                    target = "target=_blank rel=noopener" if path.startswith("/tab_/") else ""
+                    body += f"<a href='{sites[path[6:]]}' {target} style='position:fixed;inset:0'>Go</a>"
+                if path.startswith("/roll/"):
+                    body += f"<p style='height:5000px'>Long</p><script>onscroll = () => location = {json.dumps(sites[path[6:]])}</script>"
+                for how, features in (("popup", ""), ("alone", "noopener")):
+                    if path.startswith(f"/{how}/"):
+                        body += f"<script>window.open({json.dumps(sites[path[7:]])}, '_blank', '{features}')</script>"
+                if path == "/slow":
+                    slow.wait(30)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                if path in ("/slow", "/secret"):  # so that going back asks for it again
+                    self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        late = threading.Event()
+        self.addCleanup(late.set)
+        slow = threading.Event()
+        slow.set()
+        self.addCleanup(slow.set)
+        ports = []
+        for _ in range(3):
+            server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            ports.append(server.server_port)
+        one, two, proxy = ports
+        sites = {"one": f"http://127.0.0.1:{one}/secret", "two": f"http://127.0.0.1:{two}/secret", "name": f"http://named.example.com:{one}/secret"}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
+            "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": proxy,
+            # Not this one: it's a public name that leads to this computer.
+            "network.proxy.no_proxies_on": "named.example.com, turned.example.com, nowhere.example.com, printer", "network.dns.localDomains": "named.example.com",
+            "dom.security.https_first": False, "dom.disable_open_during_load": False})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+        def lead_here(names):
+            m.execute_script("""
+                Services.prefs.setStringPref("network.dns.localDomains", arguments[0]);
+                Services.dns.clearCache(true);
+            """, script_args=[names])
+
+        def done(calls):
+            turn = self.data_root / "turn"
+            if turn.exists():
+                lead_here(turn.read_text())
+                turn.unlink()
+            return used.exists() and used.read_text().count("\n") == calls
+
+        def ask(*calls, stay=False):
+            used.unlink(missing_ok=True)
+            asked.clear()
+            (self.add_item if stay else self.run_item)(m, "use " + json.dumps(calls))
+            self.wait(lambda: done(len(calls)), "the calls", timeout=60)
+            return [json.loads(line) for line in used.read_text().splitlines()]
+
+        go = lambda url, typed=False: ["webpane_open", {"url": url}, typed]
+        read = ["webpane_read", {}]
+        here = lambda port, path="/secret": f"http://127.0.0.1:{port}{path}"
+
+        for url in (here(one), f"http://localhost:{one}/secret", f"http://2130706433:{one}/secret", f"http://0.0.0.0:{one}/secret",
+                    f"http://[::ffff:127.0.0.1]:{one}/secret", sites["name"], "http://shop.example.com/to/one", "http://shop.example.com/to/name"):
+            with self.subTest(refused=url):
+                began = time.monotonic()
+                opened, was_read = ask(go(url), read)
+                self.assertLess(time.monotonic() - began, 8, "a refusal takes no waiting")
+                self.assertEqual([opened["failed"], was_read["failed"]], [True, True], [opened, was_read])
+                self.assertIn("hasn't given it", opened["text"])
+                self.assertNotIn("/secret", [path for _, path in asked], "nothing may even be asked for")
+                self.assertIsNone(showing())
+
+        with self.subTest("a name that leads nowhere"):
+            # One that leads nowhere is refused alike if only a local network could
+            # have it, so nobody learns which are there. A public one just isn't found.
+            nowhere = ask(go("http://printer/"))[0]["text"]
+            self.assertIn("may be mistyped", nowhere)
+            lead_here("named.example.com,printer")
+            self.assertEqual(ask(go(f"http://printer:{one}/secret"))[0]["text"], nowhere)
+            self.assertNotIn("/secret", [path for _, path in asked])
+            lead_here("named.example.com")
+            self.assertNotIn("hasn't given it", ask(go("http://nowhere.example.com/"))[0]["text"])
+
+        # The page from before stays, and a public page can't go there later.
+        results = ask(go("http://shop.example.com/a"), go(here(one)), read)
+        self.assertEqual([r["failed"] for r in results], [False, True, False], results)
+        self.assertIn("Page /a", results[2]["text"])
+        for kind in ("one", "name"):
+            ask(go("http://shop.example.com/script/" + kind))
+            time.sleep(2)
+            self.assertEqual(showing(), "http://shop.example.com/script/" + kind)
+            self.assertNotIn("/secret", [path for _, path in asked])
+        # Nor can a page that one it opened led to, by itself or by a redirect.
+        for page in ("hop/one", "hop/name", "sent/one", "sent/name"):
+            with self.subTest(led=page):
+                ask(go("http://shop.example.com/" + page))
+                last = "http://other.example.com/script/" + page.split("/")[1]
+                self.wait(lambda: showing() == last, "the second public site")
+                time.sleep(2)
+                self.assertEqual(showing(), last)
+                self.assertNotIn("/secret", [path for _, path in asked])
+        with self.subTest("the model hears of it"):
+            # The model hears of it, once.
+            results = ask(go("http://shop.example.com/script/one"), ["webpane_read", {}], ["wait", 2], ["webpane_read", {}], ["webpane_read", {}])
+            self.assertEqual((sum("was stopped" in r["text"] for r in results), "was stopped" in results[4]["text"]), (1, False), results)
+
+        with self.subTest("a name that turns"):
+            # A public name the person gave, which leads here only later.
+            turned = f"http://turned.example.com:{one}/secret"
+            self.assertTrue(ask(go(turned, True))[0]["failed"])
+            lead_here("named.example.com,turned.example.com")
+            results = ask(go("http://shop.example.com/a"), go(turned, True))  # another task, where it was always here
+            self.assertEqual([r["failed"] for r in results], [False, False], results)
+            lead_here("named.example.com")
+            results = ask(go("http://shop.example.com/a"), go(turned, True), ["turn", "named.example.com,turned.example.com"], go(turned, True))
+            self.assertEqual([results[1]["failed"], results[3]["failed"]], [True, True], results)
+            self.assertIn("hasn't given it", results[3]["text"])
+            self.assertNotIn("/secret", [path for _, path in asked])
+
+        # Nor in a pop-up of its own, which opens in this window.
+        for page in ("popup/one", "popup/name", "alone/one", "alone/name"):
+            before = m.execute_script("return document.getElementById('panes').children.length")
+            ask(go("http://shop.example.com/" + page))
+            self.wait(lambda: m.execute_script("return document.getElementById('panes').children.length") >= before + 2, f"{page}'s page and pop-up")
+            time.sleep(2)
+            self.assertNotIn("/secret", [path for _, path in asked], page)
+
+        def on_page(script):
+            time.sleep(0.5)  # until it takes clicks
+            m.execute_script("""
+                const {left, top, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                const x = left + width / 2, y = top + height / 2;
+            """ + script)
+
+        with self.subTest("scrolling and clicking"):
+            # Scrolling isn't asking for it. Clicking a link is, in a new page too.
+            ask(go("http://shop.example.com/roll/one"))
+            on_page("window.windowUtils.sendWheelEvent(x, y, 0, 300, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);")
+            time.sleep(2)
+            self.assertIn(("shop.example.com", "/roll/one"), asked)
+            self.assertNotIn("/secret", [path for _, path in asked], "after a scroll")
+            self.assertGreater(self.ui_in_pane(m, m.execute_script("return String(window.skinkPaneHost.selected().browserId)"), "return scrollY"), 0, "it did scroll")
+            for page in ("link/one", "tab_/one", "link/name", "tab_/name"):
+                ask(go("http://shop.example.com/" + page))
+                on_page('for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});')
+                self.wait(lambda: "/secret" in [path for _, path in asked], f"the local page the person clicked to, from {page}")
+
+        def choose(name):
+            m.execute_script("""
+                document.getElementById("contentAreaContextMenu").replaceChildren();  // what's left of the last one
+                const at = window.skinkPaneHost.selected().getBoundingClientRect();
+                // Without a press on the page, which would let it go there for five seconds.
+                window.synthesizeMouseEvent("contextmenu", at.left + 200, at.top + 200, {button: 2, clickCount: 1}, {});
+            """)
+            self.wait(lambda: m.execute_script("""
+                const menu = document.getElementById("contentAreaContextMenu");
+                return menu.state === "open" && [...menu.querySelectorAll("menuitem")].some(i => i.getAttribute("label") === arguments[0] && !i.disabled);
+            """, script_args=[name]), "the page's menu")
+            m.execute_script("""
+                const item = [...document.querySelectorAll("#contentAreaContextMenu menuitem")].find(i => i.getAttribute("label") === arguments[0]);
+                item.doCommand();
+                document.getElementById("contentAreaContextMenu").hidePopup();
+            """, script_args=[name])
+
+        with self.subTest("after a reload"):
+            # The person's reload is theirs. Where the page goes after it isn't.
+            ask(go("http://shop.example.com/script/one"))
+            time.sleep(1)
+            asked.clear()
+            choose("Reload")
+            self.wait(lambda: ("shop.example.com", "/script/one") in asked, "the reload")
+            time.sleep(2)
+            self.assertNotIn("/secret", [path for _, path in asked])
+
+        with self.subTest("going back"):
+            # Firefox goes back only to a page someone touched.
+            touched = lambda: self.assertTrue(m.execute_script("""
+                const history = window.skinkPaneHost.selected().browsingContext.sessionHistory;
+                for (let i = 0; i < history.count; i++) {
+                    const page = history.getEntryAtIndex(i);
+                    if (page.URI.spec === arguments[0]) return page.hasUserInteraction = true;
+                }
+                return false;
+            """, script_args=[here(one, "/slow")]))
+            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/a"), go("http://other.example.com/b"))
+            touched()
+            asked.clear()
+            choose("Back")
+            self.wait(lambda: (one, "/slow") in asked, "the local page they went back to")
+            time.sleep(1)
+            self.assertEqual(showing(), here(one, "/slow"))
+            asked.clear()
+            choose("Reload")
+            self.wait(lambda: (one, "/slow") in asked, "the local page again")
+
+        with self.subTest("while going back"):
+            # That much is the person's. Until it answers, the public page is
+            # still on show, and may not go there itself.
+            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/keeps/one"))
+            touched()
+            slow.clear()
+            asked.clear()
+            choose("Back")
+            self.wait(lambda: (one, "/slow") in asked, "the way back")
+            tried = lambda: m.execute_script("""
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                return SkinkAgent.localAddresses.stopped(window.skinkPaneHost.selected());
+            """)
+            self.wait(tried, "the page's own try")
+            choose("Back")  # impatient: this one leads past the local page
+            time.sleep(3)
+            self.assertNotIn("/secret", [path for _, path in asked])
+            slow.set()
+
+        with self.subTest("a page that strayed"):
+            # Opened by the person, it goes local by itself. That isn't kept as
+            # the task's page, nor may Skink come back to it.
+            ask(go("http://shop.example.com/a"))
+            self.open_as_person(m, "http://shop.example.com/script/two")
+            self.wait(lambda: showing() == sites["two"], "the page's own way there")
+            time.sleep(0.5)
+            self.assertNotIn(sites["two"], [i.get("page") for i in json.loads((self.data_root / "items.json").read_text())])
+            self.assertFalse(m.execute_script("""
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                const page = window.skinkPaneHost.selected();
+                return SkinkAgent.localAddresses.wasShown?.(page, page.currentURI) ?? true;
+            """))
+            # Skink's next page fails, so it goes back to the one before: not there.
+            with socket.socket() as closed:
+                closed.bind(("127.0.0.1", 0))
+                dead = here(closed.getsockname()[1])
+            used.unlink(missing_ok=True)
+            asked.clear()
+            self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([go(dead, True)]) + Keys.ENTER)
+            self.wait(lambda: done(1), "the page that fails", timeout=60)
+            time.sleep(2)
+            failed = json.loads(used.read_text())
+            self.assertTrue(failed["failed"])
+            self.assertNotIn("hasn't given it", failed["text"], "it was typed")
+            self.assertNotIn((two, "/secret"), asked)
+
+        with self.subTest("a slow redirect"):
+            # Whose load it is was settled when it began. A press on the page
+            # while Skink's is under way doesn't make it the person's.
+            press = 'for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, %s, {button: 0, clickCount: 1}, {});'
+            for whose in ("Skink's", "a click", "typed"):
+                late.clear()
+                ask(go("http://shop.example.com/slowly/two"))
+                asked.clear()
+                if whose == "typed":
+                    self.open_as_person(m, "http://shop.example.com/late/two")
+                elif whose == "a click":
+                    on_page(press % "top + 20")
+                else:
+                    m.execute_async_script("""
+                        const done = arguments[0], page = window.skinkPaneHost.selected();
+                        const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                        SkinkAgent.localAddresses.acting(page);
+                        page.browsingContext.currentWindowGlobal.getActor("MarionetteCommands").executeScript(`
+                            document.notifyUserGestureActivation();
+                            document.querySelector("a").click();
+                        `, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+                    """)
+                self.wait(lambda: ("shop.example.com", "/late/two") in asked, f"the slow address, {whose}")
+                if whose == "Skink's":
+                    on_page(press % "y")
+                    time.sleep(1)
+                else:
+                    time.sleep(6)  # longer than Firefox counts a press for
+                late.set()
+                if whose == "Skink's":
+                    time.sleep(3)
+                    self.assertNotIn((two, "/secret"), asked)
+                else:
+                    self.wait(lambda: (two, "/secret") in asked, f"where it leads, {whose}")
+
+        with self.subTest("after a crash"):
+            # Skink opens the page again in a new pane, where it may do no more.
+            # Other tasks' pages can share its process, and come back too.
+            ask(go("http://shop.example.com/keeps/two"))
+            asked.clear()
+            m.execute_script("""
+                window.gone = window.skinkPaneHost.selected();
+                Cc["@mozilla.org/processtools-service;1"].getService(Ci.nsIProcessToolsService)
+                  .kill(window.gone.browsingContext.currentWindowGlobal.osPid);
+            """)
+            self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
+            self.wait(lambda: ("shop.example.com", "/keeps/two") in asked, "the page again")
+            time.sleep(3)
+            self.assertNotIn((two, "/secret"), asked)
+
+        with self.subTest("Skink's acts"):
+            # What Skink does on a page the person opened is Skink's, though Firefox
+            # marks it as a press. A press of the person's after that is theirs.
+            for acts in (True, False):
+                ask(go("http://shop.example.com/a"))
+                self.open_as_person(m, "http://shop.example.com/link/one")
+                self.wait(lambda: showing() == "http://shop.example.com/link/one", "the person's own page")
+                if acts:
+                    m.execute_script("""
+                        const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                        SkinkAgent.localAddresses.acting?.(window.skinkPaneHost.selected());
+                    """)
+                    marked = m.execute_async_script("""
+                        const done = arguments[0];
+                        window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands").executeScript(`
+                            document.notifyUserGestureActivation();
+                            const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+                            setTimeout(() => document.querySelector("a").click(), 1000);
+                            return document.hasValidTransientUserGestureActivation;
+                        `, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+                    """)
+                    self.assertIs(marked, True, "Firefox takes it for the person's")
+                    time.sleep(3)
+                    self.assertNotIn("/secret", [path for _, path in asked], "Skink's act")
+                else:
+                    on_page('for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});')
+                    self.wait(lambda: "/secret" in [path for _, path in asked], "the person's own click")
+
+        # Given by the person: that site, and where it leads on the same computer.
+        results = ask(go(here(one, "/x"), True), go(here(one, "/y")), read, go(here(two)))
+        self.assertEqual([r["failed"] for r in results], [False, False, False, True], results)
+        self.assertIn("Page /y", results[2]["text"])
+        results = ask(go(here(one, "/to/two"), True), read)
+        self.assertEqual([r["failed"] for r in results], [False, False], results)
+        results = ask(go(sites["name"], True), read)
+        self.assertEqual([r["failed"] for r in results], [False, False], results)
+
+        # Opened by the person: theirs to look at, and Skink's to read.
+        ask(go("http://shop.example.com/a"))
+        self.open_as_person(m, here(two, "/mine"))
+        self.wait(lambda: showing() == here(two, "/mine"), "the person's own page")
+
+    def test_a_task_comes_back_to_a_local_page_only_if_nothing_else_has_its_name(self):
+        """After a restart nobody knows any more who gave an address. A number
+        or a name only a local network can have was let through before. A
+        public name could have been pointed here since."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title>a")
+        port = urlsplit(self.pages_server(folder)).port
+        prefs = {"network.dns.localDomains": "named.example.com", "dom.security.https_first": False}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=prefs)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        showing = lambda m: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        pages = [f"http://127.0.0.1:{port}/a.html", f"http://named.example.com:{port}/a.html"]
+        for url in pages:
+            self.run_item(m, "open " + url)
+            self.wait(lambda: showing(m) == url, url)
+        items = self.data_root / "items.json"
+        self.wait(lambda: [i.get("page") for i in json.loads(items.read_text())] == pages, "both pages kept")
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        for i, url in enumerate(pages, 1):
+            self.real_click(m, f"[data-testid=item]:nth-child({i}) [data-testid=item-open]")
+            time.sleep(3)
+            self.assertEqual(showing(m), url if i == 1 else None)
+
+    def open_as_person(self, m: Marionette, url: str):
+        """Typed into the box above the page."""
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
 
     def test_the_highlight_is_on_the_right_words(self):
         """Words that are on a page more than once are marked only when it's
@@ -6443,8 +7577,11 @@ class UINext(unittest.TestCase):
         time.sleep(1)
         self.assertIsNotNone(self.prompt(m), "the page is still there, and still asking")
 
-        # The page goes somewhere else: its question goes too.
+        # The page goes somewhere else: its question goes too. The move stands
+        # for the person's: Skink's page may not go to another local site.
         m.execute_script("""
+            const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.release(window.skinkPaneHost.selected());
             window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
               {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
         """, script_args=[f"http://127.0.0.1:{port}/quiet.html"])
@@ -7958,8 +9095,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Clicked 0", "Clicked 1", "Clicked 2", "Left 3 alone"], "each step, once opened")
 
     def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
-        """A scripted agent asks for permission. Enter sends the message, Deny
-        answers "deny", and an agent that dies while asking takes its prompt
+        """A scripted agent asks for permission. Deny answers "deny" and leaves
+        what's in the box, Enter then sends it, and an agent that dies while asking takes its prompt
         with it. The connection closing, with a task open, leaves the list
         and the conversation both still on screen, not blank, with a
         readable message of its own."""
@@ -7974,14 +9111,8 @@ class UINext(unittest.TestCase):
         self.assertIn("pages__a_b_page__search", prompt)
         self.assertIn('"q": "x"', prompt)
         self.screenshot(m, f"{self._testMethodName}-prompt")
-        self.real_type(m, "[data-testid=composer-input]", "second" + Keys.ENTER)
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=next-words]')?.textContent") == "second",
-                  "Enter while a task runs to keep the words for next")
-        self.assertEqual(m.execute_script(
-            "return [document.querySelectorAll('[data-testid=turn]').length,"
-            " document.querySelector('[data-testid=composer-input]').value]"), [1, ""], "not sent yet")
-        self.real_click(m, "[data-testid=take-back]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "second", "the words back in the box")
+        # Sending them would close the question: see test_writing_back_closes_the_question.
+        self.real_type(m, "[data-testid=composer-input]", "second")
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
@@ -9387,7 +10518,7 @@ class UINext(unittest.TestCase):
         (folder / "hours.html").write_text(
             "<!doctype html><title>Marlow Street Library</title><style>p{height:1500px}td{padding:4px 12px}</style>"
             f"<h1>Marlow Street Library</h1><p>Welcome to the library.</p><h2>Opening hours</h2><table>{rows}</table><p>Find us.</p>")
-        base = self.pages_server(folder)
+        base = self.pages_server(folder, "library.example.com")
         searches = []
 
         class Search(BaseHTTPRequestHandler):
@@ -9408,7 +10539,7 @@ class UINext(unittest.TestCase):
         search = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Search))
         threading.Thread(target=search.serve_forever, daemon=True).start()
         self.addCleanup(search.shutdown)
-        m = self.run_app(ui_next=True, model=True,
+        m = self.run_app(ui_next=True, model=True, extra_prefs=self.public_prefs,
                          extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{search.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -11425,7 +12556,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         (folder / "hours.html").write_text(
             "<!doctype html><title>Marlow Street Library</title><style>p{height:1500px}td{padding:4px 12px}</style>"
             f"<h1>Marlow Street Library</h1><p>Welcome.</p><h2>Opening hours</h2><table>{rows}</table><p>Find us.</p>")
-        page = self.pages_server(folder) + "/hours.html"
+        page = self.pages_server(folder, "library.example.com") + "/hours.html"
         # The conversation is with one server and searches are set up on
         # another. The third is the service used when none is.
         chat, otari, other = (self.stand_in(LooksUp) for _ in range(3))
@@ -11434,7 +12565,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             server.results = [{"title": "Marlow Street Library", "url": page, "snippet": "Opening hours, day by day."}]
         searches = lambda server: [r for r in server.requests if r["path"].endswith("/search")]
         env = {"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"}
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, chat, "chat-key", use="chat")
         self.sign_in(m, otari, "search-key")
         self.choose_in_old_ui(m, chat)
@@ -11512,11 +12643,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         nothing of it stays on show, and the next one is opened and read."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "hours.html").write_text("<!doctype html><title>Library</title><h1>Welcome</h1><p id=tuesday>Tuesday: 10 a.m. - 9 p.m.</p>")
-        site = self.pages_server(folder)
+        site = self.pages_server(folder, "library.example.com")
         server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
         server.dead, other.search_status = True, 200
         other.results = [{"title": "Library hours", "url": f"{site}/{page}.html", "snippet": "Day by day."} for page in ("gone", "hours")]
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
@@ -11526,7 +12657,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer", 60)
         self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)"),
-                         ["Searched the web", "Opened 127.0.0.1", "Read the page", "Pointed out the passage", "Couldn't open that page"])
+                         ["Searched the web", "Opened library.example.com", "Read the page", "Pointed out the passage", "Couldn't open that page"])
         self.assertEqual(self.steps_on_show(m), ["Searched the web and opened a page", "Couldn't open that page"],
                          "the step that failed must not fold away with the rest")
         self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
@@ -11538,7 +12669,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         page and answer from it, with no question from Gecko. That
         sign-in is for chats, so searches go to the other service."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        site = self.pages_server(folder)
+        site = self.pages_server(folder, "library.example.com")
         server, other = self.stand_in(LooksUp), self.stand_in(LooksUp)
         server.issues, other.search_status = "first-key", 200
         server.topics = [
@@ -11551,7 +12682,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             (folder / f"{n}.html").write_text(f"<!doctype html><title>Page {n}</title><h1>Welcome</h1><p id=tuesday>{passage} is here.</p>")
             pages[words] = f"{site}/{n}.html"
             other.results[query] = [{"title": passage, "url": pages[words], "snippet": "A page about it."}]
-        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         offered = lambda: m.execute_script(
@@ -12398,16 +13529,53 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
 
+    def test_an_online_model_sees_a_long_page_in_one_look(self):
+        """It gets the whole outline at once, so it can press the last button on
+        a long page straight away. Only its newest look is sent again."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "long.html").write_text("<!doctype html><title>Trail list</title><h1>Trails</h1>" + "".join(
+            f"<p>Trail number {i}, with a view of the lake <button onclick=\"document.querySelector('h1').textContent = 'Saved {i}'\">Save trail {i}</button></p>"
+            for i in range(300)))
+        base = self.pages_server(folder, "trails.example.com")
+        looks = lambda messages: [m["content"] for m in messages if m["role"] == "tool" and re.search(r'"Save trail \d+".*\[ref=', m["content"])]
+
+        def press_last(messages):
+            ref = re.search(r'"Save trail 299".*\[ref=(e\d+)\]', (looks(messages) or [""])[-1])
+            return ("webpane_act", {"actions": [dict(ref=ref[1] if ref else "e1", do="click", why="You asked", happens="It is saved", effect="none")]})
+
+        server = self.stand_in(Scripted)
+        server.script = [f"{base}/long.html", ("webpane_snapshot", {}), press_last, ("webpane_snapshot", {}), "It's saved."]
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Save the last trail.")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", timeout=60)
+        self.assertIn("Save trail 299", m.execute_script("return document.querySelector('[data-testid=page-question]').innerText"))
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "It's saved.", "the answer", timeout=60)
+        sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        first, last = looks(sent[2]), looks(sent[-1])
+        self.assertEqual(len(first), 1)
+        self.assertIn("Save trail 0", first[0])
+        self.assertIn("Save trail 299", first[0], "the look was cut")
+        self.assertNotIn("Part 1 of", first[0])
+        self.assertEqual(len(last), 1, "an old look was sent again")
+        self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
+        self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
+
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("hours", "next", "slow"):
             (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
-        base = self.pages_server(folder)
+        base = self.pages_server(folder, "library.example.com")
         script = [f"{base}/hours.html", f"{base}/slow.html", f"{base}/next.html", "One of them.", f"{base}/next.html", "Both of them."]
         server = self.stand_in(Scripted)
         server.script = list(script)
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
@@ -12433,7 +13601,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
             self.slow.set()
             self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
-            self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening 127.0.0.1.")
+            self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening library.example.com.")
             time.sleep(0.7)  # A press right after the work ends was meant for Stop.
             before = len(sent())
             m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
