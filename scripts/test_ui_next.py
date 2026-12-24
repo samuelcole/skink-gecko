@@ -344,6 +344,12 @@ def task(**t):
     for i in items:
         if i.get("sessionId") == sid: i["status"] = t["status"]
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
+def listed(query):
+    # "chat" stands for what was said in a completed task.
+    if query is None: return [i for i in items if i["state"] != "archived"]
+    has = lambda i, key: query.lower() in i.get(key, "").lower()
+    return [{**i, **({} if has(i, "text") else {"match": {"role": "assistant", "text": i["chat"]}})}
+            for i in items if i["state"] == "archived" and (has(i, "text") or has(i, "chat"))]
 print("skink-agent 0.2.0", flush=True)
 items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
 item_seq = 0
@@ -423,7 +429,7 @@ while True:
         if "action" in p:
             with open(data + "/items.new", "w") as f: json.dump(items, f)
             os.replace(data + "/items.new", data + "/items.json")
-        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": listed(p.get("query"))})
     elif method == "session/prompt":
         sid = p["sessionId"]; turn = m["id"]; n += 1; text = p["prompt"][0]["text"]
         if not resumed:
@@ -481,6 +487,12 @@ def task(sid, **t):
     out(method="_skink/task", params={"sessionId": sid, "task": {"identifier": "t", **t}})
 def update(sid, u):
     out(method="session/update", params={"sessionId": sid, "update": u})
+def listed(query):
+    # "chat" stands for what was said in a completed task.
+    if query is None: return [i for i in items if i["state"] != "archived"]
+    has = lambda i, key: query.lower() in i.get(key, "").lower()
+    return [{**i, **({} if has(i, "text") else {"match": {"role": "assistant", "text": i["chat"]}})}
+            for i in items if i["state"] == "archived" and (has(i, "text") or has(i, "chat"))]
 print("skink-agent 0.2.0", flush=True)
 items = []
 item_seq = 0
@@ -539,7 +551,7 @@ while True:
             items.remove(found[0])
         elif found:
             found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
-        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": listed(p.get("query"))})
     elif method == "session/prompt":
         sid = p["sessionId"]
         text = p["prompt"][0]["text"]
@@ -575,6 +587,12 @@ import json, os, sys, time
 data = "DATA"
 while not os.path.exists(data + "/start"):
     time.sleep(0.05)
+def listed(query):
+    # "chat" stands for what was said in a completed task.
+    if query is None: return [i for i in items if i["state"] != "archived"]
+    has = lambda i, key: query.lower() in i.get(key, "").lower()
+    return [{**i, **({} if has(i, "text") else {"match": {"role": "assistant", "text": i["chat"]}})}
+            for i in items if i["state"] == "archived" and (has(i, "text") or has(i, "chat"))]
 print("skink-agent 0.2.0", flush=True)
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 items = []
@@ -603,7 +621,7 @@ while True:
             items += found
         elif found:
             found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
-        out(id=m["id"], result={"item": found[0]} if found else {"items": [i for i in items if i["state"] != "archived"]})
+        out(id=m["id"], result={"item": found[0]} if found else {"items": listed(p.get("query"))})
     elif method == "session/prompt":
         sid = p["sessionId"]
         text = p["prompt"][0]["text"]
@@ -1178,6 +1196,34 @@ class UINext(unittest.TestCase):
                 waits.write(f"{self._testMethodName}\t{selector}\t{first}\t{time.monotonic() - start:.2f}s\t{got}\n")
         self.assertEqual(got, "clicked", f"{selector} can't be clicked")
 
+    # The rows by themselves with nothing open in a wide window, and otherwise
+    # the list, box and all.
+    SCROLLER = """(() => {
+        let at = document.querySelector(".skink-rows");
+        while (at && !/auto|scroll/.test(getComputedStyle(at).overflowY)) at = at.parentElement;
+        return at;
+    })()"""
+
+    def shorten_list(self, m: Marionette, by: str) -> None:
+        """As when what's under it grows, whichever of the two scrolls."""
+        m.execute_script("""
+            document.querySelector(".skink-list").style.marginBlockEnd = arguments[0];
+            document.querySelector(".skink-rows").style.bottom = arguments[0];
+        """, script_args=[by])
+
+    def point_away(self, m: Marionette) -> None:
+        """A completed task stays while it's pointed at, for its Undo."""
+        m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
+
+    def remove_item(self, m: Marionette, row: str = "[data-testid=item]") -> None:
+        """Remove, and yes to its question. A task just completed has Undo
+        where that was, so it goes back on the list first."""
+        if m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "done":
+            self.real_click(m, f"{row} [data-testid=item-undo]")
+            self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "open", "undone")
+        self.real_click(m, f"{row} [data-testid=item-remove]")
+        self.real_click(m, f"{row} [data-testid=item-delete]")
+
     def window_color(self, m: Marionette) -> str:
         """The color everything in the window lies on."""
         return m.execute_script("""
@@ -1747,8 +1793,9 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "the chore to be ticked off")
         self.screenshot(m, f"{self._testMethodName}-ticked")
+        self.point_away(m)
         self.wait(lambda: [r["name"] for r in self.rows(m)] == ["water the plants"], "the chore to leave the list")
-        self.real_click(m, "[data-testid=item-remove]")
+        self.remove_item(m)
         self.wait(lambda: self.rows(m) == [], "the removed item to go")
 
     def test_list_runs_an_item(self):
@@ -2739,7 +2786,21 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=add-input]", "say a new one" + Keys.ENTER)
             self.wait(lambda: m.execute_script(
                 "return document.querySelector('[data-testid=conversation] h2')?.innerText") == "say a new one", "new, open")
+            # What's said under the list can take a line of its room while
+            # the row is on its way, and again once it's there.
+            shorter = "document.querySelector('.skink-list').style.marginBlockEnd = arguments[0]"
+            m.execute_script(shorter, script_args=["18px"])
             self.wait(lambda: in_view(-1), f"at {width}px, a newly added (and opened) task's own row to come into view too")
+            time.sleep(1.2)
+            self.assertTrue(in_view(-1), f"at {width}px, and to stay there")
+            m.execute_script(shorter, script_args=["36px"])
+            self.wait(lambda: in_view(-1), f"at {width}px, still in view in a shorter list")
+            # Not once they've scrolled away from it.
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            m.execute_script(shorter, script_args=["54px"])
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-list').scrollTop"), 0, "it stays where they scrolled")
+            m.execute_script(shorter, script_args=[""])
             self.screenshot(m, f"{self._testMethodName}-{width}-new")
 
             # So does a narrow window made wide again: the list was out of sight.
@@ -2767,7 +2828,7 @@ class UINext(unittest.TestCase):
             # indices start clean.
             while self.rows(m):
                 before = len(self.rows(m))
-                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
+                self.remove_item(m, "[data-testid=item]:first-child")
                 self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
             self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
 
@@ -2907,7 +2968,7 @@ class UINext(unittest.TestCase):
         # The rows ease there with a drawing copy (ui/next/travel.ts,
         # rowsTravel); once it's settled the copy is gone and the real list
         # is shown again, not stuck invisible.
-        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
+        self.wait(lambda: not m.execute_script("return document.querySelector('.skink-rows').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, opening")
         self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, opening a task")
@@ -2918,7 +2979,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('open')"), "closed")
         self.assertEqual(rows_position(), "fixed", "box-on-top again once nothing is open")
         self.assertEqual(self.box_rect(m), p0, "the box came back somewhere else")
-        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=list]').classList.contains('skink-rows-travelling')"),
+        self.wait(lambda: not m.execute_script("return document.querySelector('.skink-rows').classList.contains('skink-rows-travelling')"),
                   "the rows to settle, closing")
         self.assertEqual(m.execute_script("return document.querySelectorAll('.skink-rows-travel').length"), 0,
                           "a drawing copy left behind, closing the task")
@@ -2982,7 +3043,7 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{label}-{at}")
             m.execute_script("for (const move of window.held) move.finish()")
             settled()
-            self.assertEqual(m.execute_script("return getComputedStyle(document.querySelector('[data-testid=list]')).opacity"), "1")
+            self.assertEqual(m.execute_script("return getComputedStyle(document.querySelector('.skink-rows')).opacity"), "1")
             self.screenshot(m, f"{self._testMethodName}-{label}-after")
 
         check(lambda: self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]"), "opening")
@@ -3385,7 +3446,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
         cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Working…",
-                 "Will be removed when Skink finishes its current task.", "This didn't work.", "Stopped.", "Ready"]
+                 "Will be deleted once Skink stops working.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
             self.wait(lambda w=width: m.execute_script("return window.innerWidth") == w, f"{width}px")
@@ -3531,7 +3592,7 @@ class UINext(unittest.TestCase):
         # stray mark on whichever row now sits where it did.
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-open]")
         self.wait(lambda: marked() == [False, False, True, False], "the third, open")
-        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-remove]")
+        self.remove_item(m, "[data-testid=item]:nth-child(3)")
         self.wait(lambda: len(self.rows(m)) == 3, "the row removed")
         self.assertEqual(marked(), [False, False, False], "removing the open row leaves nothing marked behind")
 
@@ -4077,7 +4138,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[1]["state"] == "done", "ticking a waiting item off stops its own wait")
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[1]["state"] == "open", "and undo")
-        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.remove_item(m, "[data-testid=item]:nth-child(2)")
         self.wait(lambda: len(self.rows(m)) == 2, "removing a waiting item, leaving the first and the stopped one")
 
         # A fourth item, queued behind the first while both still wait for
@@ -4175,7 +4236,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["name"] == "say This never runs. (edited)", "editing still works after the failure")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking off still works after the failure")
-        self.real_click(m, "[data-testid=item-remove]")
+        self.remove_item(m)
         self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
 
     def test_suggestions_are_offered_started_and_dismissed(self):
@@ -4295,7 +4356,7 @@ class UINext(unittest.TestCase):
 
         # The same from the line at the bottom, with no task to say it on.
         line = lambda: self.model_line(m)
-        self.real_click(m, "[data-testid=item-remove]")
+        self.remove_item(m)
         self.wait(lambda: self.rows(m) == [], "the task to go")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
@@ -4748,6 +4809,7 @@ class UINext(unittest.TestCase):
             self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input",
                              "showing a page must not take the keyboard from the box")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
@@ -4912,6 +4974,7 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, "window.open('/popup')")
         self.wait(lambda: saved()[2] == f"{site}/popup", "the page it opened, now in front")
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 3, "the ticked-off item to leave")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 1, "its pages to close")
         time.sleep(0.5)
@@ -5360,7 +5423,7 @@ class UINext(unittest.TestCase):
             time.sleep(0.5)  # the page is hidden after the conversation goes, and takes its focus along
             self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), "add-input",
                               f"after a click in the page, closing by {way} must leave the keyboard in the list's box")
-            self.real_click(m, "[data-testid=item-remove]")
+            self.remove_item(m)
             self.wait(lambda: self.rows(m) == [], "removed, for the next way")
 
     def test_an_opening_page_does_not_interrupt_typing(self):
@@ -5913,7 +5976,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(
             m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
             "half a reply", "the reply draft, still there")
-        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.remove_item(m, "[data-testid=item]:nth-child(2)")
         self.wait(lambda: len(self.rows(m)) == 1, "the throwaway item removed")
         # Escape drops an edit, and leaves the keyboard on the item.
         self.real_click(m, "[data-testid=item-edit]")
@@ -5936,6 +5999,10 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=item-edit-input]", Keys.ESCAPE)
         # Removing an item from the keyboard leaves the keyboard in the box.
         self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
+        self.wait(lambda: m.execute_script(focus) == "item-keep", "the question, on the answer that changes nothing")
+        self.real_type(m, "[data-testid=item-keep]", Keys.SHIFT + Keys.TAB)
+        self.wait(lambda: m.execute_script(focus) == "item-delete", "Delete, one step back")
+        self.real_type(m, "[data-testid=item-delete]", Keys.ENTER)
         self.wait(lambda: self.rows(m) == [], "the item to be removed")
         self.wait(lambda: m.execute_script(focus) == "add-input", "focus in the box")
 
@@ -6519,7 +6586,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking during the delay")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "and undo")
-        self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-remove]")
+        self.remove_item(m, "[data-testid=item]:nth-child(2)")
         self.wait(lambda: len(self.rows(m)) == 1, "removing a second seeded item during the delay too")
 
         self.add_item(m, "Reply with only the word heron.")
@@ -6528,7 +6595,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
-        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
+        self.remove_item(m, "[data-testid=item]:first-child")
         self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
 
     def test_rename_in_the_list(self):
@@ -6619,6 +6686,349 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: names() == ["book the hotel", "water the plants"], "the new name after a restart")
+    # What a completed task's row shows, and where things are in it.
+    FOUND = """
+        const box = el => { const r = el?.getBoundingClientRect(); return r ? {left: r.left, top: r.top, right: r.right, bottom: r.bottom} : null; };
+        return [...document.querySelectorAll("[data-testid=found]")].map(row => ({
+          name: row.querySelector("[data-testid=item-open]").textContent,
+          note: row.querySelector("[data-testid=item-status]")?.textContent ?? null,
+          noteShown: getComputedStyle(row.querySelector("[data-testid=item-status]")).visibility === "visible",
+          line: getComputedStyle(row.querySelector("[data-testid=item-open]")).textDecorationLine,
+          fill: getComputedStyle(row).backgroundColor,
+          buttons: [...row.querySelectorAll(".skink-item-actions button")].filter(b => b.checkVisibility({opacityProperty: true, visibilityProperty: true})).map(b => b.textContent),
+          height: row.getBoundingClientRect().height,
+          inView: box(row).top >= box(SCROLLER).top - 0.5 && box(row).bottom <= box(SCROLLER).bottom + 0.5}));
+    """.replace("SCROLLER", SCROLLER)
+
+    COMPLETED = [
+        {"identifier": "c1", "created_at": "", "updated_at": "", "state": "open", "text": "Renew passport", "status": "idle", "sessionId": "s91"},
+        {"identifier": "c2", "created_at": "", "updated_at": "", "state": "open", "text": "Return the library books", "status": "idle", "sessionId": "s92"},
+        {"identifier": "c3", "created_at": "", "updated_at": "", "state": "archived", "text": "What\u2019s Walden about?", "status": "idle",
+         "sessionId": "s93", "finished_at": "2025-12-02T12:00:00Z", "chat": "marrow of life"},
+        {"identifier": "c4", "created_at": "", "updated_at": "", "state": "archived", "text": "Hold two places in Saturday\u2019s pottery class",
+         "status": "idle", "sessionId": "s94", "finished_at": "2025-01-09T12:00:00Z"},
+    ]
+
+    def test_a_completed_task_is_found_in_the_box(self):
+        """Its name or what was said in it finds a completed task, under the
+        open ones. It opens, goes back on the list or is deleted from there,
+        and its row is as tall whatever it shows."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": self.COMPLETED})
+        self.wait_agent_ready(m)
+        found = lambda: m.execute_script(self.FOUND)
+        heading = lambda: m.execute_script("""
+            const look = el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontSize, s.color]; };
+            return [look(document.querySelector("[data-testid=found-heading]")), look(document.querySelector("[data-testid=found] [data-testid=item-status]"))];
+        """)
+        names = lambda: [row["name"] for row in found()]
+        box = "[data-testid=add-input]"
+        walden, pottery = self.COMPLETED[2]["text"], self.COMPLETED[3]["text"]
+        openings = [r["name"] for r in self.rows(m)]
+        self.assertEqual(openings, ["Renew passport", "Return the library books"])
+
+        def search(words):
+            m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+            self.real_type(m, box, words or Keys.BACK_SPACE)
+
+        problems = []
+        for touch in (False, True):
+            m.execute_script("Services.prefs.setIntPref('ui.primaryPointerCapabilities', arguments[0]); Services.prefs.setIntPref('ui.allPointerCapabilities', arguments[0])",
+                             script_args=[1 if touch else 6])
+            for width, dark in ((1440, 0), (1440, 1), (1000, 0), (390, 0), (390, 1)):
+                m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+                m.set_window_rect(width=width, height=820)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+                self.assertEqual(m.execute_script("return matchMedia('(hover: none)').matches"), touch)
+                for words, name in (("marrow", walden), ("pottery", pottery)):
+                    where = f"{words}-{width}-{'dark' if dark else 'light'}-{'touch' if touch else 'mouse'}"
+                    search(words)
+                    self.wait(lambda: names() == [name], f"{name!r} to be found, {where}")
+                    self.point_away(m)
+                    time.sleep(0.2)
+                    rest = found()[0]
+                    self.screenshot(m, f"{self._testMethodName}-{where}-rest")
+                    note = r"^Completed .*2025 \u00b7 Skink said \u201c\u2026marrow of life\u2026\u201d$" if name == walden else r"^Completed .*2025$"
+                    self.assertRegex(rest["note"], note)
+                    self.assertEqual(*heading(), "the heading is as quiet as a row's second line")
+                    self.assertEqual((rest["line"], rest["fill"], rest["inView"]), ("none", "rgba(0, 0, 0, 0)", True), where)
+                    self.assertEqual(rest["buttons"], ["Reopen", "Remove"] if touch else [], where)
+                    self.assertEqual([r["name"] for r in self.rows(m)], openings, "the list stays as it was")
+                    at = m.execute_script("""
+                        const r = document.querySelector("[data-testid=found] [data-testid=item-remove]").getBoundingClientRect();
+                        const at = [r.left + r.width / 2, r.top + r.height / 2];
+                        window.synthesizeMouseEvent("mousemove", ...at, {button: 0}, {});
+                        return at;
+                    """)
+                    pointed = found()[0]
+                    self.assertEqual(pointed["buttons"], ["Reopen", "Remove"], where)
+                    m.execute_script("""for (const type of ["mousedown", "mouseup"])
+                        window.synthesizeMouseEvent(type, ...arguments, {button: 0, clickCount: 1}, {});""", script_args=at)
+                    self.wait(lambda: found()[0]["buttons"] == ["Delete", "Keep"], f"the question, {where}")
+                    self.point_away(m)
+                    time.sleep(0.1)
+                    asking = found()[0]
+                    self.screenshot(m, f"{self._testMethodName}-{where}-asking")
+                    self.assertEqual(asking["buttons"], ["Delete", "Keep"], "it waits for an answer, pointed at or not")
+                    heights = [round(row["height"], 1) for row in (rest, pointed, asking)]
+                    if len(set(heights)) != 1:
+                        problems.append((where, heights))
+                    under = m.execute_script("return document.elementFromPoint(...arguments)?.closest('button')?.dataset.testid ?? null", script_args=at)
+                    top = m.execute_script("""
+                        const row = document.querySelector("[data-testid=found]");
+                        return row.querySelector("[data-testid=item-keep]").getBoundingClientRect().top - row.querySelector(".skink-item-second").getBoundingClientRect().top;
+                    """)
+                    if not touch and abs(top) > 1:
+                        problems.append((where, "not on the first line", top))
+                    if under != "item-keep":
+                        problems.append((where, "under the pointer", under))
+                    self.real_click(m, "[data-testid=found] [data-testid=item-keep]")
+                    self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=found] [data-testid=item-remove]')"), "Remove again")
+        self.assertEqual(problems, [])
+        for pref in ("ui.primaryPointerCapabilities", "ui.allPointerCapabilities"):
+            m.execute_script("Services.prefs.clearUserPref(arguments[0])", script_args=[pref])
+        m.set_window_rect(width=1440, height=820)
+
+        # Opened, it stays on show when the box is emptied, and Close changes nothing.
+        search("marrow")
+        self.wait(lambda: names() == [walden], "found again")
+        # It eases to the left with the open tasks, and so does its heading.
+        at = "return [...document.querySelectorAll(arguments[0])].map(row => { const r = row.getBoundingClientRect(); return [r.left, r.top].map(Math.round); })"
+        rows = "[data-testid=item], [data-testid=found-heading], [data-testid=found]"
+        before = m.execute_script(at, script_args=[rows])
+        self.hold_rows(m)
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way")
+        drawn = m.execute_script(at, script_args=[".skink-rows-travel > .skink-item, .skink-rows-travel > .skink-found-heading"])
+        self.assertEqual(len(before), 4)
+        for place in before:
+            self.assertIn(place, drawn, "each starts from where it was")
+        # What a press does is never hidden behind the copies, and nor is where
+        # a new size puts the rows.
+        shown = "return [!!document.querySelector('.skink-rows-travel'), getComputedStyle(document.querySelector('.skink-rows')).opacity]"
+        self.assertEqual(m.execute_script(shown), [True, "0"])
+        m.execute_script("document.querySelector('.skink-rows').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
+        self.assertEqual(m.execute_script(shown), [False, "1"], "a press shows the rows themselves")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation] h2')?.innerText") == walden, "its conversation")
+        search("")
+        time.sleep(0.6)
+        self.assertEqual(names(), [walden], "the open task's row stays")
+        close = "return document.querySelector('[data-testid=composer-done]')?.innerText"
+        self.assertEqual(m.execute_script(close), "Close")
+        self.screenshot(m, f"{self._testMethodName}-open")
+        self.hold_rows(m)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
+        m.execute_script("window.dispatchEvent(new Event('resize'))")
+        self.assertEqual(m.execute_script(shown), [False, "1"], "so does a new size")
+        self.wait(lambda: names() == [] and not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed, and gone")
+        self.assertEqual([r["name"] for r in self.rows(m)], openings)
+
+        # Reopen puts it back, and starts nothing.
+        search("marrow")
+        self.wait(lambda: names() == [walden], "found again")
+        self.real_click(m, "[data-testid=found] [data-testid=item-reopen]")
+        self.wait(lambda: [r["name"] for r in self.rows(m)] == [*openings, walden] and names() == [], "back on the list")
+        self.assertEqual([r["state"] for r in self.rows(m)], ["open"] * 3)
+        # Delete is for good.
+        search("pottery")
+        self.wait(lambda: names() == [pottery], "the other one")
+        self.remove_item(m, "[data-testid=found]")
+        self.wait(lambda: names() == [], "it to go")
+        self.assertNotIn(pottery, (self.data_root / "items.json").read_text())
+
+        # Return still starts a task, also with one found.
+        search("marrow")
+        self.real_type(m, box, Keys.SHIFT + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[-1]["name"] == "marrow", "a task of its own")
+
+        # What's completed now can be found after a restart, under a long list too.
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Needs your answer", "it to ask, as this agent does")
+        self.real_click(m, "[data-testid=item]:nth-child(4) [data-testid=item-stop]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "nothing running")
+        self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[2]["state"] == "done", "completed")
+        self.quit_app(m)
+        items = json.loads((self.data_root / "items.json").read_text())
+        items += [{**self.COMPLETED[0], "identifier": f"l{n}", "sessionId": f"s2{n}", "text": f"A long list {n}"} for n in range(30)]
+        # Completed just before Skink closed: it leaves, and the list doesn't go to it.
+        items.append({**self.COMPLETED[0], "identifier": "late", "sessionId": "s299", "text": "Completed late", "state": "done"})
+        (self.data_root / "items.json").write_text(json.dumps(items))
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        scrolled = lambda: m.execute_script(f"return {self.SCROLLER}.scrollTop")
+        self.wait(lambda: self.rows(m)[-1]["name"] == "A long list 29", "the one completed late to leave")
+        time.sleep(1.2)
+        self.assertEqual(scrolled(), 0, "the list opens at its top")
+        search("walden")
+        self.wait(lambda: names() == [walden] and found()[0]["inView"], "found and in view, past a list that fills the window")
+        self.screenshot(m, f"{self._testMethodName}-long-list")
+        # What's said under the list can grow meanwhile.
+        time.sleep(1.2)
+        self.shorten_list(m, "180px")
+        self.wait(lambda: found()[0]["inView"], "still in view in a shorter list")
+        # One that's completed while its words are in the box is found once it
+        # leaves the list, and the list stays where they are.
+        search("passport")
+        self.wait(lambda: names() == [], "nothing found")
+        m.execute_script(f"{self.SCROLLER}.scrollTop = 0")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
+        self.point_away(m)
+        self.wait(lambda: names() == ["Renew passport"], "found once it leaves the list")
+        time.sleep(1.2)
+        self.assertEqual((scrolled(), found()[0]["inView"]), (0, False), "the list stays where it was")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_agent_finds_a_completed_task_after_a_restart(self):
+        """The same with the shipped agent's own search and its own saved
+        chats, where the checks above have a stand-in for both."""
+        m = self.run_app(ui_next=True, scripted_model=True)
+        app = [m]
+        self.wait_agent_ready(m)
+        said = lambda: app[0].execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        idle = lambda: app[0].execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        names = lambda: [row["name"] for row in app[0].execute_script(self.FOUND)]
+
+        def search(words):
+            app[0].execute_script("document.querySelector('[data-testid=add-input]').select()")
+            self.real_type(app[0], "[data-testid=add-input]", words)
+
+        # A message that ends in SHOW is said back.
+        name = "What is Walden about? SHOW"
+        self.run_item(m, name)
+        self.wait(lambda: len(said()) == 1 and idle(), "the first answer", timeout=30)
+        self.real_type(m, "[data-testid=composer-input]", "He went to suck out all the marrow of life. SHOW" + Keys.ENTER)
+        self.wait(lambda: len(said()) == 2 and idle(), "the second answer", timeout=30)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+
+        self.quit_app(m)
+        app[0] = m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.rows(m), [])
+        search("marrow")
+        self.wait(lambda: names() == [name], "it to be found by what was said")
+        self.assertRegex(m.execute_script(self.FOUND)[0]["note"], r"^Completed .* \u00b7 (You|Skink) said \u201c.*marrow.*\u201d$")
+        self.screenshot(m, f"{self._testMethodName}-found")
+        search("walden")
+        self.wait(lambda: names() == [name] and "said" not in m.execute_script(self.FOUND)[0]["note"], "it to be found by its name, with nothing to quote")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: len(said()) == 2 and "marrow of life" in said()[1], "all that was said", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-open")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+        self.assertEqual(self.rows(m), [], "it's still completed")
+
+        search("marrow")
+        self.wait(lambda: names() == [name], "found again")
+        self.real_click(m, "[data-testid=found] [data-testid=item-reopen]")
+        self.wait(lambda: [(r["name"], r["state"]) for r in self.rows(m)] == [(name, "open")] and names() == [], "back on the list")
+        self.remove_item(m)
+        self.wait(lambda: self.rows(m) == [], "deleted")
+        search("marrow of")
+        time.sleep(1.5)
+        self.assertEqual(names(), [], "what's deleted isn't found")
+
+    def test_remove_asks_first(self):
+        """On a task Skink is working on, nothing stops before the yes. Keep
+        is where Remove was, on every row."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": [
+            {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}, self.COMPLETED[0]]})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "say something")  # held: there's no "go"
+        self.wait_memory(m, "failed", 30)  # its line moves the rows
+        self.rows_settled(m)
+        working = lambda: m.execute_script("return !!document.querySelector('[data-testid=item]:nth-child(3) [data-testid=item-stop]')")
+        self.wait(working, "Skink to work on it")
+        focus = "return document.activeElement?.dataset.testid ?? null"
+        for width in (1440, 1000, 390):
+            m.set_window_rect(width=width, height=820)
+            self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+            for n in (1, 2, 3):
+                row = f"[data-testid=item]:nth-child({n})"
+                get = "const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(x => Math.round(x * 10) / 10);"
+                height = "return document.querySelector(arguments[0]).getBoundingClientRect().height"
+                before = m.execute_script(height, script_args=[row])
+                remove = m.execute_script(get, script_args=[f"{row} [data-testid=item-remove]"])
+                self.real_click(m, f"{row} [data-testid=item-remove]")
+                keep = m.execute_script(get, script_args=[f"{row} [data-testid=item-keep]"])
+                self.assertEqual((keep, m.execute_script(height, script_args=[row])), (remove, before), f"row {n} at {width}px")
+                self.screenshot(m, f"{self._testMethodName}-{width}-{n}")
+                inside = m.execute_script("""
+                    const row = document.querySelector(arguments[0]), r = row.getBoundingClientRect(), d = row.querySelector("[data-testid=item-delete]").getBoundingClientRect();
+                    return d.left >= r.left && document.elementFromPoint(d.left + 2, d.top + d.height / 2)?.dataset.testid === "item-delete";
+                """, script_args=[row])
+                self.assertTrue(inside, f"all of Delete can be seen and pressed, row {n} at {width}px")
+                self.assertTrue(working(), "asking stops nothing")
+                self.real_click(m, f"{row} [data-testid=item-keep]")
+                self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item-keep]')"), "the row as it was")
+        self.assertEqual(len(self.rows(m)), 3)
+        # Completing it from its conversation takes the question back, for good.
+        second = "[data-testid=item]:nth-child(2)"
+        self.real_click(m, f"{second} [data-testid=item-remove]")
+        self.real_click(m, f"{second} [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "done", "completed")
+        self.real_click(m, "[data-testid=item-undo]")
+        self.wait(lambda: self.rows(m)[1]["state"] == "open", "undone")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-delete]')"), "no question left over")
+        self.real_type(m, "[data-testid=item]:nth-child(3) [data-testid=item-remove]", Keys.ENTER)
+        self.wait(lambda: m.execute_script(focus) == "item-keep", "the keyboard on Keep")
+        self.real_type(m, "[data-testid=item-keep]", Keys.ESCAPE)
+        self.wait(lambda: m.execute_script(focus) == "item-remove", "Escape to keep it")
+        self.assertTrue(working())
+        self.remove_item(m, "[data-testid=item]:nth-child(3)")
+        # This agent is slow to stop, and the row says what it's waiting for.
+        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops working.", "the yes to count")
+        (self.data_root / "go").touch()
+        self.wait(lambda: len(self.rows(m)) == 2, "it to go")
+
+    def test_undo_is_there_after_completing(self):
+        """A completed task says so on the list with Undo beside it, in view and
+        with nothing to point at, and stays while it's pointed at."""
+        long = [{**self.COMPLETED[0], "identifier": f"l{n}", "sessionId": f"s2{n}", "text": f"A long list {n}"} for n in range(30)]
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": long})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        last = ":nth-last-child(1 of [data-testid=item])"
+        undo = """
+            const b = document.querySelector("[data-testid=item-undo]"), list = SCROLLER;
+            if (!b) return null;
+            const r = b.getBoundingClientRect(), l = list.getBoundingClientRect(), row = b.closest("li");
+            return b.checkVisibility({opacityProperty: true, visibilityProperty: true}) && r.top >= l.top && r.bottom <= l.bottom &&
+                   row.querySelector("[data-testid=item-status]").innerText + "|" + b.innerText;
+        """.replace("SCROLLER", self.SCROLLER)
+        for width in (1440, 1000, 390):
+            m.set_window_rect(width=width, height=820)
+            self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+            m.execute_script("document.querySelector(arguments[0]).scrollIntoView({block: 'end', behavior: 'instant'})", script_args=[last])
+            self.real_click(m, f"{last} [data-testid=item-open]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "open")
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.point_away(m)
+            self.wait(lambda: m.execute_script(undo) == "Completed|Undo", f"Undo in view at {width}px, not pointed at")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+            # What's said under the list can grow meanwhile.
+            self.shorten_list(m, "180px")
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script(undo), "Completed|Undo", f"still in view in a shorter list at {width}px")
+            self.shorten_list(m, "")
+            self.real_click(m, "[data-testid=item-undo]")
+            self.wait(lambda: self.rows(m)[-1]["state"] == "open", "undone")
+        m.set_window_rect(width=1440, height=820)
+        m.execute_script("document.querySelector(arguments[0]).scrollIntoView({block: 'end', behavior: 'instant'})", script_args=[last])
+        self.real_click(m, f"{last} [data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[-1]["state"] == "done", "completed, with the pointer on it")
+        time.sleep(6.5)
+        self.assertEqual(self.rows(m)[-1]["state"], "done", "it stays while it's pointed at")
+        self.point_away(m)
+        self.wait(lambda: len(self.rows(m)) == 29, "it to leave once it isn't", timeout=8)
 
     def test_list_survives_a_restart(self):
         self.require_model()
@@ -7043,8 +7453,9 @@ class UINext(unittest.TestCase):
         def ask(words, *urls):
             before = len(turns())
             script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + url)) for url in urls])
-            # Escaped, so that the person never typed what memory recalled.
-            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar"))
+            # Escaped, so that the person never typed what memory recalled, nor the
+            # address: the agent opens a typed one as it is, without what's added.
+            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp"))
             self.wait(lambda: len(turns()) > before, "the turn: " + words, timeout=45)
             # Saving follows the turn, and the next one waits for it.
             self.wait(lambda: m.execute_script(
@@ -7141,8 +7552,9 @@ class UINext(unittest.TestCase):
 
     def ask_scripted(self, m: Marionette, words: str, calls: list = ()) -> None:
         before = len(self.typed_turns())
-        # Escaped, so that the person never typed what memory recalled.
-        self.run_item(m, words + " CALL " + json.dumps(list(calls)).replace("cedar", "\\u0063edar"))
+        # Escaped, so that the person never typed what memory recalled, nor the
+        # address: the agent opens a typed one as it is, without what's added.
+        self.run_item(m, words + " CALL " + json.dumps(list(calls)).replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp"))
         self.wait(lambda: len(self.typed_turns()) > before, "the turn: " + words, timeout=60)
         # Saving follows the turn, and the next one waits for it.
         self.wait(lambda: m.execute_script(
@@ -7415,7 +7827,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
         self.wait(lambda: self.rows(m)[-1]["status"].startswith("Working"), "it to say it's working")
         self.screenshot(m, f"{self._testMethodName}-waiting")
-        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-remove]")
+        self.remove_item(m, ":nth-child(1 of [data-testid=item])")
         self.assertEqual(self.memory_line(m)[0], "checking", "and this")
         self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
         print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)
@@ -8646,7 +9058,7 @@ class UINext(unittest.TestCase):
 
         routes = lambda: m.execute_script("return Services.prefs.getBranch('skink.chatRoute.').getChildList('').length")
         self.assertEqual(routes(), 1)
-        self.real_click(m, "[data-testid=item-remove]")
+        self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
     def test_a_waiting_task_outlives_its_agent(self):
@@ -10128,10 +10540,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("result", self.say(m, other, "I prefer cedar bookshelves over walnut ones. CALL []", typed=True)())
         self.assertEqual(facts(), ["I prefer cedar bookshelves over walnut ones. CALL []"])
 
-        # The refusal shows that this chat did recall it.
+        # The refusal shows that this chat did recall it. Escaped: an address
+        # that's typed is opened as it is, without what's added.
         session = self.new_session(m)
         page = server.api.rsplit("/", 1)[0] + "/find?q=I prefer cedar bookshelves over walnut ones."
-        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar")
+        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp")
         self.assertIn("result", self.say(m, session, "What wood do I like? CALL " + call, typed=True)())
         # A number the host doesn't know belongs to no model.
         before = len(self.typed_turns())

@@ -198,6 +198,9 @@ export interface Item {
   taskIdentifier?: string;
   status?: TaskStatus;
   result?: string;
+  /** From `findItems`: who said the words it was found by, and a few of
+   * them. Missing when its own name has them. */
+  match?: { role: "user" | "assistant"; text: string };
 }
 
 export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
@@ -573,6 +576,13 @@ export class AcpClient {
    * off it. */
   async listItems(): Promise<Item[]> {
     return (await this.#request<{ items: Item[] }>("skink/items", {})).items;
+  }
+
+  /** What's off the list and holds every word that matters in `query`, in its
+   * name or its chat, the last completed first. It reads every chat each
+   * time, so ask when typing pauses. */
+  async findItems(query: string): Promise<Item[]> {
+    return (await this.#request<{ items: Item[] }>("skink/items", { archived: true, query })).items;
   }
 
   async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {

@@ -19,8 +19,8 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { TaskList, type ListState, type Sent } from "./list.ts";
-import { boxArrives, boxGrows, boxTravels, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
+import { itemOf, TaskList, type ListState, type Sent } from "./list.ts";
+import { boxArrives, boxGrows, boxTravels, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
@@ -588,13 +588,13 @@ function Composer({
   onNext?: (text: string) => void;
   /** What Shift-Enter does instead of starting a new line. */
   onStay?: (text: string) => Promise<Sent>;
-  /** Adds a button that finishes the task, or empties the box if there's
+  /** Adds a button that completes the task, or empties the box if there's
    * anything in it. */
   onDone?: () => void;
   doneDisabled?: boolean;
   /** While doneDisabled is for a reason this stays stuck for (no agent
    * to reach), the same button instead reads Close and does this, so
-   * there's always a way out besides Cmd-W: it finishes nothing and
+   * there's always a way out besides Cmd-W: it completes nothing and
    * leaves the draft as it was. */
   onClose?: () => void;
 }) {
@@ -862,19 +862,30 @@ function Composer({
   );
 }
 
-/** How long a ticked-off item stays, faded, so a slip can be undone. */
+/** How long a completed item stays on the list, so a slip can be undone. */
 const FADE_MS = 5000;
+
+/** When it was completed, and the words it was found by if its name doesn't
+ * have them. */
+function completedNote({ finished_at, match }: Item): string {
+  const at = new Date(finished_at ?? "");
+  const year = at.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  const when = Number.isNaN(at.getTime()) ? "Completed" : `Completed ${at.toLocaleDateString(undefined, { day: "numeric", month: "short", year })}`;
+  return match ? `${when} · ${match.role === "user" ? "You" : "Skink"} said “…${match.text}…”` : when;
+}
 
 /** What a row says about its run. Nothing for an item nobody has run. */
 function rowStatus(item: Item, state: ListState, waiting: string): string {
   const id = item.identifier;
-  if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
+  if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops working." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return "Working…";
   if (state.next[id]) return "Waiting for its turn…";
   if (state.runErrors[id]) return state.runErrors[id];
+  if (item.state === "done") return "Completed";
+  if (item.state === "archived") return completedNote(item);
   if (item.status === "failed") return "This didn't work.";
   if (item.status === "cancelled") return "Stopped.";
   if (state.unseen.includes(id)) return "Ready";
@@ -913,6 +924,63 @@ function cursorAtEnd(field: HTMLTextAreaElement | null) {
   field?.setSelectionRange(field.value.length, field.value.length);
 }
 
+/** A button in the place of the word that was there. `was` keeps its width, so
+ * nothing beside it moves. */
+function InPlaceOf({ was, children }: { was: string; children: ReactNode }) {
+  return (
+    <span className="skink-in-place">
+      <span className="skink-held" aria-hidden="true">{was}</span>
+      {children}
+    </span>
+  );
+}
+
+/** Eases a row, or the first row in `ref`, into view each time `now` becomes
+ * something new. It stays in view when what's said under the list grows and
+ * takes some of its room, but the list is never pulled away from the open
+ * task or from where they scrolled. A frame later, when the rows have wrapped
+ * to the list's new width. Firefox makes this instant under Reduce Motion. */
+function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
+  useEffect(() => {
+    const list = ref.current?.closest<HTMLElement>(".skink-list");
+    const rows = ref.current?.closest<HTMLElement>(".skink-rows");
+    if (!now || !list || !rows) return;
+    const row = () => (ref.current?.matches("li") ? ref.current : ref.current?.querySelector("li"));
+    const show = () => row()?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const raf = requestAnimationFrame(show);
+    // On its way there for the first second, unless they scroll.
+    let until = performance.now() + 1000;
+    const theirs = () => (until = 0);
+    list.addEventListener("wheel", theirs, { passive: true });
+    list.addEventListener("touchmove", theirs, { passive: true });
+    // The rows scroll by themselves in the middle, and with the box otherwise.
+    let box = scroller(rows);
+    let height = box.clientHeight;
+    const sized = new ResizeObserver(() => {
+      const before = box;
+      const was = height;
+      box = scroller(rows);
+      height = box.clientHeight;
+      const kept = row();
+      const at = kept?.getBoundingClientRect();
+      const opened = rows.querySelector("[data-open]");
+      // Out of sight, as in a narrow window: there's nothing to keep.
+      if (!at || !was || !height || (opened && opened !== kept)) return;
+      const top = box.getBoundingClientRect().top;
+      const seen = box === before && at.top >= top - 1 && at.bottom <= top + was + 1;
+      if (performance.now() < until || seen) show();
+    });
+    sized.observe(list);
+    sized.observe(rows);
+    return () => {
+      cancelAnimationFrame(raf);
+      sized.disconnect();
+      list.removeEventListener("wheel", theirs);
+      list.removeEventListener("touchmove", theirs);
+    };
+  }, [ref, now]);
+}
+
 function Row({
   item,
   state,
@@ -920,6 +988,8 @@ function Row({
   disabled,
   draft,
   setDraft,
+  asking,
+  setAsking,
 }: {
   item: Item;
   state: ListState;
@@ -928,10 +998,14 @@ function Row({
   /** The edit in progress, or null when there isn't one. */
   draft: string | null;
   setDraft: (draft: string | null) => void;
+  /** Remove was pressed, and nothing happens until they say. */
+  asking: boolean;
+  setAsking: (asking: boolean) => void;
 }) {
   const id = item.identifier;
   const name = itemName(item);
   const done = item.state === "done";
+  const found = item.state === "archived";
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
   const status = rowStatus(item, state, useContext(WaitingNote));
@@ -945,32 +1019,69 @@ function Row({
   const nameRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
+  const [pointed, setPointed] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    // Reopened to add something: not archived while open, and the five
-    // seconds start again once it's closed, not from whenever it first
-    // finished.
-    if (!done || busy || disabled || open) return;
+    // Opened to add something, or being looked at: it stays, and the five
+    // seconds start again after that, not from when it was completed.
+    if (!done || busy || disabled || open || pointed || focused) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, busy, disabled, open, id, list]);
+  }, [done, busy, disabled, open, pointed, focused, id, list]);
+
+  // On a Mac, pressing a button or a circle with the mouse leaves the keyboard
+  // where it was. Whoever does that isn't using it here any more, and a task
+  // completed that way would never leave.
+  useEffect(() => {
+    if (!focused) return;
+    const pressed = () => setFocused(false);
+    window.addEventListener("pointerdown", pressed, true);
+    return () => window.removeEventListener("pointerdown", pressed, true);
+  }, [focused]);
 
   // A task becoming open, by a click, by Enter adding it or any other way,
   // eases its own row into view, moving as little as possible. So does a
   // narrow window made wide with a task open: the list was out of sight.
-  // A frame later, when the rows have wrapped to the list's new width.
-  // Firefox makes this instant under Reduce Motion.
   const narrow = useNarrow();
-  useEffect(() => {
-    if (!open || narrow) return;
-    const raf = requestAnimationFrame(() => rowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
-    return () => cancelAnimationFrame(raf);
-  }, [open, narrow]);
+  useKeptInView(rowRef, open && !narrow);
 
-  async function remove() {
+  // One that was just completed too, so its Undo is there to be seen. Not one
+  // left over from before Skink was closed.
+  const leftover = useRef(done);
+  if (!done) leftover.current = false;
+  useKeptInView(rowRef, done && !open && !leftover.current);
+
+  // The question is about the task as it was: completing or reopening it some
+  // other way takes the question back.
+  const setAskingRef = useRef(setAsking);
+  setAskingRef.current = setAsking;
+  useLayoutEffect(() => () => setAskingRef.current(false), [item.state]);
+
+  /** Swaps Remove for its question, or back. The keyboard goes with it, to
+   * the button that changes nothing. */
+  function ask(now: boolean) {
+    const wasHere = !!rowRef.current?.contains(document.activeElement);
+    flushSync(() => setAsking(now));
+    if (wasHere) rowRef.current?.querySelector<HTMLElement>(now ? "[data-testid=item-keep]" : "[data-testid=item-remove]")?.focus();
+  }
+
+  async function reopen() {
+    await leave(() => list.tick(id, false));
+    requestAnimationFrame(() => document.querySelector(`[data-testid=item][data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  }
+
+  /** For a change that takes this row away. */
+  async function leave(change: () => Promise<boolean>) {
     const row = rowRef.current;
     const wasHere = !!row?.contains(document.activeElement);
-    if (!(await list.remove(id)) || !wasHere) return;
+    const left = await change();
+    if (!wasHere) return;
+    if (!left) {
+      // It's still here, and so is the keyboard.
+      if (document.activeElement === document.body || document.activeElement === document.documentElement) nameRef.current?.focus();
+      return;
+    }
     // The button is gone; don't leave the keyboard nowhere. Focus that has
     // since moved to something else stays there.
     const now = document.activeElement;
@@ -999,21 +1110,45 @@ function Row({
   }
 
   return (
-    <li ref={rowRef} data-row={`t:${id}`} data-testid="item" data-state={item.state} data-status={item.status ?? ""} data-open={open || undefined} className="skink-item">
+    <li
+      ref={rowRef}
+      data-row={`${found ? "f" : "t"}:${id}`}
+      data-testid={found ? "found" : "item"}
+      data-id={id}
+      data-state={item.state}
+      data-status={found ? "" : item.status ?? ""}
+      data-open={open || undefined}
+      data-asking={asking || undefined}
+      className="skink-item"
+      onPointerEnter={() => setPointed(true)}
+      onPointerLeave={() => setPointed(false)}
+      onFocus={event => setFocused(event.target.matches(":focus-visible"))}
+      onBlur={() => setFocused(false)}
+      onKeyDown={event => {
+        setFocused(true);
+        if (event.key !== "Escape" || !asking) return;
+        event.preventDefault();
+        ask(false);
+      }}
+    >
       <fieldset disabled={disabled || state.removing.includes(id)}>
         <legend className="skink-visually-hidden">{name}</legend>
         <input
           type="checkbox"
           data-testid="item-check"
           aria-label={`Complete: ${name}`}
-          checked={done}
+          checked={done || found}
           // Ticking the open row does what its own Complete button does:
           // finish() closes the conversation at once if this is the one
           // open, through the same list method, rather than leaving the
           // reply box behind for some later pass (list.archive()) to pull
           // out from under whoever's still typing. Unticking is still a
           // plain tick(false): there's nothing open to close.
-          onChange={event => void (event.target.checked && open ? list.finish(id) : list.tick(id, event.target.checked))}
+          onChange={event => {
+            setAsking(false);
+            if (found) void reopen();
+            else void (event.target.checked && open ? list.finish(id) : list.tick(id, event.target.checked));
+          }}
         />
         <span className="skink-item-mark">{news && <span id={`news-${id}`} role="img" aria-label={news} />}</span>
         <div className="skink-item-body">
@@ -1046,7 +1181,7 @@ function Row({
           )}
           <div className="skink-item-second">
             {/* A download's every percent would be read aloud. */}
-            <div aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
+            <div aria-live={found || state.modelWaiting.includes(id) ? "off" : "polite"}>
               {status && (
                 <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                   {status}
@@ -1054,15 +1189,49 @@ function Row({
               )}
             </div>
             <div className="skink-item-actions">
-              <RunButton item={item} state={state} list={list} />
-              {!done && (
-                <button type="button" data-testid="item-edit" aria-label={`Edit: ${name}`} onClick={() => setDraft(item.text ?? "")}>
-                  Edit
+              {done ? (
+                <button type="button" data-testid="item-undo" aria-label={`Undo: ${name}`} onClick={() => {
+                  // This button goes, and the task doesn't.
+                  if (rowRef.current?.contains(document.activeElement)) nameRef.current?.focus();
+                  void list.tick(id, false);
+                }}>
+                  Undo
                 </button>
+              ) : asking ? (
+                <>
+                  <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>
+                  <InPlaceOf was={found ? "Reopen" : "Edit"}>
+                    <button type="button" data-testid="item-delete" aria-label={`Delete for good: ${name}`} onClick={() => {
+                      const deleted = leave(() => list.remove(id));
+                      setAsking(false);
+                      void deleted;
+                    }}>
+                      Delete
+                    </button>
+                  </InPlaceOf>
+                  <InPlaceOf was="Remove">
+                    <button type="button" data-testid="item-keep" aria-label={`Keep: ${name}`} onClick={() => ask(false)}>
+                      Keep
+                    </button>
+                  </InPlaceOf>
+                </>
+              ) : (
+                <>
+                  <RunButton item={item} state={state} list={list} />
+                  {found ? (
+                    <button type="button" data-testid="item-reopen" aria-label={`Reopen: ${name}`} onClick={() => void reopen()}>
+                      Reopen
+                    </button>
+                  ) : (
+                    <button type="button" data-testid="item-edit" aria-label={`Edit: ${name}`} onClick={() => setDraft(item.text ?? "")}>
+                      Edit
+                    </button>
+                  )}
+                  <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => ask(true)}>
+                    Remove
+                  </button>
+                </>
               )}
-              <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => void remove()}>
-                Remove
-              </button>
             </div>
           </div>
         </div>
@@ -1137,7 +1306,7 @@ function Conversation({
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1276,7 +1445,7 @@ function Conversation({
         onSend={text => list.run(id, text)}
         onNext={text => list.sendNext(id, text)}
         onDone={() => void list.finish(id)}
-        doneDisabled={disabled}
+        doneDisabled={disabled || item.state === "archived"}
         onClose={() => void list.show(null)}
       />
     </section>
@@ -1293,7 +1462,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
   runErrors: {},
 };
 
@@ -1372,7 +1541,7 @@ function ListScreen({
   const list = agent?.list ?? null;
   const trouble = useContext(Trouble);
   const state = useUnmoved(list, useListState(list), choice);
-  const open = state.items?.find(item => item.identifier === state.open);
+  const open = itemOf(state, state.open);
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
@@ -1397,22 +1566,22 @@ function ListScreen({
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const sessions = state.items.map(pagesOf);
+    const sessions = [...state.items, ...(state.visiting ? [state.visiting] : [])].map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
-  }, [wire, state.items]);
-  const motionRef = useRef<{ middle: boolean; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
+  }, [wire, state.items, state.visiting]);
+  const motionRef = useRef<{ middle: boolean; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
-    const rows = document.querySelector<HTMLElement>("[data-testid=list]");
+    const rows = document.querySelector<HTMLElement>(".skink-rows");
     if (!box || !rows) return;
     const middle = !!rows.closest("[data-home]");
     // Go sends the words up with it. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
     // From the middle to the top. A page has put it there already.
-    motionRef.current = { middle, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words) : null };
+    motionRef.current = { middle, open: rows.querySelector<HTMLElement>("[data-open]")?.dataset.id, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words) : null };
   }
   // A closed task's page goes a moment after it, and the middle is free then.
   const place = `${conversationShown} ${nothingOpen}`;
@@ -1421,10 +1590,12 @@ function ListScreen({
     const motion = motionRef.current;
     motionRef.current = null;
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
-    const rows = document.querySelector<HTMLElement>("[data-testid=list]");
+    const rows = document.querySelector<HTMLElement>(".skink-rows");
     if (!motion || !rows || !box || motion.middle === nothingOpen) return;
-    // Where the open row will be, so its copy goes to the right place.
-    if (rows.checkVisibility()) rows.querySelector("[data-open]")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    // Where the open row will be, or the one that was, so its copy goes to the
+    // right place.
+    const kept = openId ?? motion.open;
+    if (kept && rows.checkVisibility()) rows.querySelector(`[data-id="${CSS.escape(kept)}"]`)?.scrollIntoView({ block: "nearest", behavior: "instant" });
     if (motion.box) motion.box.go();
     else boxArrives(box);
     rowsTravel(rows, motion.rows);
@@ -1460,6 +1631,33 @@ function ListScreen({
       return { ...all, [id]: shown ? now || text : putBack(text, now) };
     });
   }, [list]);
+  // The row whose Remove was pressed: one at a time.
+  const [removing, setRemoving] = useState<string | null>(null);
+  // Completed tasks are found by what's in the box, once typing pauses. One
+  // letter says nothing yet; one Chinese or Japanese character can.
+  const query = /^[\x00-\x7f]?$/.test(draft.trim()) ? "" : draft.trim();
+  useEffect(() => {
+    if (!list) return;
+    const timer = setTimeout(() => void list.find(query), query ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [list, query]);
+  const completed = [...state.found, ...(state.visiting && !state.found.some(item => item.identifier === state.visiting!.identifier) ? [state.visiting] : [])];
+  const foundRef = useRef<HTMLElement | null>(null);
+  // Once for what they typed, not when a task they completed joins the others.
+  useKeptInView(foundRef, state.foundFor);
+  const row = (item: Item) => list && (
+    <Row
+      key={item.identifier}
+      item={item}
+      state={state}
+      list={list}
+      disabled={disabled}
+      draft={edits[item.identifier] ?? null}
+      setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
+      asking={removing === item.identifier}
+      setAsking={now => setRemoving(before => (now ? item.identifier : before === item.identifier ? null : before))}
+    />
+  );
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
 
   // Enter before `list` exists queues the text, sent once it shows up
@@ -1548,24 +1746,22 @@ function ListScreen({
         }
         <div className="skink-rows">
           <ul data-testid="list">
-            {list &&
-              state.items?.map(item => (
-                <Row
-                  key={item.identifier}
-                  item={item}
-                  state={state}
-                  list={list}
-                  disabled={disabled}
-                  draft={edits[item.identifier] ?? null}
-                  setDraft={next => setEdits(all => ({ ...all, [item.identifier]: next }))}
-                />
-              ))}
+            {state.items?.map(row)}
             <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
               state.suggestions.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
               ))}
           </ul>
+          <p role="status" className="skink-visually-hidden">
+            {state.found.length > 0 && `${state.found.length} completed ${state.found.length === 1 ? "task" : "tasks"} found`}
+          </p>
+          {list && completed.length > 0 && (
+            <section ref={foundRef} aria-labelledby="completed-heading">
+              <h2 id="completed-heading" data-row="completed" data-testid="found-heading" className="skink-found-heading">Completed</h2>
+              <ul>{completed.map(row)}</ul>
+            </section>
+          )}
         </div>
       </main>
       {
@@ -1610,7 +1806,7 @@ const MEMORY_WORDS = {
   installing: "Memory is downloading. Nothing is remembered yet.",
   installed: "Memory is on.",
   failed: "Memory didn’t download. Nothing is being remembered.",
-  waiting: "Memory starts after this task. Nothing is remembered yet.",
+  waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
   start: "Memory couldn’t start. Nothing is being remembered.",
   room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
@@ -1652,7 +1848,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   const shown = hidden ? "" : words;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
-  const list = () => document.querySelector<HTMLElement>("[data-testid=list]");
+  const list = () => document.querySelector<HTMLElement>(".skink-rows");
   useLayoutEffect(() => {
     const now = list();
     if (now && rowsRef.current) rowsTravel(now, rowsRef.current);
@@ -1738,7 +1934,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   // still there once it does.
   const [draft, setDraft] = useState("");
 
-  // Tasks are this window's tabs, so closing one finishes it.
+  // Tasks are this window's tabs, so closing one completes it.
   useEffect(
     () =>
       onCloseKey(() => {
