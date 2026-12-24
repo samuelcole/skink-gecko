@@ -4986,7 +4986,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-edit]")
         m.execute_script("""
             const field = document.querySelector('[data-testid=item-edit-input]');
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "x".repeat(5000));
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "x".repeat(5000));
             field.dispatchEvent(new Event("input", {bubbles: true}));
         """)
         self.real_type(m, "[data-testid=item-edit-input]", Keys.ENTER)
@@ -5589,6 +5589,95 @@ class UINext(unittest.TestCase):
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-remove]")
         self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
+
+    def test_rename_in_the_list(self):
+        """Edit changes a task's name in its row, by mouse and keyboard
+        and as a touch screen lays it out, and nothing else in the list moves,
+        however long the name."""
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        long = "find a quiet hotel by the sea for the four of us in the first week of June"
+        for name in (long, "water the plants"):
+            self.add_item(m, name)
+        self.wait(lambda: all(row["status"] == "Ready" for row in self.rows(m)), "both answers")
+        names = lambda: [row["name"] for row in self.rows(m)]
+        field = "[data-testid=item-edit-input]"
+        edit = "[data-testid=item]:first-child [data-testid=item-edit]"
+        closed = lambda: self.wait(lambda: not m.execute_script(f"return !!document.querySelector('{field}')"), "the field to close")
+        places = lambda: m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=item]')].flatMap(row =>
+              [row, ...row.querySelectorAll('[data-testid=item-check], [data-testid=item-edit], [data-testid=item-remove]')]
+                .map(part => { const {x, y, width, height} = part.getBoundingClientRect(); return [x, y, width, height].map(Math.round); }));
+        """)
+
+        moved = {}
+        for label, width, touch in (("wide", 1280, False), ("phone", 390, False), ("touch", 390, True)):
+            # 1 is a finger: (pointer: coarse) and (hover: none).
+            m.execute_script("""
+                if (arguments[0]) Services.prefs.setIntPref("ui.allPointerCapabilities", 1), Services.prefs.setIntPref("ui.primaryPointerCapabilities", 1);
+            """, script_args=[touch])
+            m.set_window_rect(width=width, height=820)
+            self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+            if touch:
+                self.wait(lambda: m.execute_script("return matchMedia('(hover: none)').matches"), "a touch screen")
+                # The styles follow the new settings a few milliseconds later.
+                self.wait(lambda: m.execute_script("""
+                    return [...document.querySelectorAll('.skink-item-actions')].map(row => getComputedStyle(row).opacity)""") == ["1", "1"],
+                          "Edit and Remove always on show")
+            before = places()
+            self.real_click(m, edit)
+            self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "item-edit-input", "the field")
+            opened = places()
+            self.real_type(m, field, " and make sure that it has a kitchen, a garden and somewhere to leave the bicycles")
+            typed = places()
+            self.assertTrue(m.execute_script(f"return document.querySelector('{field}').value").startswith(long + " and make"),
+                            "typing goes on from the end of the name")
+            self.screenshot(m, f"{self._testMethodName}-{label}")
+            for when, now in (("opening", opened), ("typing", typed)):
+                if now != before:
+                    moved[f"{label}, {when}"] = [(a, b) for a, b in zip(before, now) if a != b]
+            self.real_type(m, field, Keys.ESCAPE)
+            closed()
+            self.assertEqual(names(), [long, "water the plants"], "Escape puts the old name back")
+            self.assertEqual(places(), before, "and everything is where it was")
+        self.assertEqual(moved, {}, "nothing in the list moves")
+
+        m.execute_script("""
+            for (const name of ["ui.allPointerCapabilities", "ui.primaryPointerCapabilities"]) Services.prefs.clearUserPref(name);
+        """)
+        m.set_window_rect(width=1280, height=820)
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
+        # On its own: the key stays down for the rest of what one call types.
+        select_all = lambda: self.real_type(m, field, (Keys.META if MAC else Keys.CONTROL) + "a")
+        # Without the mouse, and an empty name changes nothing.
+        self.real_type(m, edit, Keys.ENTER)
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{field}')"), "the field, from the keyboard")
+        select_all()
+        self.real_type(m, field, Keys.BACK_SPACE)
+        self.assertEqual(m.execute_script(f"return document.querySelector('{field}').value"), "")
+        self.real_type(m, field, Keys.ENTER)
+        closed()
+        self.assertEqual(names()[0], long, "an empty name changes nothing")
+        self.real_type(m, edit, Keys.ENTER)
+        self.wait(lambda: m.execute_script(f"return !!document.querySelector('{field}')"), "the field again")
+        select_all()
+        self.real_type(m, field, "book the hotel" + Keys.ENTER)
+        closed()
+        self.wait(lambda: names() == ["book the hotel", "water the plants"], "the new name")
+
+        # Skink working on the task again leaves the name alone.
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "its conversation")
+        turns = "return [...document.querySelectorAll('[data-testid=turn-text]')].length"
+        answered = m.execute_script(turns)
+        self.real_type(m, "[data-testid=composer-input]", "somewhere with a view" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(turns) > answered, "another answer")
+        self.assertEqual(names(), ["book the hotel", "water the plants"], "after another answer")
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: names() == ["book the hotel", "water the plants"], "the new name after a restart")
 
     def test_list_survives_a_restart(self):
         self.require_model()

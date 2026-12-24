@@ -709,6 +709,11 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   );
 }
 
+// A textarea starts with its cursor before the words.
+function cursorAtEnd(field: HTMLTextAreaElement | null) {
+  field?.setSelectionRange(field.value.length, field.value.length);
+}
+
 function Row({
   item,
   state,
@@ -818,20 +823,27 @@ function Row({
               {name}
             </button>
           ) : (
-            <input
-              data-testid="item-edit-input"
-              aria-label={`Edit: ${name}`}
-              className="skink-item-edit"
-              autoFocus
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              onBlur={() => void save(false)}
-              onKeyDown={event => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter") void save(true);
-                if (event.key === "Escape") close(true);
-              }}
-            />
+            // The old name, unseen, keeps its room, so the rows below stay still.
+            <div className="skink-item-edit" data-name={name}>
+              <textarea
+                data-testid="item-edit-input"
+                aria-label={`Edit: ${name}`}
+                rows={1}
+                ref={cursorAtEnd}
+                autoFocus
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                onBlur={() => void save(false)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void save(true);
+                  }
+                  if (event.key === "Escape") close(true);
+                }}
+              />
+            </div>
           )}
           <div className="skink-item-second">
             {/* A download's every percent would be read aloud. */}
