@@ -4,15 +4,17 @@
 
 // The list of what Skink remembers, in Settings, with no DOM dependency
 // (memories.test.ts). Memories can hold a page's words: show them as text only.
-// Nothing outlives the open list, so a forgotten memory leaves no trace here.
+// Only words that aren't saved yet outlive the open list, so a forgotten memory
+// leaves no trace here.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
 import type { Memory, MemoryPage } from "../src/wire/client.ts";
 
 export type { Memory, MemoryPage };
 
-/** Each answers null while Skink's AI, and its memory with it, isn't running. */
 export interface MemoriesHost {
+  /** null while Skink's AI, and its memory with it, isn't running. The others
+   * fail then. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
   /** The new memory, or null when the old one had changed or gone. */
   edit(id: string, words: string): Promise<Memory | null>;
@@ -27,6 +29,8 @@ export interface MemoryRow {
   memory: Memory;
   /** New words that aren't saved yet, shown in place of the old ones. */
   draft: string | null;
+  /** The memory changed or went elsewhere, so they can't be saved. */
+  stale: boolean;
   editing: boolean;
   /** Being saved, forgotten or brought back. */
   busy: boolean;
@@ -84,9 +88,13 @@ export class Memories {
   #state: MemoriesState = { ...CLOSED, count: null };
   #listeners = new Set<() => void>();
   #keys = 0;
-  // Changes when the list is opened, closed or read again, so that a late
-  // answer about an old row changes nothing.
+  // Changes when the list is opened, closed or read again, so that a late page
+  // isn't added to another list.
   #time = 0;
+  // Forgotten rows that what's looked for doesn't match, for Undo.
+  #hidden: MemoryRow[] = [];
+  // Rows with words that weren't saved when the list closed.
+  #unsaved: MemoryRow[] = [];
   #reading = false;
   #again = false;
   // The last id the service gave: it says where the next page starts, whatever
@@ -112,11 +120,13 @@ export class Memories {
   }
 
   #change(key: number, change: Partial<MemoryRow>): void {
-    this.#set({ rows: this.#state.rows.map(row => (row.key === key ? { ...row, ...change } : row)) });
+    const changed = (row: MemoryRow) => (row.key === key ? { ...row, ...change } : row);
+    this.#hidden = this.#hidden.map(changed);
+    this.#set({ rows: this.#state.rows.map(changed) });
   }
 
   #rows(memories: Memory[]): MemoryRow[] {
-    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, editing: false, busy: false, gone: false, note: "" }));
+    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, stale: false, editing: false, busy: false, gone: false, note: "" }));
   }
 
   /** For the line on the settings page. The list itself isn't read again. */
@@ -131,11 +141,13 @@ export class Memories {
     void this.#read();
   }
 
-  /** Forgets every row, with it the way to undo. */
+  /** Lets go of every row, and with it the way to undo. */
   close(): void {
     if (!this.#state.open) return;
     this.#time++;
+    this.#unsaved.push(...this.#state.rows.filter(row => row.editing && !row.stale && row.draft !== null && row.draft !== row.memory.content));
     this.#last = null;
+    this.#hidden = [];
     this.#set(CLOSED);
     void this.recount();
   }
@@ -164,12 +176,16 @@ export class Memories {
         const { query } = this.#state;
         const time = ++this.#time;
         const page = await this.#host.list(query.trim(), null).catch(() => undefined);
-        if (this.#again || time !== this.#time || !this.#state.open) continue;
-        if (!page) this.#set({ status: page === null ? "away" : "failed", rows: [], more: false, adding: false });
+        const unsaved = page ? await this.#stillThere() : [];
+        if (this.#again || time !== this.#time || !this.#state.open) {
+          this.#unsaved.push(...unsaved);
+          continue;
+        }
+        if (!page) this.#set({ status: page === null ? "away" : "failed", rows: this.#kept(), more: false, adding: false });
         else {
           this.#last = page.memories.at(-1)?.id ?? null;
           this.#set({
-            status: "ready", rows: this.#rows(page.memories), more: page.more, adding: false,
+            status: "ready", rows: this.#merge(page.memories, unsaved), more: page.more, adding: false,
             ...(!query.trim() && { count: page.total }),
           });
         }
@@ -177,6 +193,37 @@ export class Memories {
     } finally {
       this.#reading = false;
     }
+  }
+
+  /** Rows that another reading mustn't take away: those with words that aren't
+   * saved, and those that can be undone. */
+  #kept(): MemoryRow[] {
+    return this.#state.rows.filter(row => row.editing || row.busy || row.gone);
+  }
+
+  /** What the service gave, with the kept rows where they belong. A forgotten
+   * one shows only where its words are looked for, as before. */
+  #merge(memories: Memory[], unsaved: MemoryRow[]): MemoryRow[] {
+    const wanted = this.#state.query.trim().toLowerCase();
+    this.#hidden.push(...this.#kept().filter(row => row.gone));
+    const gone = this.#hidden.filter(row => row.memory.content.toLowerCase().includes(wanted));
+    this.#hidden = this.#hidden.filter(row => !gone.includes(row));
+    const kept = [...this.#kept().filter(row => !row.gone), ...unsaved, ...gone];
+    const rows = this.#rows(memories).map(row => kept.find(one => one.memory.id === row.memory.id) ?? row);
+    for (const row of kept.filter(one => !rows.includes(one))) {
+      const at = rows.findIndex(one => (one.memory.provenance?.at ?? "") <= (row.memory.provenance?.at ?? ""));
+      rows.splice(at < 0 ? rows.length : at, 0, row);
+    }
+    return rows;
+  }
+
+  /** The unsaved rows whose memory is still listed. One that was forgotten or
+   * reworded since is let go. */
+  async #stillThere(): Promise<MemoryRow[]> {
+    const rows = this.#unsaved.splice(0);
+    const there = await Promise.all(rows.map(({ memory }) =>
+      this.#host.list(memory.content, null).then(page => !!page?.memories.some(one => one.id === memory.id), () => false)));
+    return rows.filter((_, i) => there[i]);
   }
 
   async more(): Promise<void> {
@@ -188,11 +235,18 @@ export class Memories {
     if (time !== this.#time) return;
     if (!page) return this.#set({ adding: false, note: "Skink couldn’t show more. Try again." });
     this.#last = page.memories.at(-1)?.id ?? this.#last;
-    this.#set({ adding: false, rows: [...this.#state.rows, ...this.#rows(page.memories)], more: page.more });
+    const shown = new Set(this.#state.rows.map(row => row.memory.id));
+    this.#set({ adding: false, rows: [...this.#state.rows, ...this.#rows(page.memories.filter(memory => !shown.has(memory.id)))], more: page.more });
   }
 
+  /** `editing` false gives the old words back. */
   edit(key: number, editing = true): void {
-    this.#change(key, { editing, draft: null, note: "" });
+    if (this.#state.rows.some(row => row.key === key && row.stale)) this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
+    else this.#change(key, { editing, draft: null, note: "" });
+  }
+
+  type(key: number, draft: string): void {
+    this.#change(key, { draft });
   }
 
   /** The row says the new words at once: an AI may look for passwords in them
@@ -206,7 +260,6 @@ export class Memories {
     this.#change(key, { busy: true, editing: false, note: "", draft: words });
     await this.#act(key, () => this.#host.edit(row.memory.id, words),
       memory => memory && { memory, draft: null },
-      // What was typed isn't lost.
       { editing: true, note: "Skink couldn’t save this. Try again." });
   }
 
@@ -229,17 +282,27 @@ export class Memories {
   }
 
   async #act<T>(key: number, ask: () => Promise<T>, done: (answer: T) => Partial<MemoryRow> | null | false, failed: Partial<MemoryRow>): Promise<void> {
-    const time = this.#time;
+    const asked = this.#state.rows.find(row => row.key === key)!;
     let change: Partial<MemoryRow> | null | false;
     try {
       change = done(await ask());
     } catch {
       change = failed;
     }
-    if (time !== this.#time) return;
+    const all = [...this.#state.rows, ...this.#hidden];
+    if (!all.some(row => row.key === key)) {
+      // The list closed. What was typed is there the next time.
+      if (change !== failed || asked.draft === null) return;
+      this.#unsaved.push({ ...asked, ...failed, busy: false });
+      if (this.#state.open) await this.#read();
+      return;
+    }
     if (change) return this.#change(key, { ...change, busy: false });
     // It had changed or gone meanwhile, as when it was forgotten in a task.
-    this.#set({ note: "That one had changed, so Skink read the list again." });
+    if (asked.draft !== null) this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
+    else {
+      this.#set({ rows: this.#state.rows.filter(row => row.key !== key), note: "That one had changed, so Skink read the list again." });
+    }
     await this.#read();
   }
 }

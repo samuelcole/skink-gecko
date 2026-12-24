@@ -19,7 +19,7 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     field.current?.setSelectionRange(-1, -1);
   }, [editing]);
 
-  const save = () => void memories.save(key, field.current?.value ?? "");
+  const save = () => void memories.save(key, text);
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
     // Escape is for these words here, not for the whole page.
@@ -35,7 +35,7 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
 
   return (
     <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} aria-busy={busy}>
-      {editing ? <textarea ref={field} aria-label="Memory" rows={2} defaultValue={text} onKeyDown={onKeyDown} /> : <p>{text}</p>}
+      {editing ? <textarea ref={field} aria-label="Memory" rows={1} value={text} onChange={event => memories.type(key, event.target.value)} onKeyDown={onKeyDown} /> : <p>{text}</p>}
       <div>
         <span>{busy ? (row.draft === null ? "" : "Saving…") : gone ? "Marked as forgotten" : editing ? "" : memoryLine(memory, online)}</span>
         {editing ? (
@@ -74,12 +74,21 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
     const timer = setInterval(() => memories.retry(), 3000);
     return () => clearInterval(timer);
   }, [status, memories]);
-  const kept = online && rows.some(row => !row.memory.checked);
+  const list = useRef<HTMLUListElement | null>(null);
+  // The button goes with the last page, so its keyboard goes to what came.
+  const more = async (button: HTMLButtonElement) => {
+    const from = rows.length;
+    const held = document.activeElement === button;
+    await memories.more();
+    setTimeout(() => {
+      if (held && !button.isConnected) list.current?.children[from]?.querySelector("button")?.focus();
+    });
+  };
 
   return (
     <div className="skink-memories">
       <p>
-        The same for every AI you use{kept ? `, except that ${online} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as
+        The same for every AI you use{online ? `, except that ${online} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as
         forgotten, so that Skink knows not to bring it up.
       </p>
       <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} onChange={event => memories.search(event.target.value)} />
@@ -92,11 +101,11 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
         }[status]}
       </p>
       {status === "failed" && <button type="button" className="skink-plain" onClick={() => memories.retry()}>Try again</button>}
-      <ul>
+      <ul ref={list}>
         {rows.map(row => <Row key={row.key} row={row} memories={memories} online={online} />)}
       </ul>
       {state.more && (
-        <button type="button" className="skink-plain" data-testid="memory-more" aria-disabled={state.adding} onClick={() => void memories.more()}>
+        <button type="button" className="skink-plain" data-testid="memory-more" aria-disabled={state.adding} onClick={event => void more(event.currentTarget)}>
           Show more
         </button>
       )}

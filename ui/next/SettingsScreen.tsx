@@ -137,7 +137,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
           )
         }
       >
-        {list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}, the same for every AI you use`}
+        {list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}${online ? "" : ", the same for every AI you use"}`}
       </Line>
       <Line
         id="browser"

@@ -17,7 +17,8 @@ function setup(change: Partial<MemoriesHost> = {}, names = ["1", "2", "3", "4", 
   const host: MemoriesHost = {
     async list(query, after) {
       seen.asked.push([query, after]);
-      const start = after === null ? 0 : seen.all.findIndex(one => one.memory.id === after) + 1;
+      const at = seen.all.findIndex(one => one.memory.id === after);
+      const start = after === null ? 0 : at < 0 ? seen.all.length : at + 1;
       const match = (one: { memory: Memory; shown: boolean }) => one.shown && one.memory.content.includes(query);
       const rest = seen.all.slice(start).filter(match);
       return { memories: rest.slice(0, 2).map(one => one.memory), total: seen.all.filter(match).length, more: rest.length > 2 };
@@ -153,6 +154,102 @@ test("forgetting can be undone until the list closes, and then nothing of it is 
   memories.open();
   await settled();
   assert.ok(!JSON.stringify(state()).includes("Memory 1"));
+});
+
+test("looking for something else keeps an edit, and what was typed", async () => {
+  const { memories, state, words, key } = setup();
+  memories.open();
+  await settled();
+  const row = key(1);
+  memories.edit(row);
+  memories.type(row, "Half a sentence");
+  memories.search("Memory 4");
+  await settled();
+  assert.deepEqual(words(), ["Half a sentence", "Memory 4"]);
+  assert.deepEqual([state().rows[0]!.key, state().rows[0]!.editing], [row, true]);
+  memories.search("");
+  await settled();
+  assert.deepEqual(words(), ["Memory 1", "Half a sentence"], "in its place, once");
+  await memories.more();
+  assert.equal(new Set(state().rows.map(one => one.memory.id)).size, state().rows.length);
+});
+
+test("a save that fails after another search still says so", async () => {
+  let fail = () => {};
+  const { memories, state, key } = setup({ edit: () => new Promise((_, reject) => { fail = () => reject(new Error("no")); }) });
+  memories.open();
+  await settled();
+  const saving = memories.save(key(0), "Other words");
+  memories.search("Memory 4");
+  await settled();
+  fail();
+  await saving;
+  const row = state().rows[0]!;
+  assert.deepEqual([row.draft, row.editing, row.busy, row.note], ["Other words", true, false, "Skink couldn’t save this. Try again."]);
+});
+
+test("Undo stays while the list is open, whatever is looked for", async () => {
+  const { memories, seen, state, words, key } = setup();
+  memories.open();
+  await settled();
+  await memories.forget(key(0));
+  memories.search("Memory 4");
+  await settled();
+  assert.deepEqual(words(), ["Memory 4"]);
+  memories.search("");
+  await settled();
+  assert.deepEqual([words()[0], state().rows[0]!.gone], ["Memory 1", true]);
+  await memories.undo(key(0));
+  assert.deepEqual([state().rows[0]!.gone, seen.all[0]!.shown], [false, true]);
+});
+
+test("closing during an edit, or a save that then fails, keeps the words for the next time", async () => {
+  for (const act of ["edit", "save"] as const) {
+    let fail = () => {};
+    const { memories, state, key } = setup({ edit: () => new Promise((_, reject) => { fail = () => reject(new Error("no")); }) });
+    memories.open();
+    await settled();
+    memories.edit(key(1));
+    memories.type(key(1), "Other words");
+    const saving = act === "save" ? memories.save(key(1), "Other words") : null;
+    memories.close();
+    assert.deepEqual(state().rows, []);
+    fail();
+    await saving;
+    memories.open();
+    await settled();
+    assert.deepEqual(state().rows.map(row => [row.draft ?? row.memory.content, row.editing]), [["Memory 1", false], ["Other words", true]], act);
+    memories.edit(key(1), false);
+    memories.close();
+    memories.open();
+    await settled();
+    assert.equal(state().rows[1]!.draft, null, "and only until it's cancelled");
+  }
+});
+
+test("words kept for a memory that was forgotten meanwhile don't come back", async () => {
+  const { memories, seen, state, key } = setup();
+  memories.open();
+  await settled();
+  memories.edit(key(0));
+  memories.type(key(0), "Memory 1 and more");
+  memories.close();
+  seen.all[0]!.shown = false;
+  memories.open();
+  await settled();
+  assert.ok(!JSON.stringify(state()).includes("Memory 1"));
+});
+
+test("words for a memory that changed elsewhere stay, and Cancel lets them go", async () => {
+  const { memories, seen, state, words, key } = setup();
+  memories.open();
+  await settled();
+  seen.all[0]!.shown = false;
+  await memories.save(key(0), "Other words");
+  assert.deepEqual([words(), state().rows[0]!.editing], [["Other words", "Memory 2", "Memory 3"], true]);
+  assert.match(state().rows[0]!.note, /had changed/);
+  memories.edit(key(0), false);
+  assert.deepEqual(words(), ["Memory 2", "Memory 3"]);
 });
 
 test("an answer that comes after the list closed brings nothing back", async () => {

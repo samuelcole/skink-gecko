@@ -37,7 +37,7 @@ def person_list(name, args, meta):
         return {"memories": [view(m) for m in rest[:limit]], "total": len(found(newest)), "more": len(rest) > limit}
     memory = next((m for m in memories if m["id"] == args["id"]), None)
     if name == "memory_restore":
-        back = memory if memory and memory.pop("forgotten", False) else None
+        back = memory if memory and not memory.get("replaced") and memory.pop("forgotten", False) else None
         save()
         return {"memory": back and view(back)}
     there = bool(memory) and shown(memory)
@@ -49,8 +49,12 @@ def person_list(name, args, meta):
     assert meta["skink/provenance"]["source"] == "user_turn" and 0 < len(args["content"]) <= 4000
     if not there:
         return {"memory": None}
+    if args["content"] == memory["content"]:
+        return {"memory": view(memory)}
     memory["replaced"] = True
-    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], "checked": True})
+    # As if an AI had found one.
+    checked = {} if "password" in args["content"] else {"checked": True}
+    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], **checked})
     save()
     return {"memory": view(memories[-1])}
 
