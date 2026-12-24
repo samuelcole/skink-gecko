@@ -80,17 +80,6 @@ export const SkinkAgent = {
     this.host.open(url, { window: false });
   },
 
-  /** Stops the page tool the agent is running, if any: the page's AbortSignal fires. */
-  abortPageCall() {
-    const call = this.pageCall;
-    this.pageCall = null;
-    try {
-      call?.actor.sendAsyncMessage("PageActions:Abort", { id: call.id });
-    } catch (e) {
-      // The page is gone, and its tool with it.
-    }
-  },
-
   emit(event) {
     for (const v of this.views) {
       v(event);
@@ -267,29 +256,6 @@ export const SkinkAgent = {
       case "browser_page_tools": {
         const p = this.page(this.current);
         return { url: this.current.currentURI.spec, tools: p?.tools ?? [] };
-      }
-      case "browser_call_page_tool": {
-        const p = this.page(this.current);
-        const desc = p?.tools.find(t => t.name === args.name);
-        if (!desc) {
-          return { error: `This page offers no tool named ${args.name}. List the page's tools again.` };
-        }
-        if (desc.annotations?.readOnlyHint !== true && this.holds()) {
-          return refuse();
-        }
-        this.agentActingUntil = Date.now() + 60000;
-        const id = Services.uuid.generateUUID().toString();
-        this.pageCall = { actor: p.actor, id };
-        try {
-          // p.actor is whichever actor reported this page's tools (PageActions, the one WebMCP host).
-          // id must match this.pageCall.id above, so abortPageCall() cancels this exact call.
-          return await p.actor.sendQuery("PageActions:Call", { id, tool: args.name, input: args.input ?? {} });
-        } finally {
-          if (this.pageCall?.id === id) {
-            this.pageCall = null;
-          }
-          this.agentActingUntil = Date.now() + 300;
-        }
       }
       case "browser_point":
         return this._actor().sendQuery("Skink:Point", { quote: args.quote });
