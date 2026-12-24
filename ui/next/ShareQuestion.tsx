@@ -12,7 +12,7 @@ import type { ShareAsked } from "../src/wire/client.ts";
 // another chat's own words, so it can't say that other chats stay private.
 const words = (provider: string) => ({
   question: `Share this conversation with ${provider}?`,
-  what: "It gets what’s written here, the pages Skink read for it, and the name and address of the page that’s open. It also gets things Skink remembers that seem related to what you say, which can come from your other chats. Your sign-ins stay private.",
+  what: "It gets what’s written and looked up here, the pages in this task, and things Skink remembers that seem related, even from other chats. Your sign-ins stay private.",
 });
 export const SHARE = "Share";
 const NOT_NOW = "Not now";
