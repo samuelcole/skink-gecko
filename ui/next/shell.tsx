@@ -20,7 +20,7 @@ import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
-import { boxTravels } from "./travel.ts";
+import { boxTravels, rowsTravel, snapshotRows, type RowSnap } from "./travel.ts";
 import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
@@ -906,7 +906,7 @@ function Row({
   }
 
   return (
-    <li ref={rowRef} data-testid="item" data-state={item.state} data-status={item.status ?? ""} data-open={open || undefined} className="skink-item">
+    <li ref={rowRef} data-row={`t:${id}`} data-testid="item" data-state={item.state} data-status={item.status ?? ""} data-open={open || undefined} className="skink-item">
       <fieldset disabled={disabled || state.removing.includes(id)}>
         <legend className="skink-visually-hidden">{name}</legend>
         <input
@@ -993,7 +993,7 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
   }
 
   return (
-    <li ref={rowRef} data-testid="suggestion" className="skink-suggestion">
+    <li ref={rowRef} data-row={`s:${id}`} data-testid="suggestion" className="skink-suggestion">
       <fieldset disabled={disabled}>
         <legend className="skink-visually-hidden">Suggestion: {name}</legend>
         <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => settle(() => list.accept(id))}>
@@ -1310,13 +1310,19 @@ function ListScreen({
   useLayoutEffect(() => {
     const root = document.documentElement;
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
+    const rowsList = document.querySelector<HTMLElement>("[data-testid=list]");
+    const was = !root.hasAttribute("open") && !root.hasAttribute("pages"); // the middle layout, before this change
     // From the middle to the top. With a page open, it's up there already.
-    const rises = conversationShown && !root.hasAttribute("open") && !root.hasAttribute("pages");
+    const rises = conversationShown && was;
+    // Back from the left column, nothing else open: the middle again.
+    const closes = !conversationShown && !was;
     // Go sends the words up with it. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
     const travel = rises && box ? boxTravels(box, words) : null;
+    const rowsBefore = (rises || closes) && rowsList ? snapshotRows(rowsList) : null;
     root.toggleAttribute("open", conversationShown);
     travel?.go();
+    if (rowsBefore && rowsList) rowsTravel(rowsList, rowsBefore);
   }, [conversationShown]);
   // What the box last said, to draw on its way up after Go empties it.
   const wordsRef = useRef("");
@@ -1527,22 +1533,45 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
     };
   }, [wire, about, tries]);
   const shown = hidden ? "" : words;
+
+  // A screen reader can miss a live region's own first words, mounted
+  // already full of them: this one mounts empty and gets its words a tick
+  // later, a real mutation it can see happen. Later changes (one state to
+  // another) just update the same span, already there.
+  const [announced, setAnnounced] = useState<typeof shown>("");
+  useEffect(() => setAnnounced(shown), [shown]);
+
+  // Eases in and out with the rows around it (ui/next/travel.ts): the
+  // words it's leaving with stay on screen while it goes, since the copy
+  // that fades keeps them, and returning null here doesn't.
+  const rowsRef = useRef<Map<string, RowSnap> | null>(null);
+  useLayoutEffect(() => {
+    const list = document.querySelector<HTMLElement>("[data-testid=list]");
+    if (!list) return;
+    if (rowsRef.current) rowsTravel(list, rowsRef.current);
+    rowsRef.current = snapshotRows(list);
+  });
+
   if (!shown) return null;
   return (
-    <li data-testid="memory-row" className="skink-row-memory">
+    <li data-row="memory" data-testid="memory-row" className="skink-row-memory">
       <span role="status" data-testid="memory-state" data-state={shown}>
-        {MEMORY_WORDS[shown]}
-        {(shown === "failed" || shown === "room" || shown === "start") && (
+        {announced && (
           <>
-            {" "}
-            <button
-              type="button"
-              data-testid="memory-retry"
-              aria-label="Try downloading memory again"
-              onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
-            >
-              Try again
-            </button>
+            {MEMORY_WORDS[announced]}
+            {(announced === "failed" || announced === "room" || announced === "start") && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  data-testid="memory-retry"
+                  aria-label="Try downloading memory again"
+                  onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
+                >
+                  Try again
+                </button>
+              </>
+            )}
           </>
         )}
       </span>

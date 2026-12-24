@@ -729,6 +729,30 @@
   }
 }
 
+/* --- Rows easing between places (ui/next/travel.ts, rowsTravel) -------- */
+
+/* While drawing copies cross from where a row was to where it is, the real
+   rows (already in their new place) are only hidden, never disabled: a
+   click or the keyboard reaches them at once, whatever's still drawing. */
+[data-testid="list"].skink-rows-travelling > * {
+  opacity: 0;
+}
+
+.skink-rows-travel {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.skink-row-ghost {
+  position: fixed;
+  margin: 0;
+  list-style: none;
+  pointer-events: none;
+}
+
 /* --- The memory row ----------------------------------------------------- */
 
 /* Under your tasks, above the suggestions: never a task, so no check
