@@ -80,7 +80,6 @@ export function describe(el, service, hidden) {
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
 }
 
-// Accessibility is off between looks, and Firefox builds its tree just after it's asked for.
 // Not the page's own timer, which stops if the page goes: what waits on it would
 // never end, and accessibility would never be let go of.
 function sleep(ms) {
@@ -88,6 +87,7 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// Accessibility is off between looks, and Firefox builds its tree just after it's asked for.
 async function tree(els) {
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
   for (let i = 0; i < 100 && els.some(el => el?.isConnected && !service.getAccessibleFor(el)); i++) await sleep(5);
