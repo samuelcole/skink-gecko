@@ -127,7 +127,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const closedRef = useRef<TaskList | undefined>(undefined);
   const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
   // The task that was open when an agent closed. The next one opens it again.
-  const openRef = useRef<string | null>(null);
+  const openRef = useRef<Item | null>(null);
   const typedRef = useRef(new Map<string, string>());
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
@@ -164,7 +164,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       if (listRef.current !== list || install?.state !== "waiting") return;
     } while (busy());
     listRef.current = undefined;
-    openRef.current = list.getSnapshot().open;
+    openRef.current = list.openItem();
     heldRef.current.push(...list.release());
     setBoots(count => count + 1);
   };
@@ -240,7 +240,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
           if (choice.wanted) closedRef.current = listRef.current;
           else list?.releaseWaiting();
           listRef.current = undefined;
-          if (shown) openRef.current = list?.getSnapshot().open ?? null;
+          if (shown) openRef.current = list?.openItem() ?? null;
         }
         // The agent they were handed to is gone: their text goes back in the box.
         if (nextPhase === "closed" || nextPhase === "unavailable") for (const held of heldRef.current.splice(0)) held.giveUp();
@@ -272,7 +272,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
           if (reopen !== null) {
             setReplacing(false);
             if (listRef.current === starting) {
-              void starting.show(reopen);
+              void starting.show(reopen.identifier, reopen);
               show();
             }
           }

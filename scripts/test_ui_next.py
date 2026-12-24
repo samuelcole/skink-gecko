@@ -164,12 +164,12 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   test_memory_downloads_by_itself, test_memory_download_interrupted,
   test_memory_after_an_update, test_memory_that_cannot_start,
   test_a_password_saved_before_an_update_stays_here,
-  test_memory_over_the_network,
+  test_a_forget_wins_and_survives, test_memory_over_the_network,
   test_no_room_for_memory: the real memory
   service, from the archive at SKINK_MEMORY_ARCHIVE (skipped without it).
   Only a release's notarized one will do: for any other, macOS puts a warning
   on the screen. The two about an update also need a later version's,
-  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized. The two with an
+  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized. The three with an
   online model use that one too, if it's there.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
   messages and what fits the new one, never the memories looked up for
@@ -832,6 +832,8 @@ class StandIn(BaseHTTPRequestHandler):
         if "You decide whether a message a person typed" in body:
             asked = json.loads(body)["messages"][-1]["content"]
             says = json.dumps({"keep": True, "facts": [], "secrets": re.findall(r"\bsecret-\w+", asked if isinstance(asked, str) else json.dumps(asked))})
+        if judge := getattr(self.server, "judge", None):
+            says = judge(json.loads(body)["messages"]) or says
         for delta, reason in (({"role": "assistant", "content": says}, None), ({}, "stop")):
             chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
@@ -10048,6 +10050,131 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
+    def test_a_forget_wins_and_survives(self):
+        """A message its AI couldn't be asked about waits, and is asked about
+        again later. What was forgotten meanwhile stays forgotten, and a
+        "Forget ..." that had to wait, or was stopped, is still done. What was
+        said since stays. Two online AIs, the shipped agent and the real
+        memory service. The AIs can't tell a sentence's meaning, so each fact
+        is written here, and what a Forget is about goes by one word."""
+        facts = {
+            "I like wool hats.": "The user likes wool hats.", "I like green tea.": "The user likes green tea.",
+            "I collect teapots.": "The user collects teapots.", "My boat is red.": "The user's boat is red.",
+            "I sold it, and have a new boat.": "The user has a new boat.", "I bake rye bread.": "The user bakes rye bread.",
+            "I keep bees.": "The user keeps bees.",
+            **{f"Forget the {what}.": f"The user asked to forget their {what}." for what in ("hats", "teapots", "boat")},
+        }
+        held, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def judge(server):
+            def answer(messages):
+                asked = json.dumps(messages)
+                if "You decide whether a message a person typed" in asked:
+                    if server.silent:
+                        return "I can't say."  # no answer to what it was asked
+                    typed = next((words for words in facts if words in messages[-1]["content"]), None)
+                    return json.dumps({"keep": bool(typed), "facts": [facts[typed]] if typed else [], "secrets": [], "reason": "a fact"})
+                if "EARLIER:" not in asked:
+                    return None
+                new, earlier = messages[-1]["content"].split("\nEARLIER:\n")
+                if server.hold:
+                    held.set()
+                    go.wait(60)
+                wanted = new.rstrip(".").split()[-1] if "asked to forget" in new else None
+                changed = [n for n, line in enumerate(earlier.splitlines(), 1) if wanted and wanted in line]
+                return json.dumps({"new_is_about": "it", "something_else": [], "still_true": [], "changed": changed})
+            return answer
+
+        archive = self.this_memory()
+        first, second = self.stand_in(), self.stand_in()
+        for server in (first, second):
+            server.issues, server.silent, server.hold, server.judge = "first-key", False, False, judge(server)
+        m = self.run_app(ui_next=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "first-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "Otari" in self.model_line(m), "the online model")
+        self.download_memory(m, archive)
+
+        def use(server):
+            self.use_otari(m, server)
+            self.wait(lambda: server.api in m.execute_script('return Services.prefs.getStringPref("skink.agent.gateway", "")'), "the other AI")
+
+        def forgotten():
+            """What the real service has on disk about the user, and whether
+            it's forgotten. A fact kept twice counts as not forgotten if
+            either is."""
+            found = {}
+
+            def look(value):
+                if isinstance(value, dict):
+                    if value.get("content") in facts.values() and isinstance(value.get("metadata"), dict):
+                        gone = "skink/forgotten" in value["metadata"]
+                        found[value["content"]] = found.get(value["content"], True) and gone
+                    value = list(value.values())
+                for part in value if isinstance(value, list) else []:
+                    look(part)
+
+            for path in (self.data_root / "service/native/memory").rglob("*.json"):
+                with contextlib.suppress(ValueError):  # being written
+                    look(json.loads(path.read_text()))
+            return found
+
+        def is_kept(typed, gone=False):
+            self.wait(lambda: forgotten().get(facts[typed]) is gone, f"{typed!r}, forgotten: {gone}, in {forgotten()}", 60)
+
+        # Forgotten with the other AI while the same words wait for this one.
+        self.ask_online(m, first, "I like wool hats.")
+        is_kept("I like wool hats.")
+        first.silent = True
+        self.ask_online(m, first, "I like wool hats.")
+        use(second)
+        self.ask_online(m, second, "Forget the hats.")
+        is_kept("I like wool hats.", gone=True)
+        first.silent = False
+        use(first)
+        self.ask_online(m, first, "I like green tea.")
+        is_kept("I like green tea.")
+        is_kept("I like wool hats.", gone=True)
+
+        # A Forget that waits is still done, and leaves what was said since.
+        self.ask_online(m, first, "My boat is red.")
+        is_kept("My boat is red.")
+        first.silent = True
+        self.ask_online(m, first, "Forget the boat.")
+        use(second)
+        self.ask_online(m, second, "I sold it, and have a new boat.")
+        is_kept("I sold it, and have a new boat.")
+        first.silent = False
+        use(first)
+        self.ask_online(m, first, "I bake rye bread.")
+        is_kept("I bake rye bread.")
+        is_kept("My boat is red.", gone=True)
+        is_kept("I sold it, and have a new boat.")
+
+        # So is one that was stopped while its AI was asked what it's about.
+        self.ask_online(m, first, "I collect teapots.")
+        is_kept("I collect teapots.")
+        first.hold = True
+        self.run_item(m, "Forget the teapots.")
+        self.assertTrue(held.wait(60), "the AI to be asked what it's about")
+        self.press_soon(m, "[data-testid=item-stop]")
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to stop", 30)
+        self.assertFalse(forgotten()["The user collects teapots."], "stopped too late to check anything")
+        first.hold = False
+        go.set()
+        self.ask_online(m, first, "I keep bees.")
+        is_kept("I keep bees.")
+        is_kept("I collect teapots.", gone=True)
+        is_kept("I like wool hats.", gone=True)
+
     @REAL_MEMORY
     def test_memory_over_the_network(self):
         """The whole download as a person gets it, but from this Mac's own
@@ -11644,6 +11771,44 @@ done
                     document.activeElement?.dataset.testid];"""), [0, "half a reply", "Noted.", "composer-input"])
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.wait(lambda: len(self.chats(server)) == 2, "the reply to go through the new agent")
+
+    def test_a_new_agent_leaves_a_completed_task_open(self):
+        """The same for one that was completed and found again, which the
+        agent doesn't list: it stays open and completed, and a reply to it
+        goes through the new agent."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")
+        self.pick_otari(m, server)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+                  and m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "an answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "flower")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "it to be found")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText") == "Noted.", "it to open")
+        self.real_type(m, "[data-testid=composer-input]", "And a bird")
+        self.kill_agent()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "closed", "the end")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=agent-status]').dataset.state") == "ready",
+                  "the new agent")
+        time.sleep(1)
+        self.assertEqual(m.execute_script("""
+            return [document.querySelector("[data-testid=composer-input]")?.value,
+                    document.querySelector("[data-testid=turn-text]")?.innerText];"""), ["And a bird", "Noted."])
+        self.assertEqual(self.rows(m), [], "it's still completed")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) == 2, "the reply to go through the new agent")
+        self.assertIn("Name a flower", self.chats(server)[1]["body"])
+        self.wait(lambda: [r["name"] for r in self.rows(m)] == ["Name a flower"], "it to be back on the list")
 
     def test_go_before_the_agent_connects_still_asks_where_to_run(self):
         """Nothing set up, and Go pressed before the packaged agent (held

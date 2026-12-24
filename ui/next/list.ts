@@ -70,6 +70,8 @@ export function itemOf(state: ListState, id: string | null): Item | undefined {
  * while it waited. */
 export interface HeldEntry extends ModelWaitingEntry {
   next?: { text: string; choice: number };
+  /** The item itself, if it's completed: no agent lists those. */
+  item?: Item;
   /** There's no agent to take it after all: its words go back in the box. */
   giveUp(): void;
 }
@@ -155,6 +157,9 @@ export class TaskList {
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
+  // Completed items that something waits to run, found or not: the agent's list
+  // doesn't have them until it does.
+  #kept = new Map<string, Item>();
   #typed: Map<string, string>;
   // The conversation the browser asks about, and its item's own status.
   #asks: { sessionId: string; status: Item["status"] } | null = null;
@@ -221,6 +226,7 @@ export class TaskList {
     this.#modelWaitingEntries = [];
     if (waiting.length) this.#set({ modelWaiting: [] });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
@@ -237,6 +243,7 @@ export class TaskList {
       return {
         ...entry,
         next: next && { text: next.text, choice: next.choice },
+        item: this.#kept.get(entry.id),
         giveUp: () => {
           if (next) this.returned?.(entry.id, next.text, false);
           entry.resolve(null);
@@ -248,7 +255,8 @@ export class TaskList {
   }
 
   /** Runs what another agent's list was holding. */
-  take({ id, followUp, choice, resolve, next }: HeldEntry): void {
+  take({ id, followUp, choice, resolve, next, item }: HeldEntry): void {
+    if (item) this.#kept.set(id, item);
     void this.run(id, followUp, choice).then(resolve);
     if (next) this.sendNext(id, next.text, { choice: next.choice });
   }
@@ -278,6 +286,7 @@ export class TaskList {
     for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
@@ -322,7 +331,13 @@ export class TaskList {
   }
 
   #item(id: string): Item | undefined {
-    return itemOf(this.#state, id);
+    return itemOf(this.#state, id) ?? this.#kept.get(id);
+  }
+
+  /** What's open, for the next agent's list to show: see `show`. */
+  openItem(): Item | null {
+    const { open } = this.#state;
+    return (open !== null && this.#item(open)) || null;
   }
 
   /** Runs one change and shows its failure; true if it worked. */
@@ -585,7 +600,10 @@ export class TaskList {
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
       });
-      if (removed) this.#typed.delete(id);
+      if (removed) {
+        this.#typed.delete(id);
+        this.#kept.delete(id);
+      }
       if (removed && session) {
         this.#stores.get(session)?.dispose();
         this.#stores.delete(session);
@@ -606,11 +624,13 @@ export class TaskList {
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
       this.#set({ ...cleared, modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
+      this.#kept.delete(id);
       entry!.resolve(null);
       return;
     }
     const ticket = this.#tickets.get(id);
     if (ticket) {
+      this.#kept.delete(id);
       this.#tickets.delete(id);
       ticket.giveUp();
       this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
@@ -636,6 +656,8 @@ export class TaskList {
     ) {
       return Promise.resolve(null);
     }
+    const item = this.#item(id);
+    if (item?.state === "archived") this.#kept.set(id, item);
     if (!this.#modelReady) {
       return new Promise<Sent>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, choice, resolve });
@@ -791,6 +813,7 @@ export class TaskList {
         throw error;
       }
     });
+    this.#kept.delete(id);
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.
@@ -827,9 +850,11 @@ export class TaskList {
     this.#bound = sessionId;
   }
 
-  /** Shows an item's conversation, or the list again with null. */
-  async show(id: string | null): Promise<void> {
-    const item = id === null ? undefined : this.#item(id);
+  /** Shows an item's conversation, or the list again with null. `was` is the
+   * item as another agent's list had it open: a completed one isn't on this
+   * list, so it couldn't be found here. */
+  async show(id: string | null, was?: Item): Promise<void> {
+    const item = id === null ? undefined : (this.#item(id) ?? (was?.state === "archived" ? was : undefined));
     const visiting = item?.state === "archived" ? item : null;
     this.#set({ open: id, visiting, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;
