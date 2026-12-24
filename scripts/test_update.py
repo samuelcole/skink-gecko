@@ -16,13 +16,13 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import app_place
 import test_ui_next as harness
 
 MODULE = 'ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs")'
@@ -57,7 +57,7 @@ class Update(unittest.TestCase):
     shot_pixels = harness.UINext.shot_pixels
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = Path(self.enterContext(app_place.folder())).resolve()
         self.requests = []
         self.releases = []
         self.files = {}
