@@ -86,6 +86,8 @@ export interface PromptParams {
 }
 export interface PromptResult {
   stopReason: string;
+  /** `notSent`: stopped before the browser passed it to the agent. */
+  _meta?: { skink?: { notSent?: boolean } };
 }
 
 export interface HandBack {

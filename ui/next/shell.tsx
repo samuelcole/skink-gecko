@@ -14,7 +14,7 @@
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Component, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
-import { SkinkWireClient } from "../src/wire/client.ts";
+import { SkinkWireClient, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
@@ -27,6 +27,7 @@ import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
+import { SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
@@ -206,11 +207,25 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
   const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
+  const [shareAsked, setShareAsked] = useState<ShareAsked | null>(null);
 
   useEffect(() => {
     let list: TaskList | undefined;
     const reopen = openRef.current;
     let shown = false;
+    // A question waits only so long, so show it unless the person is
+    // in the middle of something else.
+    const showQuestion = () => {
+      const state = list?.getSnapshot();
+      const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+      const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
+      if (state?.running && state.open === null && !typing) void list!.show(state.running);
+    };
+    const stopAsked = wire.providers.onShareQuestion(asked => {
+      setShareAsked(asked);
+      list?.asks(asked?.session ?? null);
+      if (asked) showQuestion();
+    });
     const handle = boot(wire, {
       onPhase(nextPhase, message, help) {
         setPhaseState(nextPhase);
@@ -272,12 +287,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
       onPermissionRequest(request) {
         setPermissionRequest(request);
-        // A question waits only so long, so show it unless the person is
-        // in the middle of something else.
-        const state = list?.getSnapshot();
-        const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-        const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
-        if (state?.running && state.open === null && !typing) void list!.show(state.running);
+        showQuestion();
       },
       onIncomingLink(url) {
         setLink(url);
@@ -285,6 +295,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
     });
     const dispose = () => {
+      stopAsked();
+      setShareAsked(null);
       handle.dispose();
       list?.dispose();
       listRef.current = undefined;
@@ -298,7 +310,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   // Asked each time, since the next list takes them without a render here.
   const held = useCallback(() => unsentIn(heldRef.current), []);
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -338,6 +350,7 @@ function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink:
 function Transcript({
   view,
   unsent,
+  asking,
   next,
   doing,
   onTakeBack,
@@ -346,6 +359,8 @@ function Transcript({
   view: TaskView;
   /** What you asked, until Skink has it. */
   unsent: string;
+  /** What you wrote that waits for your yes to go to another AI. */
+  asking: string | null;
   /** What you wrote while it was busy. */
   next: ListState["next"][string] | undefined;
   /** What Skink is taking up again, until its first step says so. */
@@ -366,6 +381,11 @@ function Transcript({
           // for a view that only ever appends or edits its own last turn.
           <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
         ))}
+        {asking && (
+          <li data-testid="turn">
+            <p data-testid="turn-question">{asking}</p>
+          </li>
+        )}
         {next && (
           <li data-testid="next" className="skink-next">
             <p id="skink-next-words" data-testid="next-words">{next.text}</p>
@@ -391,7 +411,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }) {
+function AllowButton({ shown, label = "Allow once", onAllow }: { shown: boolean; label?: string; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -412,7 +432,7 @@ function AllowButton({ shown, onAllow }: { shown: boolean; onAllow: () => void }
   }, []);
   return (
     <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
-      Allow once
+      {label}
     </button>
   );
 }
@@ -1416,6 +1436,7 @@ function Conversation({
   setDraft,
   permissionRequest,
   setPermissionRequest,
+  shareAsked,
 }: {
   item: Item;
   state: ListState;
@@ -1425,6 +1446,7 @@ function Conversation({
   setDraft: Dispatch<SetStateAction<string>>;
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
+  shareAsked: ShareAsked | null;
 }) {
   const { wire, client, list } = agent;
   const id = item.identifier;
@@ -1538,6 +1560,11 @@ function Conversation({
     }
   }, [disabled, unstarted, narrow]);
 
+  const share = shareAsked?.session === item.sessionId ? shareAsked : null;
+  const answerShare = (yes: boolean) => {
+    if (share) void wire.providers.answerShare(share.id, yes).catch(() => {});
+  };
+
   const headingId = `conversation-title-${id}`;
   return (
     // A region, not a second <main>: the list (below) is the document's
@@ -1588,7 +1615,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={!item.sessionId || (busy && view.turns.length === 0) ? itemName(item) : ""} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <Transcript view={view} unsent={state.asking?.id !== id && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking?.id === id && view.turns.length <= state.asking.turns ? state.asking.text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
@@ -1601,6 +1628,13 @@ function Conversation({
             {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
           </div>
           {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} shown={!away} />}
+          {!disabled && share && (
+            <ShareQuestion
+              asked={share}
+              yes={<AllowButton key={share.id} shown={!away} label={SHARE} onAllow={() => answerShare(true)} />}
+              onNo={() => answerShare(false)}
+            />
+          )}
         </div>
       </div>
       <Composer
@@ -1618,7 +1652,10 @@ function Conversation({
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}
-        onNext={text => list.sendNext(id, text)}
+        onNext={text => {
+          list.sendNext(id, text);
+          answerShare(false); // writing something else isn't a yes
+        }}
         onDone={() => void list.finish(id)}
         doneDisabled={disabled || item.state === "archived"}
         onClose={() => void list.show(null)}
@@ -1638,7 +1675,7 @@ const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-  runErrors: {},
+  runErrors: {}, asking: null,
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
@@ -1683,6 +1720,7 @@ function ListScreen({
   setDraft,
   permissionRequest,
   setPermissionRequest,
+  shareAsked,
   hostWire,
   memoryAbout,
   memoryHidden,
@@ -1700,6 +1738,7 @@ function ListScreen({
   setDraft: Dispatch<SetStateAction<string>>;
   permissionRequest: PermissionRequest | null;
   setPermissionRequest: (request: PermissionRequest | null) => void;
+  shareAsked: ShareAsked | null;
   /** The chrome-host connection, for the memory row: it reads straight off
    * the host, so it has something to say even before any agent connects. */
   hostWire: SkinkWireClient;
@@ -2026,6 +2065,7 @@ function ListScreen({
               }
               permissionRequest={permissionRequest}
               setPermissionRequest={setPermissionRequest}
+              shareAsked={shareAsked}
             />
           </div>,
           CONVERSATION_ROOT,
@@ -2144,7 +2184,7 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, helps, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
+  const { phase, phaseMessageText, helps, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
   const signIn = helps !== "tryAgain" && helps;
@@ -2213,7 +2253,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           <>
             {" "}
             <button ref={retryRef} type="button" className="skink-plain" data-testid="agent-sign-in" aria-disabled={choosing.working !== null} onClick={() => choice.change(signIn)}>
-              Sign in again
+              {signIn.yes ? "Choose where it runs" : "Sign in again"}
             </button>
           </>
         )}
@@ -2243,6 +2283,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             setDraft={setDraft}
             permissionRequest={permissionRequest}
             setPermissionRequest={setPermissionRequest}
+            shareAsked={shareAsked}
             hostWire={wire}
             memoryAbout={`${phase} ${model} ${choosing.working}`}
             memoryHidden={!!choosing.working || (!!choosing.error && !choosing.asking)}
