@@ -325,3 +325,18 @@ test("a frame Firefox hasn't built yet is waited for, and said to be missing if 
   inner.body.childElementCount = 1;
   assert.equal(readAll(acc("document", "Account", { role: R.ROLE_DOCUMENT, DOMNode: inner })), '- document "Account" [what\'s inside isn\'t shown here]');
 });
+
+test("a plain element that works as a button says so, with its own name", () => {
+  const day = (attributes, text = "14", more = {}) => acc("generic", "", { kids: [leaf(text)], ...more,
+    DOMNode: { ...field("span", attributes), textContent: text, childElementCount: 0 } });
+  assert.equal(readAll(day({ tabindex: "-1", "aria-label": "January 14, 2027" })), '- clickable "January 14, 2027"');
+  assert.equal(readAll(day({ tabindex: "0" })), '- clickable "14"');
+  assert.equal(readAll(day({}, "More", { actionCount: 1 })), '- clickable "More"');
+  // Plain text, a wrapper around a lot, and one with nothing to call it stay as they were.
+  assert.equal(readAll(day({})), '- text "14"');
+  assert.equal(readAll(day({ tabindex: "0" }, "word ".repeat(40))), `- text "${"word ".repeat(40).trim()}"`.replace(/" *$/, '"'));
+  assert.equal(readAll(day({ tabindex: "0" }, "")), "");
+  // What a private field holds stays out of these names too.
+  const hidden = { values: new Set(), all: new Set(["hunter2"]), around: new Set() };
+  assert.equal(readAll(day({ tabindex: "0" }, "Copy hunter2"), { hidden }), '- clickable "Copy [private]"');
+});
