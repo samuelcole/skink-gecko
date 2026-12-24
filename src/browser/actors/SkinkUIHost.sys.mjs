@@ -449,9 +449,9 @@ export function connect(window) {
           this.report();
         }
       },
-      userActed() {
+      userActed(input) {
         // SkinkAgent keeps how the page was last used; inUse() asks it.
-        this.onUse?.();
+        this.onUse?.(input);
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -714,23 +714,28 @@ export function connect(window) {
     window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
     const settle = window.skinkPaneHost.hold(browser);
     let there;
-    // Used while the next page is still on its way: the one on show stays.
+    // Used while the next page is still on its way: the one on show stays, or
+    // the one the person goes to from there.
     const before = browser.browsingContext?.currentWindowGlobal;
     const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
-    let taken = null;
-    pane.onUse = () => {
-      if (taken || !stillBefore() || !(taken = inUse(session))) return;
-      browser.stop();
+    let taken = null, goes = false;
+    pane.onUse = input => {
+      if (!stillBefore()) return;
+      taken ??= inUse(session);
+      if (!taken) return;
+      if (["address", "back", "forward", "reload"].includes(input)) goes = true;
+      else if (!goes) browser.stop();
     };
+    const kept = () => taken && (goes || stillBefore());
     try {
       await window.skinkPaneHost.picture(browser);
       if (signal.aborted) return { text: "Stopped", isError: true };
-      if (taken && stillBefore()) {
+      if (kept()) {
         there = !!webDocument(browser);
         return taken;
       }
-      const { there: found, ...reply } = await visit(session, pane, url, signal, () => taken && stillBefore());
-      if (taken && stillBefore()) {
+      const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
+      if (kept()) {
         there = !!webDocument(browser);
         return taken;
       }

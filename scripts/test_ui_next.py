@@ -193,6 +193,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -9776,7 +9777,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         stopped = "Skink stopped before opening 127.0.0.1."
         self.assertTrue(texts("turn-text")[0].endswith(stopped), texts("turn-text"))
         self.assertEqual((showing(), holder(), told(), button()),
-                         (f"{base}/slow.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"))
+                         (f"{base}/hours.html", {"who": "you", "since": since}, ["skink", "you"], "Hand back the page"),
+                         "the page you used stays, not the one that was on its way")
 
         # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
         m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
@@ -9787,7 +9789,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.rows(m), "the list")
         if not m.execute_script("return document.documentElement.hasAttribute('open')"):
             self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
-        self.wait(lambda: showing() == f"{base}/slow.html" and button(), "the page and the offer after a restart", timeout=60)
+        self.wait(lambda: showing() == f"{base}/hours.html" and button(), "the page and the offer after a restart", timeout=60)
         self.assertEqual((holder()["who"], drawn()), ("you", "you"))
         listen()
         self.requests.clear()
@@ -9802,7 +9804,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: idle() and len(texts("turn-text")) == 2, "the rest of the answer", timeout=60)
         # The page that was left opens first, then the question is asked again.
         opened = [r for r in self.requests if r.endswith(".html")]
-        self.assertEqual((opened[0], showing()), ("/next.html", f"{base}/next.html"), opened)
+        self.assertEqual((opened[0], showing()), ("/slow.html", f"{base}/next.html"), opened)
         self.assertEqual(m.execute_script("return window.testDoing"), ["Opening 127.0.0.1"])
         self.assertEqual(texts("doing"), [], "the step itself says it now")
         self.assertEqual((told(), button()), (["skink", "you"], None))
@@ -9890,6 +9892,103 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.model_named(m)[0] == "ChatGPT", "ChatGPT to be the AI")
         self.run_item(m, "Compare both of these.")
         goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_pages_place_stays_between_pages(self):
+        """Once Skink is opening a page, its place stays until the answer ends.
+        What's in it is a page that has been drawn, or nothing: never a white
+        flash, and never a page under another one's address."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        color = {"hours": "rgb(200, 40, 40)", "next": "rgb(40, 40, 200)", "slow": "rgb(40, 160, 40)"}
+        for name, paint in color.items():
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><body style='background:{paint}'><h1>{name}</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        other = base.replace("127.0.0.1", "localhost")  # another site, so another process
+        closed = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        closed.server_close()
+        bad = f"http://127.0.0.1:{closed.server_port}/"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        # Every frame: whether the place is open, the address over it, and a pixel of what's in it.
+        watch = lambda: m.execute_script("""
+            const seen = window.testSeen = [], root = document.documentElement;
+            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            canvas.width = canvas.height = 1;
+            const at = canvas.getContext("2d", {willReadFrequently: true});
+            window.testWatching = true;
+            (async () => {
+                while (window.testWatching) {
+                    const r = document.getElementById("panes").getBoundingClientRect();
+                    const now = {open: root.hasAttribute("pages"), beside: root.hasAttribute("beside"), who: window.skinkPaneHost.holder()?.who ?? null,
+                                 address: (a => a && a.site + a.path)(window.skinkPaneHost.address())};
+                    if (now.open) {
+                        const shot = await window.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(r.left + r.width / 2, r.top + r.height / 2, 1, 1), 1, "white");
+                        at.drawImage(shot, 0, 0);
+                        now.pixel = `rgb(${[...at.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ")})`;
+                    }
+                    if (JSON.stringify(now) !== JSON.stringify(seen.at(-1))) seen.push(now);
+                    await new Promise(done => requestAnimationFrame(done));
+                }
+            })();""")
+        mat = "rgb({}, {}, {})".format(*re.findall(r"\d+", self.window_color(m))[:3])
+        site = base.removeprefix("http://")
+        far = other.removeprefix("http://")
+        cases = (("a failed page, then a good one", [bad, f"{base}/hours.html"], f"{base}/hours.html"),
+                 ("two good pages", [f"{base}/hours.html", f"{base}/next.html"], f"{base}/next.html"),
+                 ("two sites", [f"{base}/hours.html", f"{other}/next.html"], f"{other}/next.html"),
+                 ("a good page, then a failed one", [f"{base}/hours.html", bad], f"{base}/hours.html"),
+                 ("a good page, then a missing one", [f"{base}/hours.html", f"{base}/missing.html"], f"{base}/hours.html"),
+                 ("every page failing", [bad, bad + "again"], None))
+        may = {None: {mat}, f"{site}/hours.html": {color["hours"]}, f"{site}/next.html": {color["next"]}, f"{far}/next.html": {color["next"]}}
+        for name, urls, last in cases:
+            with self.subTest(name):
+                watch()
+                calls = [dict(name="pages__webpane_open", arguments=dict(url=url)) for url in urls]
+                self.run_item(m, f"Try {name}. CALL " + json.dumps(calls))
+                self.wait(lambda: m.execute_script("return window.testSeen.some(now => now.who === 'skink')"), "Skink to open a page", timeout=30)
+                self.wait(idle, "the answer to end", timeout=60)
+                time.sleep(0.5)
+                seen = m.execute_script("window.testWatching = false; return window.testSeen")
+                (self.output / f"{self._testMethodName}-{name.replace(', ', '-').replace(' ', '-')}.json").write_text(json.dumps(seen, indent=1))
+                first = next(i for i, now in enumerate(seen) if now["who"] == "skink")
+                opened = seen[first:]
+                closes = [now["open"] for now in opened].index(False) if last is None else len(opened)
+                self.assertTrue(all(now["open"] and now["beside"] and now["address"] for now in opened[:closes]), opened)
+                self.assertFalse(any(now["open"] or now["who"] == "skink" for now in opened[closes:]), "it eases back once, after the answer")
+                for now in opened[:closes]:
+                    # Its own color, or the empty mat before anything has come.
+                    self.assertIn(now["pixel"], may.get(now["address"], set()) | {mat}, now)
+                pixels = [now["pixel"] for now in opened[:closes]]
+                came = next((i for i, pixel in enumerate(pixels) if pixel != mat), len(pixels))
+                self.assertNotIn(mat, pixels[came:], "once a page is there, it isn't empty again")
+                self.assertEqual(showing(), last)
+
+        with self.subTest("used while the next one loads"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+            self.run_item(m, "Try using it. CALL " + json.dumps(calls))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+            self.wait(idle, "the answer to end without the slow page", timeout=30)
+            self.slow.set()
+            time.sleep(1)
+            self.assertEqual((showing(), m.execute_script("return window.skinkPaneHost.address().path")), (f"{base}/hours.html", "/hours.html"))
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-work').dataset.does"), "back")
+
+        with self.subTest("completed while a page is coming"):
+            self.slow.clear()
+            self.slow_requests.clear()
+            self.run_item(m, "Try leaving. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/slow.html"))]))
+            self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('pages')"))
+            m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+            self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('pages')"), "closing it closes its place at once")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_spiral_goes_around_the_page_while_skink_has_it(self):
