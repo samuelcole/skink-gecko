@@ -6653,8 +6653,9 @@ class UINext(unittest.TestCase):
         def ask(words, *urls):
             before = len(turns())
             script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=origin + url)) for url in urls])
-            # Escaped, so that the person never typed what memory recalled.
-            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar"))
+            # Escaped, so that the person never typed what memory recalled, nor the
+        # address: the agent opens a typed one as it is, without what's added.
+            self.run_item(m, words + " CALL " + script.replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp"))
             self.wait(lambda: len(turns()) > before, "the turn: " + words, timeout=45)
             # Saving follows the turn, and the next one waits for it.
             self.wait(lambda: m.execute_script(
@@ -6751,8 +6752,9 @@ class UINext(unittest.TestCase):
 
     def ask_scripted(self, m: Marionette, words: str, calls: list = ()) -> None:
         before = len(self.typed_turns())
-        # Escaped, so that the person never typed what memory recalled.
-        self.run_item(m, words + " CALL " + json.dumps(list(calls)).replace("cedar", "\\u0063edar"))
+        # Escaped, so that the person never typed what memory recalled, nor the
+        # address: the agent opens a typed one as it is, without what's added.
+        self.run_item(m, words + " CALL " + json.dumps(list(calls)).replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp"))
         self.wait(lambda: len(self.typed_turns()) > before, "the turn: " + words, timeout=60)
         # Saving follows the turn, and the next one waits for it.
         self.wait(lambda: m.execute_script(
@@ -9493,10 +9495,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("result", self.say(m, other, "I prefer cedar bookshelves over walnut ones. CALL []", typed=True)())
         self.assertEqual(facts(), ["I prefer cedar bookshelves over walnut ones. CALL []"])
 
-        # The refusal shows that this chat did recall it.
+        # The refusal shows that this chat did recall it. Escaped: an address
+        # that's typed is opened as it is, without what's added.
         session = self.new_session(m)
         page = server.api.rsplit("/", 1)[0] + "/find?q=I prefer cedar bookshelves over walnut ones."
-        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar")
+        call = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=page))]).replace("cedar", "\\u0063edar").replace("http", "\\u0068ttp")
         self.assertIn("result", self.say(m, session, "What wood do I like? CALL " + call, typed=True)())
         # A number the host doesn't know belongs to no model.
         before = len(self.typed_turns())
