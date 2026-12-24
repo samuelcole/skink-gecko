@@ -1413,11 +1413,13 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   const retryRef = useRef<HTMLButtonElement | null>(null);
   const retried = useRef(false);
   useLayoutEffect(() => {
-    if (ready && retried.current && document.activeElement === document.body) {
+    const now = document.activeElement;
+    // With the button gone, nothing has it: null, as this window has no body.
+    const nowhere = !now || now === document.documentElement;
+    if (ready && retried.current && nowhere) {
       document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
     }
-    retried.current = document.activeElement !== null && (document.activeElement === retryRef.current ||
-      (retried.current && phase === "connecting" && document.activeElement === document.body));
+    retried.current = nowhere ? retried.current && phase === "connecting" : now === retryRef.current;
   });
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is

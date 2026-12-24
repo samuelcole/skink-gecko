@@ -3672,7 +3672,7 @@ class UINext(unittest.TestCase):
     def said(self, m):
         return m.execute_script("""
             const el = document.querySelector("[data-testid=agent-status]"), button = el?.querySelector("button");
-            return el && {state: el.dataset.state, text: el.innerText.trim(), retry: button?.getAttribute("aria-disabled") === "false"};
+            return el && {state: el.dataset.state, text: el.textContent.trim(), retry: button?.getAttribute("aria-disabled") === "false"};
         """) or {}
 
     def test_try_again_starts_it(self):
@@ -3701,10 +3701,10 @@ class UINext(unittest.TestCase):
         """With Otari chosen and signed in, and Skink's own agent unable to start."""
         server = self.stand_in()
         m = self.run_app(ui_next=True, agent=self.UNWELL)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: self.question(m) or self.said(m).get("state") == "unavailable", "a question or an answer")
         if self.question(m):
             self.answer_question(m, True, "Use Otari?", server.api)
@@ -3757,10 +3757,11 @@ class UINext(unittest.TestCase):
             self.real_click(m, "[data-testid=agent-sign-in]")
             self.wait(lambda: asking() and focused() == "choice-server", "the choice, at Otari's server")
             self.assertEqual(js("return document.activeElement.value"), server.api.removesuffix("/v1"))
+            self.wait(lambda: js("return !document.getAnimations().some(a => a.playState === 'running')"), "the choice to settle")
             self.screenshot(m, f"{self._testMethodName}-choice-{width}")
             if width == 1280:
                 self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
-                self.wait(lambda: not asking() and focused() == "agent-sign-in", "the keyboard back on the button")
+                self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
         self.sign_in(m, server, "first-key")
         self.press_soon(m, "[data-testid=choice-connect]")
         self.wait_agent_ready(m)
