@@ -284,7 +284,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         if (!read) return null;
         // Never used again: a ref from an older read finds nothing, not something else.
         this.#nextRef += read.refs.size;
-        this.#outlined = read.refs;
+        this.#outlined = new Map([...read.refs].map(([ref, { el }]) => [ref, el]));
         return { outline: read.outline, stopped: read.stopped };
       }
       case "Skink:ActTargets": {
