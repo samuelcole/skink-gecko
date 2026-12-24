@@ -195,11 +195,12 @@ tool is still offered. The last question about that name must also have been
 for this document and this offer (`version`), and the page's side checks the
 offer again. So a navigation, or another tool put behind the same name while
 a permission prompt is open, can't use the approval. A change to the page's
-other tools doesn't matter. While a web page is on show beside the
-chat, each `tools/list` reply also names it, as `_meta.skink.openPage`
-(`{host, title}`, the site's own words). The agent tells the local model, and
-tells an online one only that a page is open. No other page tool exists here: no
-reads, no snapshots, no clicks, no linked sites.
+other tools doesn't matter. While a web page is on show beside the chat, each
+`tools/list` reply also names it, as `_meta.skink.openPage`
+(`{host, path, title}`, the site's own words, without the address's sign-in
+part, query or fragment). The agent tells the model the person chose: the local
+one, or an online one that can search and read pages. No other page tool exists
+here: no reads, no snapshots, no clicks, no linked sites.
 
 ## Actions
 
