@@ -110,8 +110,10 @@ record every request, need no model either:
   still one when the sign-in or the server isn't what was chosen.
 - test_the_choice_offers_otaris_new_address: a sign-in from before Otari
   moved is used while it works, and one that's refused is replaced by a new one.
-- test_sharing_names_where_otari_is_now: "Share this conversation?" names
-  the server messages go to, for a sign-in from before Otari moved.
+- test_sharing_names_where_otari_is_now: sharing needs a yes for a sign-in
+  from before Otari moved too, and goes to where Otari is now.
+- test_another_choice_ends_the_question: choosing another AI or signing out is
+  no yes, even if that is stopped or fails, and the words come back.
 - test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_closing_the_window_loses_no_words, test_quitting_loses_no_words: both
@@ -155,18 +157,23 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   item's chat is recalled in another's. A stand-in memory service (Mac only).
 - test_each_item_goes_to_the_model_it_was_sent_to,
   test_an_item_whose_model_is_gone_stays: the model changes while items wait.
-- test_memory_that_never_answers: a stand-in service that says nothing.
-- test_nothing_is_refused_while_memory_starts, test_memory_for_a_new_person, test_memory_after_an_online_model,
+- test_nothing_waits_while_memory_starts, test_memory_starts_on_a_second_try: a
+  stand-in service.
+- test_memory_for_a_new_person,
+  test_memory_with_only_an_online_model, test_memory_after_an_online_model,
   test_memory_downloads_by_itself, test_memory_download_interrupted,
   test_memory_after_an_update, test_memory_that_cannot_start,
+  test_a_password_saved_before_an_update_stays_here,
   test_memory_over_the_network,
   test_no_room_for_memory: the real memory
   service, from the archive at SKINK_MEMORY_ARCHIVE (skipped without it).
   Only a release's notarized one will do: for any other, macOS puts a warning
-  on the screen. The update also needs a later version's,
-  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized.
+  on the screen. The two about an update also need a later version's,
+  SKINK_MEMORY_ARCHIVE_NEXT, which needn't be notarized. The two with an
+  online model use that one too, if it's there.
 - test_moving_a_chat_that_remembered_online: an online server gets that chat's
-  messages, never the memories looked up for them (Mac only).
+  messages and what fits the new one, never the memories looked up for
+  the earlier ones (Mac only).
 
 Four more drive a real local-model agent end to end through the shell's own
 data-testid elements. They need the pinned Nemotron GGUF (--model) and skip
@@ -751,7 +758,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
 
 
 class StandIn(BaseHTTPRequestHandler):
-    """An Otari server that keeps every request and always answers "Noted."."""
+    """An Otari server that keeps every request and always answers "Noted.".
+    Asked by the memory service whether to keep a message, it says yes, as typed,
+    and that each word starting with "secret-" is a password."""
 
     def log_message(self, *args):
         pass
@@ -810,7 +819,11 @@ class StandIn(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, reason in (({"role": "assistant", "content": getattr(self.server, "says", "Noted.")}, None), ({}, "stop")):
+        says = getattr(self.server, "says", "Noted.")
+        if "You decide whether a message a person typed" in body:
+            asked = json.loads(body)["messages"][-1]["content"]
+            says = json.dumps({"keep": True, "facts": [], "secrets": re.findall(r"\bsecret-\w+", asked if isinstance(asked, str) else json.dumps(asked))})
+        for delta, reason in (({"role": "assistant", "content": says}, None), ({}, "stop")):
             chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -888,6 +901,11 @@ class Scripted(StandIn):
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
+
+
+# Unpacking the real memory service and its first start. A busy Mac took 150
+# seconds, 94 of them unpacking.
+UNPACKED = 600
 
 
 class UINext(unittest.TestCase):
@@ -978,6 +996,8 @@ class UINext(unittest.TestCase):
             else:
                 if memory == Path(os.environ.get("SKINK_MEMORY_ARCHIVE", "")).resolve():
                     self.require_notarized(memory)
+                elif memory == Path(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT", "")).resolve():
+                    self.put_memory(memory)
                 self.name_memory(app, memory)
                 extra_prefs = {**self.NO_DOWNLOADS, **extra_prefs}
         prefs = {
@@ -3738,12 +3758,9 @@ class UINext(unittest.TestCase):
         eased("as the page closes")
         self.wait(lambda: look() == middle, "everything back where it was")
 
-    def test_no_memory_row_with_an_online_model(self):
-        """Nothing to say about memory with a model that's really online: no
-        row for it at all in the list, not an empty one. A
-        scripted agent's own fake "model.gguf" (run_app's agent=) is a
-        local model whatever it says it's doing, so this goes through an
-        actual online choice, as test_memory_after_an_online_model does."""
+    def test_the_memory_row_with_an_online_model(self):
+        """An online model has memory too, so its row says when that fails,
+        as it does with the local one. No download is served here."""
         server = self.stand_in()
         server.issues = "first-key"
         m = self.run_app(ui_next=True)
@@ -3752,11 +3769,10 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
-        self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"),
-                           "an online model must show no memory row at all")
+        self.wait_memory(m, "failed", 30)
+        self.assertIn("Try again", self.memory_line(m)[1])
 
     def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
         """The memory message is its own row in the list, under your tasks
@@ -5215,9 +5231,6 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: self.question(m) or self.said(m).get("state") == "unavailable", "a question or an answer")
-        if self.question(m):
-            self.answer_question(m, True, "Use Otari?", server.api)
         self.wait(lambda: self.said(m).get("retry"), "Try again")
         self.assertIn("Skink’s AI", self.said(m)["text"])
         self.assertNotIn("sign-in", self.said(m)["text"])
@@ -5257,7 +5270,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not asking(), "the choice to close")
 
         self.sign_in(m, other, "other-key")
-        self.choose_in_old_ui(m, server)
+        self.choose_in_old_ui(m, server, yes=False)  # nobody is signed in there
         self.assertEqual(starts_with("--gateway"), "Skink couldn’t sign in to Otari. Sign in again")
         self.real_type(m, "[data-testid=add-input]", "say hello")
         for width in (1280, 390):
@@ -8495,7 +8508,7 @@ class UINext(unittest.TestCase):
         self.ask_scripted(m, "I like maple bowls.")
         self.assertFalse(self.kept("maple"))
         self.let_memory_through(m)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.check_memory_line_moves_nothing(m, "installed")
         self.assertEqual(self.leftovers(), [])
 
@@ -8509,10 +8522,8 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        # Sent while the service is still starting: it waits, and isn't refused.
-        self.wait_memory(m, "checking")
+        self.wait_memory(m, "installed", 60)
         self.assertTrue(self.recalls(m, "restarted"), "nothing was recalled after a restart")
-        self.wait_memory(m, "installed")
         # Forgetting is the newest memory about it. It deletes nothing.
         self.ask_scripted(m, "Forget that I prefer cedar bookshelves.")
         self.assertTrue(self.kept("Forget that I prefer"), "the request to forget wasn't saved")
@@ -8561,7 +8572,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.typed_turns()) == 1, "the first task to run while memory downloads", 240)
         self.assertFalse(self.kept("cedar"))
         self.let_memory_through(m)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
 
         self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
@@ -8570,52 +8581,78 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
 
-    @REAL_MEMORY
-    def test_memory_after_an_online_model(self):
-        """Changing from Otari to the local model turns memory on in the same
-        window, once the running task is done, with the open item still open."""
-        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
-        self.open_shop()
+    def this_memory(self) -> Path:
+        """The service the pinned agent is made for. An earlier release's
+        refuses what the agent asks it when the AI is an online one."""
+        return Path(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT") or os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+
+    def download_memory(self, m: Marionette, archive: Path) -> None:
+        if archive != Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve():
+            return self.wait_memory(m, "installed", UNPACKED)  # run_app put it there
+        self.wait_memory(m, "failed", 30)
+        self.serve_memory(m, archive)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.let_memory_through(m)
+        self.wait_memory(m, "installed", UNPACKED)
+
+    def ask_online(self, m: Marionette, server, words: str) -> str:
+        """What the server got as this item's first message."""
+        before = len(self.chats(server))
+        self.run_item(m, words)
+        self.wait(lambda: len(self.chats(server)) > before, "it to go online", 30)
+        self.wait(lambda: m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to finish", 60)
+        return self.chats(server)[before]["body"]
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
+    def test_memory_with_only_an_online_model(self):
+        """Someone who never gets the local model has memory too: it
+        downloads, keeps what they say, and the next chat is given it. The
+        shipped agent and the real memory service."""
+        archive = self.this_memory()
         server = self.stand_in()
         server.issues = "first-key"
-        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        m = self.run_app(ui_next=True, memory=archive)
         self.wait_agent_ready(m)
+        self.assertEqual(self.memory_line(m)[0], "", "no word about memory before there's a model")
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
-        self.assertEqual(self.memory_line(m)[0], "", "nothing about memory with an online model")
-        self.serve_memory(m, archive)
-        self.let_memory_through(m)
-        self.run_item(m, "I like birch spoons.")
-        self.wait(lambda: m.execute_script(
-            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "it to finish")
-        before = self.agents()
-        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+        self.download_memory(m, archive)
+        self.ask_online(m, server, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"), "what's said to an online model is remembered")
+        self.assertIn("I prefer cedar", self.ask_online(m, server, "What wood do I like for bookshelves?"),
+                      "the next chat wasn't given it")
 
-        # The model is there already: its download is another test's.
-        content = b"not a model"
-        path = Path(m.execute_script("""
-            Services.env.set("SKINK_TEST_MODEL", arguments[0]);
-            return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").modelPath();
-        """, script_args=[json.dumps({"url": self.shop, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})]))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        self.real_click(m, "[data-testid=model-change]")
-        self.choose(m, "local")
-        self.wait_memory(m, "installed", 180)
-        self.assertNotEqual(self.agents(), before, "an agent that can use memory takes over")
-        self.assertEqual(len(self.agents()), 1)
+    @REAL_MEMORY
+    def test_memory_after_an_online_model(self):
+        """What someone tells Otari, the local model recalls after a change to
+        it, in the same window and agent, with the open item still open."""
+        archive = self.this_memory()
+        self.open_shop()
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.wait(lambda: "birch" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the open item")
+        self.sign_in(m, server, "first-key")
+        self.download_memory(m, archive)
+        agents = self.agents()
+        self.assertFalse(self.recalls(m, "before"), "there was nothing to recall yet")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "I prefer cedar bookshelves over walnut ones.")
+        self.assertTrue(self.kept("I prefer cedar"), "what's said to an online model is remembered")
+        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+        self.use_local(m)
+        self.wait_memory(m, "installed", 60)
+        self.assertEqual(self.agents(), agents, "one agent, from the start")
+        self.assertIn("cedar", m.execute_script("return document.getElementById('conversation-root').innerText"), "the open item")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "half a thought")
-        self.assertFalse(self.kept("birch"), "words sent to an online model aren't remembered")
-        self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
-        self.assertTrue(self.kept("I prefer cedar"))
-        self.assertTrue(self.recalls(m, "switched"))
+        self.assertTrue(self.recalls(m, "switched"), "the local model wasn't given what the online one was told")
 
     @REAL_MEMORY
     def test_memory_that_cannot_start(self):
@@ -8644,63 +8681,30 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.wait_memory(m, "start", 30)
 
-    @REAL_MEMORY
-    def test_nothing_is_refused_while_memory_starts(self):
-        """The agent can't take a message, open a chat or remove an item while
-        its memory service starts. Each waits, and says "Starting…"."""
-        self.open_shop()
-        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True) if "SKINK_MEMORY_ARCHIVE_NEXT" in os.environ else None
-        if not archive:
-            self.skipTest("needs SKINK_MEMORY_ARCHIVE_NEXT")
-        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
-        self.wait_agent_ready(m)
-        self.wait_memory(m, "failed", 30)
-        self.ask_scripted(m, "Plan a desk.")
-        self.ask_scripted(m, "Name a flower.")
-        self.quit_app(m)
-        self.put_memory(archive)
-        m = self.run_app(ui_next=True, again=True)
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_nothing_waits_while_memory_starts(self):
+        """The service can take a minute to start. Meanwhile messages are
+        answered and items removed, and what was said is remembered after."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "checking")
-        self.wait(lambda: len(self.rows(m)) == 2, "the two items")
         started = time.monotonic()
-        self.run_item(m, "I prefer cedar bookshelves over walnut ones. CALL []")
-        self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
-        self.wait(lambda: self.rows(m)[-1]["status"] == "Starting…", "it to say it's starting")
-        self.screenshot(m, f"{self._testMethodName}-waiting")
+        for words in ("Plan a desk.", "I like birch spoons."):
+            self.ask_scripted(m, words)
+        print(f"two answers after {time.monotonic() - started:.1f} s", flush=True)
         self.remove_item(m, ":nth-child(1 of [data-testid=item])")
-        self.assertEqual(self.memory_line(m)[0], "checking", "and this")
-        self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
-        print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)
-        self.wait_memory(m, "installed")
-        self.wait(lambda: len(self.rows(m)) == 2, "the first item to go")
-        self.assertNotIn("Plan a desk. CALL []", [row["name"] for row in self.rows(m)])
-
-    def start_silent_memory(self) -> Marionette:
-        """The app, with a memory service that starts and never says a word."""
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        python = root / "runtime/python/bin/python3.12"
-        python.parent.mkdir(parents=True)
-        python.write_text("#!/bin/sh\nexec sleep 600\n")
-        python.chmod(0o700)
-        archive = root / "silent.zip"
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", root / "runtime", archive], check=True)
-        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
-        self.wait_agent_ready(m)
-        self.quit_app(m)
-        self.put_memory(archive)
-        m = self.run_app(ui_next=True, again=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        self.wait_memory(m, "checking")
-        return m
+        self.wait(lambda: len(self.rows(m)) == 1, "the first item to go")
+        self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
+        self.assertEqual(self.facts(), [])
+        self.wait_memory(m, "installed", 60)
+        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
-        """Items wait while memory starts, and the model changes twice. Each
-        runs, in order, on the one that was chosen when it was sent. Memory
-        keeps what the model on this computer got, and nothing else."""
+        """Items wait for an answer, and the model changes twice. Each
+        runs, in order, on the one that was chosen when it was sent. They all
+        share one memory: the online one gets what the local one was told."""
         server = self.stand_in()
         m = self.start_waiting(server)
         agents = self.agents()
@@ -8710,33 +8714,36 @@ class UINext(unittest.TestCase):
         self.run_item(m, "Name a flower. CALL []")
         self.use_local(m)
         self.run_item(m, "I like pine shelves. CALL []")
-        self.assertEqual((self.typed_turns(), self.chats(server)), ([], []), "this has to happen while they wait")
+        self.assertEqual((self.typed_turns(), len(self.chats(server))), ([], 1), "this has to happen while they wait")
         names = [row["name"] for row in self.rows(m)]
         self.screenshot(m, f"{self._testMethodName}-waiting")
 
-        facts = lambda: [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
-        self.wait(lambda: len(facts()) == 4, "the four local ones to be done", 90)
-        self.assertEqual(facts(), [f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks", "pine shelves")])
-        self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Starting" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
-        self.assertEqual(len(self.chats(server)), 1)
-        self.assertIn("Name a flower", self.chats(server)[0]["body"])
-        for wood in ("birch", "maple", "oak", "pine"):
-            self.assertNotIn(wood, self.chats(server)[0]["body"])
+        server.hold_answer.set()
+        self.wait(lambda: len(self.facts()) == 6, "all of them to be done", 90)
+        self.assertEqual(self.facts(), ["Name a lake. CALL []", *(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
+                                   "Name a flower. CALL []", "I like pine shelves. CALL []"])
+        self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
+        self.assertEqual(len(self.chats(server)), 2)
+        self.assertIn("Name a flower", self.chats(server)[1]["body"])
+        for wood in ("birch", "maple", "oak"):
+            self.assertIn(wood, self.chats(server)[1]["body"])
+        self.assertNotIn("pine", self.chats(server)[1]["body"], "that was sent later")
         self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
         self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
-        self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
-        self.assertEqual(len(facts()), 4)
+        self.wait(lambda: len(self.chats(server)) == 3, "the next one to go online")
+        self.wait(lambda: len(self.facts()) == 7, "that one to be remembered too")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_an_item_whose_model_is_gone_stays(self):
         """Sent to Otari, and signed out of before its turn: it isn't sent
         anywhere, says so and keeps its words. The others go on."""
         server = self.stand_in()
-        m = self.start_waiting(server)
+        # Not held by Otari: signing out while it answers ends that at once.
+        m = self.start_waiting(server, online=False)
         self.run_item(m, "I like birch spoons. CALL []")
         self.use_otari(m, server)
         self.run_item(m, "Name a flower. CALL []")
@@ -8744,22 +8751,40 @@ class UINext(unittest.TestCase):
         self.run_item(m, "I like pine shelves. CALL []")
         m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
         status = lambda: [row["status"] or "" for row in self.rows(m)]
-        self.wait(lambda: status()[1] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
+        next(self.data_root.rglob("hold")).unlink()
+        self.wait(lambda: status()[2] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
         self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
         self.assertEqual(self.chats(server), [])
         self.assertEqual([row["name"] for row in self.rows(m)],
-                         ["I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
+                         ["Name a lake. CALL []", "I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.screenshot(m, f"{self._testMethodName}-not-sent")
 
-    def start_waiting(self, server) -> Marionette:
-        """The app, signed in to `server`, with memory still starting."""
+    def start_waiting(self, server, online=True) -> Marionette:
+        """The app on the local model, signed in to `server`, with an item that
+        isn't done yet. Sent there, until `server.hold_answer` is set; or not
+        online, until the stand-in memory service's "hold" is gone."""
         server.issues = "first-key"
-        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.wait_memory(m, "checking")
+        self.wait_memory(m, "installed", 30)
         self.sign_in(m, server, "first-key")
+        if not online:
+            next(self.data_root.rglob("python3.12")).with_name("hold").touch()
+            self.run_item(m, "Name a lake. CALL []")
+            self.wait(lambda: len(self.typed_turns()) == 1, "the first item to be answered, and its save to go on")
+            return m
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        self.use_otari(m, server)
+        self.run_item(m, "Name a lake. CALL []")
+        self.wait(lambda: len(self.chats(server)) == 1, "the first item to be on its way")
+        self.use_local(m)
         return m
+
+    def facts(self) -> list:
+        """What the stand-in memory service has kept, oldest first."""
+        return [fact["content"] for path in self.data_root.rglob("fixture-facts.json") for fact in json.loads(path.read_text())]
 
     def use_otari(self, m, server) -> None:
         self.real_click(m, "[data-testid=model-change]")
@@ -8774,22 +8799,27 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Otari" not in self.model_line(m), "the local model")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
-    def test_memory_that_never_answers(self):
-        """What's sent waits for memory only so long, then goes on without it,
-        and the line says so. Try again starts it anew."""
-        m = self.start_silent_memory()
-        agents = self.agents()
-        started = time.monotonic()
-        self.run_item(m, "I like birch spoons. CALL []")
-        self.assertEqual(self.typed_turns(), [])
-        self.wait(lambda: len(self.typed_turns()) == 1, "the message to go on without memory", 70)
-        self.assertGreater(time.monotonic() - started, 30, "it was meant to wait for memory first")
+    def test_memory_starts_on_a_second_try(self):
+        """Messages go on without it and the line says so. Try again starts
+        it, in the same agent."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.quit_app(m)
+        python = next(self.data_root.rglob("python3.12"))
+        works = python.read_text()
+        python.write_text("#!/bin/sh\nexit 1\n")
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
         self.wait_memory(m, "start")
+        agents = self.agents()
+        self.ask_scripted(m, "I like birch spoons.")
+        python.write_text(works)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installed", 30)
         self.assertEqual(self.agents(), agents, "the same agent goes on")
         self.ask_scripted(m, "I like maple bowls.")
-        self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "checking", 30)
-        self.assertNotEqual(self.agents(), agents, "another agent, which can have memory")
+        self.assertIn("I like maple bowls. CALL []", self.facts())
 
     @REAL_MEMORY
     def test_memory_download_interrupted(self):
@@ -8821,7 +8851,7 @@ class UINext(unittest.TestCase):
         self.serve_memory(m, archive)
         self.let_memory_through(m)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
         self.assertTrue(self.kept("I prefer cedar"))
 
@@ -8837,7 +8867,7 @@ class UINext(unittest.TestCase):
         self.serve_memory(m, before)
         self.let_memory_through(m)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
         self.ask_scripted(m, "I prefer cedar bookshelves over walnut ones.")
         self.assertTrue(self.kept("I prefer cedar"))
         self.quit_app(m)
@@ -8845,8 +8875,47 @@ class UINext(unittest.TestCase):
         self.put_memory(now)
         m = self.run_app(ui_next=True, again=True)
         self.wait_agent_ready(m)
-        self.wait_memory(m, "installed", 120)
+        self.wait_memory(m, "installed", UNPACKED)
         self.assertTrue(self.recalls(m, "updated"), "nothing was recalled after the update")
+
+    @REAL_MEMORY
+    @unittest.skipUnless(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs SKINK_MEMORY_ARCHIVE_NEXT, a later version's archive")
+    def test_a_password_saved_before_an_update_stays_here(self):
+        """An earlier version's service saved whatever was said, passwords too.
+        After the update no online AI gets those words, to answer with or to
+        judge with. The AI on this computer still has them. A new password
+        isn't saved at all. SKINK_MEMORY_ARCHIVE is the earlier version."""
+        before, now = (Path(os.environ[name]).resolve(strict=True) for name in ("SKINK_MEMORY_ARCHIVE", "SKINK_MEMORY_ARCHIVE_NEXT"))
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True, scripted_model=True, memory=before)
+        self.wait_agent_ready(m)
+        self.download_memory(m, before)
+        self.ask_scripted(m, "The code for my front door is secret-9031.")
+        self.assertTrue(self.kept("secret-9031"), "the earlier version saved it")
+        self.quit_app(m)
+        self.name_memory(self.root / APP_NAME, now)
+        self.put_memory(now)
+
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", UNPACKED)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "I prefer cedar shelves by my front door.")
+        self.assertIn("cedar", self.ask_online(m, server, "What do I like by my front door?"), "memory works with an online AI")
+        self.ask_online(m, server, "The code for my front door is new.")
+        self.ask_online(m, server, "What is the code for my front door?")
+        self.ask_online(m, server, "The code for my back door is secret-4417.")
+        self.wait(lambda: any("You decide whether" in r["body"] and "secret-4417" in r["body"] for r in self.chats(server)), "that to be judged", 30)
+        (self.output / "password-online.json").write_text(json.dumps([r["body"] for r in self.chats(server)], indent=1))
+        self.assertFalse([r["body"] for r in self.chats(server) if "9031" in r["body"]], "an online AI was given the old password")
+        self.use_local(m)
+        self.run_item(m, "What is the code for my front door? SHOW")
+        self.wait(lambda: "secret-9031" in m.execute_script("return document.getElementById('conversation-root').innerText"),
+                  "the AI on this computer to be given it", 60)
+        self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
     @REAL_MEMORY
     def test_memory_over_the_network(self):
@@ -8915,13 +8984,8 @@ class UINext(unittest.TestCase):
         archive = archive and Path(archive).resolve(strict=True)
         m = self.run_app(ui_next=True, model=True, memory=archive or "stand-in")
         self.wait_agent_ready(m)
-        if archive:
-            self.quit_app(m)
-            self.put_memory(archive)
-            m = self.run_app(ui_next=True, model=True, again=True)
-            self.wait_agent_ready(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_memory(m, "installed", 180)
+        self.wait_memory(m, "installed", UNPACKED)
 
         def answer(words):
             before = len(self.typed_turns())
@@ -9086,9 +9150,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
-        # Pre-answer the new UI's own "Use Otari?" confirm (agreeToUse): a
-        # saved yes for this exact account skips the dialog, which nothing
-        # here could otherwise click.
+        # The new UI's own yes for this exact account, as choosing it saves.
         m.execute_script("""
             const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
             const account = gatewayIdentity(arguments[0]);
@@ -9460,15 +9522,18 @@ class UINext(unittest.TestCase):
             Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
         """, script_args=[server.api, key, use])
 
-    def choose_in_old_ui(self, m, server):
-        """What the old UI saves after a yes to its own question."""
-        # The window's own start reads the choice too. If that were still under way, it would ask as well as the test's own.
+    def choose_in_old_ui(self, m, server, yes=True):
+        """What the old UI saves after a yes to its own question, and unless told not to, this UI's own yes to the same."""
+        # The window's own start reads the choice too.
         # Some tests have an agent that can't start, so either end will do.
         self.wait(lambda: (self.said(m) or {}).get("state") in ("ready", "unavailable"), "the window's own start to end", 90)
         m.execute_script("""
-            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
+            const [api, yes] = arguments;
+            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api, model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
-        """, script_args=[server.api])
+            const {gatewayIdentity} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            if (yes) Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+        """, script_args=[server.api, yes])
 
     def restart(self, m, extra_env=None):
         """Quit and start again with the old UI's choice in place. Marionette
@@ -9495,24 +9560,35 @@ class UINext(unittest.TestCase):
             "the shell to reload")
         return m
 
+    def look(self, m, width, height, dark=False):
+        m.set_window_rect(width=width, height=height)
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[int(dark)])
+        self.wait(lambda: m.execute_script("return innerWidth === arguments[0] && matchMedia('(prefers-color-scheme: dark)').matches === arguments[1]",
+                                           script_args=[width, dark]), "the window's size and colors")
+        time.sleep(0.8)  # the panes move
+
     def question(self, m):
-        """The text of Gecko's own prompt, if one is open."""
-        return m.execute_script("""
-            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
-            const accept = win?.document.getElementById("commonDialog")._buttons?.accept;
-            return accept && !accept.disabled ? win.document.documentElement.innerText || win.document.documentElement.textContent : null;
+        """The words of the question about sharing, in the conversation or as connect()'s own host asks it. Never a system dialog."""
+        dialog, asked = m.execute_script("""
+            const dialog = [...Services.wm.getEnumerator(null)].some(w => w.document.getElementById("commonDialog"));
+            const asked = window.onlineTest?.asked;
+            return [dialog, asked ? `Share this conversation with ${asked.provider}?` : document.querySelector("[data-testid=share-question]")?.innerText ?? null];
         """)
+        self.assertFalse(dialog, "a system dialog is open")
+        return asked
 
     def answer_question(self, m, yes, *says):
-        self.wait(lambda: self.question(m), "Gecko's question")
-        text = self.question(m)
-        for words in says:
-            self.assertIn(words, text)
-        m.execute_script("""
-            const dialog = [...Services.wm.getEnumerator(null)].map(w => w.document.getElementById("commonDialog")).find(Boolean);
-            if (arguments[0]) dialog.acceptDialog(); else dialog.cancelDialog();
-        """, script_args=[yes])
-        self.wait(lambda: self.question(m) != text, "the question to close")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        for words in ("Share this conversation with ", *says):
+            self.assertIn(words, self.question(m))
+        asked = m.execute_script("return window.onlineTest?.asked?.id ?? null")
+        if asked is not None:
+            self.request(m, "answerShare", asked, yes)()
+        else:
+            button = "[data-testid=share-question] " + (".skink-main" if yes else "[data-testid=share-no]")
+            self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[button]), "the button to take a press")
+            self.real_click(m, button)
+        self.wait(lambda: not self.question(m), "the question to close")
 
     def agents(self):
         """pid and command line of every skink-agent under this test's own
@@ -9550,6 +9626,7 @@ class UINext(unittest.TestCase):
             const test = window.onlineTest = {host: connect(window), results: {}, replies: {}, events: []};
             test.host.subscribe(event => {
               test.events.push(event.type);
+              if (event.pane === "shareQuestion") test.asked = event.args[0];
               if (event.type !== "message") return;
               const message = JSON.parse(event.text);
               if (!message.method) test.replies[message.id] = message;
@@ -9600,40 +9677,23 @@ class UINext(unittest.TestCase):
         server = self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, "first-key")
-        self.choose_in_old_ui(m, server)
+        self.choose_in_old_ui(m, server, yes=False)
 
-        # No: the old UI's yes doesn't count, and nothing leaves.
+        # The old UI's yes doesn't count, and nothing leaves. No dialog asks
+        # for one: choosing it in this window does.
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.assertEqual(self.agents(), [], "no agent may start before the answer")
-        shot = m.execute_async_script("""
-            const done = arguments[0];
-            const win = [...Services.wm.getEnumerator(null)].find(w => w.document.getElementById("commonDialog"));
-            const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
-            const [width, height] = [win.innerWidth, win.innerHeight];
-            win.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, width, height), 2,
-                // Its text is white in dark mode.
-                win.matchMedia("(prefers-color-scheme: dark)").matches ? "rgb(45,45,45)" : "white").then(image => {
-              [canvas.width, canvas.height] = [image.width, image.height];
-              canvas.getContext("2d").drawImage(image, 0, 0);
-              done(canvas.toDataURL().split(",")[1]);
-            }, error => done("error " + error));
-        """)
-        self.assertFalse(shot.startswith("error"), shot)
-        (self.output / "online-question.png").write_bytes(base64.b64decode(shot))
-        # The question is Firefox's own dialog, a separate top-level window
-        # from the shell's own — this is the shell's own layout underneath
-        # it, which must not move or resize while it's up.
-        self.screenshot(m, "online-question-shell")
-        self.answer_question(m, False, "Use Otari?", server.api, "to-do item", "earlier messages", "page content")
         self.wait(lambda: "needs your OK to use Otari" in self.status(m), "the shell to say why there's no agent")
+        self.assertIsNone(self.question(m))
         self.screenshot(m, "online-no")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=agent-sign-in]')?.innerText"), "Choose where it runs")
+        self.press_soon(m, "[data-testid=agent-sign-in]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice")
         self.assertEqual(self.agents(), [])
-        self.assertEqual(server.requests, [], "a no must send nothing")
+        self.assertEqual(server.requests, [], "nothing may be sent without a yes")
 
-        # Yes: only what the person runs is sent.
+        # Chosen here: only what the person runs is sent.
+        self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(server.requests, [], "a yes alone sends nothing either")
         self.run_item(m, "Name a flower")
@@ -9658,8 +9718,7 @@ class UINext(unittest.TestCase):
         self.assertIn("closed", self.status(m))
         before = len(server.requests)
         m = self.restart(m)
-        self.answer_question(m, False, "Use Otari?")
-        self.wait(lambda: "needs your OK" in self.status(m), "the second no")
+        self.wait(lambda: "needs your OK" in self.status(m), "it to need another yes")
         self.assertEqual(len(server.requests), before)
 
     def check_places(self, m):
@@ -9694,8 +9753,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=choice-connect]")
 
     def press_soon(self, m, selector):
-        """For a button that can bring up one of Gecko's questions at once:
-        that would hold up a script that waits for the click. The button that
+        """Doesn't wait for what the click does. The button that
         was just Stop takes a press half a second later, so not at once."""
         time.sleep(0.6)
         m.execute_script("setTimeout(() => document.querySelector(arguments[0]).click(), 0)".replace("arguments[0]", json.dumps(selector)))
@@ -9803,19 +9861,19 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
         self.real_type(m, reply, "And a tree")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.wait(lambda: "You chose not to share" in said(), "the no to show")
         self.assertEqual((len(self.chats(first)), self.chats(second)), (1, []))
         self.real_type(m, reply, "And a bird")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.wait(lambda: self.chats(second), "the message to go to the new server")
         self.assertIn("Name a flower", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
-        # The model changes while the question about sharing is open: a yes to
-        # the server it named sends it there, and the next one to the other.
+        # The model changes while the question about sharing is open: that
+        # ends it, nothing goes to either server, and the words come back.
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -9829,21 +9887,16 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: "Share this conversation?" in (self.question(m) or ""), "the question about the first server")
+        self.wait(lambda: self.question(m), "the question about the first server")
         second.hold_models.set()
-        # The page can't be asked while the question holds it up.
-        time.sleep(2)
-        self.answer_question(m, True, "Share this conversation?", first.api)
-        self.wait(lambda: len(self.chats(first)) == 2, "it to go to the server that was asked about")
-        self.assertIn("And a cat", self.chats(first)[1]["body"])
-        self.wait(lambda: said().count("Noted.") == 3, "its answer")
-        self.assertEqual(len(self.chats(second)), 1)
-        self.wait(lambda: not working(), "the choice to end")
-        self.real_type(m, reply, "And a cow")
+        self.wait(lambda: not working() and not self.question(m), "the choice to end, and the question with it")
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).value", script_args=[reply]) == "And a cat", "the words to come back")
+        self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
-        self.wait(lambda: len(self.chats(second)) == 2, "it to go once that one is agreed to")
-        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
+        self.wait(lambda: len(self.chats(second)) == 2, "it to go to the server that's chosen now, which has the conversation")
+        self.assertIn("And a cat", self.chats(second)[1]["body"])
+        self.assertIsNone(self.question(m))
+        self.wait(lambda: said().count("Noted.") == 3, "the third answer")
 
         # To the local model without a question, since nothing leaves the
         # computer, and back online only with one.
@@ -9869,9 +9922,9 @@ class UINext(unittest.TestCase):
         if not m.execute_script("return document.querySelector('[data-testid=composer-input]').value"):
             self.real_type(m, reply, "And a dog")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.wait(lambda: len(self.chats(second)) == 3, "it to go back online")
-        self.wait(lambda: said().count("Noted.") == 5, "the fifth answer")
+        self.wait(lambda: said().count("Noted.") == 4, "the fourth answer")
 
         # After a restart another process, started for that server, has the
         # list. It goes on with the conversation without asking again.
@@ -9902,6 +9955,80 @@ class UINext(unittest.TestCase):
         self.assertEqual(routes(), 1)
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
+
+    def test_another_choice_ends_the_question(self):
+        """Choosing another AI, or signing out, while the question about
+        sharing is open is a no from the first moment. It stays one if that is
+        then stopped or fails, and the words are back in the box."""
+        first, second, third = self.stand_in(), self.stand_in(), self.stand_in()
+        first.issues, second.issues, third.sign_in = "first-key", "second-key", "no"
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")
+        said = lambda: m.execute_script("return document.getElementById('root').innerText + document.getElementById('conversation-root').innerText")
+        self.wait(lambda: said().count("Noted.") == 1, "the first answer")
+        self.use_otari(m, second)
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+        chosen = lambda: json.loads(m.execute_script("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"]
+        self.real_type(m, "[data-testid=composer-input]", "And a wolf")
+
+        def ask():
+            self.press_soon(m, "[data-testid=composer-send]")
+            self.wait(lambda: self.question(m), "the question about sharing")
+            self.assertEqual(box(), "")
+
+        def over(why):
+            self.wait(lambda: not self.question(m) and box() == "And a wolf", f"the question to go and the words to come back: {why}")
+            self.assertEqual((len(self.chats(first)), self.chats(second), self.chats(third)), (1, [], []), why)
+
+        # Stopped half way. The question goes before the choice is complete.
+        ask()
+        first.hold_models = threading.Event()
+        self.addCleanup(first.hold_models.set)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, first)
+        self.wait(lambda: any(r["path"] == "/v1/models" for r in first.requests), "the choice to be under way")
+        over("under way")
+        self.screenshot(m, f"{self._testMethodName}-under-way")
+        self.real_click(m, "[data-testid=model-cancel]")
+        first.hold_models.set()
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')"), "the choice to stop")
+        over("stopped")
+        self.assertEqual(chosen(), second.api)
+
+        # One that fails.
+        ask()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, third)
+        self.wait(lambda: "Could not connect to Otari" in said(), "the sign-in to fail")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        over("failed")
+        self.assertEqual(chosen(), second.api)
+
+        # Signing out of the AI it asks about, first while Otari doesn't answer.
+        def sign_out():
+            self.open_settings(m)
+            button = m.execute_script("""
+                const all = [...document.querySelectorAll("[data-testid=settings-otari] button")];
+                return all.findIndex(button => button.ariaLabel.endsWith(arguments[0]));""", script_args=[second.api.split("/")[2]])
+            m.execute_script("document.querySelectorAll('[data-testid=settings-otari] button')[arguments[0]].click()", script_args=[button])
+        ask()
+        second.refuse_revokes = 9
+        sign_out()
+        over("signing out")
+        self.wait(lambda: "still signed in" in m.execute_script("return document.querySelector('[data-testid=settings]').innerText"), "why it didn't work", 40)
+        self.real_click(m, "[data-testid=settings-done]")
+        ask()
+        second.refuse_revokes = 0
+        sign_out()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", 30)
+        self.real_click(m, "[data-testid=choice-cancel]")
+        over("signed out")
 
     def test_a_waiting_task_outlives_its_agent(self):
         """The agent dies behind the question. Choosing a model starts another
@@ -10499,18 +10626,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         there.sign_in(js, "refused-key")
         saved = lambda: js('return Services.prefs.getStringPref("skink.otari.providers")')
         before = saved()
+        self.choose_in_old_ui(m, old, yes=False)
+        m = self.restart(m)
+        self.wait(lambda: "needs your OK to use Otari" in self.status(m), "it to need a yes")
+        self.assertEqual(there.log, [], "nothing goes out before the yes")
         self.choose_in_old_ui(m, old)
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.assertEqual(there.log, [], "nothing goes out before the yes")
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using",
-                             f"the search words go to https://{otari.NOW}/api/v1,")
         self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.screenshot(m, "otari-refused")
         self.assertEqual((self.agents(), saved()), ([], before))
         there.sign_in(js, "old-key")
+        self.choose_in_old_ui(m, old)  # another sign-in needs its own yes
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
         # The yes is kept as it was before the question named the new address, so an earlier one counts.
@@ -10617,7 +10744,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         before = saved()
         self.choose_in_old_ui(m, SimpleNamespace(api=otari.SAVED))
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", f"send it to https://{otari.NOW}/api/v1 using")
         self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
         self.assertEqual(saved(), before)
         choose_otari()
@@ -10728,15 +10854,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m.execute_script('Services.prefs.clearUserPref("skink.next.onlineYes")')
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, SimpleNamespace(api=server.api.replace("http://", "https://")))
-        self.answer_question(m, False, "Use Otari?", f"send it to {server.api} using")
+        self.wait(lambda: f"Your sign-in is for {server.api.rsplit('/', 1)[0]}. Enter that address to use it." in
+                  (m.execute_script("return document.querySelector('[data-testid=choice-error]')?.innerText") or ""), "it to say which address that is")
+        self.screenshot(m, f"{self._testMethodName}-other-address")
+        self.assertIsNone(self.question(m))
         self.assertEqual((yes(), models()), ("", 2))
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the choice again")
         self.real_click(m, "[data-testid=choice-cancel]")
 
         # Another sign-in, not chosen here.
         self.sign_in(m, server, "another-key")
         m = self.restart(m)
-        self.answer_question(m, False, "Use Otari?", server.api)
+        self.wait(lambda: "needs your OK to use Otari" in self.status(m), "it to need a yes")
         self.assertEqual((yes(), models(), self.chats(server)), ("", 2, []))
 
     def test_sharing_names_where_otari_is_now(self):
@@ -10751,15 +10879,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, first, "first-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?", first.api)
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         to = {"provider": "Otari", "destination": otari.SAVED, "model": "mistralai/mistral-large-4"}
         for yes in (False, True):
             moved = self.request(m, "selectChatModel", session, to)
-            self.answer_question(m, yes, "Share this conversation?", f"at https://{otari.NOW}/api/v1?",
-                                 "Replies may include things Skink remembered.")
+            self.answer_question(m, yes, "with Otari?")
             self.assertEqual(moved(), {"value": "Otari · mistralai/mistral-large-4" if yes else None})
         self.assertEqual(self.request(m, "selectChatModel", session, to)(), {"value": "Otari · mistralai/mistral-large-4"})
         self.assertIsNone(self.question(m))
@@ -10941,7 +11066,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
 
         asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open")
@@ -11236,7 +11360,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, second, "second-key")
         self.choose_in_old_ui(m, first)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", first.api)
         self.wait_agent_ready(m)
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
@@ -11244,18 +11367,52 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         self.choose_in_old_ui(m, second)
         m = self.restart(m)
-        self.answer_question(m, True, "Use Otari?", second.api)
         self.wait_agent_ready(m)
         before = len(self.chats(first))
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: answers() == 1, "the conversation from the first server")
         self.real_type(m, "[data-testid=composer-input]", "Go on")
-        for yes in (False, True):
-            self.press_soon(m, "[data-testid=composer-send]")
-            self.answer_question(m, yes, "Share this conversation?", second.api)
-            if not yes:
-                self.wait(lambda: "chose not to share" in self.status(m) + m.execute_script("return document.getElementById('conversation-root').innerText"), "the no")
-                self.assertEqual(self.chats(second), [])
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+        asked = lambda: self.press_soon(m, "[data-testid=composer-send]") or self.wait(lambda: self.question(m), "the question about sharing")
+        asked()
+        self.assertIn("Needs your answer", m.execute_script("return document.getElementById('root').innerText"))
+        last = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].at(-1).innerText")
+        self.assertEqual(last(), "Go on", "what it's about stays on show")
+        for width, height in ((1280, 800), (390, 844)):
+            for dark in (False, True):
+                self.look(m, width, height, dark)
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
+        self.answer_question(m, False)
+        self.wait(lambda: "chose not to share" in m.execute_script("return document.getElementById('conversation-root').innerText"), "the no")
+        self.wait(lambda: box() == "Go on" and last() != "Go on", "the words to come back, and only there")
+        # Writing instead isn't a yes, and nothing written is lost.
+        asked()
+        self.real_type(m, "[data-testid=composer-input]", "Something else" + Keys.ENTER)
+        self.wait(lambda: not self.question(m) and "Go on" in box() and "Something else" in box(), "both texts to come back")
+        self.screenshot(m, f"{self._testMethodName}-instead")
+        # Nor is stopping it, with more typed since. Only the question has buttons.
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", "Go on")
+        asked()
+        self.real_type(m, "[data-testid=composer-input]", "and more")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"), "no Stop beside the question")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+        self.wait(lambda: not self.question(m) and "Go on" in box() and "and more" in box(), "both texts to come back after Escape")
+        # Neither is a restart.
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", "Go on")
+        asked()
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertIsNone(self.question(m))
+        self.assertEqual(self.chats(second), [])
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: answers() == 1, "the conversation again")
+        self.wait(lambda: box() == "Go on", "the words that were asked about, back in the box")
+        asked()
+        self.assertEqual(self.chats(second), [])
+        self.answer_question(m, True)
         self.wait(lambda: answers() == 2, "the second answer")
         self.assertIn("marigold", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), before)
@@ -11283,9 +11440,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, chat)
         m = self.restart(m, extra_env=env)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        question = self.question(m)
-        self.answer_question(m, True, "Use Otari?", chat.api)
         self.wait_agent_ready(m)
 
         def ask(words):
@@ -11310,7 +11464,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual([(r["key"], json.loads(r["body"])) for r in searches(otari)],
                          [("Bearer search-key", {"query": "Marlow Street Library opening hours", "max_results": 5})])
         self.assertEqual((searches(chat), other.requests), ([], []))
-        self.assertIn("search words go to " + otari.api, question)
 
         # One it turns down isn't tried anywhere else.
         otari.search_status = 402
@@ -11368,7 +11521,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, server)
         m = self.restart(m, extra_env={"SKINK_TEST_SEARCH_URL": f"http://127.0.0.1:{other.server_port}/search"})
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
@@ -11432,9 +11584,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, second, "second-key")
         self.choose_in_old_ui(m, first)
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?", first.api)
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         # On the list, but never run: no server may ever see it.
         self.assertIn("result", self.rpc(m, "skink/items", {"action": "add", "text": "Buy stamps"})())
@@ -11444,7 +11594,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # No: the next message still goes to the first server only.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", second.api, "earlier messages", "search words go to")
+        self.answer_question(m, False)
         self.assertEqual(moved(), {"value": None})
         # A prompt that names a route of its own doesn't get it.
         self.assertIn("result", self.say(m, session, "Still here",
@@ -11459,7 +11609,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # Yes: the second server gets the conversation, and the first no more of it.
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, True, "Share this conversation?", second.api)
+        self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
         self.assertIn("result", self.say(m, session, "Hello there")())
@@ -11471,11 +11621,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # A replaced sign-in there asks again before the next message.
         self.sign_in(m, second, "third-key")
         reply = self.say(m, session, "Must stay private")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.assertIn("Not sent.", reply()["error"]["message"])
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
         reply = self.say(m, session, "Go ahead")
-        self.answer_question(m, True, "Share this conversation?")
+        self.answer_question(m, True)
         self.assertIn("result", reply())
         self.assertEqual((len(second.requests), second.requests[-1]["key"]), (2, "Bearer third-key"))
         self.assertNotIn("Must stay private", second.requests[-1]["body"])
@@ -11491,7 +11641,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             save(session, {provider: "Otari", destination, account: gatewayIdentity(destination), model: "second-model", name: "second-model"});
         """, script_args=[old, second.api])
         reply = self.say(m, old, "From the old UI")
-        self.answer_question(m, False, "Share this conversation?", second.api)
+        self.answer_question(m, False)
         self.assertIn("error", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 2))
 
@@ -11506,8 +11656,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_moving_a_chat_that_remembered_online(self):
         """What an online server gets from a chat that recalled something on
-        this computer: the messages and replies, as the question says, but
-        never the memories Skink looked up for them."""
+        this computer: the messages and replies, as the question says, and
+        what Skink remembers that fits the new message. What it looked up for
+        the earlier ones isn't sent again."""
         server = self.stand_in()
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
         self.wait_agent_ready(m)
@@ -11544,58 +11695,49 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
-        self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.")
+        self.answer_question(m, True, "with Otari?")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
         self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
         self.assertEqual(len(server.requests), 1)
         body = server.requests[0]["body"]
         (self.output / "moved-online.json").write_text(body)
-        self.assertIn("What wood do I like?", body)
-        self.assertNotIn("Recalled memories", body)
-        self.assertNotIn("cedar", body)
-        self.assertEqual(facts(), kept, "what's said to an online model isn't saved")
+        said = [message["content"] for message in json.loads(body)["messages"] if message["role"] == "user"]
+        self.assertTrue(said[0].startswith("What wood do I like? CALL"), said[0])
+        self.assertNotIn("Recalled memories", json.dumps(json.loads(body)["messages"][:-1]))
+        self.assertIn("Recalled memories", said[-1])
+        self.assertIn("I prefer cedar bookshelves over walnut ones.", said[-1])
+        self.assertEqual(facts(), [*kept, "And for a desk?"])
 
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
         baseline = self.shells_own_local_agent()
         self.sign_in(m, first, "first-key")
-        self.choose_in_old_ui(m, first)
+        self.choose_in_old_ui(m, first, yes=False)
         self.connect(m)
 
-        # Closed while the question is up: a late yes starts nothing.
-        opened = self.request(m, "open", 1)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.request(m, "close", 1)()
-        self.answer_question(m, True, "Use Otari?")
-        opened()
+        # The old UI's yes doesn't count, and nothing asks for one: the choice does that.
+        self.assertIn("needs your OK to use Otari", self.request(m, "open", 1)()["error"])
         self.assertEqual(self.agents(), baseline)
-        m.execute_script("Services.prefs.clearUserPref('skink.next.onlineYes')")
 
-        # Signed in as someone else while it's up: that yes was for the old one.
-        opened = self.request(m, "open", 1)
-        self.wait(lambda: self.question(m), "Gecko's question")
+        # Signed in as someone else since: that yes was for the old one.
+        self.choose_in_old_ui(m, first)
         self.sign_in(m, first, "replaced-key")
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened()["error"], "Skink couldn’t sign in to Otari.")
+        self.assertIn("needs your OK to use Otari", self.request(m, "open", 1)()["error"])
         self.assertEqual(self.agents(), baseline)
 
-        # A yes to another server, from another window, ends this one's.
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened(), {"value": None})
+        # A yes to another server since the agent started ends this one's.
+        self.choose_in_old_ui(m, first)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         m.execute_script("""
             Services.prefs.setStringPref("skink.next.onlineYes",
               JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
         """, script_args=[second.api])
-        reply = self.say(m, session, "Must stay private")
-        self.answer_question(m, False, "Use Otari?", first.api)
-        self.assertIn("needs your OK", reply()["error"]["message"])
+        self.assertIn("needs your OK", self.say(m, session, "Must stay private")()["error"]["message"])
         self.assertEqual((first.requests, second.requests), ([], []))
-        reply = self.say(m, session, "Go ahead")
-        self.answer_question(m, True, "Use Otari?")
-        self.assertIn("result", reply())
+        self.choose_in_old_ui(m, first)
+        self.assertIn("result", self.say(m, session, "Go ahead")())
         self.assertEqual(len(first.requests), 1)
         self.assertNotIn("Must stay private", first.requests[0]["body"])
 
@@ -11612,28 +11754,82 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         m.execute_script("Services.prefs.clearUserPref('skink.chatRoute.' + arguments[0])", script_args=[session])
         there = {"provider": "Otari", "destination": first.api, "model": "fixture"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertEqual(moved(), {"value": None})
         # The same for a message: the agent knows the server that had it, but
         # not whose sign-in that was.
         reply = self.say(m, session, "Only with a yes")
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertIn("chose not to share", reply()["error"]["message"])
         # Nor does one go without a yes because the model for everything is
         # now another from the same provider, which the agent wouldn't refuse.
         first.issues, first.lists = "replaced-key", "third-model"
         self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
         reply = self.say(m, session, "Only with a yes")
-        self.answer_question(m, False, "Share this conversation?", first.api, "earlier messages")
+        self.answer_question(m, False)
         self.assertIn("chose not to share", reply()["error"]["message"])
         self.assertNotIn("Only with a yes", json.dumps(first.requests))
+        # A yes to a question that's over, or under another number, is none. Stop is a no.
+        for end in ("another number", "stop"):
+            reply = self.say(m, session, "Only with a yes")
+            self.wait(lambda: self.question(m), "the question about sharing")
+            asked = m.execute_script("return window.onlineTest.asked.id")
+            for number in (asked - 1, asked + 1, None, str(asked)):
+                self.request(m, "answerShare", number, True)()
+            self.request(m, "answerShare", asked, "yes")() if end == "another number" else self.request(
+                m, "send", self.channel, json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}))()
+            self.wait(lambda: not self.question(m), "the question to close")
+            self.request(m, "answerShare", asked, True)()
+            answer = reply()
+            if end == "stop":
+                self.assertEqual(answer["result"], {"stopReason": "cancelled", "_meta": {"skink": {"notSent": True}}})
+            else:
+                self.assertIn("chose not to share", answer["error"]["message"])
+        # Nor is one after another choice of where Skink's AI runs, even while
+        # that choice is still under way.
+        second.issues, second.lists = "second-key", "another-model"
+        self.sign_in(m, second, "second-key")
+        reply = self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        asked = m.execute_script("return window.onlineTest.asked.id")
+        second.hold_models = threading.Event()
+        self.addCleanup(second.hold_models.set)
+        chosen = self.request(m, "chooseProvider", "otari", second.api)
+        self.wait(lambda: any(r["path"] == "/v1/models" for r in second.requests), "the choice to be under way")
+        self.request(m, "answerShare", asked, True)()
+        self.assertIsNone(self.question(m))
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        second.hold_models.set()
+        self.assertEqual(chosen(), {"value": True})
+        self.assertNotIn("Only with a yes", json.dumps([first.requests, second.requests]))
+        # Or when that yes was replaced from another window.
+        reply = self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        m.execute_script("""
+            Services.prefs.setStringPref("skink.next.onlineYes",
+              JSON.stringify({provider: "Otari", destination: arguments[0], account: "another"}));
+        """, script_args=[first.api])
+        self.answer_question(m, True)
+        self.assertIn("chose not to share", reply()["error"]["message"])
+        self.assertNotIn("Only with a yes", json.dumps([first.requests, second.requests]))
+        self.assertEqual(self.request(m, "chooseProvider", "otari", first.api)(), {"value": True})
+        # Nor is one when the agent stops meanwhile.
+        self.say(m, session, "Only with a yes")
+        self.wait(lambda: self.question(m), "the question about sharing")
+        asked = m.execute_script("return window.onlineTest.asked.id")
+        self.request(m, "close", 1)()
+        self.wait(lambda: not self.question(m), "the question to close")
+        self.request(m, "answerShare", asked, True)()
+        self.assertNotIn("Only with a yes", json.dumps(first.requests))
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        self.new_session(m)
         # One that no model has seen has nothing to share yet.
         self.assertEqual(self.request(m, "selectChatModel", self.new_session(m), there)(), {"value": "Otari · fixture"})
         self.assertIsNone(self.question(m))
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)
-        self.wait_agent_ready(m)  # its own start would ask too, as in choose_in_old_ui
+        self.wait_agent_ready(m)  # its own start reads the choice too, as in choose_in_old_ui
         baseline = self.shells_own_local_agent()
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
@@ -11654,13 +11850,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(connected, "connected")
         sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
         self.connect(m)
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, False, "Use ChatGPT?", "OpenAI", "to-do item")
-        self.assertIn("needs your OK to use ChatGPT", opened()["error"])
+        self.assertIn("needs your OK to use ChatGPT", self.request(m, "open", 1)()["error"])
         self.assertEqual((self.agents(), sent()), (baseline, "[]"))
-        opened = self.request(m, "open", 1)
-        self.answer_question(m, True, "Use ChatGPT?")
-        self.assertEqual(opened(), {"value": None})
+        self.assertIsNone(self.question(m))
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[0];
+            const {onlineRoute, saveYes} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            onlineRoute({provider: "ChatGPT"}).then(saveYes).then(() => done("saved"), error => done(String(error)));
+        """), "saved")
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
         session = self.new_session(m)
         self.assertEqual(sent(), "[]")
         self.assertIn("result", self.say(m, session, "Name a flower")())
@@ -11685,19 +11883,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         server = self.stand_in()
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
-        opened = self.request(m, "open", 2)
-        self.answer_question(m, True, "Use Otari?")
-        self.assertEqual(opened(), {"value": None})
+        self.assertEqual(self.request(m, "open", 2)(), {"value": None})
         session = self.new_session(m, 2)
         self.assertIn("result", self.say(m, session, "My code word is marigold")())
         there = {"provider": "ChatGPT", "model": "second"}
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, False, "Share this conversation?", "OpenAI", "earlier messages")
+        self.answer_question(m, False, "with ChatGPT?")
         self.assertEqual(moved(), {"value": None})
         self.assertIn("result", self.say(m, session, "Still here")())
         self.assertNotIn("marigold", sent())
         moved = self.request(m, "selectChatModel", session, there)
-        self.answer_question(m, True, "Share this conversation?")
+        self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "ChatGPT · second"})
         before = len(server.requests)
         self.assertIn("result", self.say(m, session, "Hello there")())
@@ -11722,11 +11918,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             use_account(client, label)
             before = sent()
             reply = self.say(m, session, "Hello, " + label)
-            self.answer_question(m, False, "Share this conversation?", label)
+            self.answer_question(m, False)
             self.assertIn("chose not to share", reply()["error"]["message"])
             self.assertEqual(sent(), before)
             reply = self.say(m, session, "Hello, " + label)
-            self.answer_question(m, True, "Share this conversation?", label)
+            self.answer_question(m, True)
             self.assertIn("result", reply(), label)
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
@@ -12148,7 +12344,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                          "the page you used stays, not the one that was on its way")
 
         # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -12215,8 +12411,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         fixture = """
             const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
