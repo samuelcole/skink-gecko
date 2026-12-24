@@ -412,6 +412,8 @@ export function connect(window) {
       const { localAddresses } = SkinkAgent;
       localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
       startLoad(page, url.href);
+      // Refused, it leaves no empty page behind.
+      SkinkAgent._loaded(page).then(() => localAddresses.refused(page) && takeAway(session, page)).catch(() => {});
     } catch {
       // The conversation shows without it.
     }
