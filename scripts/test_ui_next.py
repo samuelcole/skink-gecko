@@ -8201,20 +8201,28 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
 
         def windows():
-            return m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => [w.document.documentElement.getAttribute("windowtype"),
-                w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+            # A window that's still loading has no root element, so nothing says yet what kind it is.
+            found = []
+
+            def loaded():
+                found[:] = m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement &&
+                    [w.document.documentElement.getAttribute("windowtype"), w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+                return all(found)
+
+            self.wait(loaded, "every window to load")
+            return found
 
         kinds = lambda: [kind for kind, _ in windows()]
 
         def close_all(keep=("skink:app",)):
             m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
-                if (!arguments[0].includes(w.document.documentElement.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
+                if (!arguments[0].includes(w.document.documentElement?.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
             self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
 
         def find_skink():
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
                     return True
             return False
 
