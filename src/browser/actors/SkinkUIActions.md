@@ -129,6 +129,11 @@ answer counts only for that document.
 `SkinkProviders.sys.mjs`'s questions, which are Gecko's own prompts over the
 window. There are two:
 
+- `chooseProvider` needs no question: the person has just chosen that provider
+  in Skink's window. It records the yes itself (`saveYes`) once the choice is
+  complete, not if it was stopped. If Otari's server isn't the one whose
+  address was on the screen, it asks "Use Otari?" first, and that answer counts
+  at once.
 - `open` asks "Use Otari?" or "Use ChatGPT?" before it starts the agent with
   that provider. `startAgent` refuses an online provider without the grant
   that a yes returns. The latest yes is kept in `skink.next.onlineYes` with
@@ -181,7 +186,10 @@ whenever it reports, navigates, or is shown or hidden. Every dispatch
 re-checks, immediately before running it, that the pane is connected and
 shown, that the document is the one the tool was listed from, and that the
 tool is still offered, so a navigation or a tool change while a permission
-prompt is open can't reach the page. No other page tool exists here: no
+prompt is open can't reach the page. While a web page is on show beside the
+chat, each `tools/list` reply also names it, as `_meta.skink.openPage`
+(`{host, title}`, the site's own words). The agent tells the local model, and
+tells an online one only that a page is open. No other page tool exists here: no
 reads, no snapshots, no clicks, no linked sites.
 
 ## Actions

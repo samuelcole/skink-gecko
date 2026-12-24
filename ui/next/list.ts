@@ -21,6 +21,10 @@ export interface ListState {
   /** Items `run()` was asked to start while the model was loading, in
    * order; moved into `queued` once it's ready or has given up. */
   modelWaiting: string[];
+  /** What was written while Skink was still busy with an item, by item id. It
+   * has a place in the line like any other. `first`: nothing else is before
+   * it but what Skink is on now. */
+  next: Record<string, { text: string; first: boolean }>;
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
   unseen: string[];
@@ -48,7 +52,7 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
-const NO_MODEL = "This hasn't started, because Skink's AI isn't set up yet. Start it again to set that up.";
+const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
@@ -72,7 +76,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, suggestions: [], running: null, queued: [], modelWaiting: [], removing: [], unseen: [], open: null, error: null,
+    items: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
     runErrors: {},
   };
   #listeners = new Set<() => void>();
@@ -94,6 +98,12 @@ export class TaskList {
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
   #tickets = new Map<string, { giveUp(): void }>();
+  // The same for what's in `next`, with what was in the line before it.
+  // `answered`: the answer before it came while the item wasn't open.
+  #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean }>();
+  /** Told of words in `next` that Skink didn't take, so they can go back in
+   * the box they came from. `shown`: the conversation has them already. */
+  returned: ((id: string, text: string, shown: boolean) => void) | null = null;
   #typed: Map<string, string>;
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
@@ -103,6 +113,7 @@ export class TaskList {
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
+  #hushed = 0;
   #stopTask: Unsubscribe;
 
   /** `askForModel` resolves true once there's a model to use, or to what
@@ -134,6 +145,7 @@ export class TaskList {
   getSnapshot = (): ListState => this.#state;
 
   dispose(): void {
+    for (const id of [...this.#next.keys()]) this.takeBack(id);
     this.#disposed = true;
     this.#stopTask();
     for (const store of this.#stores.values()) store.dispose();
@@ -205,7 +217,21 @@ export class TaskList {
   #set(change: Partial<ListState>): void {
     if (this.#disposed) return;
     this.#state = { ...this.#state, ...change };
-    for (const listener of [...this.#listeners]) listener();
+    if (!this.#hushed) for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** With no model set up, a new item is told of only once it's on the list,
+   * open and asking for one: one change, so nothing shows of it before the
+   * question does. */
+  async #atOnce(add: () => Promise<Sent>): Promise<Sent> {
+    if (!this.#modelMissing) return add();
+    this.#hushed++;
+    try {
+      return await add();
+    } finally {
+      this.#hushed--;
+      this.#set({});
+    }
   }
 
   #item(id: string): Item | undefined {
@@ -300,7 +326,11 @@ export class TaskList {
 
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
-  async ask(text: string, stay = false): Promise<Sent> {
+  ask(text: string, stay = false): Promise<Sent> {
+    return this.#atOnce(() => this.#ask(text, stay));
+  }
+
+  async #ask(text: string, stay: boolean): Promise<Sent> {
     let id = "";
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
@@ -336,7 +366,11 @@ export class TaskList {
   }
 
   /** Puts a suggestion on the list and starts it, as `ask` does. */
-  async accept(id: string): Promise<boolean> {
+  accept(id: string): Promise<Sent> {
+    return this.#atOnce(() => this.#accept(id));
+  }
+
+  async #accept(id: string): Promise<Sent> {
     let item = "";
     const added = await this.#settleSuggestion(id, async () => {
       item = (await this.#client.acceptSuggestion(id)).identifier;
@@ -399,6 +433,7 @@ export class TaskList {
   /** Stops an item that's running, waiting for its turn, or waiting for the
    * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
+    this.takeBack(id);
     const cleared = this.#clearRunError(id);
     const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
     if (waitingIndex !== -1) {
@@ -429,7 +464,8 @@ export class TaskList {
     if (
       this.#state.running === id ||
       this.#state.queued.includes(id) ||
-      this.#state.modelWaiting.includes(id)
+      this.#state.modelWaiting.includes(id) ||
+      this.#next.has(id)
     ) {
       return Promise.resolve(null);
     }
@@ -461,26 +497,77 @@ export class TaskList {
     const turn = this.#inTurn(async () => {
       if (this.#tickets.get(id) !== ticket) return null; // stopped while waiting
       this.#tickets.delete(id);
-      this.#set({ queued: this.#state.queued.filter(other => other !== id), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
-      this.#stopped = false;
-      let prompted = false;
-      const ran = await this.#tryRun(id, async () => {
-        const item = this.#item(id);
-        const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
-        if (!item || !text) return;
-        if (item.state !== "open") await this.#update(id, { state: "open" });
-        const sessionId = item.sessionId ?? (await this.#newSession(id));
-        if (this.#bound !== sessionId) await this.#load(sessionId);
-        if (this.#stopped) return;
-        prompted = true;
-        const typed = followUp !== undefined || this.#typed.get(id) === text;
-        await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
-      });
-      const unseen = ran && !this.#stopped && this.#state.open !== id && this.#item(id);
-      this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-      return prompted ? ran : null;
+      return this.#work(id, followUp, choice);
     });
     return Promise.race([turn, stopped]);
+  }
+
+  /** Puts words for an item that Skink is busy with in the line. More of them
+   * join the ones already waiting, and are answered together. */
+  sendNext(id: string, text: string): void {
+    const waiting = this.#next.get(id);
+    if (waiting) {
+      waiting.text = `${waiting.text}\n\n${text}`;
+      this.#set({ next: this.#line() });
+      return;
+    }
+    const entry = { text, choice: this.#choice, before: [...this.#tickets.values(), ...this.#next.values()] };
+    this.#next.set(id, entry);
+    this.#set({ next: this.#line() });
+    void this.#inTurn(async () => {
+      if (this.#next.get(id) !== entry) return; // taken back
+      // What they were a reply to went wrong: they may want to say something else.
+      if (this.#state.runErrors[id]) return this.takeBack(id);
+      this.#next.delete(id);
+      const back = (sent: Sent) => {
+        if (!sent) this.returned?.(id, entry.text, sent === false);
+      };
+      if (this.#modelReady) return back(await this.#work(id, entry.text, entry.choice));
+      // Not awaited: it waits for the model outside this line.
+      this.#set({ next: this.#line() });
+      void this.run(id, entry.text, entry.choice).then(back);
+    });
+  }
+
+  /** Takes them out of the line, and gives them back. */
+  takeBack(id: string): void {
+    const entry = this.#next.get(id);
+    if (!entry) return;
+    this.#next.delete(id);
+    const unseen = entry.answered && this.#state.open !== id && !this.#state.unseen.includes(id);
+    this.#set({ next: this.#line(), unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
+    this.returned?.(id, entry.text, false);
+  }
+
+  #line(): ListState["next"] {
+    const still = new Set<object>([...this.#tickets.values(), ...this.#next.values()]);
+    return Object.fromEntries([...this.#next].map(([id, { text, before }]) => [id, { text, first: !before.some(other => still.has(other)) }]));
+  }
+
+  /** One turn, once it's an item's place in the line. */
+  async #work(id: string, followUp: string | undefined, choice: number): Promise<Sent> {
+    this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
+    this.#stopped = false;
+    let prompted = false;
+    const ran = await this.#tryRun(id, async () => {
+      const item = this.#item(id);
+      const text = followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      if (!item || !text) return;
+      if (item.state !== "open") await this.#update(id, { state: "open" });
+      const sessionId = item.sessionId ?? (await this.#newSession(id));
+      if (this.#bound !== sessionId) await this.#load(sessionId);
+      if (this.#stopped) return;
+      prompted = !this.#client.closed;
+      const typed = followUp !== undefined || this.#typed.get(id) === text;
+      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice });
+    });
+    const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
+    // With more to answer it isn't ready yet.
+    const more = this.#next.get(id);
+    if (more) more.answered = answered;
+    const unseen = answered && !more;
+    this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
+    return prompted ? ran : null;
   }
 
   async #newSession(id: string): Promise<string> {

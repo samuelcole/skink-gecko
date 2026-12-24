@@ -2,11 +2,12 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,17 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,18 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
 +    "SkinkAgent.sys.mjs",
++    "SkinkMenus.sys.mjs",
 +    "SkinkObserve.sys.mjs",
 +    "SkinkPageChild.sys.mjs",
 +    "SkinkPageParent.sys.mjs",
@@ -66,6 +67,22 @@ diff --git a/browser/base/content/browser-menubar.js b/browser/base/content/brow
            openPreferences(undefined);
            break;
  
+diff --git a/browser/base/content/nonbrowser-mac.js b/browser/base/content/nonbrowser-mac.js
+--- a/browser/base/content/nonbrowser-mac.js
++++ b/browser/base/content/nonbrowser-mac.js
+@@ -114,6 +114,12 @@
+       }
+     }
+ 
++    if (Services.prefs.getBoolPref("skink.app.enabled", false)) {
++      ChromeUtils.importESModule(
++        "resource:///actors/SkinkMenus.sys.mjs"
++      ).skinkMenus(window);
++    }
++
+     // These windows include their own copy of the browser window's menu bar
+     // and key elements, and their native menu bar takes its shortcuts from
+     // these key elements.
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
@@ -85,7 +102,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +  return skinkWindows.get(win);
 +}
 +
-+function openSkinkWindow() {
++export function openSkinkWindow() {
 +  let win = Services.wm.getMostRecentWindow("skink:app");
 +  if (win) {
 +    win.focus();
