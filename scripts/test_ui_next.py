@@ -10568,6 +10568,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.slow.set()
             self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
             self.assertEqual(texts("turn-text")[-1], "One of them.\n\nSkink stopped before opening 127.0.0.1.")
+            time.sleep(0.7)  # A press right after the work ends was meant for Stop.
             before = len(sent())
             m.execute_script("document.querySelector('[data-testid=hand-back]').click()")
             self.wait(lambda: idle() and texts("turn-text")[-1] == "Both of them.", "the rest of the answer", timeout=60)
