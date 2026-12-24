@@ -1171,7 +1171,7 @@ function Conversation({
           return sent;
         }}
         onNext={waitsForModel ? undefined : text => {
-          list.sendNext(id, text);
+          list.sendNext(id, text, !!view.waiting);
           replyInstead();
         }}
         onDone={() => void list.finish(id)}

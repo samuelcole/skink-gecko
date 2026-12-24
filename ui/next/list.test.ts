@@ -803,6 +803,66 @@ test("a reply behind another task says so until that one is done, and more words
   assert.deepEqual(prompts(), ["a", "b", "one\n\ntwo"]);
 });
 
+test("a message that closes a question goes on with that turn, ahead of tasks already in the line", async () => {
+  const { list, prompts, finish, back } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  const first = list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "the blue one", true);
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "the blue one", first: true } });
+  finish("");
+  assert.equal(await first, true, "the turn that asked is over, whatever comes next");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().running, list.getSnapshot().queued], [["a", "the blue one"], "i1", ["i2"]]);
+  // It asked again, and got another message.
+  list.sendNext("i1", "no, the red one", true);
+  finish("");
+  await settle();
+  assert.deepEqual([prompts().at(-1), list.getSnapshot().running], ["no, the red one", "i1"]);
+  finish("Red.");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().running], [["a", "the blue one", "no, the red one", "b"], "i2"]);
+  finish("B.");
+  await settle();
+  assert.deepEqual([prompts().length, back, list.getSnapshot().next], [4, [], {}], "nothing is sent twice");
+});
+
+test("words already waiting go with the message that closes a question", async () => {
+  const { list, prompts, finish } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "one");
+  assert.equal(list.getSnapshot().next.i1!.first, false);
+  list.sendNext("i1", "two", true);
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "one\n\ntwo", first: true } });
+  finish("");
+  await settle();
+  finish("Both.");
+  await settle();
+  assert.deepEqual(prompts(), ["a", "one\n\ntwo", "b"]);
+});
+
+test("a message that closed a question goes back in the box when it's taken back, or that turn is stopped or fails", async () => {
+  for (const how of ["take back", "stop", "fail"]) {
+    const { list, prompts, finish, back, failNext } = withBox([{ text: "a", sessionId: "s9" }, { text: "b" }]);
+    await list.start();
+    await list.show("i1");
+    if (how === "fail") failNext({ code: -32603, message: "x", data: { reason: "turn_failed" } });
+    void list.run("i1", "first");
+    void list.run("i2");
+    list.sendNext("i1", "second", true);
+    if (how !== "fail") await settle();
+    if (how === "take back") list.takeBack("i1");
+    if (how === "stop") list.stop("i1");
+    if (how === "take back") finish("Done.");
+    await settle();
+    assert.deepEqual([back, prompts()], [[["i1", "second", false]], ["first", "b"]], how);
+  }
+});
+
 test("a waiting reply goes back in the box when it's taken back, or the work is stopped, fails or can't go on", async () => {
   for (const how of ["take back", "stop", "tick", "fail", "dispose"]) {
     const { list, prompts, finish, back, failNext } = withBox([{ text: "a", sessionId: "s9" }]);
