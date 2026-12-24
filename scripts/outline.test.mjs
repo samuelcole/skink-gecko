@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -165,7 +165,7 @@ test("an ordinary field shows what it holds, once", () => {
 
 test("a card number shows nowhere, even in a field that doesn't say it's one", () => {
   const node = field("input", { type: "text" });
-  for (const value of ["4111 1111 1111 1111", "4111-1111-1111-1111", "378282246310005"]) {
+  for (const value of ["4111 1111 1111 1111", "4111-1111-1111-1111", "4111.1111.1111.1111", "4111/1111/1111/1111", "378282246310005"]) {
     const out = readAll(acc("textbox", "Number", { DOMNode: node, value }));
     assert.equal(out, '- textbox "Number" [private]', value);
   }
@@ -180,7 +180,7 @@ test("a frame that can't be read says so", () => {
 test("a name that won't be shown isn't worked out: Firefox reads the whole subtree for it", () => {
   let asked = 0;
   const slow = role => ({ ...acc(role), get name() { asked++; return "x"; } });
-  assert.equal(readAll(acc("link", "Card 4111111111111111 on file"), { hidden: ["4111111111111111"] }), '- link "Card [private] on file"');
+  assert.equal(readAll(acc("link", "Card 4111111111111111 on file"), { hidden: { values: ["4111111111111111"], all: ["4111111111111111"], around: new Set() } }), '- link "Card [private] on file"');
   for (const role of ["row", "listitem", "generic", ""]) readAll(slow(role));
   assert.equal(asked, 0);
 });
@@ -233,4 +233,24 @@ test("ordinary long numbers stay readable, and card numbers don't", () => {
     if (process.env.SHOW) console.log(n, "digits:", (share * 100).toFixed(1) + "%");
     assert.ok(share < 0.05, `${n} digits: ${share}`);
   }
+});
+
+test("a private value doesn't show in a name built from the label around it, in a frame too", () => {
+  for (const [value, elsewhere] of [["made-up-card", "Pay"], ["9315", "Pay $9315.00"]]) {
+    const doc = { querySelectorAll: selector => selector.includes("iframe") ? [frame] : [] };
+    const inner = {}, frame = { contentDocument: { querySelectorAll: selector => selector.includes("iframe") ? [] : [secret] } };
+    const label = field("label", {}, inner);
+    const secret = field("input", { type: "password", value, parentNode: label }, inner);
+    const box = field("input", { type: "checkbox", labels: [label] }, inner);
+    const hidden = privateFields(doc);
+    assert.equal(readAll(acc("checkbox", `Use ${value} next time`, { DOMNode: box }), { hidden }), '- checkbox "Use [private] next time"');
+    // A short one is blanked only there, or it would eat prices and years.
+    assert.equal(readAll(acc("button", elsewhere, { DOMNode: field("button", {}) }), { hidden }), `- button "${elsewhere}"`);
+  }
+});
+
+test("a value that won't be shown isn't read", () => {
+  let asked = 0;
+  for (const role of ["generic", "link"]) readAll({ ...acc(role, "x"), get value() { asked++; return "x"; } });
+  assert.equal(asked, 0);
 });

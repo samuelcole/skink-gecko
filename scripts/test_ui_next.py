@@ -4162,6 +4162,7 @@ class UINext(unittest.TestCase):
             "<label>Shown <input id=shown type=password value='made-up-shown'></label>"
             "<label>Expiry <select autocomplete=cc-exp><option>made-up-expiry</select></label>"
             "<label>Number <input value='4111 1111 1111 1111'></label>"
+            "<label><input type=checkbox> Use <input autocomplete=cc-csc value='9315'> next time</label>"
             "<label><input type=checkbox required> Keep me signed in</label></form>"
             "<iframe title=Account srcdoc='<label>Inner <input type=password value=made-up-inner></label>"
             "<label>Inner card <input autocomplete=cc-number value=made-up-inner-card></label>'></iframe>"
@@ -4214,7 +4215,7 @@ class UINext(unittest.TestCase):
         # Every private field is named, the ones in the frame too, and none says more.
         for name in ("Password", "Card", "Shown", "Expiry", "Number", "Inner", "Inner card"):
             self.assertRegex(shop["text"], rf'(?m)^ *- (textbox|combobox) "{name}"( \[[^\]]*\])* \[private\]$')
-        for never in ("made-up", "4111", "\u2022\u2022", "$999", "Hidden words", "[ref="):
+        for never in ("made-up", "4111", "9315", "\u2022\u2022", "$999", "Hidden words", "[ref="):
             self.assertNotIn(never, shop["text"])
         # Firefox lets go at its own next clean-up; nothing here asks for one.
         self.wait(lambda: listening() is False, "accessibility off again in the page", timeout=90)
@@ -4227,6 +4228,12 @@ class UINext(unittest.TestCase):
         self.assertIn("\u672c\u306e\u984c\u540d", part["text"])
         for reply in (index, part):
             self.assertLess(len(reply["text"].encode()), 12288, "the agent would cut it")
+
+        # Rewritten in place, a part still matches the list it came with, and says it may be out of date.
+        in_page("""window.wrappedJSObject.document.querySelector("h2").textContent = "New"; return true;""")
+        [kept] = ask([["webpane_snapshot", {"part": 1}]])
+        self.assertIn("may have changed since", kept["text"])
+        self.assertIn("URL: " + base + "/long.html", kept["text"])
 
         # The page rewrites itself, address and all: its old parts don't pass for it.
         in_page("""const page = window.wrappedJSObject; page.document.body.innerHTML = "<h1>Now this</h1>";

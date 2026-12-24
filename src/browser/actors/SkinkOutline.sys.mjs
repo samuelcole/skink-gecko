@@ -74,7 +74,7 @@ export function secretField(el) {
 const CARD = /^(?:4(?:\d{12}|\d{15}|\d{18})|(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}|3[47]\d{13}|3(?:0[0-5]|[689]\d)\d{11}|35\d{14}|6\d{15,18}|5[06-8]\d{14,17})$/;
 
 export function cardNumber(value) {
-  const digits = value.replace(/[\s-]/g, "");
+  const digits = value.replace(/[\s./-]/g, "");
   if (!CARD.test(digits)) return false;
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
@@ -241,18 +241,34 @@ function* children(acc) {
   for (let child = acc.firstChild; child; child = child.nextSibling) yield child;
 }
 
-/** What the page's private fields hold, for names Firefox builds from what's
- * inside: a label around a card field is named with the number in it. Short
- * values stay out, or a year would be blanked all over the page. */
-function privateValues(document) {
-  return [...document.querySelectorAll("input,select,textarea")]
-    .filter(el => el.value && (secretField(el) || cardNumber(el.value)))
-    .map(el => plain(el.value)).filter(value => value.length >= 6);
+/**
+ * What the private fields of a page and its readable frames hold, for names
+ * Firefox builds from what's inside: a label around a card field is named with
+ * the number in it. `values` are long enough to blank wherever they turn up.
+ * Any of `all`, down to a security code, is blanked in a name built `around` one.
+ */
+export function privateFields(document, found = { values: [], all: [], around: new Set() }, depth = 0) {
+  for (const el of document.querySelectorAll("input,select,textarea")) {
+    if (!el.value || !(secretField(el) || cardNumber(el.value))) continue;
+    const value = plain(el.value);
+    if (!value) continue;
+    found.all.push(value);
+    if (value.length >= 6) found.values.push(value);
+    for (let up = el.parentNode; up && !found.around.has(up); up = up.parentNode) found.around.add(up);
+  }
+  // contentDocument is null for a frame in another process.
+  if (depth < 10) {
+    for (const frame of document.querySelectorAll("iframe,frame,object")) {
+      if (frame.contentDocument) privateFields(frame.contentDocument, found, depth + 1);
+    }
+  }
+  return found;
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
-export function readNode(acc, document, R, S, hidden = []) {
-  const shown = text => hidden.reduce((left, value) => left.replaceAll(value, "[private]"), hidden.length ? plain(text) : text);
+export function readNode(acc, document, R, S, hidden = { values: [], all: [], around: new Set() }) {
+  const shown = (text, values = hidden.values) =>
+    values.reduce((left, value) => left.replaceAll(value, "[private]"), values.length ? plain(text) : text);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };
@@ -274,9 +290,11 @@ export function readNode(acc, document, R, S, hidden = []) {
   }
   // From the node itself: a field in an embedded frame has no `element` here.
   const secret = secretField(node);
-  const value = secret ? "" : acc.value || "";
+  const value = secret || role === "link" || FLATTENED.has(role) ? "" : acc.value || "";
   // Firefox reads everything inside to work out some names, so only ask for one that shows.
-  const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "");
+  const labelledBy = node?.nodeType === 1 && node.getAttribute("aria-labelledby")?.trim().split(/\s+/).map(id => node.ownerDocument.getElementById?.(id));
+  const near = [node, ...(node?.labels ?? []), ...(labelledBy || [])].some(from => hidden.around.has(from));
+  const name = FLATTENED.has(role) || NAMED_BY_CONTENT.has(role) ? "" : shown(acc.name || "", near ? hidden.all : undefined);
   const isPrivate = secret || cardNumber(value);
   // Said whether or not anything is typed there: only that it's withheld.
   return { role, name, value: isPrivate ? "" : value, element, field: FIELDS.has(node?.localName),
@@ -300,7 +318,7 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
     root = service.getAccessibleFor(document);
   }
   if (!root) return null;
-  const hidden = privateValues(document);
+  const hidden = privateFields(document);
   const read = acc => readNode(acc, document, R, S, hidden);
   return formatTree(root, { read, children, pageUrl: document.documentURI, firstRef, limit, withRefs,
     until: win.performance.now() + ms, now: () => win.performance.now() });
