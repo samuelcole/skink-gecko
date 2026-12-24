@@ -9,6 +9,8 @@ import { readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
+// Typed whole, as the page gets them: 2027-01-14, 14:30.
+const TIME_TYPES = new Set(["date", "time", "datetime-local", "month", "week"]);
 // Pressing Enter in these doesn't send the form they're in.
 const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
@@ -171,11 +173,14 @@ function press(target, key) {
 }
 
 /** Replaces what a rich text box holds, as execCommand does for a page's own toolbar. */
-function write(target, text) {
+async function write(target, text) {
   const { ownerDocument: doc } = target;
   doc.getSelection().selectAllChildren(target);
   const plain = value => value.replace(/\s+/g, " ").trim();
-  return doc.execCommand(text ? "insertText" : "delete", false, text) && plain(target.innerText) === plain(text);
+  doc.execCommand(text ? "insertText" : "delete", false, text);
+  // Some editors take the text themselves and show it a moment later.
+  for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await new Promise(resolve => doc.defaultView.setTimeout(resolve, 25));
+  return plain(target.innerText) === plain(text);
 }
 
 /**
@@ -203,14 +208,18 @@ export async function act(el, step, { expect, approved, taken, acting }) {
   if (refused) return no(refused);
   const target = used(el);
   if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
-  // A checkbox drawn by its label is clicked there, as a person would.
-  const shown = inSight(el) ? el : step.do === "click" && [...(target.labels ?? [])].find(inSight);
-  if (!shown) return no("covered");
-  const box = shown.getBoundingClientRect();
-  const x = box.left + box.width / 2, y = box.top + box.height / 2;
-  const hit = el.getRootNode().elementFromPoint(x, y);
-  // Whatever is under the pointer has to be what was judged.
-  if (!hit || used(hit) !== target) return no("covered");
+  // Whatever is under the pointer has to be what was judged. A checkbox drawn
+  // by its label is clicked there, as a person would.
+  const middle = shown => {
+    const box = shown.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const hit = inSight(shown) && el.getRootNode().elementFromPoint(x, y);
+    return hit && used(hit) === target ? { x, y } : null;
+  };
+  let at = middle(el);
+  if (!at && step.do === "click") for (const label of target.labels ?? []) at ??= middle(label);
+  if (!at) return no("covered");
+  const { x, y } = at;
 
   acting(true);
   try {
@@ -221,8 +230,12 @@ export async function act(el, step, { expect, approved, taken, acting }) {
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.
     if (step.do === "type") {
-      if (target.isContentEditable) return write(target, step.text) ? { ok: true } : no("failed");
-      if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type)))) return no("not_text");
+      if (target.isContentEditable) return await write(target, step.text) ? { ok: true } : no("failed");
+      if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && (TEXT_TYPES.has(target.type) || TIME_TYPES.has(target.type))))) return no("not_text");
+      // Tried on a copy first: Firefox empties a date box given anything else.
+      const copy = target.cloneNode();
+      copy.value = step.text;
+      if (target.localName === "input" && copy.value !== step.text) return no("bad_value");
       target.setUserInput(step.text); // as Firefox's own autofill does
       // Firefox sends this for an input that isn't focused, but not for a textarea.
       if (target.localName === "textarea") target.dispatchEvent(new win.Event("change", { bubbles: true }));
