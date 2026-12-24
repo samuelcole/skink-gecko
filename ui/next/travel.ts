@@ -224,13 +224,29 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>): voi
   void Promise.allSettled(moves.map(move => move.finished)).then(end);
 }
 
+/** Keeps the line being read where it is while a conversation's words wrap
+ * anew. One at its end stays at its end by itself (shell.css). */
+function lineStays(scroll: HTMLElement | null): () => void {
+  if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => {};
+  const { top } = scroll.getBoundingClientRect();
+  const line = [...scroll.querySelectorAll<HTMLElement>("[data-testid=turn-question], [data-testid=tool-call], .skink-answer > *")]
+    .find(part => part.getBoundingClientRect().bottom > top + 1);
+  if (!line) return () => {};
+  const was = line.getBoundingClientRect().top;
+  return () => {
+    scroll.scrollTop += line.getBoundingClientRect().top - was;
+  };
+}
+
 /** A page opening beside a conversation that had the space to itself, or
  * closing: the list, the address box and the reply go to their new places, and
  * the words and the page fade in. Call it before the change, and what it
  * returns after. In a narrow window only one of them is ever in sight. */
 export function columnsTravel(): () => void {
-  if (still() || matchMedia("(max-width: 899px)").matches) return () => {};
+  if (matchMedia("(max-width: 899px)").matches) return () => {};
   const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`);
+  const stay = lineStays(at("transcript"));
+  if (still()) return stay;
   const list = at("list");
   const rows = list && snapshotRows(list);
   const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
@@ -238,6 +254,7 @@ export function columnsTravel(): () => void {
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
   });
   return () => {
+    stay();
     for (const { box, left, bottom, width, start } of boxes) {
       const to = box.getBoundingClientRect();
       box.animate([

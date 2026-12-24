@@ -66,9 +66,9 @@ The to-do list, with a scripted agent, needs no model either:
   conversation are both on screen at once, there is no "<- List" button
   anywhere, and a page opening, finishing its own load or closing for the
   currently-open item never moves the list or any other control outside
-  the conversation — the conversation itself moves once, to its own column
-  on the right, without losing its reply draft, the keyboard or being
-  re-created, and stays there when the page closes.
+  the conversation while its page is there — the columns make room for the
+  page when it opens and go back when it closes, without the conversation
+  losing its reply draft, the keyboard or being re-created.
 - test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it: the
   list and the box appear, focused and typeable, with no "Connecting to
   the agent…" text, before a scripted agent's own model ever says it's
@@ -1836,9 +1836,8 @@ class UINext(unittest.TestCase):
         states = lambda: [(r["name"], r["state"]) for r in self.rows(m)]
         page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
 
-        # The conversation moves once, to the right, when the task's first
-        # page opens. Nothing moves when Complete turns into Clear, or when
-        # the page closes.
+        # The conversation moves to the right when the task's page opens.
+        # Nothing moves when Complete turns into Clear.
         self.run_item(m, "later " + url)
         self.wait(lambda: label() == "Complete", "the Complete button, before the task has answered")
         self.screenshot(m, f"{self._testMethodName}-alone")
@@ -3771,10 +3770,10 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not look(go)["seen"] and not look(send)["seen"], "neither to show")
 
     def test_side_columns_depend_only_on_window_width(self):
-        """The list's and the
-        conversation's own widths follow the window's width alone — the
-        same at any given width whether or not a page is shown beside them
-        — and are unchanged at the window's own default size, 1280px.
+        """With a page, the list's and the conversation's own widths follow the
+        window's width alone, and are unchanged at the window's own default
+        size, 1280px. With no page the list has a third, and "What's next?",
+        the conversation and the reply are one column in the middle of the rest.
         From 900px up (test_a_narrow_window has the rest), the controls that never move and each row's own
         name and checkbox stay inside the window, visible, and the
         document itself never grows a horizontal scrollbar."""
@@ -3842,10 +3841,22 @@ class UINext(unittest.TestCase):
             open_no_page = measure()
             expected_list = clamp(170, 0.15, 216, width)
             expected_conversation = clamp(220, 0.2, 288, width)
-            self.assertGreater(open_no_page["conversation"]["width"], expected_conversation + 100,
-                               f"{width}px: with no page, the conversation has the open space, not a side column")
-            self.assertAlmostEqual(open_no_page["list"]["width"], expected_list, delta=1,
-                                    msg=f"{width}px, open, no page: list width")
+            rest = width - width / 3
+            column = min(rest - 96, 800)
+            left = width / 3 + (rest - column) / 2
+            self.assertAlmostEqual(open_no_page["list"]["width"], width / 3, delta=1,
+                                    msg=f"{width}px, open, no page: the list has a third")
+            for part, edges in m.execute_script("""
+                const edges = el => { const r = el.getBoundingClientRect(); return [r.left, r.right]; };
+                return {conversation: edges(document.getElementById("conversation-root")), next: edges(document.querySelector("[data-testid=add]")),
+                        reply: edges(document.querySelector("[data-testid=composer]"))};""").items():
+                self.assertAlmostEqual(edges[0], left, delta=1, msg=f"{width}px, no page: {part}'s left edge")
+                self.assertAlmostEqual(edges[1], left + column, delta=1, msg=f"{width}px, no page: {part}'s right edge")
+            words = m.execute_script("""
+                const first = sel => { const el = document.querySelector(sel), r = el.getBoundingClientRect(); return r.left + parseFloat(getComputedStyle(el).paddingInlineStart); };
+                return ["[data-testid=add-input]", "[data-testid=composer-input]", "[data-testid=turn-question]", ".skink-answer > *"].map(first);""")
+            self.assertLess(max(words) - min(words), 1.5, f"{width}px, no page: the words don't line up: {words}")
+            self.screenshot(m, f"{self._testMethodName}-{width}-no-page")
             self.assertFalse(open_no_page["scrollsSideways"], f"{width}px, open, no page: no horizontal scroll")
             self.assertTrue(open_no_page["controlsWithin"], f"{width}px, open, no page: controls stay on screen")
 
@@ -3862,8 +3873,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: url in m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"),
                       f"{width}px: the page to exist")
             open_with_page = measure()
-            self.assertAlmostEqual(open_with_page["list"]["width"], open_no_page["list"]["width"], delta=1,
-                                    msg=f"{width}px: the list's width must not depend on whether a page is open")
+            self.assertAlmostEqual(open_with_page["list"]["width"], expected_list, delta=1,
+                                    msg=f"{width}px: the list's width beside a page")
             self.assertAlmostEqual(open_with_page["conversation"]["width"], expected_conversation, delta=1,
                                     msg=f"{width}px: the conversation's width beside a page")
             self.assertFalse(open_with_page["scrollsSideways"], f"{width}px, open, with a page: no horizontal scroll")
@@ -3911,6 +3922,56 @@ class UINext(unittest.TestCase):
         self.assertAlmostEqual(measurements[1280]["list"], 192, delta=1, msg="list width at 1280px")
         self.assertAlmostEqual(measurements[1280]["conversation"], 256, delta=1, msg="conversation width at 1280px")
         print("A7 page widths by window width:", {w: v["page"] for w, v in measurements.items()})
+
+    def test_the_columns_move_once_for_a_page(self):
+        """The rows are drawn going to their new place once as a page opens and
+        once as it closes. Changing to a task that has a page already, they
+        never go to the third in between."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        base = self.pages_server(folder)
+        self.slow.set()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.set_window_rect(width=1280, height=800)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        for text in ("say hi", f"open {base}/hours.html"):
+            self.run_item(m, text)
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the task to stop running")
+        page = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        self.wait(lambda: page() == f"{base}/hours.html", "its page")
+        self.rows_settled(m)
+        m.execute_script("""
+            window.widths = [];
+            window.drawings = 0;
+            new ResizeObserver(([{contentRect}]) => window.widths.push(Math.round(contentRect.width))).observe(document.getElementById("root"));
+            new MutationObserver(records => {
+                for (const record of records) for (const node of record.addedNodes) if (node.className === "skink-rows-travel") window.drawings++;
+            }).observe(document.querySelector(".skink-pane-root"), {childList: true});""")
+
+        def moved(act, label, width):
+            m.execute_script("window.widths.length = window.drawings = 0")
+            act()
+            self.wait(lambda: m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)") == width, label)
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script("return [window.widths, window.drawings]"), [[width], 1], label)
+
+        click = lambda name: self.real_click(m, f"[data-testid=item][data-row='{name}'] [data-testid=item-open]")
+        rows = m.execute_script("return Object.fromEntries([...document.querySelectorAll('[data-testid=item]')].map(row => [row.querySelector('.skink-item-name').textContent, row.dataset.row]))")
+        plain, paged = rows["say hi"], rows[f"open {base}/hours.html"]
+        moved(lambda: click(plain), "a task with no page", 427)
+        moved(lambda: click(paged), "a task that has a page", 192)
+        self.hold_rows(m)
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way back")
+        for at in (0, 60, 150, 240):
+            m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) { move.pause(); move.currentTime = arguments[0]; }", script_args=[at])
+            self.screenshot(m, f"{self._testMethodName}-closing-{at}")
+        m.execute_script("for (const move of document.getAnimations()) if (move.effect?.getTiming().duration === 300) move.finish()")
+        self.rows_settled(m)
+        self.assertEqual(m.execute_script("return Math.round(document.getElementById('root').getBoundingClientRect().width)"), 427, "the page closed")
 
     def test_the_three_columns_run_left_to_right(self):
         """The list sits flush with the window's
@@ -5756,15 +5817,12 @@ class UINext(unittest.TestCase):
         fully replaced — it and the open item's conversation are both on
         screen (non-zero size) at once, and there is no "<- List" button
         anywhere. The list column, its add box and Go, and a row's
-        checkbox, name, Edit and Remove never move for a page appearing,
-        loading (even mid-load, not just after) or going away. The
-        conversation moves once, when the task's first page opens: from the
-        open space to a column at the window's right edge, where it stays
-        after the page closes. Its box, header, reply box, Send and Complete
-        never move otherwise. After that the transcript's scroll position
-        is unchanged throughout, as are the reply draft, the keyboard and the
-        conversation's own DOM node (checked by an identity probe, not
-        just by what's on screen)."""
+        checkbox, name, Edit and Remove never move while a page is there,
+        loading (even mid-load, not just after) or loaded. All of it makes
+        room when the task's page opens, and is back exactly where it was
+        when the page closes. The line being read, the reply draft, the
+        keyboard and the conversation's own DOM node (checked by an identity
+        probe, not just by what's on screen) stay throughout."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
         (folder / "slow.html").write_text("<!doctype html><title>slow</title><h1>Page slow</h1>")
@@ -5896,12 +5954,10 @@ class UINext(unittest.TestCase):
                   "the open item to stop running")
         after_open = rects()
         self.screenshot(m, f"{self._testMethodName}-with-page")
-        # The conversation had the space a page now fills, so it moves to its
-        # own column on the right, once. From here on it never moves again.
+        # Everything makes room for the page. While it's there, nothing moves.
         self.assertGreater(after_open["conv"]["left"], before["conv"]["left"], "the conversation makes room for the page")
-        for key in ["conv", "header", "reply", "send", "done"]:
-            before[key] = after_open[key]
-        unmoved(after_open, "a page opens")
+        self.assertLess(after_open["list"]["width"], before["list"]["width"], "the list makes room for the page")
+        alone, before = before, after_open
         within(after_open["reply"], after_open["conv"], "once a page is open")
         identity_kept("once a page is open")
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive a page opening")
@@ -5966,26 +6022,25 @@ class UINext(unittest.TestCase):
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive the page finishing its own load")
         self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page finishes loading")
 
-        # The same page closes again, for the same open item: nothing about
-        # the conversation moved in the first place, so nothing need be put
-        # back — but the draft, the keyboard and the conversation's own
-        # node must all still be there.
+        # The same page closes again, for the same open item: everything is
+        # back where it was, and the draft, the keyboard and the
+        # conversation's own node must all still be there.
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close")
         after_close = rects()
         self.screenshot(m, f"{self._testMethodName}-page-closed")
-        unmoved(after_close, "a page closes")
+        for key in ["list", "add", "go", "rowCheck", "conv", "reply", "send", "done"]:
+            self.assertEqual(after_close[key], alone[key], f"{key} must be back where it was before the page")
         within(after_close["reply"], after_close["conv"], "once the page is closed again")
         identity_kept("once the page is closed again")
         self.assertEqual(draft(), "a reply, mid-thought", "the reply draft must survive the page closing")
         self.assertTrue(focused_on_reply(), "the keyboard must stay in the reply box once the page closes")
         self.assertEqual(add_draft(), "an item, half-typed", "the list's own draft must survive the page closing")
-        self.assertEqual(scroll_top(), before_scroll, "the transcript's scroll position must not change once the page closes")
+        self.assertTrue(self.transcript_at_bottom(m), "a transcript at the bottom must stay there once the page closes")
         self.assertEqual(no_back(), 0, "there is still no back button once the page is gone again")
 
-        # Scrolled to the middle instead of the bottom: the scroll position
-        # is simply unchanged across the same page opening and closing
-        # again, since nothing about the conversation ever rewraps. A
+        # Scrolled to the middle instead of the bottom: the words wrap anew
+        # as the page opens and closes, and the line being read stays. A
         # pending update from the page having just closed can still land
         # and re-stick this to the bottom once, shortly after — so this
         # sets it, waits, and sets it again if that happens, rather than
