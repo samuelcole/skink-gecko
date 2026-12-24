@@ -4349,6 +4349,15 @@ class UINext(unittest.TestCase):
                     # gone back yet for it to go on.
                     slow_requests.append(time.monotonic())
                     slow.wait(60)
+                if self.path == "/gone-slow":  # A 404 that's still arriving.
+                    self.send_response(404)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<!doctype html><title>Gone</title><h1>Not here</h1>" + b" " * 9000)
+                    self.wfile.flush()
+                    slow_requests.append(time.monotonic())
+                    slow.wait(60)
+                    return
                 if self.path == "/nothing":
                     self.send_response(204)
                     self.end_headers()
@@ -10016,23 +10025,29 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # What's under the cover gets no keys and asks nothing until it shows.
         with self.subTest("covered"):
-            covered = m.execute_script("""
+            covered = m.execute_async_script("""
+                const done = arguments[arguments.length - 1];
+                (async () => {
                 const b = window.skinkPaneHost.selected(), at = () => [document.activeElement === b, window.PopupNotifications.tabbrowser.selectedBrowser === b, b.style.opacity];
                 b.focus();
                 const seen = [at()], end = window.skinkPaneHost.hold(b, {covers: true});
                 b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
                 seen.push(at());
-                end(true);
+                window.skinkPaneHost.reveal(b);
+                seen.push(at());
+                await end(true);
                 seen.push(at());
                 // One that isn't Skink's to cover stays in sight.
                 const other = window.skinkPaneHost.hold(b);
                 b.dispatchEvent(new CustomEvent("WillChangeBrowserRemoteness"));
                 seen.push(at());
-                other(true);
-                return seen;""")
-            self.assertEqual(covered, [[True, True, ""], [False, False, "0"], [True, True, ""], [True, True, ""]])
+                await other(true);
+                return seen;
+                })().then(done, e => done(String(e)));""")
+            self.assertEqual(covered, [[True, True, ""], [False, False, "0"], [False, False, "0"], [True, True, ""], [True, True, ""]])
 
-        for name, first in (("stopped before the first page came", f"{base}/slow.html"), ("stopped after the first page failed", bad)):
+        for name, first in (("stopped before the first page came", f"{base}/slow.html"), ("stopped after the first page failed", bad),
+                            ("stopped on a page the site doesn't have", f"{base}/gone-slow")):
             with self.subTest(name):
                 self.slow.clear()
                 self.slow_requests.clear()

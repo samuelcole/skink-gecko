@@ -67,13 +67,13 @@ const PICTURE = "skink-page-before";
 const isBlank = b => !b.currentURI || b.currentURI.spec === "about:blank";
 
 function cover(b) {
-  if (b.skinkCovered) return;
-  b.skinkCovered = true;
   // Keys don't go to a page nobody can see. They're back with it once it shows.
   if (document.activeElement === b) {
     b.skinkHadKeys = true;
     b.blur();
   }
+  if (b.skinkCovered) return;
+  b.skinkCovered = true;
   render();
 }
 
@@ -111,7 +111,7 @@ async function showOncePainted(b) {
 }
 const notices = createNotices({
   viewing: () => viewing,
-  focusPage: () => shown?.focus(),
+  focusPage: () => asking()?.focus(),
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
@@ -379,11 +379,15 @@ function show(browser) {
   const typing = typingIn(shown);
   const here = browser.skinkTask === viewing;
   if (here) {
+    if (typing && browser.skinkCovered) {
+      shown.blur();
+      browser.skinkHadKeys = true; // it gets them once it can be seen
+    }
     shown = browser;
-    browser.focus();
+    if (!browser.skinkCovered) browser.focus();
   }
   render();
-  if (here && typing) browser.focus();
+  if (here && typing && !browser.skinkCovered) browser.focus();
 }
 
 // Whether the keyboard is in this page or its find bar, so it goes on to the
@@ -506,8 +510,13 @@ const host = {
   hold(b, { covers = false } = {}) {
     const held = (b.skinkHeld = { covers });
     if (covers && isBlank(b)) cover(b);
-    return good => {
+    return async good => {
       if (b.skinkHeld !== held) return;
+      if (good && b.skinkCovered) {
+        // Loaded isn't painted yet. One that never paints is shown all the same.
+        await Promise.race([showOncePainted(b), new Promise(done => setTimeout(done, 1000))]);
+        if (b.skinkHeld !== held) return;
+      }
       b.skinkHeld = null;
       if (good) landed(b, b.currentURI);
       uncover(b);

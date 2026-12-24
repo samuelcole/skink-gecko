@@ -730,12 +730,17 @@ export function connect(window) {
       else if (!goes) browser.stop();
     };
     const kept = () => taken && (goes || stillBefore());
-    // Stopped with nothing there, or on an error page: that goes, as when the
-    // page itself fails.
+    // Stopped with nothing there, or on an error page or one the site says it
+    // doesn't have: that goes, as when the page itself fails.
     const stoppedOn = async () => {
-      if (signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse && !webDocument(browser)) {
-        await takeAway(session, browser);
+      const ours = () => signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse;
+      if (webDocument(browser)) {
+        if (await isThere(browser)) return true;
+        if (!ours() || browser.browsingContext?.currentWindowGlobal === before) return false;
+      } else if (!ours()) {
+        return isThere(browser);
       }
+      await takeAway(session, browser);
       return isThere(browser);
     };
     try {
@@ -755,7 +760,7 @@ export function connect(window) {
     } finally {
       if (pane.onUse === onUse) pane.onUse = null;
       if (there === undefined) stoppedOn().then(settle, () => settle(false));
-      else settle(there);
+      else await settle(there); // so the next one opened has this one's picture
     }
   }
 
