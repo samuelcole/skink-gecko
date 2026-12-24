@@ -43,9 +43,10 @@ export function boxTravels(box: HTMLElement, words: string): { go(): void } {
   };
 }
 
-/** The box back in the open space: it's there at once, and seen as it fades in. */
+/** The box back in the open space: it's there at once, and seen as it fades in,
+ * once the rows on their way to the middle have mostly passed it. */
 export function boxArrives(box: HTMLElement): void {
-  if (!still()) box.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+  if (!still()) box.animate([{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { ...MOVE, easing: "linear" });
 }
 
 /** The box growing over a page, or going back to one line, from the size it had. */

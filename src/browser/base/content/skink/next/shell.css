@@ -1010,7 +1010,7 @@
        failed is too long for that, and stays under the name. */
     & .skink-item-body:not(:has(.skink-item-note-full)) {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) fit-content(40%);
+      grid-template-columns: minmax(0, 1fr) fit-content(55%);
       column-gap: 16px;
     }
 
