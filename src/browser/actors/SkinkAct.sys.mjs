@@ -1,0 +1,154 @@
+/* The page's side of clicking and typing: what an element is, whether using it
+ * must ask the person, and doing one step to it. skink-agent decides; this
+ * describes the page as it is now, and refuses a step if anything about its
+ * target differs from what was decided on. The rules read structure, never
+ * words, so they hold in any language. They began as goose's
+ * (ui/src/webPaneAct.ts). */
+
+import { readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+
+const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
+const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
+// Pressing Enter in these doesn't send the form they're in.
+const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
+const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
+const FACTS = ["role", "name", "under", "secret", "clickAlwaysAsks", "enterAlwaysAsks"];
+const SHOW_MS = 400;
+
+/** What a click on `el` really uses: the button around an icon, or the field a label is for. */
+export function used(el) {
+  const active = el.closest(ACTIVE);
+  return (active?.localName === "label" && active.control) || active || el;
+}
+
+/** Whether the person could see it. Only what's plainly out of sight counts as
+ * hidden: something covered, or in doubt, counts as there. */
+export function inSight(el) {
+  if (el.localName === "input" && el.type === "hidden") return false;
+  if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+  const box = el.getBoundingClientRect(), win = el.ownerDocument.defaultView;
+  if (!box.width || !box.height) return false;
+  // Off the page's top or left edge, where no scrolling reaches.
+  return box.right + win.scrollX > 0 && box.bottom + win.scrollY > 0;
+}
+
+/** false, "form" (it sends one) or "sensitive" (it's beside a password, card or payment field). */
+export function alwaysAsks(el, key) {
+  const target = used(el);
+  const tag = target.localName, type = target.type;
+  const form = target.form ?? target.closest("form");
+  const button = tag === "button" || (tag === "input" && ["submit", "image", "button", "reset"].includes(type));
+  // Enter in a field sends its form with the form's own first button.
+  const fromField = key === "Enter" && tag === "input" && !NO_ENTER.has(type) && !button;
+  const sender = fromField ? [...(form?.elements ?? [])].find(e => e.type === "submit") ?? target : target;
+  if (form && (fromField || ["submit", "image"].includes(sender.type))) {
+    const method = sender.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get";
+    if (method.trim().toLowerCase() === "post") return "form";
+  }
+  const scope = form ?? target.ownerDocument;
+  const fields = form ? [...form.elements, ...form.querySelectorAll("[autocomplete]")] : [...scope.querySelectorAll("input,select,textarea")];
+  if (fields.some(field => secretField(field) && inSight(field))) return "sensitive";
+  const pays = frame => frame.hasAttribute("allowpaymentrequest") || /(^|[\s;])payment(\s|;|$)/i.test(frame.getAttribute("allow") ?? "");
+  return [...scope.querySelectorAll("iframe")].some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
+}
+
+function headingAbove(el) {
+  let last;
+  for (const heading of el.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")) {
+    if (!(heading.compareDocumentPosition(el) & 4)) break; // 4: el follows it
+    if (heading.checkVisibility()) last = heading;
+  }
+  return last ? last.innerText.replace(/\s+/g, " ").trim().slice(0, 160) : "";
+}
+
+/** The element as it is now, or null if it can't be used or described. */
+export function describe(el, service) {
+  if (!el?.isConnected) return null;
+  const acc = service.getAccessibleFor(el);
+  if (!acc) return null;
+  const { role, name } = readNode(acc, el.ownerDocument, Ci.nsIAccessibleRole, Ci.nsIAccessibleStates);
+  if (!role) return null;
+  return { role: role.slice(0, 64), name: name.slice(0, 256), under: headingAbove(el), secret: !!secretField(used(el)),
+    clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
+}
+
+/** Every fact, and nothing missing: an odd answer never counts as the same. */
+export function same(now, expect) {
+  return !!now && !!expect && FACTS.every(fact => fact in expect && now[fact] === expect[fact]);
+}
+
+/** Why a step may not run on a target that is what it was, or "". */
+export function refusal(step, now, approved) {
+  const types = step.do === "type" || (step.do === "press" && ["Space", "Backspace", "Delete"].includes(step.key));
+  if (types && now.secret) return "private";
+  if (approved === true) return "";
+  if (step.do === "type") return /[\r\n]/.test(step.text) ? "now_asks" : "";
+  if (step.do === "click" || step.key === "Space") return now.clickAlwaysAsks ? "now_asks" : "";
+  return step.key === "Enter" && (now.enterAlwaysAsks || now.clickAlwaysAsks) ? "now_asks" : "";
+}
+
+/** The parent sends these, but a malformed step still does nothing. */
+export function validStep(step) {
+  return step?.do === "click" || (step?.do === "type" && typeof step.text === "string") ||
+    (step?.do === "press" && Object.hasOwn(KEYS, step.key));
+}
+
+/**
+ * Does one step. `taken()` says whether the person has used the page since it
+ * began. Between the last look at the target and the action nothing is awaited,
+ * so the page's own scripts can't run in between.
+ */
+export async function act(el, step, { expect, approved, taken, acting }) {
+  const no = reason => ({ ok: false, reason });
+  if (!validStep(step)) return no("failed");
+  if (!el?.isConnected) return no("stale");
+  const doc = el.ownerDocument, win = doc.defaultView;
+  const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+  el.scrollIntoView({ block: "center", behavior: "instant" });
+  el.animate([{ outline: "3px solid #f5a623" }, { outline: "3px solid #f5a623" }], SHOW_MS);
+  await new Promise(resolve => win.setTimeout(resolve, SHOW_MS));
+  for (let i = 0; i < 100 && !service.getAccessibleFor(el); i++) await new Promise(resolve => win.setTimeout(resolve, 5));
+
+  if (taken()) return no("page_in_use");
+  const check = () => {
+    const now = describe(el, service);
+    return same(now, expect) ? refusal(step, now, approved) : "changed";
+  };
+  const refused = check();
+  if (refused) return no(refused);
+  const target = used(el);
+  if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
+  if (!inSight(el)) return no("covered");
+  const box = el.getBoundingClientRect();
+  const x = box.left + box.width / 2, y = box.top + box.height / 2;
+  const hit = el.getRootNode().elementFromPoint(x, y);
+  // Whatever is under the pointer has to be what was judged.
+  if (!hit || used(hit) !== target) return no("covered");
+
+  acting(true);
+  try {
+    if (step.do === "click") {
+      for (const type of ["mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
+      return { ok: true };
+    }
+    target.focus({ preventScroll: true });
+    if (target.getRootNode().activeElement !== target) return no("unfocused");
+    // The page's own focus handler has run: look once more.
+    const changed = check();
+    if (changed) return no(changed);
+    if (step.do === "type") {
+      if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && TEXT_TYPES.has(target.type)))) return no("not_text");
+      target.select();
+      if (target.getRootNode().activeElement !== target || secretField(target)) return no("unfocused");
+      return doc.execCommand("insertText", false, step.text) && target.value === step.text ? { ok: true } : no("failed");
+    }
+    const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+    if (!doc.hasFocus() || !tip.beginInputTransactionForTests(win)) return no("unfocused");
+    const event = new win.KeyboardEvent("", { key: step.key === "Space" ? " " : step.key, code: step.key, keyCode: KEYS[step.key] });
+    tip.keydown(event);
+    tip.keyup(event);
+    return { ok: true };
+  } finally {
+    acting(false);
+  }
+}

@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
+const { refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+
+const plain = { role: "button", name: "Next", under: "Books", secret: false, clickAlwaysAsks: false, enterAlwaysAsks: false };
+
+test("any difference in the target stops the step, and so does a missing fact", () => {
+  assert.ok(same({ ...plain }, plain));
+  for (const [fact, value] of Object.entries({ role: "link", name: "Pay", under: "Checkout", secret: true, clickAlwaysAsks: "form", enterAlwaysAsks: "sensitive" })) {
+    assert.ok(!same({ ...plain, [fact]: value }, plain), fact);
+    const { [fact]: _, ...missing } = plain;
+    assert.ok(!same(plain, missing), "missing " + fact);
+  }
+  assert.ok(!same(null, plain) && !same(plain, null) && !same(plain, undefined));
+});
+
+test("what must ask runs only with its own yes", () => {
+  const form = { ...plain, clickAlwaysAsks: "form" }, enter = { ...plain, enterAlwaysAsks: "form" };
+  for (const [step, now, without] of [
+    [{ do: "click" }, plain, ""], [{ do: "click" }, form, "now_asks"], [{ do: "press", key: "Space" }, form, "now_asks"],
+    [{ do: "press", key: "Enter" }, enter, "now_asks"], [{ do: "press", key: "Enter" }, form, "now_asks"], [{ do: "press", key: "Tab" }, form, ""],
+    [{ do: "type", text: "ferns" }, enter, ""], [{ do: "type", text: "ferns\n" }, plain, "now_asks"], [{ do: "type", text: "a\rb" }, plain, "now_asks"],
+  ]) {
+    assert.equal(refusal(step, now, false), without, JSON.stringify([step, now]));
+    assert.equal(refusal(step, now, true), "", JSON.stringify([step, now]));
+    if (without) for (const odd of [undefined, 1, "true"]) assert.equal(refusal(step, now, odd), without, "only true is a yes");
+  }
+});
+
+test("nothing is typed into a private field, whoever said yes", () => {
+  const secret = { ...plain, role: "textbox", secret: true };
+  for (const step of [{ do: "type", text: "x" }, ...["Space", "Backspace", "Delete"].map(key => ({ do: "press", key }))]) {
+    for (const yes of [true, false]) assert.equal(refusal(step, secret, yes), "private");
+  }
+  assert.equal(refusal({ do: "press", key: "Tab" }, secret, false), "");
+});
+
+test("a malformed step does nothing", () => {
+  for (const step of [null, {}, { do: "submit" }, { do: "type" }, { do: "press", key: "F5" }, { do: "press", key: "constructor" }]) assert.ok(!validStep(step), JSON.stringify(step));
+  assert.ok(validStep({ do: "press", key: "Enter" }));
+});
