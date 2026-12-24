@@ -51,15 +51,15 @@ export function WorkButton({
     if (wasRef.current === "stop" || now === "stop") changedRef.current = performance.now();
     wasRef.current = now;
   }
+  // Listening all along: a quick press can be over before it's drawn.
   useEffect(() => {
-    if (held === null) return;
     const letGo = () => setHeld(null);
     const ends = ["pointerup", "pointercancel", "blur"];
-    for (const end of ends) window.addEventListener(end, letGo);
+    for (const end of ends) window.addEventListener(end, letGo, true);
     return () => {
-      for (const end of ends) window.removeEventListener(end, letGo);
+      for (const end of ends) window.removeEventListener(end, letGo, true);
     };
-  }, [held]);
+  }, []);
   useLayoutEffect(() => {
     if (does === "rest" && document.activeElement === buttonRef.current) onGone();
   }, [does]);

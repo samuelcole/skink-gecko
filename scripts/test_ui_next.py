@@ -460,6 +460,10 @@ while True:
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
             "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}}})
         asking = True
+    elif method == "session/cancel" and held is not None:
+        held = None
+        task(status="cancelled", stopReason="cancelled")
+        out(id=turn, result={"stopReason": "cancelled"})
     elif method == "session/cancel" and asking:
         # Stop takes the question back and ends the turn, as in the real agent.
         asking = False
