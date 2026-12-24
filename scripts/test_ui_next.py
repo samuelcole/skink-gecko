@@ -12200,7 +12200,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                          "the page you used stays, not the one that was on its way")
 
         # Scroll bars with room of their own, for the press on one below. Read only as the app starts.
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
+        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 0)")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
