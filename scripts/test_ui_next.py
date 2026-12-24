@@ -9668,6 +9668,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, "otari-refused")
         self.assertEqual((self.agents(), saved()), ([], before))
         there.sign_in(js, "old-key")
+        self.choose_in_old_ui(m, old)  # another sign-in needs its own yes
         m = self.restart(m)
         self.wait_agent_ready(m)
         self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
@@ -10417,8 +10418,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: box() == "Go on", "the words to come back")
         # Writing instead isn't a yes, and nothing written is lost.
         asked()
-        self.real_type(m, "[data-testid=composer-input]", "Something else")
-        self.press_soon(m, "[data-testid=composer-send]")
+        self.real_type(m, "[data-testid=composer-input]", "Something else" + Keys.ENTER)  # the button is Stop now
         self.wait(lambda: not self.question(m) and "Go on" in box() and "Something else" in box(), "both texts to come back")
         # Neither is a restart.
         m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
@@ -10808,6 +10808,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             else:
                 self.assertIn("chose not to share", answer["error"]["message"])
         # Nor is one after another choice of where Skink's AI runs.
+        second.issues, second.lists = "second-key", "another-model"
         self.sign_in(m, second, "second-key")
         reply = self.say(m, session, "Only with a yes")
         self.wait(lambda: self.question(m), "the question about sharing")
