@@ -216,6 +216,10 @@ export async function onlineRoute({ provider, destination, model }) {
   return { provider, destination: "OpenAI · " + account.label, account: account.id, model, name: model };
 }
 
+function stillSignedIn(route) {
+  if (route.provider === "Otari") check(gatewayIdentity(route.destination) === route.account);
+}
+
 // The grant that startAgent needs, or null without a yes to this provider and
 // account. It never asks: choosing the provider in Skink's own window is the
 // yes. Only the latest is kept, so another provider, server or sign-in has to
