@@ -313,9 +313,9 @@ test("a list of several choices shows them, unless it's private", () => {
 
 test("a frame Firefox hasn't built yet is waited for, and said to be missing if it never is", () => {
   const doc = (frames = [], shadows = []) => ({ nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => frames, getConnectedShadowRoots: () => shadows });
-  const frame = (contentDocument, boxes = 1) => ({ contentDocument, getClientRects: () => ({ length: boxes }) });
+  const frame = (contentDocument, seen = true) => ({ contentDocument, checkVisibility: how => how.visibilityProperty && seen });
   const inner = doc(), unseen = doc(), deep = doc();
-  const page = doc([frame(inner), frame(null), frame(unseen, 0)], [{ querySelectorAll: () => [frame(deep)] }]);
+  const page = doc([frame(inner), frame(null), frame(unseen, false)], [{ querySelectorAll: () => [frame(deep)] }]);
   const all = documents(page);
   assert.deepEqual(all, [page, inner, deep], "one that isn't drawn is never built, so it isn't waited for");
   const built = new Map([[page, { childCount: 3 }], [inner, { childCount: 0 }], [deep, { childCount: 1 }]]);
@@ -348,6 +348,9 @@ test("a plain element that works as a button says so, with its own name", () => 
   assert.equal(readAll(day({ tabindex: "0" })), '- clickable "14"');
   assert.equal(readAll(day({}, "More", { actionCount: 1 })), '- clickable "More"');
   assert.equal(readAll(plainOne({ tabindex: "0" }, [plainOne({}, [leaf("Save")]), tree("strong", "", [leaf("now")])])), '- clickable "Save now"');
+  // A label that leaves out what's shown doesn't hide it.
+  assert.equal(readAll(plainOne({ tabindex: "0", "aria-label": "Add to cart" }, [plainOne({}, [leaf("Ferns")]), plainOne({}, [leaf("$5.49")])])),
+    '- clickable "Add to cart: Ferns $5.49"');
   // Plain text, a lot of it, and one with nothing to call it stay as they were.
   assert.equal(readAll(day({})), '- text "14"');
   assert.match(readAll(day({ tabindex: "0" }, "word ".repeat(30))), /^- text "word/);
@@ -380,8 +383,11 @@ test("a short private code stays out of a clickable, its children and a componen
 
 test("a card number is hidden however it's spaced", () => {
   const hidden = masks("4111 1111 1111 1111");
-  for (const said of ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"]) {
+  for (const said of ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111\u20131111\u20131111\u20131111"]) {
     assert.equal(readAll(leaf(`Card ${said} saved`), { hidden }), '- text "Card [private] saved"', said);
   }
   assert.equal(readAll(leaf("Order 41111111"), { hidden }), '- text "Order 41111111"');
+  assert.equal(readAll(leaf("Card 4111-1111-1111-1111"), { hidden: masks("4111\u20131111\u20131111\u20131111") }), '- text "Card [private]"');
+  // A page can fill a password field with more digits than a pattern can hold.
+  assert.equal(readAll(leaf("Hello"), { hidden: masks("7".repeat(30000)) }), '- text "Hello"');
 });

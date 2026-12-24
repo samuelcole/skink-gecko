@@ -74,10 +74,12 @@ export function secretField(el) {
 // length (Visa; Mastercard; American Express; Diners; JCB; Discover, UnionPay,
 // RuPay and Maestro; Mir) and a check digit. The check alone would also hide one in ten
 // ISBNs, order numbers and tracking numbers.
+// What people and pages put between the digits of a card number.
+const SPACERS = "[\\s./\\p{Pd}\\u2212]";
 const CARD = /^(?:4(?:\d{12}|\d{15}|\d{18})|(?:5[1-5]\d\d|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d{12}|3[47]\d{13}|3(?:0[0-5]|[689]\d)\d{11}|35\d{14}|6\d{15,18}|8[12]\d{14}|220[0-4]\d{12}|5[06-8]\d{14,17})$/;
 
 export function cardNumber(value) {
-  const digits = value.replace(/[\s./\p{Pd}\u2212]/gu, "");
+  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
   if (!CARD.test(digits)) return false;
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
@@ -281,7 +283,7 @@ export function documents(document) {
   for (const one of found) {
     for (const frame of treesOf(one).flatMap(tree => [...tree.querySelectorAll("iframe,frame,object")])) {
       if (found.length >= 50) return found;
-      if (frame.contentDocument && frame.getClientRects().length) found.push(frame.contentDocument);
+      if (frame.contentDocument && frame.checkVisibility({ visibilityProperty: true })) found.push(frame.contentDocument);
     }
   }
   return found;
@@ -317,20 +319,24 @@ function clickableName(acc, element, R) {
     return true;
   };
   if (!gather(acc)) return "";
-  const name = plain(element.getAttribute("aria-label") || words);
-  return name.length <= 80 ? name : "";
+  const said = plain(element.getAttribute("aria-label") || ""), seenWords = plain(words);
+  if (said.length > 80 || seenWords.length > 80) return "";
+  // A label can leave out what's shown, such as which item it's for.
+  return !said || said.includes(seenWords) ? said || seenWords : `${said}: ${seenWords}`;
 }
 
-// A long number is the same one however it's spaced. Not kept: it may be a card's.
+// A long number is the same one however it's spaced. No card has more digits,
+// and a pattern can hold only so many.
 function masker(value) {
-  const digits = value.replace(/[\s.-]/g, "");
-  return /^\d{12,}$/.test(digits) ? new RegExp([...digits].join("[\\s.-]*"), "g") : value;
+  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
+  return /^\d{12,19}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
+  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
   const shown = (text, values = hidden.values) =>
-    [...values].reduce((left, value) => left.replaceAll(masker(value), "[private]"), values.size ? plain(text) : text);
+    [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };
