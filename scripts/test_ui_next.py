@@ -1963,9 +1963,9 @@ class UINext(unittest.TestCase):
         # The whole name is still there to read, not shortened: the first
         # thing in the conversation, reached from the keyboard. The heading
         # itself is only read out, so it's no invisible Tab stop.
-        m.execute_script("document.querySelector('[data-testid=item]:last-child [data-testid=item-open]')"
+        m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item]) [data-testid=item-open]')"
                           ".scrollIntoView({block: 'center'})")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "reopened")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] h2').tabIndex"), -1)
         first = lambda: m.execute_script("""
@@ -2536,7 +2536,7 @@ class UINext(unittest.TestCase):
                 self.add_item(m, "say hi")
                 self.assertEqual(seen("add", "item-open", "item-check", "model-change"), [True] * 4)
                 self.screenshot(m, f"{self._testMethodName}-{width}-list")
-                self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+                self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
                 self.wait(lambda: seen("to-list", "composer", "add", "bar") == [True, True, False, None], "the conversation alone")
                 time.sleep(0.4)  # It fades in.
                 self.screenshot(m, f"{self._testMethodName}-{width}-conversation")
@@ -2647,11 +2647,11 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "the answer")
         self.wait(lambda: marks() == [None, "Needs you"], "reading an answer to clear its mark")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: marks() == [None, None], "the open task to have no dot")
         self.assertEqual(self.rows(m)[1]["status"], "Needs your answer", "its words stay while it waits")
         m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth / 2, 20, {button: 0}, {})")
-        self.wait(lambda: m.execute_script("return getComputedStyle(document.querySelector('[data-testid=item]:last-child [data-testid=item-status]')).visibility")
+        self.wait(lambda: m.execute_script("return getComputedStyle(document.querySelector(':nth-last-child(1 of [data-testid=item]) [data-testid=item-status]')).visibility")
                   == "visible", "its words to be on show once the row isn't pointed at")
 
     def test_opening_a_row_brings_it_into_view(self):
@@ -3267,6 +3267,8 @@ class UINext(unittest.TestCase):
                         ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
                         ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
                     const bad = [], lines = new Set(), names = [];
+                    const first = others[0][1], circle = others[1][1];
+                    if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
                     for (const button of row.querySelectorAll(".skink-item-actions button")) {
                         const boxes = words(button), label = button.innerText;
                         names.push(label);
@@ -3506,7 +3508,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "its question")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: m.execute_script(
-            "return !!document.querySelector('[data-testid=item]:last-child [role=img][aria-label=\"Needs you\"]')"),
+            "return !!document.querySelector(':nth-last-child(1 of [data-testid=item]) [role=img][aria-label=\"Needs you\"]')"),
             "its dot")
         self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
         self.wait(lambda: marked()[0], "the first row, open and marked, beside the dot on the last")
@@ -4172,7 +4174,7 @@ class UINext(unittest.TestCase):
         """), 0, "each has no checkbox, and shows all its text")
         self.screenshot(m, f"{self._testMethodName}-first-start")
 
-        self.real_click(m, "[data-testid=suggestion]:nth-of-type(2) [data-testid=suggestion-dismiss]")
+        self.real_click(m, ":nth-child(2 of [data-testid=suggestion]) [data-testid=suggestion-dismiss]")
         self.wait(lambda: offered() == [texts[0], texts[2], "Book the dentist."], "the dismissed one to make room for the next")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=suggestion-reason]').innerText"),
                          "You mentioned this on Tuesday.")
@@ -4946,8 +4948,8 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
         self.assertEqual(showing(), shown_before, "a background item must not take over the window")
-        m.execute_script("document.querySelector('[data-testid=item]:last-child').scrollIntoView()")
-        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+        m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item])').scrollIntoView()")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
 
@@ -7170,7 +7172,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.memory_line(m)[0], "checking", "this has to be sent while it starts")
         self.wait(lambda: self.rows(m)[-1]["status"].startswith("Working"), "it to say it's working")
         self.screenshot(m, f"{self._testMethodName}-waiting")
-        self.real_click(m, "[data-testid=item]:nth-of-type(1) [data-testid=item-remove]")
+        self.real_click(m, ":nth-child(1 of [data-testid=item]) [data-testid=item-remove]")
         self.assertEqual(self.memory_line(m)[0], "checking", "and this")
         self.wait(lambda: self.kept("I prefer cedar"), "the message to be answered and remembered", 120)
         print(f"answered {time.monotonic() - started:.1f} s after it was sent", flush=True)

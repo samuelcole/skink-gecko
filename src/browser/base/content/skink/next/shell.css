@@ -950,6 +950,7 @@
     & .skink-item-body:not(:has(.skink-item-note-full)) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) fit-content(40%);
+      align-items: start;
       column-gap: 16px;
     }
 
