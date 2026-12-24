@@ -15,6 +15,8 @@ export interface ListState {
   items: Item[] | null;
   /** Completed tasks that match what's in the box. None is on the list. */
   found: Item[];
+  /** The words `found` answers. */
+  foundFor: string;
   /** A completed task that was found and opened: still on show once it isn't
    * found any more. */
   visiting: Item | null;
@@ -87,7 +89,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, found: [], visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+    items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
     runErrors: {},
   };
   #listeners = new Set<() => void>();
@@ -325,7 +327,7 @@ export class TaskList {
     this.#query = query.trim();
     const turn = ++this.#finds;
     if (!this.#query) {
-      if (this.#state.found.length) this.#set({ found: [] });
+      if (this.#state.foundFor) this.#set({ found: [], foundFor: "" });
       return;
     }
     // The box is for starting tasks first, so a search that fails is quiet.
@@ -333,7 +335,7 @@ export class TaskList {
     if (turn !== this.#finds) return;
     // One can have gone back on the list meanwhile.
     const found = answer.filter(item => item.state === "archived" && !this.#state.items?.some(other => other.identifier === item.identifier));
-    this.#set({ found });
+    this.#set({ found, foundFor: this.#query });
   }
 
   /** First read of the list. Items ticked off just before the last close

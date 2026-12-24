@@ -916,8 +916,11 @@ function Row({
   const narrow = useNarrow();
   useKeptInView(rowRef, open && !narrow);
 
-  // One that was just completed too, so its Undo is there to be seen.
-  useKeptInView(rowRef, done && !open);
+  // One that was just completed too, so its Undo is there to be seen. Not one
+  // left over from before Skink was closed.
+  const leftover = useRef(done);
+  if (!done) leftover.current = false;
+  useKeptInView(rowRef, done && !open && !leftover.current);
 
   // The question is about the task as it was: completing or reopening it some
   // other way takes the question back.
@@ -1328,7 +1331,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, found: [], visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
   runErrors: {},
 };
 
@@ -1468,7 +1471,8 @@ function ListScreen({
   }, [list, query]);
   const completed = [...state.found, ...(state.visiting && !state.found.some(item => item.identifier === state.visiting!.identifier) ? [state.visiting] : [])];
   const foundRef = useRef<HTMLElement | null>(null);
-  useKeptInView(foundRef, state.found[0]?.identifier);
+  // Once for what they typed, not when a task they completed joins the others.
+  useKeptInView(foundRef, state.foundFor);
   const row = (item: Item) => list && (
     <Row
       key={item.identifier}
