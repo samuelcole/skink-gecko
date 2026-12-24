@@ -68,7 +68,7 @@ function readable(error: unknown): string {
   if (error instanceof AcpError) {
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
-      return "This was done with a different model, so it can't be removed while you're using this one.";
+      return "A different AI worked on this task. Switch back to it to remove the task.";
     }
     if (error.reason === "turn_failed") return "This didn't work. Try again.";
   }

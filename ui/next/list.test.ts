@@ -518,7 +518,7 @@ test("the agent's reasons become messages a person can read, and a failed run fr
   await list.start();
   failNext({ code: -32603, message: "x", data: { reason: "other_provider" } });
   assert.equal(await list.remove("i1"), false);
-  assert.match(list.getSnapshot().error!, /different model/);
+  assert.match(list.getSnapshot().error!, /different AI worked on this task. Switch back to it/);
   assert.deepEqual(list.getSnapshot().removing, []);
   const bannerBefore = list.getSnapshot().error;
   failNext({ code: -32603, message: "no session" });
