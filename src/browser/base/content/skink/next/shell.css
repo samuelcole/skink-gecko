@@ -339,13 +339,13 @@
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  min-height: 80px;
-  padding: 20px 14px 20px 24px;
+  min-height: 104px;
+  padding: 18px 14px 12px 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line);
-  font: 32px / 40px var(--serif);
-  letter-spacing: -0.025em;
+  font: 24px / 32px var(--serif);
+  letter-spacing: -0.02em;
 }
 
 /* Where the keyboard is: the box's own edge, heavier and in the focus color.
@@ -367,9 +367,40 @@
   }
 }
 
+/* The words, and with nothing open the name of the AI under them. */
+.skink-box-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
 [data-testid="add"] .skink-field {
   flex: 1;
-  max-height: 160px;
+  max-height: 128px;
+}
+
+/* It keeps clear of the box's right end, where Go is. */
+.skink-box-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 26px;
+  margin-block-start: 16px;
+  padding-inline-end: 12px;
+  color: var(--quiet);
+  font: 12px / 18px var(--sans);
+  letter-spacing: 0;
+}
+
+.skink-pane-root .skink-box-foot button {
+  padding-block: 4px;
+  color: var(--quiet);
+}
+
+.skink-pane-root .skink-box-foot button:hover {
+  color: var(--ink);
 }
 
 [data-testid="add"] .skink-main {
@@ -421,6 +452,37 @@
   padding: 0 10px;
   border-radius: 6px;
   font-size: 12px;
+}
+
+/* A new task over a page: its full size again, on top of the page. */
+:root:is([open], [pages]) [data-testid="add"][data-over] {
+  min-height: 104px;
+  padding: 18px 14px 12px 24px;
+  border-radius: 12px;
+  background: var(--type);
+  box-shadow: inset 0 0 0 1px var(--field-line), 0 10px 30px var(--shadow);
+  font: 24px / 32px var(--serif);
+  letter-spacing: -0.02em;
+}
+
+:root:is([open], [pages]) [data-testid="add"][data-over]:has(textarea:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--focus), 0 10px 30px var(--shadow);
+}
+
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-box-body {
+  align-self: stretch;
+}
+
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-field {
+  max-height: 128px;
+}
+
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-main {
+  width: 64px;
+  height: 44px;
+  margin-block: -2px;
+  padding: 0;
+  font-size: 15px;
 }
 
 /* The address of the page below, in the hint's place while the box isn't in
@@ -655,6 +717,8 @@
   --between: clamp(8px, 15vw - 204px, 12px);
   display: flex;
   flex-wrap: wrap;
+  align-items: start;
+  align-content: start;
   column-gap: var(--between);
   margin-inline: -24px -6px;
   opacity: 0;
@@ -665,6 +729,55 @@
   flex: 1 1 0;
   max-width: 24px;
   margin-inline-end: calc(-1 * var(--between));
+}
+
+/* Remove's question takes the place of what was there: each word is held to the
+   width of the one before it, so Keep is under a pointer that pressed Remove.
+   Delete is wider than Edit, and grows to the left. */
+.skink-in-place {
+  position: relative;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.skink-held {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-in-place button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  min-width: 100%;
+  text-align: start;
+}
+
+/* One that was just completed says so beside its Undo, with nothing to point
+   at first. */
+.skink-item[data-state="done"] .skink-item-second {
+  display: flex;
+  column-gap: 12px;
+}
+
+.skink-item[data-state="done"] .skink-item-note {
+  padding: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions {
+  margin: 0;
+}
+
+.skink-item[data-state="done"] .skink-item-actions::before {
+  display: none;
+}
+
+.skink-pane-root .skink-found-heading {
+  margin: 12px 0 4px;
+  padding-inline-start: 10px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: inherit;
 }
 
 /* Why something failed stays on show, so there they go under it. */
@@ -687,15 +800,15 @@
   text-underline-offset: 2px;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions {
   opacity: 1;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-actions button {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking], .skink-item[data-state="done"]) .skink-item-actions button {
   pointer-events: auto;
 }
 
-:is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+:is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
   visibility: hidden;
 }
 
@@ -729,6 +842,45 @@
   }
 }
 
+/* --- Rows on their way to another place (ui/next/travel.ts) ------------- */
+
+/* Copies are drawn while the rows themselves, already in place, are unseen.
+   They can still be clicked and typed in. */
+.skink-rows-travelling {
+  opacity: 0;
+}
+
+.skink-rows-travel {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* --- The memory row ----------------------------------------------------- */
+
+/* Under your tasks, above the suggestions, and as quiet as they are. It isn't a
+   task, so it has no circle. */
+.skink-row-memory {
+  margin-block-end: 2px;
+  padding: 5px 8px 5px 32px;
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.skink-item + .skink-row-memory,
+.skink-item + li:not([class]) + .skink-suggestion,
+.skink-row-memory + .skink-suggestion {
+  margin-block-start: 14px;
+}
+
+.skink-pane-root .skink-row-memory button {
+  color: var(--ink);
+  font-weight: 500;
+}
+
 /* --- Suggestions ------------------------------------------------------- */
 
 /* A click on the row starts it, and the x has a target of its own. No circle
@@ -736,10 +888,6 @@
 .skink-suggestion {
   border-radius: 7px;
   transition: background var(--move);
-}
-
-.skink-item + .skink-suggestion {
-  margin-block-start: 14px;
 }
 
 .skink-suggestion fieldset {
@@ -761,6 +909,11 @@
   width: 32px;
   border-radius: 7px;
   color: var(--dismiss);
+}
+
+/* Why it's offered, on a line of its own. */
+.skink-suggestion small {
+  display: block;
 }
 
 .skink-suggestion svg {
@@ -785,35 +938,143 @@
   outline-offset: -2px;
 }
 
-/* First start: nothing on the list, so they're under the box, as wide as it
-   is and readable from there. */
-:root:not([open], [pages]) .skink-list[data-first] ul {
+/* With nothing open, all of the list is under the box and as wide as it is. It
+   scrolls there, so the box stays where it is. */
+:root .skink-list[data-home] .skink-rows {
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
   top: calc(var(--open-line) + 12px);
+  bottom: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-block-end: 12px;
 }
 
-:root:not([open], [pages]) .skink-list[data-first] .skink-suggestion {
+/* First start: with no tasks, the suggestions are what there is to press. */
+:root .skink-list[data-empty] .skink-suggestion {
   margin-block-end: 4px;
   border-radius: 10px;
   background: var(--offer);
   color: var(--ink);
 }
 
-:root:not([open], [pages]) .skink-list[data-first] .skink-suggestion:hover {
+:root .skink-list[data-empty] .skink-suggestion:hover {
   background: var(--press);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-first] [data-testid="suggestion-accept"] {
+:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-accept"] {
   padding: 13px 0 14px 24px;
   border-radius: 10px;
   font: 17px / 23px var(--serif);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-first] [data-testid="suggestion-dismiss"] {
+:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-dismiss"] {
   width: 50px;
   border-radius: 10px;
+}
+
+/* There, your own tasks are what the screen is about, and the rest is quiet. */
+:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+@media (min-width: 900px) {
+  :root .skink-list[data-home] {
+    & .skink-item {
+      padding: 12px 46px 12px 52px;
+      font-size: 17px;
+      line-height: 24px;
+    }
+
+    & .skink-item input[type="checkbox"] {
+      left: 24px;
+      top: 16px;
+      width: 15px;
+      height: 15px;
+    }
+
+    & .skink-item-mark {
+      right: 22px;
+      top: 20px;
+      bottom: auto;
+    }
+
+    /* The status, and what a row can do, are at its right end. Why something
+       failed is too long for that, and stays under the name. So do the words
+       a completed task was found by. */
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) fit-content(40%);
+      align-items: start;
+      column-gap: 16px;
+    }
+
+    & .skink-item-second {
+      font-size: 13px;
+    }
+
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-second {
+      line-height: 24px;
+      text-align: end;
+    }
+
+    & .skink-item-note {
+      padding-inline-end: 0;
+    }
+
+    & .skink-item-actions {
+      column-gap: 12px;
+      margin-inline: 0;
+    }
+
+    & .skink-item:not([data-state="archived"]) .skink-item-body:not(:has(.skink-item-note-full)) .skink-item-actions {
+      justify-content: flex-end;
+    }
+
+    & .skink-item-actions::before {
+      content: none;
+    }
+
+    & .skink-item[data-state="done"] .skink-item-second {
+      justify-content: flex-end;
+    }
+
+    & .skink-found-heading {
+      margin-block-start: 18px;
+      padding-inline-start: 24px;
+      font-size: 13px;
+    }
+
+    & .skink-row-memory {
+      padding: 8px 54px 8px 52px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+
+    &[data-empty] .skink-row-memory {
+      padding-inline-start: 24px;
+    }
+
+    & .skink-item + .skink-row-memory,
+    & .skink-item + li:not([class]) + .skink-suggestion {
+      margin-block-start: 18px;
+    }
+
+    &:not([data-empty]) .skink-suggestion {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
+
+  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
+    padding-inline-start: 52px;
+  }
+
+  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-dismiss"] {
+    width: 50px;
+  }
 }
 
 @media (forced-colors: active) {
@@ -845,7 +1106,7 @@
 
 /* Failures are in ink: orange means a task needs you. They can take several
    lines, so they have their own room, and the list starts below them. */
-.skink-status:is([data-state="closed"], [data-state="unavailable"]),
+.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]),
 .skink-error {
   position: static;
   flex: none;
@@ -854,8 +1115,36 @@
   color: var(--ink);
 }
 
-:is(.skink-status:is([data-state="closed"], [data-state="unavailable"]), .skink-error) ~ .skink-list {
+:is(.skink-status:is([data-state="closed"], [data-state="unavailable"], [data-trying]), .skink-error) ~ .skink-list {
   margin-block-start: 0;
+}
+
+/* With nothing open the list is in the middle, and so are these, above the
+   box and in line with its words. */
+@media (min-width: 900px) {
+  :root:not([open], [pages]) #skink-next-shell > :is(.skink-status, .skink-incoming-link, .skink-error) {
+    position: fixed;
+    inset: 12px auto auto var(--open-left);
+    width: var(--open-width);
+    min-height: 0;
+    padding: 8px 24px;
+  }
+
+  :root:not([open], [pages]) #skink-next-shell > .skink-status ~ .skink-error {
+    top: 48px;
+  }
+
+  :root:not([open], [pages]) #skink-next-shell > .skink-status button {
+    display: inline-block;
+    margin-inline-start: 0;
+    padding-block: 0;
+  }
+}
+
+/* Its words line up with the message's, not its edge. */
+.skink-status button {
+  display: block;
+  margin-inline-start: -12px;
 }
 
 /* The task's own row says this in orange, so here it's only spoken, and shown
@@ -882,7 +1171,9 @@
   font-weight: 600;
 }
 
-/* Always there, so a download's progress moves nothing. */
+/* Always there, so a download's progress moves nothing. The memory line
+   used to live here too; it's its own row in the list now (below), under
+   your tasks and above the suggestions. */
 .skink-model {
   flex: none;
   display: flex;
@@ -897,17 +1188,6 @@
 
 .skink-pane-root .skink-model button {
   font-weight: 500;
-}
-
-/* Its words grow upward, so what's below them stays where it is. */
-.skink-model:has(.skink-memory) {
-  flex-wrap: wrap-reverse;
-  padding-bottom: 26px;
-}
-
-.skink-memory {
-  flex: 0 0 100%;
-  min-width: 0;
 }
 
 /* --- A conversation ---------------------------------------------------- */
@@ -1098,19 +1378,79 @@
 }
 
 /* What it did, in small print under the answer. */
-.skink-tool-calls {
+.skink-steps {
   margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--quiet);
+}
+
+.skink-steps :is(ol, ul) {
+  margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
-  color: var(--quiet);
+}
+
+.skink-pane-root .skink-steps button {
+  /* Over the steps below it, which can't be pressed. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  height: auto;
+  margin: -2px 0 -3px;
+  padding: 2px 0 3px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+/* In a thin conversation it wraps, so it's never cut. */
+.skink-steps button span {
+  min-width: 0;
+  white-space: normal;
+}
+
+/* To the side while it's closed, down while it's open. */
+.skink-steps button::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 0 7px;
+  border: solid currentColor;
+  border-width: 0 1.3px 1.3px 0;
+  rotate: -45deg;
+  transition: rotate var(--move);
+}
+
+.skink-steps button[aria-expanded="true"]::after {
+  rotate: 45deg;
+}
+
+.skink-steps-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--move), visibility var(--move);
+}
+
+.skink-steps-fold[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+
+.skink-steps-fold ol {
+  min-height: 0;
+  overflow: hidden;
 }
 
 [data-testid="tool-call"] {
   overflow-wrap: anywhere;
 }
 
-[data-testid="tool-call"][data-status="failed"]::after {
+/* The agent's own words for a step already say how it went. */
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
   content: " · didn’t work";
 }
 
@@ -1454,6 +1794,99 @@
   margin-inline-start: -12px;
 }
 
+/* --- Settings ----------------------------------------------------------- */
+
+.skink-settings {
+  padding-block: 88px 96px;
+}
+
+.skink-settings > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-block-end: 36px;
+}
+
+.skink-pane-root .skink-settings h2 {
+  margin: 0;
+}
+
+/* The words of these buttons line up with the page's edge. */
+.skink-settings > header > button,
+.skink-setting > button {
+  flex: none;
+  margin-inline-end: -12px;
+}
+
+.skink-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 9px;
+}
+
+/* The words and the note take turns in one place, so a note that's no longer
+   than the words moves nothing. */
+.skink-setting > div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skink-setting p {
+  grid-area: 2 / 1;
+}
+
+.skink-setting p:has(+ .skink-setting-note:not(:empty)) {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-setting h3 {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.skink-setting p {
+  min-height: 21px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-setting .skink-setting-note {
+  min-height: 0;
+  color: var(--ink);
+}
+
+@media (max-width: 899px) {
+  .skink-settings {
+    padding: 64px 20px 72px;
+  }
+
+  .skink-settings > header {
+    margin-block-end: 28px;
+  }
+
+  .skink-pane-root .skink-settings h2 {
+    font-size: 32px;
+    line-height: 40px;
+  }
+
+  .skink-pane-root .skink-settings .skink-plain {
+    height: 44px;
+  }
+
+  .skink-settings > header > button {
+    position: absolute;
+    inset: 12px 20px auto auto;
+  }
+}
+
 /* --- Narrow windows ---------------------------------------------------- */
 
 /* The narrow layout's own parts are laid out below. In a wide window these
@@ -1481,11 +1914,16 @@
     display: none;
   }
 
-  :is(.skink-item:hover, .skink-item:has(:focus-visible)) .skink-item-note:not(.skink-item-note-full) {
+  :is(.skink-item:hover, .skink-item:has(:focus-visible), .skink-item[data-asking]):not([data-state="done"]) .skink-item-note:not(.skink-item-note-full) {
     visibility: visible;
   }
 
-  .skink-pane-root .skink-item-actions button {
+  .skink-item[data-state="done"] .skink-item-actions {
+    margin-inline-start: auto;
+  }
+
+  .skink-pane-root .skink-item-actions button,
+  .skink-in-place {
     min-height: 24px;
     pointer-events: auto;
   }
@@ -1561,14 +1999,15 @@
       font-size: 13px;
     }
 
-    /* At the top here, so they grow downward. */
-    & .skink-model:has(.skink-memory) {
-      flex-wrap: wrap;
-      padding-bottom: 8px;
+    & .skink-status {
+      padding-inline: var(--side);
     }
 
     & .skink-list {
-      margin-block: 0 94px;
+      margin-block: 0 124px;
+      /* The box is taller with larger text, and the last row still clears it. */
+      padding-block-end: 48px;
+      scroll-padding-block-end: 48px;
       padding-inline: calc(var(--side) - 16px);
     }
 
@@ -1598,6 +2037,18 @@
       padding: 0;
       border-radius: 8px;
       font-size: 15px;
+    }
+
+    & .skink-box-foot {
+      min-height: 30px;
+      margin-block-start: 8px;
+      font-size: 13px;
+    }
+
+    & .skink-row-memory {
+      padding: 11px 16px 11px 50px;
+      font-size: 15px;
+      line-height: 21px;
     }
 
     & .skink-address {
@@ -1636,6 +2087,11 @@
       height: 8px;
     }
 
+    & .skink-pane-root .skink-found-heading {
+      padding-inline-start: 17px;
+      font-size: 13px;
+    }
+
     & .skink-item-mark {
       right: 18px;
       bottom: 14px;
@@ -1652,13 +2108,29 @@
       width: 48px;
     }
 
-    & .skink-list[data-first] ul {
+    /* One thing at a time has the whole window; the wide layout's own
+       open-space centering never applies here. */
+    & .skink-list[data-home] {
+      padding-block-start: 12px;
+    }
+
+    & .skink-list[data-home] .skink-item {
+      font-size: 17px;
+      line-height: 22px;
+    }
+
+    & .skink-list[data-home] .skink-rows {
       position: static;
       width: auto;
+      padding: 0;
+      overflow: visible;
+    }
+
+    & .skink-list[data-empty] .skink-rows {
       padding-inline: 16px;
     }
 
-    & .skink-list[data-first] .skink-suggestion [data-testid="suggestion-accept"] {
+    & .skink-list[data-empty] .skink-suggestion [data-testid="suggestion-accept"] {
       padding: 13px 0 14px 16px;
       font-size: 17px;
       line-height: 23px;
@@ -1691,6 +2163,17 @@
     & .skink-permission {
       font-size: 15px;
       line-height: 22px;
+    }
+
+    & .skink-steps {
+      font-size: 13px;
+    }
+
+    /* Easy to press, without a gap below it. It stops where the answer ends,
+       which can have a link in its last line. */
+    & .skink-pane-root .skink-steps button {
+      margin-block: -7px -18px;
+      padding-block: 7px 18px;
     }
 
     & [data-testid="composer"] {
