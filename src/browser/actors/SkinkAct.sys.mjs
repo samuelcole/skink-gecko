@@ -45,6 +45,8 @@ export function alwaysAsks(el, key) {
     const method = sender.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get";
     if (method.trim().toLowerCase() === "post") return "form";
   }
+  // Here Enter is a line break, which many message boxes send on. Typing one asks too.
+  if (key === "Enter" && (tag === "textarea" || target.isContentEditable)) return "form";
   const page = target.ownerDocument;
   // With no form, the whole page counts, fields inside its components too.
   const trees = form ? [form] : [page, ...page.getConnectedShadowRoots()];
