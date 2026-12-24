@@ -21,7 +21,9 @@ import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { TaskList, type ListState, type Sent } from "./list.ts";
 import { boxTravels } from "./travel.ts";
-import { Outline, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
+import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
@@ -63,7 +65,7 @@ function taskStatusMessage(status: TaskView["status"]): string {
     case "idle":
       return "";
     case "running":
-      return "Working…";
+      return STARTING_WORD;
     case "waiting":
       return "Waiting for your answer…";
     case "cancelled":
@@ -471,7 +473,7 @@ function pagesOf(item: Item): string {
 
 /** The address of the page on show, as the shell reads it from the browser. */
 function usePageAddress(): PageAddress | null {
-  const [address, setAddress] = useState<PageAddress | null>(null);
+  const [address, setAddress] = useState<PageAddress | null>(() => paneHost()?.address?.() ?? null);
   useEffect(() => {
     setAddress(paneHost()?.address?.() ?? null);
     const told = (event: Event) => setAddress((event as CustomEvent<PageAddress | null>).detail);
@@ -489,10 +491,10 @@ interface PageHolder {
 }
 
 function usePageHolder(): PageHolder | null {
-  const [holder, setHolder] = useState<PageHolder | null>(null);
+  const now = () => (window as { skinkPaneHost?: { holder?(): PageHolder | null } }).skinkPaneHost?.holder?.() ?? null;
+  const [holder, setHolder] = useState<PageHolder | null>(now);
   useEffect(() => {
-    const host = (window as { skinkPaneHost?: { holder?(): PageHolder | null } }).skinkPaneHost;
-    setHolder(host?.holder?.() ?? null);
+    setHolder(now());
     const told = (event: Event) => setHolder((event as CustomEvent<PageHolder | null>).detail);
     window.addEventListener("skink-holder", told);
     return () => window.removeEventListener("skink-holder", told);
@@ -512,6 +514,8 @@ function Composer({
   busy = false,
   working = false,
   onStop,
+  place,
+  onHandBack,
   draft,
   setDraft,
   onSend,
@@ -524,7 +528,7 @@ function Composer({
   onClose,
 }: {
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
-  bar?: { up: boolean; site: string; working: boolean; trouble: boolean; news: string | null; onUp: () => void } | null;
+  bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
   address?: PageAddress | null;
   /** The list's "add an item" box and a conversation's reply box can both
@@ -539,6 +543,10 @@ function Composer({
   working?: boolean;
   /** Makes the button that sends also the one that stops the task. */
   onStop?: () => void;
+  /** Where Skink's line is, for that button. */
+  place?: LinePlace;
+  /** Given while the page can be handed back to Skink. */
+  onHandBack?: () => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   /** Anything but true puts the text back, for another try. */
@@ -643,19 +651,18 @@ function Composer({
             <bdi>{bar.site}</bdi>
           </span>
           <span className="skink-bar-note" data-news={bar.news ?? undefined}>
-            {!away ? "" : bar.trouble ? STOPPED : bar.news === "asks" ? "Needs your answer" : draft || (bar.working ? <span className="skink-bar-still">Working…</span> : "")}
+            {!away ? "" : bar.trouble ? STOPPED : bar.news === "asks" ? "Needs your answer" : draft || (bar.doing ? <span className="skink-bar-doing">{bar.doing}</span> : "")}
           </span>
-          <Outline up={bar.up} working={bar.working} />
           <button
             type="button"
             data-testid="bar"
             className="skink-bar-open"
             aria-expanded={bar.up}
-            aria-label={`Ask Skink${bar.news === "asks" ? ", needs your answer" : bar.news ? ", something new" : bar.working ? ", working" : ""}`}
+            aria-label={`Ask Skink${bar.news === "asks" ? ", needs your answer" : bar.news ? ", something new" : bar.doing ? `, ${bar.doing}` : ""}`}
             inert={bar.up}
             onClick={bar.onUp}
           >
-            {bar.news === "ready" && !bar.working && <i className="skink-bar-dot" />}
+            {bar.news === "ready" && !bar.doing && <i className="skink-bar-dot" />}
           </button>
         </>
       )}
@@ -723,7 +730,7 @@ function Composer({
         </button>
       )}
       {onDone && (
-        <div className="skink-composer-buttons" inert={away}>
+        <div className="skink-composer-buttons">
           <button
             type="button"
             data-testid="composer-done"
@@ -741,15 +748,16 @@ function Composer({
           >
             {doneDisabled && onClose ? "Close" : draft === "" ? "Complete" : "Clear"}
           </button>
-          {onStop && (
+          {onStop && place && (
             <WorkButton
-              action={action}
               state={working ? "working" : busy ? "waiting" : "idle"}
+              place={place}
+              narrow={bar !== null}
               sendable={!disabled && !sending && draft.trim() !== ""}
               testId={`${testId}-send`}
-              stopLabel="Stop"
               onStop={onStop}
-              onGone={() => inputRef.current?.focus()}
+              onHandBack={onHandBack}
+              onGone={() => (away ? document.querySelector<HTMLElement>("[data-testid=bar]") : inputRef.current)?.focus()}
             />
           )}
         </div>
@@ -762,13 +770,13 @@ function Composer({
 const FADE_MS = 5000;
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string): string {
+function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be removed when Skink finishes its current task." : "Removing…";
   if (state.modelWaiting.includes(id)) return waiting;
   if (state.queued.includes(id)) return "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (state.running === id) return "Working…";
+  if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   if (state.runErrors[id]) return state.runErrors[id];
   if (item.status === "failed") return "This didn't work.";
@@ -830,7 +838,8 @@ function Row({
   const done = item.state === "done";
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
-  const status = rowStatus(item, state, useContext(WaitingNote));
+  const view = useTaskView(state.running === id ? list.conversation(id) : null);
+  const status = rowStatus(item, state, useContext(WaitingNote), view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -1033,7 +1042,7 @@ function Conversation({
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus(item, state, waiting) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus(item, state, waiting, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1055,6 +1064,12 @@ function Conversation({
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
+  const working = busy && state.running === id && item.status !== "waiting";
+  // While Skink has the page, its line is around it.
+  const onPage = busy && page !== null && holder?.who === "skink";
+  const place = usePlace(onPage);
+  const hadPageRef = useRef(false);
+  if (onPage) hadPageRef.current = true;
   const away = bar && !up;
   const sectionRef = useRef<HTMLElement | null>(null);
   const openLink = useCallback((url: string) => {
@@ -1067,6 +1082,12 @@ function Conversation({
     // The box it was in is going.
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]")?.focus());
   }, []);
+  const handBack = () => {
+    // On a phone you see the page again; the button is still there, as Stop.
+    if (bar) setUp(false);
+    else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.handBack(id);
+  };
   usePageEnd(sectionRef, bar, up);
   usePagePress(bar && up, putAway);
   useEffect(() => {
@@ -1078,6 +1099,7 @@ function Conversation({
     if (!away) return;
     const take = () => {
       const focused = document.activeElement;
+      if (focused?.matches(".skink-work:enabled")) return true; // it's in the bar too
       const bar = sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]");
       if (!focused || focused === document.documentElement || sectionRef.current?.contains(focused)) bar?.focus();
       return document.activeElement === bar;
@@ -1129,22 +1151,10 @@ function Conversation({
       <h2 id={headingId} className="skink-visually-hidden">
         {itemName(item)}
       </h2>
-      {canHandBack && (
-        // Not drawn yet, so it's only for a screen reader.
-        <button
-          type="button"
-          data-testid="hand-back"
-          className="skink-visually-hidden"
-          tabIndex={-1}
-          title="Hand back the page"
-          aria-label="Hand back the page"
-          onClick={() => {
-            // This button goes.
-            sectionRef.current?.querySelector<HTMLElement>(away ? "[data-testid=bar]" : "[data-testid=composer-input]")?.focus();
-            void list.handBack(id);
-          }}
-        />
-      )}
+      <PageLine place={place} narrow={bar} />
+      <span role="status" className="skink-visually-hidden">
+        {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
+      </span>
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (
@@ -1172,7 +1182,7 @@ function Conversation({
           }} onLink={openLink} />
           <div className="skink-item-head">
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
-              {/* The button already says it's working, and a question speaks for itself. */}
+              {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
             {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
@@ -1181,13 +1191,15 @@ function Conversation({
         </div>
       </div>
       <Composer
-        bar={bar ? { up, site: page.before + page.site || page.path, working: busy && state.running === id && item.status !== "waiting", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
+        bar={bar ? { up, site: page.before + page.site || page.path, doing: working ? underWay(view) : "", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
         label="Reply"
         action="Send"
         disabled={disabled || unstarted}
         busy={busy}
-        working={busy && state.running === id && item.status !== "waiting"}
+        working={working}
+        place={place}
         onStop={() => list.stop(id)}
+        onHandBack={canHandBack ? handBack : undefined}
         draft={draft}
         setDraft={setDraft}
         onSend={text => list.run(id, text)}

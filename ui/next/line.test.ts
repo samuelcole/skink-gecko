@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { eased, growing, leaving, looseAt, MARK, mark, MOVE_MS, NOTHING, ROUND_MS, WHOLE, outline } from "./line.ts";
+import { around, eased, looseAt, MARK, mark, matting, meeting, ROUND_MS, unwound } from "./line.ts";
 
 const circles = (d: string) =>
   [...d.matchAll(/M(\S+) (\S+)a(\S+)/g)].map(([, left, y, r]) => ({ x: Number(left) + Number(r), y: Number(y), r: Number(r) }));
@@ -23,65 +23,62 @@ test("a round of the movement starts and ends at rest", () => {
   assert.ok(looseAt(ROUND_MS / 2) > 0.3);
 });
 
-test("it grows out of nothing", () => {
-  assert.equal(mark(growing(0)), "");
-  assert.notEqual(mark(growing(MOVE_MS / 3)), "");
-  assert.equal(growing(MOVE_MS).to, 1);
-});
-
-test("it goes on into the working movement with no pause and no jump", () => {
-  for (let ms = 0; ms < 3000; ms += 16) {
-    const now = growing(ms);
-    const next = growing(ms + 16);
-    const moved = Math.abs(next.from - now.from) + Math.abs(next.to - now.to);
-    assert.ok(moved > 0 || (ms > 0 && Math.abs(looseAt(ms) - 0.34) < 0.001), `still at ${ms} ms`);
-    if (ms > MOVE_MS / 2) assert.ok(moved < 0.1, `jumps at ${ms} ms`);
-  }
-});
-
-test("stopped at any moment, it leaves from where it was and ends as nothing", () => {
-  for (const ms of [20, 100, 250, 1000, 2000, 3999]) {
-    const at = growing(ms);
-    assert.deepEqual(leaving(0, at), at);
-    assert.equal(mark(leaving(MOVE_MS, at)), "");
-  }
-});
-
-test("started again while leaving, it carries on from where it was", () => {
-  const at = leaving(60, growing(1500));
-  assert.deepEqual(growing(0, at), at);
-});
-
 test("it stays inside its square, thinner toward the middle", () => {
-  const all = circles(mark(WHOLE));
+  const all = circles(mark({ from: 0, to: 1 }));
   assert.ok(all.length > 50);
   for (const { x, y, r } of all) {
     for (const v of [x, y]) assert.ok(v - r >= 0 && v + r <= MARK, `${x} ${y} ${r}`);
   }
   assert.ok(all[0].r < all[all.length - 1].r);
-  assert.equal(mark(NOTHING), "");
+  assert.equal(mark({ from: 0, to: 0 }), "");
 });
 
-test("it's one line: the circles always overlap", () => {
-  for (const ms of [120, 300, 2150]) {
-    const all = circles(mark(growing(ms)));
-    for (let i = 1; i < all.length; i++) {
-      assert.ok(Math.hypot(all[i].x - all[i - 1].x, all[i].y - all[i - 1].y) < all[i].r, `gap at ${ms} ms`);
+
+const page = { left: 200, top: 56, right: 900, bottom: 820 };
+const button: [number, number] = [1150, 790];
+const points = (d: string) => [...d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+const length = (d: string) =>
+  d.split("M").slice(1).reduce((sum, one) => {
+    const at = points(`M${one}`);
+    return sum + at.slice(1).reduce((n, p, i) => n + Math.hypot(p[0] - at[i][0], p[1] - at[i][1]), 0);
+  }, 0);
+
+test("what has left the button is around the page, at every moment", () => {
+  for (const narrow of [false, true]) {
+    const all = length(around(1, page, button, narrow));
+    for (const t of [0, 0.1, 0.4, 0.75, 1]) {
+      assert.ok(Math.abs(length(around(t, page, button, narrow)) / all - t) < 0.02, `${t} on the page`);
+      const left = circles(unwound(t, 0).d);
+      assert.equal(left.length > 0, t < 1, `${t} in the button`);
     }
   }
 });
 
-test("the box's line starts as a small spiral in the corner and ends as the whole outline", () => {
-  const span = (d: string) => {
-    const at = [...d.replace(/A[\d.]+ [\d.]+ 0 0 0 /g, "L").matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
-    assert.ok(at.flat().every(Number.isFinite));
-    return [0, 1].flatMap(c => [Math.min(...at.map(p => p[c])), Math.max(...at.map(p => p[c]))].map(Math.round));
-  };
-  const [left, right, top, bottom] = span(outline(0, 358, 48));
-  assert.ok(left > 315 && right <= 358 && top >= 0 && bottom <= 48, `the spiral is at ${[left, right, top, bottom]}`);
-  assert.deepEqual(span(outline(1, 358, 56)), [0, 358, 0, 56]);
-  for (let t = 0; t <= 1; t += 0.05) {
-    const [l, r, a, b] = span(outline(t, 358, 56));
-    assert.ok(l >= -1 && r <= 359 && a >= -1 && b <= 57, `inside the box at ${t}: ${[l, r, a, b]}`);
+test("the spiral's outer end turns toward where the line begins", () => {
+  const whole = circles(mark({ from: 0, to: 1 }));
+  assert.equal(unwound(0, 2).turn, 0, "at rest it's upright");
+  assert.equal(unwound(0, 2).d, mark({ from: 0, to: 1 }));
+  for (const aim of [Math.PI, -Math.PI / 2]) {
+    for (const t of [0.35, 0.6]) {
+      const { d, turn } = unwound(t, aim);
+      const [a, b] = circles(d).slice(-6).filter((_, i) => i === 0 || i === 5);
+      const way = Math.atan2(b.y - a.y, b.x - a.x) + (turn * Math.PI) / 180 - aim;
+      assert.ok(Math.cos(way) > 0.95, `${aim} at ${t}: off by ${way}`);
+    }
   }
+  assert.ok(whole.length > 0);
+});
+
+test("the line begins at the nearest place on the page's edge, and stays off the page", () => {
+  assert.deepEqual(meeting(page, button, false), [904, 790]);
+  assert.deepEqual(points(around(0.2, page, button, false))[0], [904, 790]);
+  // Four pixels off it all the way, around its rounded corners too.
+  for (const [x, y] of points(around(1, page, button, false)).filter(([, y]) => y < 820)) {
+    const [dx, dy] = [Math.max(210 - x, x - 890, 0), Math.max(66 - y, 0)];
+    assert.ok(Math.abs(Math.hypot(dx, dy) - 14) < 0.02, `${x} ${y}`);
+  }
+  const phone = { left: 0, top: 0, right: 390, bottom: 700 };
+  assert.deepEqual(meeting(phone, [360, 730], true), [360, 697]);
+  for (const [x, y] of points(around(1, phone, [360, 730], true))) assert.ok(x >= 2.99 && x <= 387.01 && y >= 2.99 && y <= 697.01, `${x} ${y}`);
+  assert.equal(matting(0, phone), "", "the page is edge to edge while it's yours");
 });

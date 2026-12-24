@@ -2,15 +2,19 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Skink's one line. While Skink works it's a small spiral inside the button
-// that stops it: it grows out of a point, breathes, and goes back into the
-// point. Plain functions of time, so the drawing can be tested without a
-// window; WorkButton.tsx puts it on screen.
+// Skink's one line. There's only ever one, it is Skink, and where it is says
+// where Skink is: a small spiral in the reply's button, or around the page
+// while Skink has it. On its way it's one length shared between the two: what
+// has left the button is around the page. Plain functions, so the drawing can
+// be tested without a window; SkinkLine.tsx puts it on screen.
 
 /** One round of the working movement, which starts and ends at rest. */
 export const ROUND_MS = 4000;
 /** The new UI's one timing: cubic-bezier(.3, .7, .2, 1), in 300 ms. */
 export const MOVE_MS = 300;
+/** The line's move between the button and the page: slower than the rest, so
+ * the two halves are seen as one. */
+export const HAND_MS = 500;
 /** How much of the inner end lets go at the far point of a round. */
 const LOOSE = 0.34;
 /** The button's drawing is this many units square. */
@@ -46,25 +50,6 @@ export interface Part {
   from: number;
   to: number;
 }
-export const NOTHING: Part = { from: 0, to: 0 };
-export const WHOLE: Part = { from: 0, to: 1 };
-
-/** `ms` after Skink started: out of a point, and straight on into the
- * movement, which begins while the line is still growing. */
-export function growing(ms: number, start: Part = NOTHING): Part {
-  const grown = eased(ms / MOVE_MS);
-  return {
-    from: start.from * (1 - grown) + (ms > MOVE_MS / 2 ? looseAt(ms - MOVE_MS / 2) : 0),
-    to: mix(start.to, 1, grown),
-  };
-}
-
-/** `ms` after Skink stopped: back into the point, from wherever it was. */
-export function leaving(ms: number, start: Part): Part {
-  const left = 1 - eased(ms / MOVE_MS);
-  return { from: start.from * left, to: start.to * left };
-}
-
 // The spiral's shape: points placed by eye on a 100 by 100 square, from the
 // middle outward, then the turning evened out as a practiced hand would.
 const SHAPE = (() => {
@@ -171,123 +156,84 @@ const soft = (v: number) => {
   return x * x * (3 - 2 * x);
 };
 
-/** The reply box's corners, and the weight of its line. */
-const CORNER = 12;
-const THICK = 1.5;
-/** How big the bar's spiral is, and how far its middle is from the corner. */
-const SPIRAL = 32;
-const INSET = 24;
+/** The spiral with `t` of it gone to the page, outer end first. `turn`, in
+ * degrees around its middle, keeps its outer end pointing the way of `aim`
+ * (in radians), as a reel turns while it's unwound. */
+export function unwound(t: number, aim: number, loose = 0): { d: string; turn: number } {
+  const to = 1 - clamp(t);
+  const { headings } = SHAPE;
+  const last = headings[headings.length - 1];
+  const off = Math.atan2(Math.sin(aim - last), Math.cos(aim - last));
+  const turn = last - headings[Math.round(to * (headings.length - 1))] + off * soft(t / 0.3);
+  return { d: mark({ from: Math.min(loose, to), to }), turn: (turn * 180) / Math.PI };
+}
 
-/** The same line around a box `w` by `h`: at 0 it's the spiral in the bottom
- * right corner, at 1 the box's whole outline. In between, its two ends set
- * off around the box in opposite directions and meet on the top edge.
- * `loose` is how much of the inner end has let go, while Skink works. */
-export function outline(t: number, w: number, h: number, loose = 0): string {
-  const scale = SPIRAL / MARK;
-  const n = (v: number) => v.toFixed(2);
-  const half = THICK / 2;
-  const [left, top, right, bottom] = [half, half, w - half, h - half];
-  const c = CORNER - half;
-  const corner = (c * Math.PI) / 2;
-  const settle = soft(t / 0.35);
-  const end = POINTS[STEPS];
-  const x = w - INSET + (end[0] - MARK / 2) * scale;
-  const y = mix(h - INSET + (end[1] - MARK / 2) * scale, bottom, settle);
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+type Point = [number, number];
 
-  // Once around the box, from where the spiral's outer end meets its bottom.
-  const arc = (cx: number, cy: number, from: number) =>
-    Array.from({ length: 25 }, (_, i) => {
-      const a = ((from + i * 3.75) * Math.PI) / 180;
-      return [cx + c * Math.cos(a), cy + c * Math.sin(a)];
-    });
-  const way = [
-    [x, bottom],
-    ...arc(left + c, bottom - c, 90),
-    ...arc(left + c, top + c, 180),
-    ...arc(right - c, top + c, 270),
-    ...arc(right - c, bottom - c, 0),
-    [x, bottom],
-  ];
-  const s = (v: number[]) => `${n(v[0])} ${n(v[1])}`;
-  if (t >= 1) {
-    // Closed: two rings, so there's no beginning and no end.
-    const loop = way.slice(1, -1);
-    const ring = (side: number) =>
-      loop.map((v, i) => {
-        const a = loop[(i + loop.length - 1) % loop.length];
-        const e = loop[(i + 1) % loop.length];
-        const d = Math.hypot(e[0] - a[0], e[1] - a[1]);
-        return s([v[0] - ((side * (e[1] - a[1])) / d) * half, v[1] + ((side * (e[0] - a[0])) / d) * half]);
-      });
-    return `M${ring(1).join("L")}ZM${ring(-1).reverse().join("L")}Z`;
-  }
-  const far = [0];
-  for (let i = 1; i < way.length; i++) far.push(far[i - 1] + Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]));
-  const all = far[far.length - 1];
-  const flat = right - c - x;
-  const side = bottom - top - 2 * c;
-  const meet = flat + 2 * corner + side + 60; // where the ends touch, from the inner one's side
-  const part = (from: number, to: number) => {
-    const at = (v: number) => {
-      let i = 1;
-      while (i < far.length - 1 && far[i] < v) i++;
-      const k = (v - far[i - 1]) / (far[i] - far[i - 1] || 1);
-      return [0, 1].map(j => mix(way[i - 1][j], way[i][j], k));
-    };
-    return [at(from), ...way.filter((_, i) => far[i] > from + 0.01 && far[i] < to - 0.01), at(to)];
-  };
+/** In a narrow window the page's outer edge is covered this far while Skink
+ * has it, so there's room for the line. */
+const MAT = 6;
+const MAT_CORNER = 16;
+/** In a wide window there's room beside the page already. */
+const GAP = 4;
+const PAGE_CORNER = 10;
 
-  // The inner side: its curl opens while it runs up the box.
-  const rest = SHAPE.step * scale * STEPS;
-  const run = meet - 26;
-  const short = (all - meet) * (1 - t);
-  const long = t > 0 ? meet - run * Math.tanh(short / run) + (rest - 26) * (1 - soft(t / 0.7)) : rest;
-  const open = soft(t / 0.85);
-  const bend = (v: number) =>
-    v < flat ? 0
-    : v < flat + corner ? (v - flat) / c
-    : v < flat + corner + side ? Math.PI / 2
-    : Math.min(Math.PI, Math.PI / 2 + (v - flat - corner - side) / c);
-  let line: number[][];
-  let along: number[];
-  if (open >= 1) {
-    line = part(all - long, all);
-    along = line.map(() => 1);
-  } else {
-    const last = SHAPE.headings[STEPS - 1];
-    const lean = mix(last, 3 * Math.PI, settle);
-    const first = Math.round(clamp(loose * (1 - soft(t / 0.5))) * STEPS);
-    const step = long / STEPS;
-    let p = [x, y];
-    line = [p];
-    for (let i = STEPS - 1; i >= first; i--) {
-      const a = lean + (SHAPE.headings[i] - last) * (1 - open) - bend((STEPS - i - 0.5) * step) * open;
-      p = [p[0] - step * Math.cos(a), p[1] - step * Math.sin(a)];
-      line.unshift(p);
-    }
-    along = line.map((_, i) => (first + i) / STEPS);
-  }
-  // The outer side, already laid along the box.
-  if (t > 0) {
-    for (const v of part(0, (all - meet) * t).slice(1)) {
-      line.push([v[0], v[1] + (v[1] > bottom - 0.01 ? y - bottom : 0)]);
-      along.push(1);
-    }
-  }
-  const even = soft(t / 0.6);
-  const wide = (u: number) => mix(((5.2 + 4.6 * u ** 0.85) * 1.08 * SPIRAL) / 100, THICK, even) / 2;
-  const one: string[] = [];
-  const other: string[] = [];
-  line.forEach((v, i) => {
-    const a = line[Math.max(0, i - 1)];
-    const e = line[Math.min(line.length - 1, i + 1)];
-    const d = Math.hypot(e[0] - a[0], e[1] - a[1]) || 1;
-    const r = wide(along[i]);
-    const [nx, ny] = [(-(e[1] - a[1]) / d) * r, ((e[0] - a[0]) / d) * r];
-    one.push(s([v[0] + nx, v[1] + ny]));
-    other.push(s([v[0] - nx, v[1] - ny]));
+const arc = (x: number, y: number, r: number, from: number): Point[] =>
+  Array.from({ length: 17 }, (_, i) => {
+    const a = ((from + (i * 90) / 16) * Math.PI) / 180;
+    return [x + r * Math.cos(a), y + r * Math.sin(a)];
   });
-  const tip = (u: number) => `A${n(wide(u))} ${n(wide(u))} 0 0 0 `;
-  other.reverse();
-  return `M${one.join("L")}${tip(along[along.length - 1])}${other.join("L")}${tip(along[0])}${one[0]}Z`;
+
+/** Where on the page's edge the line begins: the nearest place to the button. */
+export function meeting(page: Box, [x, y]: Point, narrow: boolean): Point {
+  if (!narrow) return [page.right + GAP, Math.min(page.bottom, Math.max(page.top + PAGE_CORNER, y))];
+  const corner = MAT_CORNER + MAT / 2;
+  return [Math.min(page.right - corner, Math.max(page.left + corner, x)), page.bottom - MAT / 2];
+}
+
+/** The line around the page, `t` of the way: both ways from where it begins.
+ * A wide window's page runs off the bottom, and so does the line. In a narrow
+ * one its ends meet. */
+export function around(t: number, page: Box, button: Point, narrow: boolean): string {
+  if (t <= 0) return "";
+  const m = narrow ? MAT / 2 : -GAP;
+  const [l, u, r, b] = [page.left + m, page.top + m, page.right - m, page.bottom - (narrow ? m : 0)];
+  const q = narrow ? MAT_CORNER - m : PAGE_CORNER + GAP;
+  const start = meeting(page, button, narrow);
+  const over = [...arc(r - q, u + q, q, 270).reverse(), ...arc(l + q, u + q, q, 180).reverse()];
+  if (!narrow) return cut([start, ...over, [l, b]], t) + cut([start, [r, b]], t);
+  const loop: Point[] = [start, ...arc(r - q, b - q, q, 0).reverse(), ...over, ...arc(l + q, b - q, q, 90).reverse(), start];
+  return t >= 1 ? `${cut(loop, 1)}Z` : cut(loop, t / 2) + cut([...loop].reverse(), t / 2);
+}
+
+/** The first `part` of the way along these points. */
+function cut(points: Point[], part: number): string {
+  const steps = points.slice(1).map((p, i) => Math.hypot(p[0] - points[i][0], p[1] - points[i][1]));
+  let left = steps.reduce((sum, step) => sum + step, 0) * part;
+  const line = [points[0]];
+  for (let i = 0; i < steps.length && left > 0; i++) {
+    const k = Math.min(1, left / (steps[i] || 1));
+    line.push([mix(points[i][0], points[i + 1][0], k), mix(points[i][1], points[i + 1][1], k)]);
+    left -= steps[i];
+  }
+  return `M${line.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}`;
+}
+
+/** What covers the page's outer edge in a narrow window, like the mat around a
+ * print. The page itself doesn't move or change size. Drawn even-odd. */
+export function matting(t: number, { left, top, right, bottom }: Box): string {
+  if (t <= 0) return "";
+  const m = MAT * t;
+  const q = MAT_CORNER * t;
+  const inner = [
+    ...arc(right - m - q, top + m + q, q, 270), ...arc(right - m - q, bottom - m - q, q, 0),
+    ...arc(left + m + q, bottom - m - q, q, 90), ...arc(left + m + q, top + m + q, q, 180),
+  ];
+  return `M${left} ${top}H${right}V${bottom}H${left}ZM${inner.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}Z`;
 }

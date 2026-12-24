@@ -248,65 +248,86 @@
   opacity: 1;
 }
 
-/* --- The one button that sends, then says Skink works, then stops it ---- */
+/* --- The one button at the end of the reply, with Skink's spiral ------- */
 
+/* Its right end and the spiral never move. It opens to the left for a word. */
 .skink-pane-root .skink-work {
+  --spiral: 14px;
+  --inset: 11px;
   position: relative;
   flex: none;
-  display: grid;
-  grid-template-columns: 14px 1fr;
-  gap: 6px;
-  align-items: center;
-  width: 92px;
+  width: calc(var(--spiral) + 2 * var(--inset));
   height: 26px;
-  padding: 0 10px;
-  background: var(--fill);
-  color: var(--ink);
+  background: transparent;
   font-weight: 600;
-  opacity: 0;
-  visibility: hidden;
-  transition: background var(--move), opacity var(--move), visibility var(--move);
+  overflow: hidden;
+  transition: width var(--move), background var(--move), color var(--move);
 }
 
-.skink-pane-root .skink-work[data-shown] {
-  opacity: 1;
-  visibility: visible;
+.skink-pane-root .skink-work:is([data-does="send"], [data-does="stop"]) {
+  width: calc(var(--spiral) + 2 * var(--inset) + 42px);
 }
 
-.skink-pane-root .skink-work[data-working] {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]) {
   background: color-mix(in srgb, var(--ink) 13%, var(--reply));
 }
 
-.skink-pane-root .skink-work:hover:enabled {
-  background: color-mix(in srgb, var(--fill) 90%, var(--mat));
-}
-
-.skink-pane-root .skink-work[data-working]:hover {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]):hover {
   background: color-mix(in srgb, var(--ink) 20%, var(--reply));
 }
 
+.skink-pane-root .skink-work[data-does="send"] {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.skink-pane-root .skink-work[data-does="send"]:hover {
+  background: color-mix(in srgb, var(--fill) 90%, var(--mat));
+}
+
+.skink-work-mark {
+  position: absolute;
+  right: var(--inset);
+  top: calc(50% - var(--spiral) / 2);
+  width: var(--spiral);
+  height: var(--spiral);
+}
+
+/* The square for Stop, in the place the spiral has left. */
+.skink-work-mark::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: 2.5px;
+  background: currentColor;
+  opacity: var(--gone, 0);
+}
+
 .skink-line {
-  width: 14px;
-  height: 14px;
+  display: block;
+  width: 100%;
+  height: 100%;
   fill: currentColor;
   overflow: visible;
 }
 
-/* In the middle of the button, and beside the line while there is one. */
 .skink-work-words {
+  position: absolute;
+  right: calc(var(--inset) + var(--spiral) + 8px);
+  top: 0;
+  bottom: 0;
   display: grid;
-  text-align: center;
-  translate: -10px 0;
-  transition: translate var(--move);
-}
-
-.skink-work[data-line] .skink-work-words {
-  translate: 0 0;
+  align-items: center;
+  text-align: end;
 }
 
 .skink-work-words > span {
   grid-area: 1 / 1;
   opacity: 0;
+}
+
+.skink-work-words > span[data-on] {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -319,12 +340,28 @@
   }
 }
 
-.skink-work-words > span:first-child {
-  color: var(--on-fill);
+/* The same line, around the page while Skink has it. */
+.skink-page-line {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.skink-work-words > span[data-on] {
-  opacity: 1;
+.skink-page-line:not([data-on]) {
+  display: none;
+}
+
+.skink-page-mat {
+  fill: var(--mat);
+  stroke: none;
 }
 
 /* --- What's next? ------------------------------------------------------ */
@@ -1776,22 +1813,15 @@
     }
 
     & .skink-work {
-      grid-template-columns: 18px 1fr;
-      gap: 8px;
-      width: 118px;
+      --spiral: 18px;
+      --inset: 15px;
       height: 44px;
-      padding: 0 12px;
       border-radius: 8px;
       font-size: 15px;
     }
 
-    & .skink-work .skink-line {
-      width: 18px;
-      height: 18px;
-    }
-
-    & .skink-work:not([data-line]) .skink-work-words {
-      translate: -13px 0;
+    & .skink-work:is([data-does="send"], [data-does="stop"]) {
+      width: calc(var(--spiral) + 2 * var(--inset) + 48px);
     }
 
     & .skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
@@ -1907,13 +1937,13 @@
       & [data-testid="composer"] {
         position: relative;
         min-height: 56px;
-        box-shadow: none;
-        transition: min-height var(--move), background var(--move);
+        /* The button's room: the site and the words beside it end before it. */
+        --button: 60px;
+        transition: min-height var(--move), background var(--move), box-shadow var(--move);
       }
 
-      & [data-testid="composer"]:has(textarea:focus-visible) {
-        box-shadow: none;
-        outline: none;
+      & [data-testid="composer"]:has([data-does="send"], [data-does="stop"]) {
+        --button: 108px;
       }
 
       & .skink-field {
@@ -1924,8 +1954,8 @@
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
 
-      & .skink-field:has(~ .skink-composer-buttons [data-shown]) {
-        margin-inline-end: 132px;
+      & .skink-field {
+        margin-inline-end: 116px;
       }
 
       & [data-testid="composer-done"] {
@@ -1933,9 +1963,12 @@
       }
 
       & .skink-composer-buttons {
+        /* The same place in the bar as in the open box, and over the button
+           that opens it: its end never does that. */
         position: absolute;
-        right: 6px;
-        bottom: 6px;
+        z-index: 2;
+        right: 4px;
+        bottom: 4px;
         padding: 0;
       }
     }
@@ -1955,6 +1988,7 @@
       & [data-testid="composer"] {
         min-height: 48px;
         background: transparent;
+        box-shadow: none;
       }
 
       & .skink-field {
@@ -1965,11 +1999,6 @@
         visibility: hidden;
         transition: max-height var(--move), margin var(--move), opacity var(--move), visibility var(--move);
       }
-
-      & .skink-work {
-        opacity: 0;
-        visibility: hidden;
-      }
     }
   }
 }
@@ -1978,7 +2007,7 @@
 .skink-bar-note {
   position: absolute;
   left: 12px;
-  right: 60px;
+  right: calc(var(--button) + 20px);
   overflow: hidden;
   font-size: 13px;
   line-height: 18px;
@@ -2015,48 +2044,12 @@
   color: var(--needs-you);
 }
 
-/* Working is the line's movement. In words only when it can't move. */
-.skink-bar-still {
+.skink-bar-doing {
   font: 13px / 18px var(--sans);
   color: var(--quiet);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .skink-bar-still {
-    display: none;
-  }
-
-  [data-bar="away"] .skink-bar-site:has(+ .skink-bar-note > .skink-bar-still) {
-    top: 15px;
-  }
-}
-
-.skink-outline {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-  fill: var(--ink);
-  transition: fill var(--move);
-}
-
-[data-bar="up"] .skink-outline {
-  fill: var(--field-line);
-}
-
-[data-bar="up"] :has(textarea:focus-visible) > .skink-outline {
-  fill: var(--focus);
-  stroke: var(--focus);
-  stroke-width: 0.6;
-}
-
-[data-bar="away"] .skink-bar-note[data-news="asks"] ~ .skink-outline {
-  fill: var(--needs-you);
-}
-
-/* All of the bar opens it. The spiral only shows where. */
+/* All of the bar but its end opens it. */
 .skink-pane-root .skink-bar-open {
   position: absolute;
   z-index: 1;
@@ -2075,8 +2068,8 @@
 
 .skink-bar-dot {
   position: absolute;
-  right: 1px;
-  top: 1px;
+  right: calc(var(--button) + 4px);
+  top: calc(50% - 5px);
   border: 5px solid var(--ink);
   border-radius: 50%;
   box-shadow: 0 0 0 2px var(--mat);
