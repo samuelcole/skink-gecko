@@ -636,8 +636,8 @@ export function connect(window) {
     return { text: `Not done: the user is using the page themselves. They ${did} on ${use.url || "the page"} ` +
       `${seconds < 2 ? "just now" : seconds + " seconds ago"}, so it's theirs until they write again. ` +
       "Don't try this again, and don't open, highlight or change a page in this answer. You can still read the page and search. " +
-      "Answer from what you already have, and tell the user why you stopped, for example: " +
-      "\"You're using this page, so Skink stopped opening others. Say \u201Cgo on\u201D for more.\"", isError: true,
+      "Answer from what you already have, and name anything you haven't checked yet. Don't explain why you stopped: " +
+      "the user is told right after your answer.", isError: true,
       structuredContent: { skink: "page_in_use" } }; // for skink-agent, which words the step
   }
 
