@@ -8753,7 +8753,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
         self.answer_question(m, True, "Share this conversation?", "Replies may include things Skink remembered.",
-                             "Your other chats aren’t sent, but Skink may send things it remembers from them that fit what you ask. Credentials stay private.")
+                             "Your other chats aren’t sent, but Skink may send things it remembers from them that fit what you ask. Your sign-ins stay private.")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
         self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
         self.assertEqual(len(server.requests), 1)
