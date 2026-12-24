@@ -71,10 +71,10 @@ const LocalAddresses = {
   names: new WeakMap(), // browser -> each name the person gave, and whether it led here at first
   passed: new WeakMap(), // browser -> the local sites it has shown, but for those a page went to by itself
 
-  /** Before Skink opens `href`. `given`: the person gave that address. */
+  /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
   opening(browser, href, given) {
     this.start();
-    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false });
+    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
   },
   /** "local", "name" for one that no public site can have, or false. */
   refused(browser) {
@@ -121,16 +121,13 @@ const LocalAddresses = {
     const { acted } = this.loads.get(browser) ?? {};
     return !!marked && (!acted || SkinkAgent.pressedAt.get(browser) > acted);
   },
-  // The person goes back, forward or reloads. That much is theirs: Firefox marks
-  // going back and forward as such. It gets no pass of its own, since the page on
-  // show could use that first, as when the person then stays after all.
+  // The person goes back, forward or reloads. That much is theirs, and marked as
+  // such. It gets no pass of its own, since the page on show could use that
+  // first, as when the person then stays after all.
   moving(browser) {
-    const load = this.loads.get(browser), now = browser.currentURI;
-    if (!load) return;
-    this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
-    // A page brought back whole made no request that would have told of it, and
-    // may be reloaded.
-    if (/^https?$/.test(now?.scheme) && this.wasShown(browser, now)) this.shown.set(browser, now.asciiHostPort);
+    const load = this.loads.get(browser);
+    if (load) this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
+    SkinkAgent.pressedAt.set(browser, Date.now()); // choosing it is a press, however the menu was opened
   },
   /** The person opened something there. */
   release(browser) {

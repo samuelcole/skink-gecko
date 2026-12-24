@@ -5453,7 +5453,7 @@ class UINext(unittest.TestCase):
                     slow.wait(30)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
-                if path == "/slow":  # so that going back asks for it again
+                if path in ("/slow", "/secret"):  # so that going back asks for it again
                     self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body.encode())
@@ -5594,6 +5594,7 @@ class UINext(unittest.TestCase):
             m.execute_script("""
                 document.getElementById("contentAreaContextMenu").replaceChildren();  // what's left of the last one
                 const at = window.skinkPaneHost.selected().getBoundingClientRect();
+                // Without a press on the page, which would let it go there for five seconds.
                 window.synthesizeMouseEvent("contextmenu", at.left + 200, at.top + 200, {button: 2, clickCount: 1}, {});
             """)
             self.wait(lambda: m.execute_script("""
@@ -5669,6 +5670,17 @@ class UINext(unittest.TestCase):
                 const page = window.skinkPaneHost.selected();
                 return SkinkAgent.localAddresses.wasShown?.(page, page.currentURI) ?? true;
             """))
+            # Skink's next page fails, so it goes back to the one before: not there.
+            with socket.socket() as closed:
+                closed.bind(("127.0.0.1", 0))
+                dead = here(closed.getsockname()[1])
+            used.unlink(missing_ok=True)
+            asked.clear()
+            self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([go(dead, True)]) + Keys.ENTER)
+            self.wait(lambda: done(1), "the page that fails", timeout=60)
+            time.sleep(2)
+            self.assertTrue(json.loads(used.read_text())["failed"])
+            self.assertNotIn((two, "/secret"), asked)
 
         with self.subTest("Skink's acts"):
             # What Skink does on a page the person opened is Skink's, though Firefox
