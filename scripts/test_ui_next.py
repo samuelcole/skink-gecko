@@ -4216,8 +4216,9 @@ class UINext(unittest.TestCase):
     def test_go_looks_like_send(self):
         """The list's own Go button (add-send) is the same kind of control
         as a conversation's Send (composer-send): the same fill, ink, weight
-        and corners, at rest and on hover, the same focus ring, and out of
-        sight with nothing to send. Their sizes differ, and Send's words are
+        and corners, at rest and on hover, and out of sight with nothing to
+        send. Both show the keyboard, Send with a ring inside it, because
+        Skink's line goes round it. Their sizes differ, and Send's words are
         inside it, because it's also Working and Stop. Not checked: held
         down, where only Go gets lighter still."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -4277,8 +4278,9 @@ class UINext(unittest.TestCase):
                     break
             self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), name)
             rings.append(settled(sel)["ring"])
-        self.assertEqual(rings[0], rings[1], "the focus ring")
-        self.assertNotEqual(rings[0], rest["ring"], "the ring shows")
+        for ring, inside in zip(rings, (False, True)):
+            self.assertTrue(ring.startswith("solid 2px"), "the ring shows")
+            self.assertEqual(ring.endswith(" -5px"), inside, ring)
 
         # With both boxes empty there's nothing to send, and neither shows.
         m.execute_script("""
