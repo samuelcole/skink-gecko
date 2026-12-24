@@ -54,6 +54,13 @@ test("what has left the button is around the page, at every moment", () => {
   }
 });
 
+test("some of the spiral is left until the last of it has gone, however loose it was", () => {
+  for (const loose of [0.3, 0.6, 0.8]) {
+    for (const t of [0.3, 0.6, 0.9]) assert.ok(circles(unwound(t, 0, loose).d).length > 0, `${loose} loose at ${t}`);
+    assert.equal(unwound(1, 0, loose).d, "");
+  }
+});
+
 test("the spiral's outer end turns toward where the line begins", () => {
   const whole = circles(mark({ from: 0, to: 1 }));
   assert.equal(unwound(0, 2).turn, 0, "at rest it's upright");

@@ -165,7 +165,7 @@ export function unwound(t: number, aim: number, loose = 0): { d: string; turn: n
   const last = headings[headings.length - 1];
   const off = Math.atan2(Math.sin(aim - last), Math.cos(aim - last));
   const turn = last - headings[Math.round(to * (headings.length - 1))] + off * soft(t / 0.3);
-  return { d: mark({ from: Math.min(loose, to), to }), turn: (turn * 180) / Math.PI };
+  return { d: mark({ from: clamp(loose) * to, to }), turn: (turn * 180) / Math.PI };
 }
 
 export interface Box {
