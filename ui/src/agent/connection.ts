@@ -452,6 +452,11 @@ export class AcpClient {
     };
   }
 
+  /** Nothing sent from now on reaches the agent. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
   #send(method: string, params?: unknown): number {
     const id = ++this.#nextId;
     this.#transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
