@@ -28,8 +28,10 @@ import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
-import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
+import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
+import { Settings } from "./settings.ts";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
 import { initialTaskView, takingUp } from "../src/agent/task.ts";
@@ -38,22 +40,24 @@ import { initialTaskView, takingUp } from "../src/agent/task.ts";
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
 // own (a host-given refusal the person can act on, e.g. a sign-in problem);
 // boot.ts's own doc comment on onPhase says which is which.
-const CANT_START = "Skink couldn’t start. Quit Skink and open it again. If that keeps happening, install Skink again.";
+const CANT_START = "Skink’s AI couldn’t start, so your tasks can’t run yet.";
+const STILL_CANT = "Skink’s AI still can’t start. Download Skink again from meetskink.com. Your list will still be here.";
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 /** Either of those in the one short line a bar has. Opened, it says it in full. */
 const STOPPED = "Skink stopped. Reopen it.";
 
-function phaseMessage(phase: ConnectionPhase, message: string | undefined): string {
+function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries: number): string {
   switch (phase) {
     // Nothing in words: the list and the box are already on screen, and a
     // blank status line for the brief moment this takes would only flash.
     case "connecting":
+      return tries ? "Starting Skink’s AI…" : "";
     case "ready":
       return "";
     case "closed":
       return CLOSED;
     case "unavailable":
-      return message || CANT_START;
+      return message || (tries ? STILL_CANT : CANT_START);
   }
 }
 
@@ -124,6 +128,12 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
+  // How often the person has pressed Try again since it last started, or since they chose a model or signed out.
+  const [tries, setTries] = useState(0);
+  const tryAgain = () => {
+    setTries(count => count + 1);
+    setBoots(count => count + 1);
+  };
   const [model, setModel] = useState("");
   const [missing, setMissing] = useState(false);
   // An agent that started with an online model can't use memory, even after a
@@ -164,16 +174,32 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       closedRef.current?.chose(number);
       heldRef.current.push(...(closedRef.current?.release() ?? []));
       closedRef.current = undefined;
+      setTries(0);
       setBoots(count => count + 1);
     }
   }));
-  // The menu bar's Settings: where the AI runs is all there is to set. Before
-  // boot below, which asks for what a window was opened for.
+  const [settings] = useState(() => new Settings({
+    accounts: () => wire.page.accounts(),
+    signOut: ({ provider, id }) => wire.page.signOut(provider, id),
+    isDefaultBrowser: () => wire.page.isDefaultBrowser(),
+    makeDefaultBrowser: () => wire.page.makeDefaultBrowser(),
+    lost() {
+      // The list still works without an AI, so an agent starts for it.
+      setModel("");
+      setTries(0);
+      setBoots(count => count + 1);
+    },
+    ask: () => choice.change(),
+  }));
+  // The menu bar's Settings. A question about the AI that's already up stays,
+  // with what was typed in it. Before boot below, which asks for what a
+  // window was opened for.
   useEffect(() => wire.app.onSetView(view => {
-    if (view === "settings") choice.change();
-  }), [wire, choice]);
+    if (view === "settings" && !choice.getSnapshot().asking) settings.open();
+  }), [wire, choice, settings]);
   const [phase, setPhaseState] = useState<ConnectionPhase>("connecting");
   const [phaseMessageText, setPhaseMessageText] = useState<string | undefined>(undefined);
+  const [signIn, setSignIn] = useState<SignIn | null>(null);
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
@@ -184,9 +210,11 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const reopen = openRef.current;
     let shown = false;
     const handle = boot(wire, {
-      onPhase(nextPhase, message) {
+      onPhase(nextPhase, message, needed) {
         setPhaseState(nextPhase);
         setPhaseMessageText(message);
+        setSignIn(needed ?? null);
+        if (nextPhase === "ready") setTries(0);
         if (nextPhase === "closed") {
           // What waits for the answer about a model can still get one, and
           // then runs on another agent. Nothing else will start now.
@@ -264,7 +292,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     };
   }, [boots]);
 
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, agent, choice, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, signIn, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1097,10 +1125,10 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
     <li ref={rowRef} data-row={`s:${id}`} data-testid="suggestion" className="skink-suggestion">
       <fieldset disabled={disabled}>
         <legend className="skink-visually-hidden">Suggestion: {name}</legend>
-        <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} onClick={() => settle(() => list.accept(id))}>
+        <button type="button" data-testid="suggestion-accept" aria-label={`Start: ${name}`} aria-describedby={reason ? `reason-${id}` : undefined} onClick={() => settle(() => list.accept(id))}>
           <span data-testid="suggestion-name">{name}</span>
           {reason && (
-            <small data-testid="suggestion-reason" className="skink-item-note">
+            <small id={`reason-${id}`} data-testid="suggestion-reason" className="skink-item-note">
               {reason}
             </small>
           )}
@@ -1758,8 +1786,22 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, agent, choice, model, link, permissionRequest, setPermissionRequest, replaceAgent } = useShell(wire, cwd);
+  const { phase, phaseMessageText, signIn, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, replaceAgent, tries, tryAgain } = useShell(wire, cwd);
   const ready = phase === "ready";
+  const trying = phase === "connecting" && tries > 0;
+  const said = phaseMessage(phase, phaseMessageText, tries);
+  // The button goes once it has worked, and the keyboard with it.
+  const retryRef = useRef<HTMLButtonElement | null>(null);
+  const retried = useRef(false);
+  useLayoutEffect(() => {
+    const now = document.activeElement;
+    // With the button gone, nothing has it: null, as this window has no body.
+    const nowhere = !now || now === document.documentElement;
+    if (ready && retried.current && nowhere) {
+      document.querySelector<HTMLElement>("[data-testid=add-input]")?.focus();
+    }
+    retried.current = nowhere ? retried.current && phase === "connecting" : now === retryRef.current;
+  });
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
@@ -1789,7 +1831,8 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) setFresh(count => (count ?? 0) + 1);
+      // Settings and the question about the AI cover the box.
+      if (!event.repeat && !document.querySelector("dialog:modal")) setFresh(count => (count ?? 0) + 1);
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -1802,9 +1845,28 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         data-testid="agent-status"
         role="status"
         data-state={phase}
+        data-trying={trying || undefined}
         className={ready ? "skink-visually-hidden" : "skink-status"}
       >
-        {phaseMessage(phase, phaseMessageText)}
+        {said}
+        {signIn && (
+          <>
+            {" "}
+            <button ref={retryRef} type="button" className="skink-plain" data-testid="agent-sign-in" aria-disabled={choosing.working !== null} onClick={() => choice.change(signIn)}>
+              Sign in again
+            </button>
+          </>
+        )}
+        {/* With words of the host's own, starting again isn't what helps. */}
+        {(trying || (phase === "unavailable" && !phaseMessageText)) && (
+          <>
+            {" "}
+            {/* Not disabled while it tries: that would lose the keyboard. */}
+            <button ref={retryRef} type="button" className="skink-plain" data-testid="agent-retry" aria-disabled={trying} onClick={() => trying || tryAgain()}>
+              Try again
+            </button>
+          </>
+        )}
       </p>
       {link && (
         <p data-testid="incoming-link" className="skink-incoming-link">
@@ -1812,7 +1874,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         </p>
       )}
       <WaitingNote value={waitingNote(choosing)}>
-        <Trouble value={phaseMessage(phase, phaseMessageText)}>
+        <Trouble value={trying ? "" : said}>
           <ListScreen
             agent={agent}
             choice={choice}
@@ -1831,6 +1893,15 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           />
         </Trouble>
       </WaitingNote>
+      <SettingsScreen
+        settings={settings}
+        ai={model.split(" · ")[0]}
+        busy={choosing.working !== null}
+        change={() => {
+          settings.close();
+          choice.change();
+        }}
+      />
       <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
