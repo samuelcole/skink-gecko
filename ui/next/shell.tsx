@@ -1629,7 +1629,7 @@ function Conversation({
                 {elsewhere && <span className="skink-visually-hidden">{elsewhere === "asks" ? ", another task needs your answer" : ", another task is ready"}</span>}
               </button>
               {bar && (
-                <button type="button" data-testid="earlier" disabled={view.turns.length < 2} onClick={() => setEarlier(!earlier)}>
+                <button type="button" data-testid="earlier" data-widest="Show earlier" disabled={view.turns.length < 2} onClick={() => setEarlier(!earlier)}>
                   {earlier ? "Hide earlier" : "Show earlier"}
                 </button>
               )}

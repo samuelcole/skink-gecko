@@ -2600,6 +2600,15 @@
         visibility: hidden;
       }
 
+      /* As wide with either of its words, so nothing in the row moves. */
+      & [data-widest]::after {
+        content: attr(data-widest);
+        display: block;
+        height: 0;
+        overflow: hidden;
+        visibility: hidden;
+      }
+
       & [data-news]::after {
         content: "";
         display: inline-block;

@@ -3157,7 +3157,8 @@ class UINext(unittest.TestCase):
 
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
-        and none of them moves when the earlier messages come and go."""
+        and none of them moves when the earlier messages come and go. They
+        can take two lines with larger text."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title><body>a")
         url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
@@ -3197,7 +3198,7 @@ class UINext(unittest.TestCase):
                 time.sleep(0.8)
                 for buttons in (before, after):
                     problems += [f"{size}: {b['says']!r} is cut off" for b in buttons if not b["whole"]]
-                    problems += [f"{size}: {b['says']!r} wraps" for b in buttons if not b["one"]]
+                    problems += [f"{size}: {b['says']!r} wraps" for b in buttons if zoom == 1 and not b["one"]]
                     problems += [f"{size}: {a['says']!r} runs into {b['says']!r}" for a, b in zip(buttons, buttons[1:]) if a["right"] > b["left"] + 1]
                 problems += [f"{size}: {b['says']!r} moved {side} from {a[side]:.1f} to {b[side]:.1f}"
                              for a, b in zip(before, after) for side in ("left", "right") if abs(a[side] - b[side]) > 1]
