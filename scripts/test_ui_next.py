@@ -7986,6 +7986,7 @@ class UINext(unittest.TestCase):
         self.open_task(m, "Name a flower")
         self.assertEqual(self.boxes(m), ["buy my son", "a half"])
         self.wait(lambda: self.asked(m) == ["Name a flower", "And a tree", "And a bird"], "the conversation")
+        time.sleep(1.5)  # the boxes are still on their way
         self.screenshot(m, f"{self._testMethodName}-boxes")
 
         # Closed before its turn, a waiting reply is in the box, before what came after it.
@@ -8006,7 +8007,7 @@ class UINext(unittest.TestCase):
         # Emptied, they stay empty.
         for box in ("add-input", "composer-input"):
             m.execute_script("document.querySelector(arguments[0]).select()", script_args=[f"[data-testid={box}]"])
-            self.real_type(m, f"[data-testid={box}]", Keys.BACKSPACE)
+            self.real_type(m, f"[data-testid={box}]", Keys.BACK_SPACE)
         self.assertEqual(self.boxes(m), ["", ""])
         reopen()
         self.open_task(m, "Name a flower")
