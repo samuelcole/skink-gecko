@@ -6509,7 +6509,8 @@ class UINext(unittest.TestCase):
         """Sent to Otari, and signed out of before its turn: it isn't sent
         anywhere, says so and keeps its words. The others go on."""
         server = self.stand_in()
-        m = self.start_waiting(server)
+        # Not held by Otari: signing out while it answers ends that at once.
+        m = self.start_waiting(server, online=False)
         self.run_item(m, "I like birch spoons. CALL []")
         self.use_otari(m, server)
         self.run_item(m, "Name a flower. CALL []")
@@ -6517,23 +6518,29 @@ class UINext(unittest.TestCase):
         self.run_item(m, "I like pine shelves. CALL []")
         m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
         status = lambda: [row["status"] or "" for row in self.rows(m)]
-        server.hold_answer.set()
+        next(self.data_root.rglob("hold")).unlink()
         self.wait(lambda: status()[2] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
         self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
-        self.assertEqual(len(self.chats(server)), 1)
+        self.assertEqual(self.chats(server), [])
         self.assertEqual([row["name"] for row in self.rows(m)],
                          ["Name a lake. CALL []", "I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.screenshot(m, f"{self._testMethodName}-not-sent")
 
-    def start_waiting(self, server) -> Marionette:
-        """The app on the local model, signed in to `server`, with an item sent
-        there that isn't answered until `server.hold_answer` is set."""
+    def start_waiting(self, server, online=True) -> Marionette:
+        """The app on the local model, signed in to `server`, with an item that
+        isn't done yet. Sent there, until `server.hold_answer` is set; or not
+        online, until the stand-in memory service's "hold" is gone."""
         server.issues = "first-key"
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "installed", 30)
         self.sign_in(m, server, "first-key")
+        if not online:
+            next(self.data_root.rglob("python3.12")).with_name("hold").touch()
+            self.run_item(m, "Name a lake. CALL []")
+            self.wait(lambda: len(self.typed_turns()) == 1, "the first item to be answered, and its save to go on")
+            return m
         server.hold_answer = threading.Event()
         self.addCleanup(server.hold_answer.set)
         self.use_otari(m, server)
