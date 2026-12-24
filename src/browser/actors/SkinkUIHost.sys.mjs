@@ -179,7 +179,9 @@ const WEBPANE_POINT = {
   description: "Show the user where something is on the page beside the chat: scroll to an exact passage and " +
     "highlight it. Changes nothing on the site.",
   inputSchema: { type: "object", properties: { text: { type: "string",
-    description: "A short exact passage, copied from what you read." } }, required: ["text"], additionalProperties: false },
+    description: "A short exact passage, copied from what you read." }, near: { type: "string",
+    description: "Only if those words are on the page more than once: a few exact words just before the right ones, " +
+      "such as the heading above them." } }, required: ["text"], additionalProperties: false },
   binding: { kind: "point" },
 };
 
@@ -590,18 +592,24 @@ export function connect(window) {
     if (typeof quote !== "string" || !quote.trim() || quote.length > MAX_PASSAGE) {
       return { text: "webpane_point requires a short passage as text.", isError: true };
     }
+    const near = typeof args.near === "string" ? args.near.slice(0, MAX_PASSAGE) : undefined;
     const pane = panes.get(session);
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
-    const found = await askPage(global, "Skink:Point", { quote }, signal);
+    const found = await askPage(global, "Skink:Point", { quote, near }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
     if (!found) return { text: "The page isn't answering.", isError: true };
-    if (!found.ok) return { text: found.error || "That passage is not on this page.", isError: true };
+    // Nothing is marked now, and what was marked before isn't to come back.
+    if (!found.ok) {
+      pane.pointed = null;
+      return { text: (found.error || "That passage is not on this page.") +
+        (found.many ? " Or give the same words, and in near a few exact words just before the right ones." : ""), isError: true };
+    }
     // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote };
+    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, near };
     return { text: "Highlighted." };
   }
 
@@ -613,7 +621,7 @@ export function connect(window) {
       if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
       if (webDocument(browser)?.global !== pointed.global) return;
-      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote }).catch(() => {});
+      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near }).catch(() => {});
     }));
   }
 
