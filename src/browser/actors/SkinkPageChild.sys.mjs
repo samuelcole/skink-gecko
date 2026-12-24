@@ -247,6 +247,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":
         return this.#snapshot(data.first);
+      case "Skink:Outline": {
+        const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+        const read = await readOutline(doc, { withRefs: false });
+        return read && { outline: read.outline, stopped: read.stopped };
+      }
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":

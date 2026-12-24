@@ -9,6 +9,7 @@ index 04f4e98640..4e04228047 100644
 +    "SkinkAgent.sys.mjs",
 +    "SkinkMenus.sys.mjs",
 +    "SkinkObserve.sys.mjs",
++    "SkinkOutline.sys.mjs",
 +    "SkinkPageChild.sys.mjs",
 +    "SkinkPageParent.sys.mjs",
 +    "SkinkPagesServer.sys.mjs",
