@@ -337,6 +337,6 @@ test("a line says where a memory is from, or that the AI in use isn't given it",
   assert.equal(line({ source: "import", at }), `Brought in on ${day}`);
   assert.match(line({ source: "user_turn", at: "2025-12-11T12:00:00Z" }), /2025/);
   assert.equal(line(null), "");
-  assert.equal(line({ source: "user_turn", at }, "Otari"), "Otari doesn’t use this");
+  assert.equal(line({ source: "user_turn", at }, "Otari"), "Only used on this computer");
   assert.equal(line({ source: "user_turn", at }, "Otari", true), `You said this on ${day}`);
 });

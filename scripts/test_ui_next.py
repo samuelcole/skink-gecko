@@ -10387,6 +10387,52 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertNotIn("warm one", m.execute_script("return document.documentElement.outerHTML"))
         self.assertEqual(stored()[-1]["content"], new, "its words are kept, marked")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_forget_during_a_reply(self):
+        """What you forget while Skink is still answering stays forgotten,
+        also when the message it answers says the same thing."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "slow.html").write_text("<!doctype html><title>Slow</title><h1>Slow</h1>")
+        base = self.pages_server(folder)
+        words = "I like wool hats."
+        kept = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={kept: [
+            {"id": "m0", "content": words, "checked": True, "provenance": {
+                "source": "user_turn", "chat_id": "a", "at": "2026-11-01T00:00:00Z", "site": None}}]})
+        self.wait_agent_ready(m)
+        stored = lambda: json.loads((self.data_root / kept).read_text())
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        rows = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=memory]')].map(row => row.innerText)")
+
+        def open_list():
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, "memories")[2], "what Skink remembers to be counted", timeout=60)
+            self.real_click(m, "[data-testid=settings-memories] button")
+
+        self.run_item(m, words + " CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/slow.html"))]))
+        self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+        open_list()
+        self.wait(lambda: len(rows()) == 1 and words in rows()[0], "the one memory")
+        self.real_click(m, "[data-testid=memory]:nth-child(1) button:last-of-type")
+        self.wait(lambda: "Marked as forgotten" in rows()[0], "the mark")
+        self.assertTrue(stored()[0]["forgotten"])
+        self.assertFalse(idle(), "Skink is still answering")
+        self.slow.set()
+        self.wait(idle, "the reply to end", timeout=30)
+        self.assertIn("Marked as forgotten", rows()[0])
+        self.screenshot(m, self._testMethodName)
+
+        # Messages are saved in order, so once a later one is there, the first
+        # one's turn has passed.
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=settings]').open"), "Settings to close")
+        self.run_item(m, "I like green tea. CALL []")
+        self.wait(lambda: any("green tea" in fact["content"] for fact in stored()), "the next message to be saved", timeout=30)
+        self.assertEqual([fact["content"] for fact in stored() if not fact.get("forgotten")], ["I like green tea. CALL []"])
+        open_list()
+        self.wait(lambda: len(rows()) == 1, "the list again")
+        self.assertIn("green tea", rows()[0])
+
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
         tasks stay. A sign-out Otari doesn't answer changes nothing, and says so."""

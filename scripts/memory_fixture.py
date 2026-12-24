@@ -101,7 +101,13 @@ for line in sys.stdin:
                 answer = json.loads(next(sys.stdin))
                 assert "marigold" in answer["result"]["content"]["text"].lower()
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
-            memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance})
+            # Said once more, a forgotten one is no longer forgotten.
+            said = lambda words: words.split(" CALL ")[0]
+            again = [m for m in memories if m.get("forgotten") and said(m["content"]) == said(params["arguments"]["content"])]
+            for m in again:
+                del m["forgotten"]
+            if not again:
+                memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance})
             save()
         if params["name"] == "delete":
             memories = [m for m in memories if params["arguments"]["query"] not in m["content"]]
