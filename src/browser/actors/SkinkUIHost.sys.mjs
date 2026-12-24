@@ -46,6 +46,7 @@ import { ShellService } from "moz-src:///browser/components/shell/ShellService.s
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
+import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -1041,6 +1042,7 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -1746,6 +1748,14 @@ export function connect(window) {
     memoryStarting?.resolve();
     memoryStarting = null;
   }
+
+  // Where a site's own search is. Not worth keeping for an agent that isn't
+  // running: the person will search there again.
+  const GUIDE = "skink-guide-";
+  learnSearches(window, search => {
+    proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
+      params: { action: "search", ...search } }) + "\n").catch(() => {});
+  });
 
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
