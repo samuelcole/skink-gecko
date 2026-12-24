@@ -22,9 +22,11 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
   const { question, what } = words(asked.provider);
   return (
     <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
-      <QuestionScroll role="alert">
-        <p>{question}</p>
-        <p className="skink-share-what">{what}</p>
+      <QuestionScroll>
+        <div role="alert">
+          <p>{question}</p>
+          <p className="skink-share-what">{what}</p>
+        </div>
       </QuestionScroll>
       <div className="skink-permission-actions">
         {yes}

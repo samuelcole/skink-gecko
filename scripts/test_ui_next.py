@@ -11292,17 +11292,25 @@ class UINext(unittest.TestCase):
                 const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 20), r.top + r.height / 2);
                 return r.height > 0 && r.top >= 0 && r.bottom <= shownTo(el.parentElement) + 1 && el.contains(hit);
             };
-            let below = "";
+            let below = "", any = false;
             const walk = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
             for (let node; (node = walk.nextNode()); ) {
                 if (!node.data.trim() || node.parentElement.closest(".skink-permission-actions, [data-testid=page-question-more]")) continue;
                 const range = document.createRange(), end = shownTo(node.parentElement);
                 range.selectNodeContents(node);
-                if ([...range.getClientRects()].some(r => r.bottom > end + 4)) below ||= node.data.slice(0, 30);
+                const rects = [...range.getClientRects()];
+                any ||= rects.some(r => r.bottom > end);
+                if (rects.some(r => r.bottom > end + 4)) below ||= node.data.slice(0, 30); // more than the room under its letters
             }
+            // A line of the question, at least, and no empty room under a short text.
+            const scroll = question.querySelector(".skink-permission-scroll"), inner = scroll.querySelector("[data-scrolls]");
+            const some = shownTo(scroll.firstElementChild) - scroll.getBoundingClientRect().top >= parseFloat(getComputedStyle(scroll).lineHeight) - 1;
+            const words = document.createRange();
+            if (inner) words.selectNodeContents(inner);
+            const empty = inner ? Math.round(inner.getBoundingClientRect().height - words.getBoundingClientRect().height) : 0;
             const first = question.querySelector("p"), range = document.createRange();
             range.selectNodeContents(first);
-            return {below, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
+            return {below, any, some, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
                     first: range.getBoundingClientRect().bottom <= shownTo(first) + 1 && range.getBoundingClientRect().top >= first.closest(".skink-permission-scroll").getBoundingClientRect().top - 1};
         """)
         scroll = lambda to: m.execute_script("""
@@ -11321,9 +11329,16 @@ class UINext(unittest.TestCase):
                 size = f"{where} at {width} x {height}, text x{zoom}"
                 top = measure()
                 self.screenshot(m, f"{self._testMethodName}-{where}-{width}x{height}-{zoom}".replace(" ", "-"))
-                if bool(top["below"]) != ("ore below" in top["note"]):
+                said = "ore below" in top["note"]
+                if said and not top["any"] or top["below"] and not said:
                     problems.append(f"{size}: below is {top['below']!r}, and the note says {top['note']!r}")
-                if zoom == 1 and not top["first"]:
+                if not top["some"]:
+                    problems.append(f"{size}: none of the question is on show")
+                if not top["reach"]:
+                    problems.append(f"{size}: the keyboard can't scroll it")
+                if top["empty"] > 6:
+                    problems.append(f"{size}: {top['empty']}px of nothing under the text")
+                if zoom == 1 and height >= 600 and not top["first"]:
                     problems.append(f"{size}: what's asked isn't all on show")
                 told.add(bool(top["below"]))
                 scroll(True)
@@ -11339,7 +11354,7 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         return problems, told
 
-    MORE_BELOW_SIZES = ((390, 700), (390, 800), (390, 844), (900, 600), (1280, 800))
+    MORE_BELOW_SIZES = ((390, 480), (320, 568), (390, 700), (390, 800), (390, 844), (899, 480), (900, 600), (1280, 800))
 
     def test_a_question_says_when_theres_more(self):
         """Nobody can allow words they haven't seen without being told there
@@ -11353,7 +11368,8 @@ class UINext(unittest.TestCase):
             "a list": ({"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 9)]}, True),
             "a payment": ({"kind": "actions", "steps": [press("Place order", effect="pays", why="You asked me to buy what's in the basket, and to have it sent to the library by Friday")]}, None),
             "a step up": ({"kind": "level", "agent": {"why": "To fill in the booking form for the reading room, each Friday from now on"}}, None),
-            "a site's tool": (None, None),
+            "another tool": (None, None),
+            "a short text": ({"kind": "actions", "steps": [{**write, "text": "Say \"hi\" to them"}]}, None),
         }
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(self.enterContext(tempfile.TemporaryDirectory())))))
         threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -1711,9 +1711,9 @@
   min-height: 0;
 }
 
+/* QuestionScroll.tsx sets its least height. */
 .skink-ask > [data-scrolls] {
   flex: 0 1 auto;
-  min-height: 66px;
 }
 
 .skink-permission p {
@@ -2682,7 +2682,9 @@
 
       & .skink-permission {
         flex: 0 1 auto;
-        min-height: 120px;
+        /* 120px, and more with larger text, as far as the panel has room
+           under its own buttons. */
+        min-height: min(8em, 55vh - 84px);
         max-height: none;
         margin-block-end: 12px;
       }
