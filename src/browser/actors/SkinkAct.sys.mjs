@@ -45,11 +45,13 @@ export function alwaysAsks(el, key) {
     const method = sender.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get";
     if (method.trim().toLowerCase() === "post") return "form";
   }
-  const scope = form ?? target.ownerDocument;
-  const fields = form ? [...form.elements, ...form.querySelectorAll("[autocomplete]")] : [...scope.querySelectorAll("input,select,textarea")];
+  const page = target.ownerDocument;
+  // With no form, the whole page counts, fields inside its components too.
+  const trees = form ? [form] : [page, ...page.getConnectedShadowRoots()];
+  const fields = form ? [...form.elements, ...form.querySelectorAll("[autocomplete]")] : trees.flatMap(tree => [...tree.querySelectorAll("input,select,textarea")]);
   if (fields.some(field => secretField(field) && inSight(field))) return "sensitive";
   const pays = frame => frame.hasAttribute("allowpaymentrequest") || /(^|[\s;])payment(\s|;|$)/i.test(frame.getAttribute("allow") ?? "");
-  return [...scope.querySelectorAll("iframe")].some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
+  return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
 }
 
 function headingAbove(el) {
