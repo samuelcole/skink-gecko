@@ -6469,7 +6469,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: status() == "idle", "the answer", timeout=30)
         ask(0)
         # The question has its own buttons, so there's no Stop: Escape stops.
-        self.assertFalse(js("return !!document.querySelector('[data-testid=item-stop]')"))
+        self.wait(lambda: js("return document.querySelector('.skink-work').dataset.does") == "rest", "nothing to press beside the question")
         self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
         gone("Escape")
 
@@ -13447,8 +13447,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: self.question(m), "Gecko's question")
-        self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
         self.run_item(m, "Save the last trail.")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", timeout=60)
