@@ -96,6 +96,8 @@ async function showOncePainted(b) {
   let there = false;
   try {
     there = await page.getActor("SkinkPage").sendQuery("Skink:Painted");
+    // Drawn there isn't on screen here yet.
+    if (there && !b.hasLayers) await new Promise(ready => b.addEventListener("MozLayerTreeReady", ready, { once: true }));
   } catch {
     // Gone, or not a web page: the end of the hold shows what's there.
   }
