@@ -3583,6 +3583,9 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.run_item(m, f"open {url}")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
+        grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
+        # On its way up it has no edge of its own yet.
+        self.wait(lambda: grown() and m.execute_script("return !document.querySelector('.skink-travel')"), "the box in its place")
         before_list_rect = m.execute_script(
             "return document.querySelector('.skink-list').getBoundingClientRect().left")
         before_shadow = m.execute_script(
@@ -3615,7 +3618,6 @@ class UINext(unittest.TestCase):
         new_task()
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
                   "the box to take the keyboard")
-        grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
         self.wait(grown, "the box at its size")
         state = box_state()
         # What a person actually sees first: the box grew into its own full
@@ -4194,8 +4196,8 @@ class UINext(unittest.TestCase):
         row_is_marked) read data-open and aria-current, not whether CSS
         actually paints anything different for them — a broken
         [data-open] selector (shell.css) would still pass those. This
-        reads the open row's own fill and name by computed style instead,
-        on the open row alone."""
+        reads the open row's own fill by computed style instead. Its name is
+        in ink like the others: only suggestions are fainter."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -4211,7 +4213,7 @@ class UINext(unittest.TestCase):
         """)
         self.assertEqual([row["open"] for row in look], [False, True])
         self.assertNotEqual(look[0]["fill"], look[1]["fill"], "only the open row gets the fill")
-        self.assertNotEqual(look[0]["name"], look[1]["name"], "only the open row's name is in full ink")
+        self.assertEqual(look[0]["name"], look[1]["name"], "every task's name is in ink")
 
     def test_go_looks_like_send(self):
         """The list's own Go button (add-send) is the same kind of control
