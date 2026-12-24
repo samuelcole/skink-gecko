@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
-import { needsYou, TaskList } from "./list.ts";
+import { itemOf, needsYou, TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -66,6 +66,10 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       return params.action === "accept" ? answer({ method: "skink/items", params: { action: "add", text: taken!.text } }) : {};
     }
     assert.equal(method, "skink/items");
+    if (params.query !== undefined) {
+      assert.equal(params.archived, true);
+      return { items: items.filter(item => item.state === "archived" && item.text!.includes(params.query)) };
+    }
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
     if (params.action === "add") {
       const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text } as Item;
@@ -996,4 +1000,134 @@ test("a waiting task keeps its model when another agent takes over", async () =>
   void next.list.run("i1");
   await settle();
   assert.equal(next.sent.filter(m => m.method === "session/prompt").at(-1)!.params.choice, -2, "what's sent now is for this agent's own");
+});
+
+const walden = { text: "What's Walden about?", state: "archived" as const, sessionId: "s9", finished_at: "2026-12-02T10:00:00Z" };
+const names = (items: Item[]) => items.map(item => item.text);
+
+test("a completed task is found by what's in the box, and forgotten when it's emptied", async () => {
+  const { list, items } = fakeAgent([{ text: "Renew passport" }, walden]);
+  await list.start();
+  await list.find("Walden");
+  assert.deepEqual(names(list.getSnapshot().found), ["What's Walden about?"]);
+  assert.deepEqual(names(list.getSnapshot().items!), ["Renew passport"], "it isn't back on the list");
+  assert.equal(items[1]!.state, "archived");
+  await list.find("  ");
+  assert.deepEqual(list.getSnapshot().found, []);
+});
+
+test("a slow answer never replaces a later one, and a failed one finds nothing", async () => {
+  const { list, failNext } = fakeAgent([walden, { ...walden, text: "Pottery", sessionId: "s8" }]);
+  await list.start();
+  const slow = list.find("Walden");
+  await list.find("");
+  await slow;
+  assert.deepEqual(list.getSnapshot().found, []);
+  await list.find("Pottery");
+  failNext({ code: -32602, message: "no" });
+  await list.find("Walden");
+  assert.deepEqual(list.getSnapshot().found, []);
+  assert.equal(list.getSnapshot().error, null);
+});
+
+test("a found task opens without going back on the list, and stays open when the box is emptied", async () => {
+  const { list, methods, items } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  await list.show("i1");
+  assert.deepEqual(methods(), ["session/load"], "Skink isn't started on it");
+  assert.ok(list.conversation("i1"));
+  await list.find("");
+  await list.refresh();
+  assert.equal(list.getSnapshot().open, "i1");
+  assert.equal(itemOf(list.getSnapshot(), "i1")?.text, walden.text);
+  await list.finish("i1");
+  assert.equal(list.getSnapshot().open, null);
+  assert.equal(items[0]!.state, "archived", "completing it again only closes it");
+  assert.equal(itemOf(list.getSnapshot(), "i1"), undefined);
+});
+
+test("reopening a found task puts it back on the list and starts nothing", async () => {
+  const { list, methods } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  await list.tick("i1", false);
+  assert.deepEqual(names(list.getSnapshot().items!), [walden.text]);
+  assert.deepEqual(list.getSnapshot().found, []);
+  assert.deepEqual(methods(), []);
+});
+
+test("a reply to a found task puts it back on the list", async () => {
+  const { list, finish, prompts } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  await list.show("i1");
+  const sent = list.run("i1", "and the pond?");
+  await settle();
+  assert.deepEqual(prompts(), ["and the pond?"]);
+  assert.deepEqual(names(list.getSnapshot().items!), [walden.text]);
+  finish("It's deep.");
+  assert.equal(await sent, true);
+  assert.equal(list.getSnapshot().open, "i1");
+});
+
+test("deleting a found task takes it out of what's found, and closes it", async () => {
+  const { list, items } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  await list.show("i1");
+  assert.equal(await list.remove("i1"), true);
+  assert.deepEqual(items, []);
+  assert.deepEqual(list.getSnapshot().found, []);
+  assert.equal(list.getSnapshot().open, null);
+});
+
+test("undo wins over the task leaving the list at the same moment", async () => {
+  const { list, items } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  await list.tick("i1", true);
+  await Promise.all([list.tick("i1", false), list.archive("i1")]);
+  assert.equal(items[0]!.state, "open");
+  assert.deepEqual(names(list.getSnapshot().items!), ["a"]);
+});
+
+test("a task that went back on the list while it was being found isn't in both places", async () => {
+  const { list } = fakeAgent([walden]);
+  await list.start();
+  await list.find("Walden");
+  const late = list.find("Walden");
+  await list.tick("i1", false);
+  await late;
+  const { items, found } = list.getSnapshot();
+  assert.deepEqual([names(items!), names(found)], [[walden.text], []]);
+});
+
+test("only completed tasks count as found, whatever the agent answers", async () => {
+  const { list, items } = fakeAgent([walden, { text: "Walden again" }]);
+  await list.start();
+  items[1]!.state = "archived";
+  const finding = list.find("Walden");
+  await Promise.resolve();
+  await finding;
+  assert.deepEqual(names(list.getSnapshot().found), [walden.text], "the other one is on this window's list");
+});
+
+test("deleting a task while another search is out doesn't lose that search", async () => {
+  const { list, sent } = fakeAgent([walden, { ...walden, text: "Pottery class" }]);
+  await list.start();
+  await list.find("Walden");
+  const removing = list.remove("i1");
+  // Asked for just before the delete is done.
+  const push = sent.push.bind(sent);
+  let finding: Promise<void> | undefined;
+  sent.push = message => {
+    const length = push(message);
+    if (message.params?.action === "remove") finding = list.find("Pottery");
+    return length;
+  };
+  assert.equal(await removing, true);
+  await finding;
+  await settle();
+  const { found, foundFor } = list.getSnapshot();
+  assert.deepEqual([names(found), foundFor], [["Pottery class"], "Pottery"]);
 });
