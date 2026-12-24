@@ -18,8 +18,8 @@ function fold(s) {
     .replace(/\s+/g, " ");
 }
 
-// How many letters away "near" can be.
-const NEAR = 300;
+// How many letters before the words "near" can end.
+const NEAR = 100;
 
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
@@ -421,14 +421,6 @@ export class SkinkPageChild extends JSWindowActorChild {
 
   #point(quote, near) {
     const doc = this.document;
-    // Firefox's own find-in-page mark: it moves with the text, sits under
-    // whatever covers the text, and a page can't see or change it.
-    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
-      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
-    const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
-    // What was marked before is about something else.
-    mark.removeAllRanges();
-    this.contentWindow.clearInterval(this.#watch);
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
     if (!q || !doc.body || !has(doc.body)) {
@@ -437,7 +429,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const found = this.#places(q, near);
     if (found.count > 1 && !found.range) {
       // The wrong one marked is worse than none.
-      return { ok: false, many: true, error: "Those words are on this page more than once, so nothing is marked. " +
+      return { ok: false, many: true, error: "Those words are on this page more than once, so nothing was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
     let el = found.range?.commonAncestorContainer ?? doc.body;
@@ -451,6 +443,12 @@ export class SkinkPageChild extends JSWindowActorChild {
       range = doc.createRange();
       range.selectNodeContents(el);
     }
+    // Firefox's own find-in-page mark: it moves with the text, sits under
+    // whatever covers the text, and a page can't see or change it.
+    const controller = this.docShell.QueryInterface(Ci.nsIInterfaceRequestor)
+      .getInterface(Ci.nsISelectionDisplay).QueryInterface(Ci.nsISelectionController);
+    const mark = controller.getSelection(Ci.nsISelectionController.SELECTION_FIND);
+    mark.removeAllRanges();
     mark.addRange(range);
     // The second background is for light text.
     mark.setColors("currentColor", "#f7e6a1", "currentColor", "#5c5020");
@@ -464,13 +462,14 @@ export class SkinkPageChild extends JSWindowActorChild {
   /**
    * Where the folded words `q` are, whatever elements and spaces they run
    * across: how many times, and the range of the one meant, if that can be told.
-   * It's the only one, or the only one that follows `near` closely (a heading,
-   * say), or else the only one just before it.
+   * It's the only one, or the one that follows `near`, such as its heading,
+   * more closely than any other does.
    */
   #places(q, near) {
     const doc = this.document;
     const { NodeFilter } = this.contentWindow;
-    const from = [];
+    // For each letter that isn't a space: its text, and where in it.
+    const nodes = [], offsets = [];
     const folded = new Map();
     let text = "";
     const walk = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
@@ -481,43 +480,68 @@ export class SkinkPageChild extends JSWindowActorChild {
         let letter = folded.get(data[i]);
         if (letter === undefined) folded.set(data[i], (letter = fold(data[i]).trim()));
         text += letter;
-        for (let n = 0; n < letter.length; n++) from.push([node, i]);
+        for (let n = 0; n < letter.length; n++) {
+          nodes.push(node);
+          offsets.push(i);
+        }
       }
     }
     const all = words => {
       const letters = words.replace(/ /g, "");
-      const at = [];
-      for (let i = letters ? text.indexOf(letters) : -1; i >= 0; i = text.indexOf(letters, i + letters.length)) {
-        at.push([i, i + letters.length - 1]);
+      const starts = [];
+      for (let at = letters ? text.indexOf(letters) : -1; at >= 0; at = text.indexOf(letters, at + 1)) starts.push(at);
+      return { starts, length: letters.length };
+    };
+    const found = all(q);
+    const last = start => start + found.length - 1;
+    // The ones to choose from: those that pass, if any does.
+    let places = found.starts;
+    const prefer = test => {
+      if (places.length > 1) {
+        const passed = places.filter(test);
+        if (passed.length) places = passed;
       }
-      return at;
     };
     // "$8" isn't in "$85". Not asked of writing that has no spaces between words.
     const inWord = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
-    const joined = (one, other) => other && inWord.test(one) && inWord.test(other);
-    const whole = ([start, end]) => {
-      const [first, i] = from[start];
-      const [last, j] = from[end];
-      return !joined(first.data[i], first.data[i - 1]) && !joined(last.data[j], last.data[j + 1]);
-    };
-    let places = all(q);
-    if (places.some(whole)) places = places.filter(whole);
+    const joined = (one, other) => !!other && inWord.test(one) && inWord.test(other);
+    const letterAt = (at, by = 0) => nodes[at].data[offsets[at] + by];
+    prefer(start => !joined(letterAt(start), letterAt(start, -1)) && !joined(letterAt(last(start)), letterAt(last(start), 1)));
+    prefer(start => this.#shown(nodes[start].parentElement));
     let one = places.length === 1 ? places[0] : null;
-    if (!one && places.length && near) {
+    if (one === null && places.length && near) {
       const beside = all(fold(String(near)).trim());
-      const closest = gap => {
-        const gaps = places.map(place => Math.min(...beside.map(other => gap(place, other)).filter(n => n >= 0 && n <= NEAR)));
-        const least = Math.min(...gaps);
-        return least < Infinity && gaps.filter(n => n === least).length === 1 ? places[gaps.indexOf(least)] : null;
-      };
-      one = closest(([start], [, end]) => start - end) ?? closest(([, end], [start]) => start - end);
+      // A menu can name every heading on the page.
+      const headings = beside.starts.filter(start => nodes[start].parentElement.closest("h1,h2,h3,h4,h5,h6,[role=heading]"));
+      const starts = headings.length ? headings : beside.starts;
+      let least = Infinity;
+      let next = 0;
+      for (const place of places) {
+        while (next < starts.length && starts[next] <= place) next++;
+        // The words may be part of `near` themselves.
+        const gap = next ? Math.max(0, place - (starts[next - 1] + beside.length)) : Infinity;
+        if (gap > NEAR || gap > least) continue;
+        one = gap < least ? place : null;
+        least = gap;
+      }
     }
-    if (!one) return { count: places.length, range: null };
+    if (one === null) return { count: places.length, range: null };
     const range = doc.createRange();
-    const [last, end] = from[one[1]];
-    range.setStart(...from[one[0]]);
-    range.setEnd(last, end + 1);
+    range.setStart(nodes[one], offsets[one]);
+    range.setEnd(nodes[last(one)], offsets[last(one)] + 1);
     return { count: places.length, range };
+  }
+
+  /** Whether `el` can be seen once it's scrolled to: not a copy kept only for screen readers, or off to the side. */
+  #shown(el) {
+    const win = this.contentWindow;
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    if (el.getBoundingClientRect().right + win.scrollX <= 0) return false;
+    for (let part = el; part && part !== this.document.body; part = part.parentElement) {
+      const { width, height } = part.getBoundingClientRect();
+      if ((width <= 1 || height <= 1) && win.getComputedStyle(part).overflow !== "visible") return false;
+    }
+    return true;
   }
 
   #watch = 0;

@@ -4437,49 +4437,66 @@ class UINext(unittest.TestCase):
 
     def test_the_highlight_is_on_the_right_words(self):
         """Words that are on a page more than once are marked only when it's
-        clear which are meant. Otherwise nothing is, not even what was before."""
+        clear which are meant. Otherwise the agent is told, and nothing new
+        is marked."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         prize = lambda id, name, who: f"<h2>{name}</h2><p>Winner</p><p id={id}>Harbor Glass</p><p>{who}</p>"
         (folder / "prizes.html").write_text(
-            "<!doctype html><meta charset=utf-8><title>Prizes</title><nav>Best Cover, Best Story, Best Map</nav><h1>Prizes</h1>"
+            "<!doctype html><meta charset=utf-8><title>Prizes</title><style>"
+            ".reader{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style>"
+            "<nav>Best Cover, Best Story, Best Map</nav><h1>Prizes</h1>"
             + prize("cover", "Best Cover", "Ada Brisk") + prize("story", "Best Story", "Jon Tarrow")
-            + "<h2>Best Map</h2><p>Winner</p><p>Nine Bells</p><p>Entry was $85.</p><p id=price>Tickets are $8.</p>"
-            "<p style='display:none'>Nine Bells</p>")
+            + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p id=price>Tickets are $8.</p>"
+            "<p style='display:none'>Nine Bells</p><p class=reader>Tickets are $8.</p><p id=tie>Bo Aster, Bo Aster</p>")
         url = self.pages_server(folder) + "/prizes.html"
-        m = self.run_app(ui_next=True, url=url)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "Prizes", "the page")
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        calls = [["webpane_open", {"url": url}], ["webpane_point", {"text": "Harbor Glass"}],
+                 ["webpane_point", {"text": "Harbor Glass", "near": "Best Story"}]]
+        self.run_item(m, "use " + json.dumps(calls))
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+        opened, unclear, clear = [json.loads(line) for line in used.read_text().splitlines()]
+        self.assertEqual([opened["failed"], unclear["failed"], clear["failed"]], [False, True, False], [opened, unclear, clear])
+        self.assertIn("more than once", unclear["text"])
+        self.assertIn("near", unclear["text"])
 
-        def point(quote, near=None):
-            """What it answers, then what's marked: the words, and the id of where they start."""
+        def run(code):
+            """`code` in the page as the browser: only it can ask for a mark, and see it."""
             return m.execute_async_script("""
-                const [quote, near, done] = arguments;
+                const [quote, near, ask, done] = arguments;
                 const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
-                global.getActor("SkinkPage").sendQuery("Skink:Point", {quote, near}).then(async found => {
+                (async () => {
+                  const found = ask ? await global.getActor("SkinkPage").sendQuery("Skink:Point", {quote, near}) : {};
                   const marked = await global.getActor("MarionetteCommands").executeScript(`
                     const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
                       .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
-                    if (!marks.rangeCount) return null;
+                    if (marks.rangeCount !== 1) return null;
                     const range = marks.getRangeAt(0);
-                    return [String(range).replace(/\\s+/g, " "), range.endContainer.parentElement.id];
+                    return [String(range), range.endContainer.parentElement.id];
                   `, [], {sandboxName: "system", newSandbox: true, timeout: 5000});
-                  done([found.ok, !!found.many, marked]);
-                }).catch(e => done(String(e)));
-            """, script_args=[quote, near])
+                  return [found.ok, !!found.many, marked];
+                })().then(done, e => done(String(e)));
+            """, script_args=code)
+        point = lambda quote, near=None: run([quote, near, True])
+        self.assertEqual(run([None, None, False])[2], ["Harbor Glass", "story"], "what the agent pointed at")
 
-        # Only there once, or once as a word of its own, or once that can be seen.
-        self.assertEqual(point("Jon Tarrow"), [True, False, ["Jon Tarrow", ""]])
+        # There once: on its own, as a whole word, or where it can be seen.
+        self.assertEqual(point("Jon Tarrow")[:2], [True, False])
         self.assertEqual(point("$8"), [True, False, ["$8", "price"]])
-        self.assertEqual(point("nine bells"), [True, False, ["Nine Bells", ""]])
-        # A longer passage tells which, and so does what's just before it.
-        self.assertEqual(point("Harbor Glass Jon Tarrow")[2][0], "Harbor GlassJon Tarrow")
-        for near, id in (("Best Cover", "cover"), ("best story", "story")):
+        self.assertEqual(point("nine bells"), [True, False, ["Nine Bells", "map"]])
+        # What's just before it tells which, also when that has the words in it.
+        for near, id in (("Best Cover", "cover"), ("best story", "story"), ("Best Story Winner Harbor", "story")):
             self.assertEqual(point("Harbor Glass", near), [True, False, ["Harbor Glass", id]], near)
-            self.assertEqual(point("Winner Harbor Glass", near)[2][1], id, near)
-        # Nothing tells which: nothing is marked, and the last mark goes.
-        for near in (None, "", "Best Song", "Winner"):
-            self.assertEqual(point("Jon Tarrow")[0], True)
-            self.assertEqual(point("Harbor Glass", near), [False, True, None], near)
+        self.assertEqual(point("Winner Harbor Glass", "Best Cover")[2][1], "cover")
+        # Nothing tells which: no hint, a wrong one, one that fits both, one that comes
+        # after, and a heading that only a menu has before the words.
+        self.assertEqual(point("$8")[0], True)
+        for near in (None, "", "Best Song", "Winner", "Winner Harbor Glass", "Jon Tarrow", "Best Map"):
+            self.assertEqual(point("Harbor Glass", near), [False, True, ["$8", "price"]], near)
+        self.assertEqual(point("Bo Aster")[:2], [False, True])
 
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

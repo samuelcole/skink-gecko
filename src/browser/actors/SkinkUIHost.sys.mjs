@@ -180,8 +180,8 @@ const WEBPANE_POINT = {
     "highlight it. Changes nothing on the site.",
   inputSchema: { type: "object", properties: { text: { type: "string",
     description: "A short exact passage, copied from what you read." }, near: { type: "string",
-    description: "Only if those words are on the page more than once: a few exact words just before the right ones, " +
-      "such as the heading above them." } }, required: ["text"], additionalProperties: false },
+    description: "Only if that passage is on the page more than once: the exact heading or words just before the " +
+      "right one." } }, required: ["text"], additionalProperties: false },
   binding: { kind: "point" },
 };
 
@@ -602,11 +602,9 @@ export function connect(window) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
     if (!found) return { text: "The page isn't answering.", isError: true };
-    // Nothing is marked now, and what was marked before isn't to come back.
     if (!found.ok) {
-      pane.pointed = null;
       return { text: (found.error || "That passage is not on this page.") +
-        (found.many ? " Or give the same words, and in near a few exact words just before the right ones." : ""), isError: true };
+        (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
     // A page out of sight may be laid out at another size once it shows.
     pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, near };
