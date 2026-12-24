@@ -12374,19 +12374,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             f"<p>Trail number {i}, with a view of the lake <button onclick=\"document.querySelector('h1').textContent = 'Saved {i}'\">Save trail {i}</button></p>"
             for i in range(300)))
         base = self.pages_server(folder, "trails.example.com")
-        looks = lambda messages: [m["content"] for m in messages if m["role"] == "tool" and "Save trail" in m["content"]]
+        looks = lambda messages: [m["content"] for m in messages if m["role"] == "tool" and re.search(r'"Save trail \d+".*\[ref=', m["content"])]
 
         def press_last(messages):
-            ref = re.search(r'"Save trail 299".*\[ref=(e\d+)\]', looks(messages)[-1])
+            ref = re.search(r'"Save trail 299".*\[ref=(e\d+)\]', (looks(messages) or [""])[-1])
             return ("webpane_act", {"actions": [dict(ref=ref[1] if ref else "e1", do="click", why="You asked", happens="It is saved", effect="none")]})
 
         server = self.stand_in(Scripted)
         server.script = [f"{base}/long.html", ("webpane_snapshot", {}), press_last, ("webpane_snapshot", {}), "It's saved."]
         m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: self.question(m), "Gecko's question")
         self.answer_question(m, True, "Use Otari?", server.api)
         self.wait_agent_ready(m)
@@ -12403,6 +12403,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertNotIn("Part 1 of", first[0])
         self.assertEqual(len(last), 1, "an old look was sent again")
         self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
+        self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
