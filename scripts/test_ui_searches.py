@@ -120,7 +120,8 @@ class UISearches(UIPages):
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
         })
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.running = True
+        self.addCleanup(lambda: self.running and self.screenshot(m, self._testMethodName))
         m.execute_script("""Cc["@mozilla.org/security/certoverride;1"].getService(Ci.nsICertOverrideService)
             .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true)""")
         self.wait_agent_ready(m)
@@ -208,7 +209,9 @@ class UISearches(UIPages):
             told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
             print("told:", json.dumps(told))
             self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
+        self.screenshot(m, self._testMethodName)
         self.quit_app(m)
+        self.running = False
         with self.subTest("every other file"):
             held = self.holding(PARTS)
             print("typed words are in:", held)
