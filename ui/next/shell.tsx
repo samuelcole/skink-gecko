@@ -29,7 +29,7 @@ import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
-import { initialTaskView } from "../src/agent/task.ts";
+import { initialTaskView, takingUp } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
@@ -276,7 +276,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
+function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -288,8 +288,9 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turn.toolCalls.length > 0 && (
+      {(doing || turn.toolCalls.length > 0) && (
         <ul className="skink-tool-calls">
+          {doing && <li data-testid="doing">{doing}</li>}
           {turn.toolCalls.map(call => (
             <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-worded={!!call.step} data-permission={call.permission ?? ""}>
               {call.step || call.title}
@@ -310,6 +311,7 @@ function Transcript({
   view,
   unsent,
   next,
+  doing,
   onTakeBack,
   onLink,
 }: {
@@ -318,6 +320,8 @@ function Transcript({
   unsent: string;
   /** What you wrote while it was busy. */
   next: ListState["next"][string] | undefined;
+  /** What Skink is taking up again, until its first step says so. */
+  doing: string | undefined;
   onTakeBack: () => void;
   onLink: (url: string) => void;
 }) {
@@ -332,7 +336,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
         ))}
         {next && (
           <li data-testid="next" className="skink-next">
@@ -1093,7 +1097,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} onTakeBack={() => {
+          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();

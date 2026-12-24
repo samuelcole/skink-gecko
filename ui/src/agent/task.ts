@@ -60,6 +60,15 @@ export function initialTaskView(): TaskView {
   return { identifier: "", status: "idle", turns: [] };
 }
 
+/** What Skink is taking up again once the page is handed back ("Opening
+ * oakhill.example"), until its first step or words say so themselves. A turn
+ * with no words of the person's is one that began that way. */
+export function takingUp({ status, turns }: TaskView): string | undefined {
+  const last = turns.at(-1);
+  if (status !== "running" || !last || last.question || last.text || last.toolCalls.length > 0) return undefined;
+  return turns.at(-2)?.handBack?.doing;
+}
+
 export function reduceTask(view: TaskView, event: AgentEvent): TaskView {
   return event.kind === "task" ? applyTask(view, event.task) : applyUpdate(view, event.update);
 }

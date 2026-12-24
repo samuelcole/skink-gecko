@@ -536,12 +536,12 @@ test("an answer's _meta.skink.handBack must be the shape this reads, or the push
   const client = new AcpClient(fake.transport);
   const offers: unknown[] = [];
   client.onSessionUpdate((_, update) => offers.push(update.sessionUpdate === "agent_message_chunk" && update._meta?.skink?.handBack));
-  for (const handBack of [{}, { page: "shop_example" }, { page: 1 }, "yes"]) {
+  for (const handBack of [{}, { page: "shop_example", doing: "Back to shop.example" }, { page: 1 }, { doing: 1 }, "yes"]) {
     const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." }, _meta: { skink: { handBack } } };
     fake.deliverRaw(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update } }));
   }
-  assert.deepEqual(offers, [{}, { page: "shop_example" }]);
-  assert.equal(client.droppedMessageCount, 2);
+  assert.deepEqual(offers, [{}, { page: "shop_example", doing: "Back to shop.example" }]);
+  assert.equal(client.droppedMessageCount, 3);
 });
 
 test("a throwing session/update handler doesn't stop the push from reaching the others", () => {

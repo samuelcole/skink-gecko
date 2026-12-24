@@ -90,6 +90,8 @@ export interface PromptResult {
 
 export interface HandBack {
   page?: string;
+  /** What Skink is doing once the page is handed back, before any step of it. */
+  doing?: string;
 }
 
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
@@ -290,7 +292,9 @@ function hasValidSkinkMeta(meta: unknown): boolean {
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
     (skink.step === undefined || typeof skink.step === "string") &&
     (skink.handBack === undefined ||
-      (isRecord(skink.handBack) && (skink.handBack.page === undefined || typeof skink.handBack.page === "string")))
+      (isRecord(skink.handBack) &&
+        (skink.handBack.page === undefined || typeof skink.handBack.page === "string") &&
+        (skink.handBack.doing === undefined || typeof skink.handBack.doing === "string")))
   );
 }
 
