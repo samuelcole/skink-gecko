@@ -1174,6 +1174,20 @@ test("a reply to a found task that waits for a model is sent, though the task is
   assert.equal(itemOf(list.getSnapshot(), "i1"), undefined);
 });
 
+test("a found task whose reply found no model isn't kept", async () => {
+  const { list } = withBox([{ text: "marrow", state: "archived", sessionId: "s9" }], "loading");
+  await list.start();
+  await list.find("marrow");
+  await list.show("i1");
+  const sent = list.run("i1", "and leeks?");
+  await list.show(null);
+  await list.find("");
+  list.releaseWaiting();
+  assert.equal(await sent, null);
+  void list.run("i1", "and leeks?");
+  assert.equal(list.release()[0]!.item, undefined);
+});
+
 test("a found task goes to the next agent as it was: open, with the reply that waited", async () => {
   const seed = [{ text: "marrow", state: "archived" as const, sessionId: "s9" }];
   const first = withBox(seed, "loading");
@@ -1198,6 +1212,21 @@ test("a found task goes to the next agent as it was: open, with the reply that w
     await settle();
     assert.deepEqual([next.prompts(), next.items[0]!.state, first.back], [["and leeks?"], "open", []]);
   }
+  // The same when it was closed, and no longer found, before the agent went.
+  const closed = withBox(seed, "loading");
+  await closed.list.start();
+  await closed.list.find("marrow");
+  await closed.list.show("i1");
+  void closed.list.run("i1", "and leeks?");
+  await closed.list.show(null);
+  await closed.list.find("");
+  assert.equal(closed.list.openItem(), null);
+  const [waited] = closed.list.release();
+  const after = withBox(seed);
+  await after.list.start();
+  after.list.take(waited!);
+  await settle();
+  assert.deepEqual([after.prompts(), closed.back], [["and leeks?"], []]);
   // Put back on the list meanwhile, it's the list's own that counts.
   const later = withBox([{ text: "marrow, again", sessionId: "s9" }]);
   await later.list.start();

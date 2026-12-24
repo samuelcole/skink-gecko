@@ -194,6 +194,7 @@ export class TaskList {
     this.#modelWaitingEntries = [];
     if (waiting.length) this.#set({ modelWaiting: [] });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
@@ -253,6 +254,7 @@ export class TaskList {
     for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
