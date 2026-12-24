@@ -66,8 +66,10 @@ const tabbedHost = {
 // top-level load through, and only stops pages reaching there from inside.
 // What the person opens or clicks themselves is left alone.
 const LocalAddresses = {
-  loads: new WeakMap(), // browser -> what Skink opened there
+  loads: new WeakMap(), // browser -> what Skink opened or did there last
   shown: new WeakMap(), // browser -> the local site it shows, with its port
+  names: new WeakMap(), // browser -> each name the person gave, and whether it led here at first
+  passed: new WeakMap(), // browser -> the local sites it has shown
 
   /** Before Skink opens `href`. `given`: the person gave that address. */
   opening(browser, href, given) {
@@ -77,10 +79,38 @@ const LocalAddresses = {
   refused(browser) {
     return !!this.loads.get(browser)?.refused;
   },
+  /** Skink does something on a page, whoever opened it. */
+  acting(browser) {
+    this.loads.set(browser, { given: null, answered: true, refused: false, acted: Date.now() });
+  },
+  /** Whether the page has tried to go there since this was last asked. */
+  stopped(browser) {
+    const load = browser && this.loads.get(browser);
+    const stopped = !!load?.stopped;
+    if (stopped) load.stopped = false;
+    return stopped;
+  },
+  /** Whether it has shown this local site, so that it may go back to it. */
+  wasShown(browser, uri) {
+    return !!this.passed.get(browser)?.has(uri.asciiHostPort);
+  },
+  /** A name no public site can have, or a local number: only a local page has it. */
+  onlyLocal(uri) {
+    return this.isLocal(uri) || !Services.eTLD.hasKnownPublicSuffix(uri);
+  },
   /** A page in `from` opened `browser`: still Skink's, unless the person clicked. */
   popup(browser, from, info) {
-    if (!from || !this.loads.has(from) || info?.hasValidUserGestureActivation) return;
-    this.loads.set(browser, { given: null, answered: true, refused: false });
+    const load = from && this.loads.get(from);
+    if (!load || this.persons(from, info?.hasValidUserGestureActivation)) return;
+    this.loads.set(browser, { given: null, answered: true, refused: false, acted: load.acted });
+  },
+  // What a click or a key press on the page led to is the person's own. Firefox
+  // marks each load that came from one: not from a scroll, nor after five
+  // seconds. It marks what Skink's own acts led to as well, so after one of
+  // those it takes a press of the person's that came later.
+  persons(browser, marked) {
+    const { acted } = this.loads.get(browser) ?? {};
+    return !!marked && (!acted || SkinkAgent.pressedAt.get(browser) > acted);
   },
   /** The person opened something there. */
   release(browser) {
@@ -103,6 +133,7 @@ const LocalAddresses = {
       Services.scriptSecurityManager.createContentPrincipal(uri, {}).isLoopbackHost ||
       Services.io.hostnameIsLocalIPAddress(uri) || Services.io.hostnameIsSharedIPAddress(uri);
   },
+  /** Whether a name leads here, or null if it leads nowhere. */
   resolvesHere(channel) {
     return new Promise(resolve => {
       const onLookupComplete = (_request, record) => {
@@ -112,70 +143,87 @@ const LocalAddresses = {
             const address = record.getNextAddrAsString();
             if (this.isLocal(Services.io.newURI(`http://${address.includes(":") ? `[${address}]` : address}/`))) return resolve(true);
           }
+          return resolve(false);
         } catch {
-          // Not found: the load says so itself.
+          return resolve(null);
         }
-        return resolve(false);
       };
       try {
         Services.dns.asyncResolve(channel.URI.asciiHost, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT, 0, null,
           { onLookupComplete }, Services.tm.currentThread, channel.loadInfo.originAttributes);
       } catch {
-        resolve(false);
+        resolve(null);
       }
     });
   },
 
-  allowed(browser, load, channel) {
-    const { URI: uri, loadInfo } = channel;
+  // The page on show is this site already.
+  staying(browser, uri) {
     const now = browser.currentURI;
-    if (this.shown.get(browser) === uri.asciiHostPort && /^https?$/.test(now?.scheme) && now.asciiHostPort === uri.asciiHostPort) return true;
-    // Another port of the same computer only by a redirect from the first.
+    return this.shown.get(browser) === uri.asciiHostPort && /^https?$/.test(now?.scheme) && now.asciiHostPort === uri.asciiHostPort;
+  },
+  // The person gave it. Another port of the same computer only by a redirect.
+  given(load, { URI: uri, loadInfo }) {
     return load.given?.asciiHost === uri.asciiHost &&
       (loadInfo.redirectChain.length > 0 || load.given.asciiHostPort === uri.asciiHostPort);
   },
+  // A name's owner can point it here later, so what it was at first counts.
+  led(browser, uri, here) {
+    if (!this.names.has(browser)) this.names.set(browser, new Map());
+    const names = this.names.get(browser);
+    if (!names.has(uri.asciiHost)) names.set(uri.asciiHost, here);
+    return names.get(uri.asciiHost);
+  },
   refuse(channel, load) {
-    // Not for a page that opened, then tried to go there.
-    load.refused = !load.answered;
+    // A page that opened, then tried to go there, is told of apart.
+    load[load.answered ? "stopped" : "refused"] = true;
     // Aborted, so that the page from before stays and no error page shows.
     channel.cancel(Cr.NS_BINDING_ABORTED);
   },
 
   observe(subject, topic) {
     if (!(subject instanceof Ci.nsIHttpChannel)) return;
-    const { loadInfo } = subject;
+    const { loadInfo, URI: uri } = subject;
     if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
-    // What a click or a key press on the page led to is the person's own.
-    // Firefox says so of each load: not of a scroll, nor after five seconds.
-    const load = loadInfo.hasValidUserGestureActivation ? null : this.loads.get(browser);
+    const load = this.persons(browser, loadInfo.hasValidUserGestureActivation) ? null : this.loads.get(browser);
+    const guarded = load && !this.staying(browser, uri);
+    const given = guarded && this.given(load, subject);
     // Behind a proxy only the proxy knows where a name leads, and the address
     // connected to is the proxy's own.
     const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
     const direct = !proxy || proxy.type === "direct";
     if (topic === "http-on-modify-request") {
-      if (!load || this.allowed(browser, load, subject)) return;
-      if (this.isLocal(subject.URI)) {
-        this.refuse(subject, load);
+      if (!guarded) return;
+      if (this.isLocal(uri)) {
+        if (!given) this.refuse(subject, load);
         return;
       }
       if (!direct) return;
       // Asked before anything is sent: only the asking can switch on a light.
       subject.suspend();
       this.resolvesHere(subject).then(here => {
-        if (here) this.refuse(subject, load);
-        subject.resume();
-      });
+        // One that leads nowhere is refused like one that leads here, if only
+        // a local network could have it: which it was is nobody's business.
+        const publicName = Services.eTLD.hasKnownPublicSuffix(uri);
+        if (given) {
+          if (publicName && !this.led(browser, uri, !!here) && here) this.refuse(subject, load);
+        } else if (here || (here === null && !publicName)) this.refuse(subject, load);
+      }).catch(() => this.refuse(subject, load)).finally(() => subject.resume());
       return;
     }
-    // A name can lead elsewhere by the time it's used.
     const here = direct && [Ci.nsILoadInfo.Local, Ci.nsILoadInfo.Private].includes(loadInfo.ipAddressSpace);
-    if (here && load && !this.allowed(browser, load, subject)) this.refuse(subject, load);
-    else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
+    // A name can lead elsewhere by the time it's used.
+    if (here && guarded && !(given && (this.onlyLocal(uri) || this.led(browser, uri, true)))) {
+      this.refuse(subject, load);
+    } else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
       if (load) load.answered = true;
-      if (here) this.shown.set(browser, subject.URI.asciiHostPort);
-      else this.shown.delete(browser);
+      if (here) {
+        this.shown.set(browser, uri.asciiHostPort);
+        if (!this.passed.has(browser)) this.passed.set(browser, new Set());
+        this.passed.get(browser).add(uri.asciiHostPort);
+      } else this.shown.delete(browser);
     }
   },
 };
@@ -188,6 +236,7 @@ export const SkinkAgent = {
   pages: new WeakMap(),
   lastInput: 0,
   usedAt: new WeakMap(), // the last input in each page
+  pressedAt: new WeakMap(), // the last of those that wasn't a scroll
   agentActingUntil: 0,
   lastChoices: null,
   /** Use Skink's own Gecko window instead of tabbed browser windows (Path 1). */
@@ -231,6 +280,7 @@ export const SkinkAgent = {
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
       this.usedAt.set(browser, this.lastInput);
+      if (input !== "scroll") this.pressedAt.set(browser, this.lastInput);
     }
   },
   holds(usedAt = this.lastInput) {

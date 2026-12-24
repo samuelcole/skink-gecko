@@ -321,6 +321,7 @@ export function connect(window) {
   // per session, kept open across an agent disconnect or another session's
   // turn; the null one holds links opened from outside.
   const panes = new Map();
+  SkinkAgent.localAddresses.start();
   let viewing = null; // the session on show, or "item:" and its id for an item with none yet; null for the list
   const moved = new Map(); // "item:" and an id -> the session that item got since
   const nowAt = task => moved.get(task) ?? task;
@@ -407,8 +408,9 @@ export function connect(window) {
     record.opened = true;
     try {
       const { browser: page } = ensurePane(session);
-      // It may lead somewhere else by now.
-      SkinkAgent.localAddresses.opening(page, url.href, true);
+      // A public name may lead here by now, whoever gave it.
+      const { localAddresses } = SkinkAgent;
+      localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
       startLoad(page, url.href);
     } catch {
       // The conversation shows without it.
@@ -562,8 +564,8 @@ export function connect(window) {
     }
     // Waits for it: a page opened meanwhile would leave this one in the history,
     // and the next failure would come back to it.
-    // It was let through once already, a local page too.
-    SkinkAgent.localAddresses.opening(browser, history.getEntryAtIndex(index).URI.spec, true);
+    const { URI: from } = history.getEntryAtIndex(index);
+    SkinkAgent.localAddresses.opening(browser, from.spec, SkinkAgent.localAddresses.wasShown(browser, from));
     browser.gotoIndex(index);
     await SkinkAgent._loaded(browser);
   }
@@ -767,6 +769,7 @@ export function connect(window) {
       }
     };
     signal.addEventListener("abort", onAbort, { once: true });
+    SkinkAgent.localAddresses.acting(browser);
     try {
       const reply = await record.actor.sendQuery("PageActions:Call", {
         id, tool: rawName, input: asObject(args), version: version ?? null,
@@ -841,6 +844,15 @@ export function connect(window) {
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
   async function dispatchTool(session, name, args, binding, signal, meta) {
+    const result = await runTool(session, name, args, binding, signal, meta);
+    if (binding?.kind !== "open" && SkinkAgent.localAddresses.stopped(panes.get(session)?.browser)) {
+      result.text = "Skink's note, not the page's: this page tried to go to an address on the user's own computer or local network, " +
+        "and was stopped. Tell the user so.\n\n" + result.text;
+    }
+    return result;
+  }
+
+  async function runTool(session, name, args, binding, signal, meta) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
     if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
