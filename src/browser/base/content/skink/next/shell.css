@@ -643,6 +643,8 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
+  /* No strip of its own between the open task and its page. */
+  scrollbar-color: color-mix(in srgb, var(--quiet) 60%, transparent) transparent;
   margin-block-start: var(--above-page);
   padding: 0 10px 12px;
 }
@@ -739,11 +741,11 @@
     display: block;
     position: absolute;
     z-index: -1;
-    left: 100%;
-    top: var(--above-page);
-    width: 10px;
-    height: 10px;
-    background: linear-gradient(transparent var(--from, 10px), var(--press) var(--from, 10px) var(--to, 10px), transparent var(--to, 10px));
+    left: calc(100% - var(--bar, 0px));
+    top: var(--top, var(--above-page));
+    width: calc(var(--bar, 0px) + 10px);
+    height: var(--high, 10px);
+    background: linear-gradient(transparent var(--from, 0px), var(--press) var(--from, 0px) var(--to, 0px), transparent var(--to, 0px));
   }
 }
 
