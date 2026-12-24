@@ -178,7 +178,7 @@ export function confirmShare(win, route, searches = "") {
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
     "including any page content or tool results in them. Replies may include things Skink remembered. " +
     "The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private." + searches);
+    "and any page content it reads. Your other chats aren’t sent, but Skink may send things it remembers from them that seem related to what you say. Your sign-ins stay private." + searches);
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
@@ -252,7 +252,7 @@ export function agreeToUse(win, route) {
     const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
     if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
       "When you run a to-do item or send a message, Skink will send it to " + serverFor(route) + using +
-      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads." +
+      ", with that conversation’s earlier messages, things Skink remembers, tool definitions and any page content the agent reads." +
       whereSearchesGo() + " " +
       "Items you don’t run aren’t sent. " +
       "Skink asks again if you change the provider, server or account.")) return null;

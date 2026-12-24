@@ -14,8 +14,8 @@
 // The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS, so the agent itself asks before every
-// site-tool call. With the local model memory is always on, and
-// "memory.getState" downloads its service; an online one never uses it. Only initialize, session/new, session/load,
+// site-tool call. Memory is always on, one for every model, and
+// "memory.getState" downloads its service. Only initialize, session/new, session/load,
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent
 // itself sent and that is still open. "nextLink" opens a queued open-with
@@ -50,7 +50,7 @@ import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
-  "skink/items", "skink/suggestions"]);
+  "skink/items", "skink/suggestions", "skink/drafts"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -67,11 +67,8 @@ function memoryDownload() {
   });
 }
 
-// The ids of the host's own requests, and how long the first may take. It took
-// 21 seconds on a busy Mac, the first time.
+// The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
-const MEMORY_STOP = "skink-memory-stop";
-const MEMORY_START_MS = 45000;
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -362,6 +359,7 @@ export function connect(window) {
 
   function learnItem(item) {
     if (typeof item?.identifier !== "string") return;
+    if (window.skinkPaneHost) Object.assign(window.skinkPaneHost, { pageComes, nowAt });
     const key = "item:" + item.identifier;
     const session = typeof item.sessionId === "string" ? item.sessionId : null;
     // Its pages were opened before it had a session to keep them by.
@@ -416,16 +414,33 @@ export function connect(window) {
     saveAddress(record);
   }
 
-  // The item's page from before a restart, the first time the item is opened.
-  function bringBack(session) {
+  // The address of an item's page from before a restart, until it's opened.
+  function pageToBringBack(session) {
     const record = addresses.get(session);
     // A pane the agent was stopped in may have nothing in it.
     const browser = panes.get(session)?.browser;
-    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return;
+    if (!record || record.opened || browser?.skinkHeld || webDocument(browser)) return null;
     const page = record.want === undefined ? record.saved : record.want;
-    const url = typeof page === "string" && parseWebUrl(page);
+    return (typeof page === "string" && parseWebUrl(page)) || null;
+  }
+
+  // Whether an item was started with the page beside the list, and nothing has
+  // changed since.
+  function startedWithPage(session) {
+    return session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page;
+  }
+
+  // Whether opening an item brings a page with it, so its place can be there first.
+  function pageComes(task) {
+    const session = nowAt(task);
+    return startedWithPage(session) || !!pageToBringBack(session);
+  }
+
+  // The item's page from before a restart, the first time the item is opened.
+  function bringBack(session) {
+    const url = pageToBringBack(session);
     if (!url) return;
-    record.opened = true;
+    addresses.get(session).opened = true;
     try {
       startLoad(ensurePane(session).browser, url.href);
     } catch {
@@ -469,8 +484,9 @@ export function connect(window) {
           this.report();
         }
       },
-      userActed() {
+      userActed(input) {
         // SkinkAgent keeps how the page was last used; inUse() asks it.
+        this.onUse?.(input);
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -532,8 +548,11 @@ export function connect(window) {
   async function ensurePaneLoaded(pane, url, signal) {
     const { browser } = pane;
     let onAbort;
+    // Stopped, there may be nothing left that ever loads.
+    const stopped = Promise.withResolvers();
     if (signal) {
       onAbort = () => {
+        stopped.resolve();
         try {
           browser.stop();
         } catch {
@@ -544,7 +563,7 @@ export function connect(window) {
     }
     try {
       startLoad(browser, url);
-      await SkinkAgent._loaded(browser);
+      await Promise.race([SkinkAgent._loaded(browser), stopped.promise]);
     } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);
     }
@@ -583,7 +602,7 @@ export function connect(window) {
     if (index < 0) {
       failing = session;
       try {
-        window.skinkPaneHost.close(String(browser.browserId));
+        window.skinkPaneHost.close(String(browser.browserId), { failed: true });
       } finally {
         failing = null;
       }
@@ -732,6 +751,7 @@ export function connect(window) {
 
   function endTurn() {
     turn = null;
+    window.skinkPaneHost?.noneComing();
     tellHolder();
   }
 
@@ -756,21 +776,59 @@ export function connect(window) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
-    const settle = window.skinkPaneHost.hold(browser);
+    window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
+    const settle = window.skinkPaneHost.hold(browser, { covers: true });
     let there;
+    // Used while the next page is still on its way: the one on show stays, or
+    // the one the person goes to from there.
+    const before = browser.browsingContext?.currentWindowGlobal;
+    const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
+    let taken = null, goes = false;
+    const onUse = pane.onUse = input => {
+      if (!stillBefore()) return;
+      taken ??= inUse(session);
+      if (!taken) return;
+      if (["address", "back", "forward", "reload"].includes(input)) goes = true;
+      else if (!goes) browser.stop();
+    };
+    const kept = () => taken && (goes || stillBefore());
+    // Stopped with nothing there, or on an error page or one the site says it
+    // doesn't have: that goes, as when the page itself fails.
+    const stoppedOn = async () => {
+      const ours = () => signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse;
+      if (webDocument(browser)) {
+        if (await isThere(browser)) return true;
+        if (!ours() || browser.browsingContext?.currentWindowGlobal === before) return false;
+      } else if (!ours()) {
+        return isThere(browser);
+      }
+      await takeAway(session, browser);
+      return isThere(browser);
+    };
     try {
-      const { there: found, ...reply } = await visit(session, pane, url, signal);
+      await window.skinkPaneHost.picture(browser);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
+      const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
       there = found;
       return reply;
     } finally {
-      if (there === undefined) isThere(browser).then(settle, () => settle(false));
-      else settle(there);
+      if (pane.onUse === onUse) pane.onUse = null;
+      if (there === undefined) stoppedOn().then(settle, () => settle(false));
+      else await settle(there); // so the next one opened has this one's picture
     }
   }
 
   // Opens the page for openPane(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
-  async function visit(session, pane, url, signal) {
+  async function visit(session, pane, url, signal, kept) {
     let browser, before, within;
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
@@ -780,6 +838,7 @@ export function connect(window) {
       return { text: "The page pane isn't ready.", isError: true };
     }
     if (signal.aborted) return { text: "Stopped", isError: true };
+    if (kept()) return {};
     if (!browser.isConnected || pane.browser !== browser) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
@@ -998,8 +1057,8 @@ export function connect(window) {
 
   function disconnectAgent() {
     attempt = null;
-    memoryStarting?.resolve();
-    memoryStarting = memoryWorks = null;
+    memoryStarting = false;
+    memoryWorks = null;
     const pending = starting;
     starting = null;
     proc = null;
@@ -1036,9 +1095,9 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
-          if (parsed.method === undefined && (parsed.id === MEMORY_START || parsed.id === MEMORY_STOP)) {
-            // One given up on answers too, but the agent is free only after the other.
-            if (parsed.id === MEMORY_STOP || memoryOn) memoryStarted(parsed.id === MEMORY_START && !parsed.error);
+          if (parsed.method === undefined && parsed.id === MEMORY_START) {
+            memoryStarting = false;
+            memoryWorks = !parsed.error;
             return;
           }
           if (parsed.method === undefined) {
@@ -1138,6 +1197,9 @@ export function connect(window) {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
+    if (method === "skink/drafts") {
+      return Object.fromEntries(["action", "id", "text"].filter(key => params[key] !== undefined).map(key => [key, params[key]]));
+    }
     if (method === "skink/suggestions") {
       return Object.fromEntries(["action", "id"].filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
@@ -1170,8 +1232,8 @@ export function connect(window) {
     const grant = agreeToUse(window, route);
     if (!grant || attempt !== token) return null;
     const start = gateway =>
-      startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
-        throw error?.name === "SkinkNotEnoughMemory" ? error : new NotStarted();
+      startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
+        throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
@@ -1267,7 +1329,7 @@ export function connect(window) {
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
     if (turn) return refuse("Skink is still working on something else.");
-    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, stopped: Promise.withResolvers(), at: Date.now(),
+    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
     tellHolder();
     const { choice } = params;
@@ -1282,12 +1344,6 @@ export function connect(window) {
     const current = () => check(proc === liveProc && turn === mine);
     let method = "session/prompt";
     try {
-      await Promise.race([memoryReady(), mine.stopped.promise]);
-      current();
-      if (mine.cancelled) {
-        endTurn();
-        return replyToBundle(id, { result: { stopReason: "cancelled" } });
-      }
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
@@ -1414,12 +1470,10 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
-      turn.stopped.resolve();
       return;
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
     const opens = msg.method === "session/new" || msg.method === "session/load";
-    if (removes || opens) await memoryReady();
     if (opens) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
@@ -1455,9 +1509,9 @@ export function connect(window) {
 
   let modelJob = null;
   let memoryOn = false; // for the agent that's running
-  // The agent starting its memory service: null, a promise while it does,
-  // then whether it worked.
-  let memoryStarting = null;
+  // Whether the agent is starting its memory service, and then whether it
+  // worked: null until it's known.
+  let memoryStarting = false;
   let memoryWorks = null;
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
@@ -1692,18 +1746,17 @@ export function connect(window) {
     return useByDefault(LOCAL_ROUTE, result);
   }
 
-  // Only once the local model itself is there: the two never download at the
-  // same time, and nobody who only uses an online model needs this.
+  // The local model comes first: the two never download at the same time.
   async function memoryState() {
-    if (defaultRoute?.provider !== "Local" || modelJobs.size || modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())) return { enabled: false, install: null };
+    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
     if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
-    // This agent started without memory, with an online model or before the
-    // file could be written. The shell starts another once nothing is running.
+    // This agent started without memory, because the file couldn't be written
+    // or the service didn't start. The shell starts another once nothing is running.
     if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
     const liveProc = proc;
     const service = await memoryDownload();
-    if (proc !== liveProc || defaultRoute?.provider !== "Local") return { enabled: false, install: null };
+    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
     service.ensureInstalled();
     const install = service.status();
     if (install.state !== "installed" || memoryWorks) return { enabled: true, install };
@@ -1711,42 +1764,12 @@ export function connect(window) {
     return { enabled: true, install: { state: "checking" } };
   }
 
-  // Starting the service takes the agent seconds, so not at the first message.
-  // Until it answers, the agent refuses chats, messages and removing an item:
-  // they wait here. A running turn starts the service itself, so this waits for it.
+  // Starting the service can take the agent a minute, so not at the first
+  // message. The agent goes on meanwhile, and answers once it works or doesn't.
   function startMemory() {
-    if (memoryStarting || turn || !proc) return;
-    const starting = memoryStarting = Promise.withResolvers();
-    askMemory(MEMORY_START, "connect");
-    setTimeout(() => {
-      if (memoryStarting !== starting) return;
-      // This frees the agent, which goes on without memory. "Try again"
-      // starts another agent, with it.
-      memoryOn = memoryWorks = false;
-      askMemory(MEMORY_STOP, "disable");
-      // It answers at once. If not even that comes, waiting longer won't help.
-      setTimeout(() => {
-        if (memoryStarting === starting) memoryStarted(false);
-      }, 5000);
-    }, MEMORY_START_MS);
-  }
-
-  // Holds what the agent would refuse.
-  async function memoryReady() {
-    if (!memoryStarting) return;
-    const liveProc = proc;
-    await memoryStarting.promise;
-    check(proc === liveProc);
-  }
-
-  function askMemory(id, action) {
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory", params: { action } }) + "\n").catch(() => {});
-  }
-
-  function memoryStarted(works) {
-    memoryWorks = works;
-    memoryStarting?.resolve();
-    memoryStarting = null;
+    if (memoryStarting || !proc) return;
+    memoryStarting = true;
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: MEMORY_START, method: "_skink/memory", params: { action: "connect" } }) + "\n").catch(() => {});
   }
 
   // Where a site's own search is. Not worth keeping for an agent that isn't
@@ -1822,11 +1845,11 @@ export function connect(window) {
         try {
           // backgroundLoad only for the local model: an online agent sends
           // no model state at all, which already reads as ready.
-          memoryOn = !online && await turnMemoryOn();
+          memoryOn = await turnMemoryOn();
           if (attempt !== token) return onSpawn(null);
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
-                { browserApprovals: false, backgroundLoad: true, onSpawn }) };
+                { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
           if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Choose where Skink’s AI runs to be asked again.");
         } catch (error) {
           onSpawn(null);
@@ -1834,6 +1857,8 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
+          // The window offers to try again. It hears of that first.
+          if (error?.name === "SkinkInUse") emit({ pane: "alreadyOpen", args: [] });
           // Only a message written for the person is shown here
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
@@ -1841,6 +1866,7 @@ export function connect(window) {
           throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : error?.name === "SkinkInUse" ? "Skink is already open. Quit the other copy, then try again."
             : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
         }
@@ -1914,7 +1940,7 @@ export function connect(window) {
         if (place) {
           // Started with a page beside the list: that page is what it's about.
           // Not one opened there since.
-          if (session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page) adoptPage(null, session);
+          if (startedWithPage(session)) adoptPage(null, session);
           added = null;
           // Before it's viewed: a page that takes the front of the task on
           // show also takes the keyboard.
@@ -1946,7 +1972,10 @@ export function connect(window) {
         const [href, task] = args;
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
-        startLoad(ensurePane(task ? nowAt(task) : viewing).browser, url.href);
+        const pane = ensurePane(task ? nowAt(task) : viewing);
+        // Instead of the page Skink was opening there.
+        if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
+        startLoad(pane.browser, url.href);
         return { ok: true };
       }
 
