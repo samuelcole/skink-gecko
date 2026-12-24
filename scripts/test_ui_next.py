@@ -2461,8 +2461,6 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        # A Mac set to always show scroll bars has one between the row and the page.
-        m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', 1)")
         site = self.serve_notice_pages()[0]
         (self.data_root / "go").touch()
         self.run_item(m, "say nothing to see")
@@ -2514,13 +2512,34 @@ class UINext(unittest.TestCase):
         m.execute_script("const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]'); l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top;")
         self.wait(lambda: abs(at()["row"][1] - now["page"][1]) < 1.5, "the open task at the top")
         time.sleep(0.4)
-        for dark in (0, 1):
+        # Also on a Mac set to always show scroll bars, which has one between them.
+        for bar, dark in ((0, 0), (0, 1), (1, 0), (1, 1)):
+            m.execute_script("Services.prefs.setIntPref('ui.useOverlayScrollbars', arguments[0])", script_args=[int(not bar)])
+            # The list has to be laid out again to take the setting up.
+            m.execute_script("const l = document.querySelector('.skink-list'); l.style.display = 'none'; l.offsetWidth; l.style.display = '';")
+            self.wait(lambda: m.execute_script("const l = document.querySelector('.skink-list'); return l.offsetWidth > l.clientWidth") == bool(bar), "the scroll bar")
+            m.execute_script("const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]'); l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top;")
             m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
             self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
             time.sleep(0.6)
-            across = [color(f"top-{dark}", now["list"] + x, now["page"][1] + 1) for x in range(-9, 3)]
+            across = [color(f"top-{bar}-{dark}", now["list"] + x, now["page"][1] + 1) for x in range(-9, 3)]
             steps = [max(abs(a - b) for a, b in zip(*two)) for two in zip(across, across[1:])]
             self.assertLessEqual(max(steps), 6, f"one fill, behind the corner too: {across}")
+            fill = m.execute_script("return getComputedStyle(document.querySelector('[data-open]')).backgroundColor.match(/[0-9]+/g).slice(0, 3).map(Number)")
+            self.assertTrue(near(across[0], fill) and near(across[7], fill), f"it's the row's own: {fill} {across}")
+
+        # A tall notice pushes the list down, and the fill goes with it: here
+        # with the scroll bar, and the open task running off the list's end.
+        m.execute_script("""
+            const l = document.querySelector('.skink-list'), r = document.querySelector('[data-open]');
+            l.style.marginBlockStart = '110px';
+            l.scrollTop += r.getBoundingClientRect().top - l.getBoundingClientRect().top - 50;""")
+        time.sleep(0.6)
+        low, high = m.execute_script("const r = document.querySelector('.skink-list').getBoundingClientRect(); return [r.bottom, r.top];")
+        self.assertGreater(at()["row"][3], low, "it runs off the end")
+        column = now["list"] - 9
+        self.assertTrue(near(color("pushed", column, low - 2), fill), "the fill goes on to the list's end")
+        self.assertFalse(near(color("pushed", column, high + 20), fill), "and starts at the row")
 
     def test_what_you_ask_goes_to_the_conversation(self):
         """From Enter on, your words are drawn exactly once, at full strength,
