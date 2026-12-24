@@ -74,6 +74,8 @@ export class SkinkPageChild extends JSWindowActorChild {
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    // Pressed alone, as when switching apps, these do nothing in the page.
+    if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
       usedAt = Date.now();

@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, HandBack, PermissionOutcome, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -30,6 +30,8 @@ export interface TurnView {
   text: string;
   toolCalls: ToolCallView[];
   stopReason?: string;
+  /** The answer left a step to the person, and it can be taken up again. */
+  handBack?: HandBack;
 }
 
 export interface TaskView {
@@ -56,6 +58,15 @@ export type AgentEvent = { kind: "update"; update: SessionUpdate } | { kind: "ta
 
 export function initialTaskView(): TaskView {
   return { identifier: "", status: "idle", turns: [] };
+}
+
+/** What Skink is taking up again once the page is handed back ("Opening
+ * oakhill.example"), until its first step or words say so themselves. A turn
+ * with no words of the person's is one that began that way. */
+export function takingUp({ status, turns }: TaskView): string | undefined {
+  const last = turns.at(-1);
+  if (status !== "running" || !last || last.question || last.text || last.toolCalls.length > 0) return undefined;
+  return turns.at(-2)?.handBack?.doing;
 }
 
 export function reduceTask(view: TaskView, event: AgentEvent): TaskView {
@@ -96,7 +107,7 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
     case "user_message_chunk":
       return applyChunk(view, update.content, appendUserChunk);
     case "agent_message_chunk":
-      return applyChunk(view, update.content, appendAgentChunk);
+      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink?.handBack));
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
@@ -150,11 +161,12 @@ function appendUserChunk(turns: TurnView[], text: string): TurnView[] {
   return copy;
 }
 
-function appendAgentChunk(turns: TurnView[], text: string): TurnView[] {
-  if (turns.length === 0) return [{ ...emptyTurn(), text }];
+function appendAgentChunk(turns: TurnView[], text: string, handBack?: HandBack): TurnView[] {
+  const offer = handBack ? { handBack } : {};
+  if (turns.length === 0) return [{ ...emptyTurn(), text, ...offer }];
   const last = turns[turns.length - 1]!;
   const copy = turns.slice();
-  copy[copy.length - 1] = { ...last, text: last.text + text };
+  copy[copy.length - 1] = { ...last, text: last.text + text, ...offer };
   return copy;
 }
 

@@ -68,7 +68,13 @@ skink-agent process per shell window, started (and read) with
 off, so the agent itself asks before every site-tool call. The local model gets
 the memory service, and the host turns memory on before the agent starts; an online model starts with `memory` off. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
-as `_meta.skinkTyped`), and only those are looked up and saved. The host answers
+as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+`session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
+page back by pressing a button, so that the agent goes on with what it left. Who
+has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
+or null, and a `skink-holder` event whenever that changes. As it ends an answer
+the agent asks the page server `skink/page_used`: whether the person has used
+the page since their message. If so, the page can be handed back. The host answers
 the agent's `_skink/recalled` itself. `memory.getState` answers
 with `{enabled, install}`, and downloads this release's service if the local model
 is there and the service isn't; the shell asks every second during a download.

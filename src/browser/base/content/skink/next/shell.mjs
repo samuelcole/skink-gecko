@@ -242,6 +242,17 @@ function address() {
 }
 const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
 
+/* Who has the page on show, Skink or the person, and since when. Null without
+   a page, or beside no task. SkinkUIHost decides (holderOf). */
+const holder = () => (shown && viewing !== null && host.holderOf?.(viewing)) || null;
+let toldHolder = null;
+function tellHolder() {
+  const now = holder();
+  if (now === toldHolder) return;
+  toldHolder = now;
+  window.dispatchEvent(new CustomEvent("skink-holder", { detail: now }));
+}
+
 // No strip to rebuild: just toggle visibility/activeness among the panes,
 // and whether #panes and the root's "pages" attribute say a page exists.
 // "beside" puts the open task's conversation in its own column on the right;
@@ -268,6 +279,7 @@ function render() {
   travelled?.();
   drawn = viewing;
   tellAddress();
+  tellHolder();
   if (prompting !== shown) {
     menu.close();
     prompting = shown;
@@ -356,6 +368,8 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
   address,
+  holder,
+  tellHolder,
   // Whether a name ends like a site's: nytimes.com does, budget.xlsx doesn't.
   knownSite(name) {
     try {

@@ -89,6 +89,15 @@ ChatGPT.fetch = async (url, options) => {
       arguments:JSON.stringify({url:fixture.openPage})};
     return new Response("data: "+JSON.stringify({type:"response.completed", response:{output:[call]}})+"\n\n");
   }
+  // One entry a request: a page to open, or something to say.
+  const step = fixture.script?.shift();
+  if (step) {
+    const output = step.startsWith("http") ? [{type:"function_call", call_id:"call"+fixture.requests.length,
+      name:"pages__webpane_open", arguments:JSON.stringify({url:step})}] : [];
+    const said = output.length ? [] : [{type:"response.output_text.delta", delta:step}];
+    return new Response([...said, {type:"response.completed", response:{output}}]
+      .map(event => "data: "+JSON.stringify(event)+"\n\n").join(""));
+  }
   const events = [{type:"response.output_text.delta",delta:"An or"},
     {type:"response.output_text.delta",delta:"chid."},{type:"response.completed",response:{output:[]}}];
   return new Response(events.map(event => "data: "+JSON.stringify(event)+"\n\n").join(""));

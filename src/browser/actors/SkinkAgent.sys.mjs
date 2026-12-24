@@ -66,7 +66,7 @@ export const SkinkAgent = {
   views: new Set(),
   pages: new WeakMap(),
   lastInput: 0,
-  usedAt: new WeakMap(), // the last input in each page
+  uses: new Map(), // task in the new UI -> the person's last input in its pages: {at, input, url}
   actedAt: new WeakMap(), // when Skink last clicked or typed in each page
   agentActingUntil: 0,
   lastChoices: null,
@@ -108,13 +108,19 @@ export const SkinkAgent = {
       const url = new URL(browser.currentURI.spec);
       browser.skinkChat.userActed?.(input, url); // only the old UI's chat is told
     }
+    if (input && browser.skinkTask !== undefined) {
+      // Skink may never have seen a pop-up, so only its site is kept, not its path.
+      const { scheme, prePath, filePath } = browser.currentURI;
+      const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
+      this.uses.set(browser.skinkTask, { at: Date.now(), input, url: url.slice(0, 200) });
+      browser.documentGlobal.skinkPaneHost?.tellHolder?.();
+    }
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
-      this.usedAt.set(browser, this.lastInput);
     }
   },
-  holds(usedAt = this.lastInput) {
-    return Date.now() - usedAt < HOLD_MS;
+  holds() {
+    return Date.now() - this.lastInput < HOLD_MS;
   },
 
   /**

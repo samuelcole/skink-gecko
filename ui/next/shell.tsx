@@ -29,7 +29,7 @@ import { ModelChoice, type ChoiceState, type Place } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
-import { initialTaskView } from "../src/agent/task.ts";
+import { initialTaskView, takingUp } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
@@ -276,7 +276,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void }) {
+function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -288,10 +288,11 @@ function Turn({ turn, onLink }: { turn: TurnView; onLink: (url: string) => void 
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turn.toolCalls.length > 0 && (
+      {(doing || turn.toolCalls.length > 0) && (
         <ul className="skink-tool-calls">
+          {doing && <li data-testid="doing">{doing}</li>}
           {turn.toolCalls.map(call => (
-            <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-permission={call.permission ?? ""}>
+            <li key={call.id} data-testid="tool-call" data-tool={call.title} data-status={call.status} data-worded={!!call.step} data-permission={call.permission ?? ""}>
               {call.step || call.title}
             </li>
           ))}
@@ -310,6 +311,7 @@ function Transcript({
   view,
   unsent,
   next,
+  doing,
   onTakeBack,
   onLink,
 }: {
@@ -318,6 +320,8 @@ function Transcript({
   unsent: string;
   /** What you wrote while it was busy. */
   next: ListState["next"][string] | undefined;
+  /** What Skink is taking up again, until its first step says so. */
+  doing: string | undefined;
   onTakeBack: () => void;
   onLink: (url: string) => void;
 }) {
@@ -332,7 +336,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
         ))}
         {next && (
           <li data-testid="next" className="skink-next">
@@ -484,6 +488,29 @@ function usePageAddress(): PageAddress | null {
   }, []);
   return address;
 }
+
+/** Who has the page on show, and since when, as the shell knows it. Null
+ * without a page. */
+interface PageHolder {
+  who: "skink" | "you";
+  since: number;
+}
+
+function usePageHolder(): PageHolder | null {
+  const [holder, setHolder] = useState<PageHolder | null>(null);
+  useEffect(() => {
+    const host = (window as { skinkPaneHost?: { holder?(): PageHolder | null } }).skinkPaneHost;
+    setHolder(host?.holder?.() ?? null);
+    const told = (event: Event) => setHolder((event as CustomEvent<PageHolder | null>).detail);
+    window.addEventListener("skink-holder", told);
+    return () => window.removeEventListener("skink-holder", told);
+  }, []);
+  return holder;
+}
+
+/** A site as the names of its page's own tools have it (SkinkUIHost's
+ * sanitizeHostPort). */
+const toolSite = (site: string) => site.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
 function Composer({
   testId = "composer",
@@ -1029,6 +1056,10 @@ function Conversation({
   const [chosen, setUp] = useState<boolean | null>(null);
   const yours = onlyAddress(itemName(item)) !== null && view.turns.length < 2;
   const up = chosen ?? !yours;
+  const holder = usePageHolder();
+  // Only at rest, for the last answer, and while it can still be done.
+  const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
+  const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
@@ -1095,6 +1126,7 @@ function Conversation({
       data-testid="conversation"
       data-bar={bar ? (up ? "up" : "away") : undefined}
       data-earlier={earlier || undefined}
+      data-holder={holder?.who}
       aria-labelledby={headingId}
       onKeyDown={event => {
         if (event.key !== "Escape" || !bar || !up || event.nativeEvent.isComposing) return;
@@ -1105,6 +1137,22 @@ function Conversation({
       <h2 id={headingId} className="skink-visually-hidden">
         {itemName(item)}
       </h2>
+      {canHandBack && (
+        // Not drawn yet, so it's only for a screen reader.
+        <button
+          type="button"
+          data-testid="hand-back"
+          className="skink-visually-hidden"
+          tabIndex={-1}
+          title="Hand back the page"
+          aria-label="Hand back the page"
+          onClick={() => {
+            // This button goes.
+            sectionRef.current?.querySelector<HTMLElement>(away ? "[data-testid=bar]" : "[data-testid=composer-input]")?.focus();
+            void list.handBack(id);
+          }}
+        />
+      )}
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (
@@ -1125,7 +1173,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} onTakeBack={() => {
+          <Transcript view={view} unsent={item.sessionId ? "" : itemName(item)} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();

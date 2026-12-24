@@ -1110,7 +1110,8 @@
   overflow-wrap: anywhere;
 }
 
-[data-testid="tool-call"][data-status="failed"]::after {
+/* The agent's own words for a step already say how it went. */
+[data-testid="tool-call"][data-status="failed"][data-worded="false"]:not([data-permission="denied"], [data-permission="expired"])::after {
   content: " · didn’t work";
 }
 

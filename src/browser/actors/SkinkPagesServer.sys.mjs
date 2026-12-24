@@ -247,6 +247,10 @@ async function handle(method, path, headers, body) {
         inflight.delete(key);
       }
     }
+    // Whether the person has used the page on show since the message being
+    // answered. The agent asks as it ends an answer, to offer to go on.
+    case "skink/page_used":
+      return reply({ used: binding.pageUsed?.() === true });
     default:
       return json(200, {
         jsonrpc: "2.0",
@@ -258,12 +262,12 @@ async function handle(method, path, headers, body) {
 
 export const SkinkPagesServer = {
   // A chat can open its first pane before there is a tab to bind.
-  bindRegistry(registry, frame, openPage) {
+  bindRegistry(registry, frame, openPage, pageUsed) {
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
     const binding = {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      registry, frame, openPage, tools: [], listed: new Map(), streams: new Set(),
+      registry, frame, openPage, pageUsed, tools: [], listed: new Map(), streams: new Set(),
       cleanup() {
         for (const stream of this.streams) {
           try { stream.close(); } catch { /* client already disconnected */ }

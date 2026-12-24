@@ -61,10 +61,11 @@ test("a private value stays out of what a question calls a target", () => {
   const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 },
     querySelectorAll: what => what.startsWith("input") ? [code, pin] : what.startsWith("h1") ? [heading] : [] };
   const heading = { compareDocumentPosition: () => 4, checkVisibility: () => true, innerText: "Welcome 24681012" };
-  const label = { parentNode: page };
+  const label = { localName: "label", parentNode: page };
   code.parentNode = label;
-  const box = { nodeType: 1, localName: "input", type: "checkbox", isConnected: true, ownerDocument: page, labels: [label], getRootNode: () => page,
+  const box = { nodeType: 1, localName: "input", type: "checkbox", isConnected: true, ownerDocument: page, getRootNode: () => page,
     getAttribute: () => null, closest: () => null, form: null };
+  label.control = box;
   code.checkVisibility = pin.checkVisibility = () => false;
   const service = { getAccessibleFor: el => el === box ? { role: 1, computedARIARole: "checkbox", name: "Use 9315 next time", DOMNode: box, getState() {} } : null };
   const { name, under } = describe(box, service);
