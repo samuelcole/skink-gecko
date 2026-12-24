@@ -296,6 +296,8 @@ For half a second after it starts or ends being Stop, a press does nothing: it w
 
 **Return while Skink works** doesn't wait for you to notice it's done. Your words go to the end of the conversation in quiet ink, with "Skink answers this next" and Take back under them. They turn to ink when Skink gets to them. A task still waiting for its model takes a reply the same way, and it's sent right after the task. Nothing you wrote is lost: words that can't be sent go back in the box.
 
+**Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
+
 **Permission.** It comes at the end of the conversation, right above the reply: what the agent wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls, and a line at its end says when there's more. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
 
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
@@ -337,7 +339,7 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 
 **Memory** has a few quiet words with that corner line: downloading, on, or why it isn't working, with Try again. They're there only with the model on this computer, and they never move "On this Mac".
 
-**When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. It never blames a sign-in that works, and what was typed stays.
+**When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 
 **Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
 

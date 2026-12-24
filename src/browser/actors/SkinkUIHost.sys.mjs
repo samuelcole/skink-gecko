@@ -50,7 +50,7 @@ import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
-  "skink/items", "skink/suggestions"]);
+  "skink/items", "skink/suggestions", "skink/drafts"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -1289,6 +1289,9 @@ export function connect(window) {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
+    if (method === "skink/drafts") {
+      return Object.fromEntries(["action", "id", "text"].filter(key => params[key] !== undefined).map(key => [key, params[key]]));
+    }
     if (method === "skink/suggestions") {
       return Object.fromEntries(["action", "id"].filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
@@ -1322,7 +1325,7 @@ export function connect(window) {
     if (!grant || attempt !== token) return null;
     const start = gateway =>
       startAgent("--gateway", gateway, { browserApprovals: false, memory: false, onSpawn, grant }).catch(error => {
-        throw error?.name === "SkinkNotEnoughMemory" ? error : new NotStarted();
+        throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
       const { destination: api, model } = route;
@@ -1986,6 +1989,8 @@ export function connect(window) {
           attempt = null;
           starting = null;
           channel = null;
+          // The window offers to try again. It hears of that first.
+          if (error?.name === "SkinkInUse") emit({ pane: "alreadyOpen", args: [] });
           // Only a message written for the person is shown here
           // ("unavailable" is otherwise shell.tsx's own CANT_START
           // wording, the one place that text lives): a generic local
@@ -1993,6 +1998,7 @@ export function connect(window) {
           throw new Error(error instanceof Told ? error.message
             : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
             : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : error?.name === "SkinkInUse" ? "Skink is already open. Quit the other copy, then try again."
             : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
         }
