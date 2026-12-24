@@ -9991,9 +9991,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_page_can_be_handed_back_whatever_was_left(self):
-        """You take the page while Skink works. Whichever step that cuts off,
-        the spiral can be pressed, and Skink goes on. A step that needs no
-        page of its own isn't cut off, so then there's nothing to press for.
+        """You take the page while Skink works. Whatever it was doing, the
+        spiral can be pressed, and Skink goes on. Left alone, a turn ends with
+        nothing to hand back.
         (A site's own tool: test_only_the_approved_tool_runs.)"""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("hours", "next", "slow"):
@@ -10006,26 +10006,27 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         does = lambda: m.execute_script("const b = document.querySelector('.skink-work'); return b.disabled ? 'nothing' : b.dataset.does")
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
-        for name, left, then in (("open", [step("open", url=f"{base}/next.html")], "back"),
-                                 ("highlight", [step("point", text="Open until eight")], "back"),
-                                 ("read, then highlight", [step("read"), step("point", text="Open until eight")], "back"),
-                                 ("read", [step("read")], "nothing")):
+        point = step("point", text="Open until eight")
+        for name, left, take in (("open", [step("open", url=f"{base}/next.html")], True), ("highlight", [point], True),
+                                 ("read, then highlight", [step("read"), point], True), ("read", [step("read")], True),
+                                 ("answer", [], True), ("left alone", [point], False)):
             with self.subTest(left=name):
                 self.slow.clear()
                 self.slow_requests.clear()
                 calls = [step("open", url=f"{base}/hours.html"), step("open", url=f"{base}/slow.html"), *left]
                 self.run_item(m, f"Try {name}. CALL " + json.dumps(calls))
                 self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
-                m.execute_script("""
-                    const r = window.skinkPaneHost.selected().getBoundingClientRect();
-                    window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
-                self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
+                if take:
+                    m.execute_script("""
+                        const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                        window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+                    self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
                 self.slow.set()
                 self.wait(idle, "the answer to end", timeout=30)
                 time.sleep(0.7)  # A press right after the work ends was meant for Stop.
                 self.screenshot(m, f"{self._testMethodName}-{name.replace(', ', '-').replace(' ', '-')}")
-                self.assertEqual(does(), then)
-                if then == "back":
+                self.assertEqual(does(), "back" if take else "nothing")
+                if take:
                     before = turns()
                     self.real_click(m, ".skink-work")
                     self.wait(lambda: idle() and turns() == before + 1, "Skink to go on", timeout=60)

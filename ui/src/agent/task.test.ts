@@ -259,6 +259,12 @@ test("the end of an answer can offer to hand the page back, for that turn only",
   ]);
 });
 
+test("an offer to hand the page back can come without words", () => {
+  const say = (text: string, meta = {}): AgentEvent => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...meta } });
+  const { turns } = fold([say("It closes at eight."), say("", { _meta: { skink: { handBack: { doing: "Back to fellside.example" } } } })]);
+  assert.deepEqual(turns, [{ question: "", text: "It closes at eight.", toolCalls: [], handBack: { doing: "Back to fellside.example" } }]);
+});
+
 test("what's being taken up is said from the hand-back until a step or an answer", () => {
   const push = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, meta = {}): AgentEvent =>
     ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...meta } });
