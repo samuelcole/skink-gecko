@@ -478,10 +478,14 @@ def watch_model():
         out(method="_skink/model", params=state)
         return
 threading.Thread(target=watch_model, daemon=True).start()
+# Unbuffered: select() can't see a second message a buffer already took —
+# skink/suggestions and skink/items back to back, from the same read, left
+# the second one sitting unread and the list never loaded.
+stdin = open(0, "rb", 0)
 while True:
-    if not select.select([sys.stdin], [], [], 0.1)[0]:
+    if not select.select([stdin], [], [], 0.1)[0]:
         continue
-    line = sys.stdin.readline()
+    line = stdin.readline()
     if not line:
         break
     m = json.loads(line)
