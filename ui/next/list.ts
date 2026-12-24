@@ -131,6 +131,8 @@ export class TaskList {
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
   #typed: Map<string, string>;
+  // The conversation the browser asks about, and its item's own status.
+  #asks: { sessionId: string; status: Item["status"] } | null = null;
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
@@ -161,7 +163,7 @@ export class TaskList {
     this.#stopTask = client.onTask((sessionId, task) => {
       const items = this.#state.items;
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
-      this.#set({ items: items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item)) });
+      this.#set({ items: this.#asked(items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item))) });
     });
   }
 
@@ -338,6 +340,21 @@ export class TaskList {
     return next;
   }
 
+  /** The browser asks about this conversation, or no longer does (null). Its
+   * item waits for the person, like one the agent asks about. */
+  asks(sessionId: string | null): void {
+    const { items } = this.#state;
+    const before = this.#asks;
+    this.#asks = sessionId === null ? null : { sessionId, status: items?.find(item => item.sessionId === sessionId)?.status };
+    if (!items) return;
+    this.#set({ items: this.#asked(items.map(item => (before && item.sessionId === before.sessionId ? { ...item, status: before.status } : item))) });
+  }
+
+  #asked(items: Item[]): Item[] {
+    const asks = this.#asks;
+    return asks ? items.map(item => (item.sessionId === asks.sessionId ? { ...item, status: "waiting" } : item)) : items;
+  }
+
   refresh(): Promise<void> {
     return this.#refresh(false);
   }
@@ -354,7 +371,7 @@ export class TaskList {
       const found = this.#state.found.filter(item => !has(item.identifier));
       const visiting = has(this.#state.visiting?.identifier ?? null) ? null : this.#state.visiting;
       const open = has(this.#state.open) || visiting ? this.#state.open : null;
-      this.#set({ items, found, visiting, open });
+      this.#set({ items: this.#asked(items), found, visiting, open });
     } catch (error) {
       if (turn === this.#refreshes && !keepError) this.#set({ error: readable(error) });
     }

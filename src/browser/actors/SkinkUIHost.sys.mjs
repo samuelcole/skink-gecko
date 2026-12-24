@@ -40,7 +40,7 @@
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreeToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
+import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
@@ -994,6 +994,7 @@ export function connect(window) {
 
   function disconnectAgent() {
     attempt = null;
+    endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
     const pending = starting;
@@ -1159,10 +1160,10 @@ export function connect(window) {
   // They stay saved until choosing Otari has signed in again.
   const refusedSignIns = new Set();
 
-  // Asks if it has to, then starts the saved online provider. Returns null
-  // after a no: nothing has started and no request has been made.
+  // Starts the saved online provider. Returns null without a yes to it:
+  // nothing has started and no request has been made.
   async function startOnline(route, token, onSpawn) {
-    const grant = agreeToUse(window, route);
+    const grant = agreedToUse(route);
     if (!grant || attempt !== token) return null;
     const start = gateway =>
       startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
@@ -1191,6 +1192,29 @@ export function connect(window) {
     }
   }
 
+  // The question that's open in the window. One at a time, like turns.
+  let question = null;
+  let questions = 0;
+
+  // Asks in the conversation, and waits. Only an answer to this question's own
+  // number can be a yes. Stop, another question, the agent stopping and the
+  // window closing are all a no.
+  function askToShare(session, { provider }) {
+    endQuestion(false);
+    const { promise, resolve } = Promise.withResolvers();
+    question = { id: ++questions, resolve };
+    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider }] });
+    return promise;
+  }
+
+  function endQuestion(yes) {
+    if (!question) return;
+    const { resolve } = question;
+    question = null;
+    emit({ pane: "shareQuestion", args: [null] });
+    resolve(yes);
+  }
+
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
   // the model for everything has.
@@ -1209,21 +1233,21 @@ export function connect(window) {
           throw new Told("Not sent. " + route.provider + " is signed in to a different account now. Choose " + route.provider + " again to use it.");
         }
       }
-      // Another window may have replaced the yes this agent started with.
-      if (route.provider !== "Local" && !agreeToUse(window, route)) {
-        throw new Told("Not sent. Skink needs your OK to use " + route.provider + ".");
+      // The yes this agent started with may have been replaced since.
+      if (route.provider !== "Local" && !agreedToUse(route)) {
+        throw new Told("Not sent. Skink needs your OK to use " + route.provider + ". Choose it again where Skink’s AI runs.");
       }
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      if (!same && !agreeToShare(window, session, route, true)) throw new Told(notShared(route));
+      if (!same && !await agreeToShare(askToShare, session, route, true)) throw new Told(notShared(route));
       current();
       return route;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    if ((!record.agreed || !sameAccount(record.route, route)) && !agreeToShare(window, session, route)) {
+    if ((!record.agreed || !sameAccount(record.route, route)) && !await agreeToShare(askToShare, session, route)) {
       throw new Told(notShared(route));
     }
     current();
@@ -1241,14 +1265,14 @@ export function connect(window) {
     await null; // the question waits for an answer, and this was called from the agent's reader
     let error = null;
     try {
-      if (!agreeToShare(window, mine.session, mine.route, true)) error = notShared(mine.route);
+      if (!await agreeToShare(askToShare, mine.session, mine.route, true)) error = notShared(mine.route);
     } catch {
       error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
     if (proc !== liveProc || turn !== mine) return;
     if (error || mine.cancelled) {
       endTurn();
-      replyToBundle(mine.id, error ? { error: { code: -32603, message: error } } : { result: { stopReason: "cancelled" } });
+      replyToBundle(mine.id, mine.cancelled ? { result: { stopReason: "cancelled" } } : { error: { code: -32603, message: error } });
       return;
     }
     mine.recorded = mine.sent = true;
@@ -1306,6 +1330,7 @@ export function connect(window) {
     } catch (error) {
       if (turn !== mine) return; // the agent was stopped; nothing is waiting for an answer
       endTurn();
+      if (mine.cancelled) return replyToBundle(id, { result: { stopReason: "cancelled" } });
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
@@ -1338,10 +1363,10 @@ export function connect(window) {
     const same = record ? sameAccount(record.route, route) : fresh.has(session) && sameAccount(defaultRoute, route);
     if (route.provider === "Local" || (record?.agreed && same)) saveChatRoute(session, route);
     else if (!record && same) {
-      if (!agreeToUse(window, route)) return null;
+      if (!agreedToUse(route)) return null;
       saveChatRoute(session, route);
     }
-    else if (!agreeToShare(window, session, route)) return null;
+    else if (!await agreeToShare(askToShare, session, route)) return null;
     return route.provider + " · " + route.name;
   }
 
@@ -1403,6 +1428,7 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
+      endQuestion(false);
       return;
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
@@ -1513,10 +1539,11 @@ export function connect(window) {
       }
       // Choosing the address on the screen is the yes, so that server may now be
       // asked for its models. A sign-in is found by its host, so one saved as
-      // http, say, gets a question first.
+      // http, say, is for another address, which has to be the one chosen.
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
       if (job.cancelled) return false;
-      if (new URL(otariRequestApi(api)).origin !== originOf(address) && (!agreeToUse(window, route) || job.cancelled)) return false;
+      const { origin } = new URL(otariRequestApi(api));
+      if (origin !== originOf(address)) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -1775,7 +1802,7 @@ export function connect(window) {
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
                 { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
-          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Nothing was sent. Choose where Skink’s AI runs to be asked again.");
+          if (!started) throw new Told("Skink needs your OK to use " + provider + ". Choose it again where Skink’s AI runs.");
         } catch (error) {
           onSpawn(null);
           if (attempt !== token) return; // superseded; disconnectAgent's own chain already kills it
@@ -1813,6 +1840,13 @@ export function connect(window) {
       }
 
       if (action === "selectChatModel") return switchModel(...args);
+
+      // The number says which question was on show when it was answered.
+      if (action === "answerShare") {
+        const [id, yes] = args;
+        if (question && question.id === id) endQuestion(yes === true);
+        return;
+      }
 
       if (action === "close") {
         const [id] = args;

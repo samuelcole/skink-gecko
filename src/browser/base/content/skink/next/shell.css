@@ -1546,6 +1546,11 @@
   overflow-wrap: anywhere;
 }
 
+.skink-permission .skink-share-what {
+  margin-block-start: 6px;
+  color: var(--quiet);
+}
+
 .skink-permission-input {
   margin: 10px 0 0;
   overflow-wrap: anywhere;
