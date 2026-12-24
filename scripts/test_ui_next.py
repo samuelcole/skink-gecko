@@ -9737,6 +9737,105 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertNotIn("Handed back", texts("conversation")[0])
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "composer-input")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_spiral_goes_around_the_page_while_skink_has_it(self):
+        """Skink's one line: in the reply's button, or around the page. The
+        button's end never moves, whatever it does."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "next", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><body style='background:#fdf3e4'><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow", "next")]
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script("""
+            const b = document.querySelector(".skink-work"), r = b.getBoundingClientRect(), svg = document.querySelector(".skink-page-line");
+            const p = document.getElementById("panes").getBoundingClientRect(), l = svg?.lastElementChild.getBoundingClientRect();
+            const word = b.querySelector("[data-on]"), w = word?.getBoundingClientRect(), mark = b.querySelector(".skink-line").getBoundingClientRect();
+            return {does: b.dataset.does, name: b.getAttribute("aria-label"), word: word?.textContent ?? "", end: [innerWidth - r.right, innerHeight - r.bottom],
+                    spiral: !!b.querySelector(".skink-line path").getAttribute("d"), around: !!svg?.hasAttribute("data-on"),
+                    off: l && [p.left - l.left, p.top - l.top, l.right - p.right].map(Math.round),
+                    mat: !!svg?.firstElementChild.getAttribute("d"), fits: !w || (w.left > r.left + 6 && w.right < mark.left),
+                    bar: document.querySelector("[data-testid=conversation]").dataset.bar ?? null,
+                    note: document.querySelector(".skink-bar-note")?.textContent ?? null, row: document.querySelector("[data-testid=item-status]")?.textContent ?? null};
+        """)
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        still = lambda: self.wait(lambda: look()["spiral"] != look()["around"], "the line in one place", timeout=5) or look()
+
+        def take():
+            m.execute_script("""
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (let i = 0; i < 3; i++)
+                    window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+
+        def shot(name):
+            self.screenshot(m, f"{self._testMethodName}-{name}")
+
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                m.set_window_rect(width=width, height=800)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, "the width")
+                self.slow.clear()
+                self.slow_requests.clear()
+                if width == 1280:
+                    self.run_item(m, "Compare them. CALL " + json.dumps(calls))
+                else:
+                    if look()["bar"] == "away":
+                        self.real_click(m, "[data-testid=bar]")
+                        self.wait(lambda: look()["bar"] == "up", "Skink over the page")
+                    self.real_type(m, "[data-testid=composer-input]", "Again. CALL " + json.dumps(calls))
+                    typed = look()
+                    self.assertEqual((typed["does"], typed["word"], typed["fits"]), ("send", "Send", True), typed)
+                    shot(f"{width}-typed")
+                    self.real_click(m, ".skink-work")
+                self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+                self.wait(lambda: look()["around"], "the line around the page")
+                there = still()
+                self.assertEqual((there["does"], there["name"], there["word"], there["spiral"], there["fits"]), ("stop", "Stop", "Stop", False, True), there)
+                self.assertEqual((there["off"], there["mat"]), ([5, 5, 5], False) if width == 1280 else ([-2, -2, -2], True), there)
+                shot(f"{width}-skink")
+                if width == 390 and there["bar"] == "up":
+                    self.real_type(m, "[data-testid=composer-input]", Keys.ESCAPE)
+                    self.wait(lambda: look()["bar"] == "away", "Skink put away")
+                    time.sleep(0.6)
+                    self.assertEqual(look()["end"], there["end"], "the button stays where it is")
+                    shot(f"{width}-skink-bar")
+                    self.assertTrue(look()["note"], look())
+                take()
+                yours = still()
+                self.assertEqual((yours["does"], yours["spiral"], yours["around"], yours["end"]), ("stop", True, False, there["end"]), yours)
+                self.slow.set()
+                self.wait(lambda: idle() and look()["does"] == "back", "the page to be offered back", timeout=30)
+                # Meant for Stop, a moment after Skink finished.
+                back = m.execute_script("""
+                    const b = document.querySelector(".skink-work"); b.click();
+                    return b.dataset.does;""")
+                self.assertEqual(back, "back")
+                time.sleep(0.6)
+                shot(f"{width}-yours")
+                rest = look()
+                self.assertEqual((rest["does"], rest["name"], rest["word"], rest["spiral"], rest["end"]),
+                                 ("back", "Hand back the page", "", True, there["end"]), rest)
+                # Both halves, frame by frame.
+                m.execute_script("""
+                    window.frames_ = [];
+                    const b = document.querySelector(".skink-work");
+                    (function each() {
+                        const d = b.querySelector(".skink-line path").getAttribute("d") ?? "";
+                        window.frames_.push([Math.round(performance.now()), d.split("M").length - 1 ? +getComputedStyle(b.querySelector(".skink-work-mark")).getPropertyValue("--gone") : 1,
+                                       document.querySelector(".skink-page-line").hasAttribute("data-on")]);
+                        if (window.frames_.length < 90) requestAnimationFrame(each);
+                    })();""")
+                self.real_click(m, ".skink-work")
+                self.wait(lambda: look()["around"], "Skink to take the page")
+                self.wait(lambda: idle(), "the rest of the answer", timeout=60)
+                time.sleep(1)
+                over = look()
+                self.assertEqual((over["does"], over["spiral"], over["around"], over["end"]), ("rest", True, False, there["end"]), over)
+                shot(f"{width}-over")
+                (self.output / f"{self._testMethodName}-{width}-frames.json").write_text(json.dumps(m.execute_script("return window.frames_")))
+
     def test_a_page_you_use_is_yours_until_you_write_again(self):
         """What the agent is told, and which input counts."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
