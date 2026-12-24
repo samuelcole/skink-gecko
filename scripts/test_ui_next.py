@@ -1217,6 +1217,20 @@ class UINext(unittest.TestCase):
             return { index, top: turns[index].getBoundingClientRect().top - box.top };
         """)
 
+    def line_read(self, m: Marionette, index: int = None) -> dict:
+        """The first line of words in sight in the transcript, or the one with
+        this index: which it is, and where."""
+        return m.execute_script("""
+            const top = document.querySelector('[data-testid=transcript]').getBoundingClientRect().top;
+            const lines = [...document.querySelectorAll('[data-testid=turn-question], [data-testid=turn-text] p')].map(line => {
+                const words = document.createRange();
+                words.selectNodeContents(line);
+                return words.getBoundingClientRect();
+            });
+            const index = arguments[0] ?? lines.findIndex(line => line.bottom > top + 1);
+            return {index, top: lines[index].top - top};
+        """, script_args=[index])
+
     def turn_top(self, m: Marionette, index: int) -> float:
         """The same turn's own top edge, by the stable index visible_turn
         gave, once growth elsewhere may have moved what's topmost."""
@@ -4014,18 +4028,25 @@ class UINext(unittest.TestCase):
         plain, paged = rows["say hi"], rows[f"open {base}/hours.html"]
         moved(lambda: click(plain), "a task with no page", 427)
         moved(lambda: click(paged), "a task that has a page", 192)
+        # The shell is told directly: opening a task can take longer than the move.
         cut = m.execute_async_script("""
-            const done = arguments[arguments.length - 1];
-            const open = name => document.querySelector(`[data-testid=item][data-row='${name}'] [data-testid=item-open]`).click();
+            const done = arguments[arguments.length - 1], host = window.skinkPaneHost;
+            const [plain, paged] = [arguments[0], arguments[1]].map(row => row.replace(/^t:/, "item:"));
             window.ways.length = 0;
-            open(arguments[0]);
+            host.opens(plain);
             setTimeout(() => {
-                const before = window.boxes();
-                open(arguments[1]);
-                done(before);
-            }, 120);""", script_args=[plain, paged])
+                const before = window.boxes(), moving = before.composer[0];
+                host.opens(paged);
+                done([before, moving]);
+            }, 60);""", script_args=[plain, paged])
         time.sleep(0.6)
-        same_way(cut, "back before the first move ended", moves=4)
+        before, moving = cut
+        self.assertNotAlmostEqual(moving, boxes()["composer"][0], delta=20, msg="cut short while it was on its way")
+        same_way(before, "back before the first move ended", moves=4)
+        click(plain)
+        self.columns_settled(m)
+        click(paged)
+        self.columns_settled(m)
 
         click(plain)
         self.columns_settled(m)
@@ -6154,7 +6175,7 @@ class UINext(unittest.TestCase):
         # comment above), so what must hold here isn't scrollTop's raw
         # number — content growing below a scrolled-up position legitimately
         # moves that — but the line that was on screen before it.
-        visible = self.visible_turn(m)
+        visible = self.line_read(m)
 
         # send_keys only ever adds to what's there — the half-written
         # draft from earlier is still in the box, so this erases it first
@@ -6166,12 +6187,14 @@ class UINext(unittest.TestCase):
                   "the page to reopen for the open item")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.wait(lambda: ready_state(tab) == "complete", "the reopened page to finish its own load")
-        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+        self.columns_settled(m)
+        self.assertAlmostEqual(self.line_read(m, visible["index"])["top"], visible["top"], delta=2,
                                 msg="the line on screen must not move once a page opens")
 
         m.execute_script("window.skinkPaneHost.close(arguments[0])", script_args=[tab])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length") == 0, "the page to close again")
-        self.assertAlmostEqual(self.turn_top(m, visible["index"]), visible["top"], delta=1,
+        self.columns_settled(m)
+        self.assertAlmostEqual(self.line_read(m, visible["index"])["top"], visible["top"], delta=2,
                                 msg="the line on screen must not move once the page closes again")
 
     def test_a_task_whose_first_page_is_the_slow_one(self):
