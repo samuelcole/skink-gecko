@@ -11698,7 +11698,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertEqual(showing(), last)
 
         # What a restart would bring back, for the task that starts with `text`.
-        saved = lambda text: next(i.get("page") or None for i in json.loads((self.data_root / "items.json").read_text()) if i["text"].startswith(text))
+        kept = self.data_root / "service/native/items/items.json"
+        saved = lambda text: next(i.get("page") or None for i in json.loads(kept.read_text())["items"] if i["text"].startswith(text))
 
         with self.subTest("used while the next one loads"):
             self.slow.clear()
