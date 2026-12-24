@@ -5074,6 +5074,13 @@ class UINext(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b"<!doctype html><title>Just a moment...</title><h1>Are you a person?</h1>")
 
+            def end_headers(self):
+                # Or a second visit can come from the browser's own copy, and
+                # a test that waits for the request waits for nothing.
+                if self.path == "/slow.html":
+                    self.send_header("Cache-Control", "no-cache")
+                super().end_headers()
+
         slow = self.slow = threading.Event()
         slow_requests = self.slow_requests = []
         requests = self.requests = []
