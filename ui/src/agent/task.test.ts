@@ -224,3 +224,22 @@ test("a _skink/task push with no waiting field leaves the view with no waiting k
   assert.deepEqual(view, { identifier: "t1", status: "running", turns: [] });
   assert.equal("waiting" in view, false, "an absent waiting field must not become a present key set to undefined");
 });
+
+test("a step left to the person is marked, and a later update can't unmark it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_read", kind: "other", status: "pending" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, undefined);
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", _meta: { skink: { left: true } } } });
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } });
+  assert.equal(view.turns[0]!.toolCalls[0]!.left, true);
+});
+
+test("each list of what a call has done replaces the one before it", () => {
+  let view = reduceTask(initialTaskView(), { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "pages__webpane_act", kind: "other", status: "pending" } });
+  const one = { text: "Clicked “Next”", status: "completed" };
+  const two = { text: "Left “Pay” alone", status: "skipped" };
+  for (const steps of [[one], [one, two]]) {
+    view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { skink: { steps } } } });
+  }
+  view = reduceTask(view, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" } });
+  assert.deepEqual(view.turns[0]!.toolCalls[0]!.steps, [one, two]);
+});

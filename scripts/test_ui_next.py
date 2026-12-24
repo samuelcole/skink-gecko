@@ -40,6 +40,8 @@ The to-do list, with a scripted agent, needs no model either:
 - test_the_agent_reads_and_points_at_a_page: the agent reads the page and its
   passage is marked and in view, also when the item was in the background;
   a page that didn't open doesn't stay on show; steps are in the agent's words.
+- test_the_highlight_is_on_the_right_words: words that are on a page more than
+  once are marked only when it's clear which are meant.
 - test_the_highlight_stays_on_its_words: only the quoted words are marked, and
   the mark follows them as the page changes, under the page's own pop-ups.
   They're brought back into view until the person scrolls.
@@ -217,6 +219,7 @@ from marionette_driver import errors
 from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import app_place
 import e2e
 import model_place
 import otari_stand_in as otari
@@ -331,7 +334,7 @@ MODEL_STEP = 120
 # Keeps a list, also across a restart. Asks for permission on every prompt except one that
 # starts with "say ", records the answer, and dies on request.
 SCRIPTED_AGENT = """#!PYTHON -u
-import json, os, select, sys, threading, urllib.request
+import json, os, select, sys, threading, time, urllib.request
 data = "DATA"
 def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(u):
@@ -375,6 +378,16 @@ def use_tools(calls):
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
                 "_meta": {"skink": {"step": f"Did step {i}"}}})
+def act():
+    # One call that does several things: each update has the whole list so far.
+    call = f"tool-{n}"
+    done = [{"text": f"Clicked {i}", "status": "completed"} for i in range(3)]
+    say = lambda status, steps, **skink: update({"sessionUpdate": "tool_call_update", "status": status, "toolCallId": call,
+                                                 "_meta": {"skink": {"steps": steps, **skink}}})
+    update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": "pages__webpane_act", "toolCallId": call, "rawInput": {}})
+    say("in_progress", done[:2], step="Clicking 2")
+    while not os.path.exists(data + "/on"): time.sleep(0.05)
+    say("failed", done + [{"text": "Left 3 alone", "status": "skipped"}])
 sid = held = None
 asking = False
 # Unbuffered: select() can't see a second message that a buffer already took.
@@ -421,7 +434,8 @@ while True:
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
         if text.startswith("use "): use_tools(json.loads(text[4:]))
-        if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ")):
+        if text.startswith("act "): act()
+        if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -639,6 +653,9 @@ const plain = run => { try { return String(run()); } catch (e) { return "threw "
   const cyclic = {}; cyclic.self = cyclic;
   got["cyclic schema"] = await answer(() => mc.registerTool(tool("s2", {inputSchema: cyclic})));
   got["bigint schema"] = await answer(() => mc.registerTool(tool("s3", {inputSchema: {n: 1n}})));
+  const long = {type: "object", description: "x".repeat(16000)};
+  got["long schema"] = await answer(() => mc.registerTool(tool("s5", {inputSchema: long})));
+  got["long label"] = await answer(() => mc.registerTool(tool("s6", {annotations: long})));
   got["schema says undefined"] = await answer(() => mc.registerTool(tool("s4", {inputSchema: {toJSON() {}}})));
   const reason = {why: "the page's own"};
   got.aborted = await answer(() => mc.registerTool(tool("a1"), {signal: AbortSignal.abort(reason)}), reason);
@@ -855,7 +872,7 @@ class UINext(unittest.TestCase):
         self.extra_env = extra_env or {}
         if again:
             return self.launch(url)
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        root = Path(self.enterContext(app_place.folder())).resolve()
         self.root = root
         app = root / APP_NAME
         subprocess.run(
@@ -978,7 +995,7 @@ class UINext(unittest.TestCase):
         while time.monotonic() < deadline:
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
+                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
@@ -1255,6 +1272,18 @@ class UINext(unittest.TestCase):
                 .find(el => el.dataset.tool.includes(needle));
             return row ? {status: row.dataset.status, permission: row.dataset.permission} : null;
         """, script_args=[title_contains])
+
+    def steps_on_show(self, m: Marionette):
+        """The words of every step, and of the line they fold into, that can be seen: at least half its height is
+        inside the fold around it."""
+        return m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=steps-toggle], [data-testid=tool-call]')].filter(el => {
+              if (!el.checkVisibility({ visibilityProperty: true })) return false;
+              const box = el.getBoundingClientRect();
+              const clip = el.closest('.skink-steps-fold')?.getBoundingClientRect() ?? box;
+              return Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top) > box.height / 2;
+            }).map(el => el.textContent);
+        """)
 
     def test_pref_on_loads_the_new_shell_and_completes_the_in_process_config_round_trip(self):
         m = self.run_app(ui_next=True)
@@ -3482,6 +3511,11 @@ class UINext(unittest.TestCase):
             == "Starts when the model has loaded.",
             "the item's own conversation, already open from Enter, to say it's waiting for the model",
         )
+        # A reply written meanwhile leaves the box, and follows its own task.
+        self.real_type(m, "[data-testid=composer-input]", "say And more." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=next-words]')?.innerText") == "say And more.",
+                  "the reply to wait in the conversation")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "")
         self.screenshot(m, f"{self._testMethodName}-waiting")
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return window.innerWidth") == 390, "window narrowed to 390px")
@@ -3546,8 +3580,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-ready")
         self.assertEqual(
             (self.data_root / "prompts.log").read_text().splitlines(),
-            ["say The answer.", "say second."],
-            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order",
+            ["say The answer.", "say And more.", "say second."],
+            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order, with the reply after its own",
         )
 
     def test_first_start_with_the_real_agent(self):
@@ -4485,8 +4519,15 @@ class UINext(unittest.TestCase):
                          "a page's title must not pass for another address")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
         # Steps are in the agent's words, not tool names.
-        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
                   == [f"Did step {i}" for i in range(4)], "each step in the agent's words")
+        # What worked is one line that opens; what didn't is always on show.
+        folded = ["Opened a page", "Did step 3"]
+        self.assertEqual(self.steps_on_show(m), folded)
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == folded[:1] + [f"Did step {i}" for i in range(4)], "every step, once the line is opened")
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == folded, "the steps that worked, folded again")
         self.screenshot(m, f"{self._testMethodName}-pointed")
 
         # A page that isn't there leaves the one before it, still readable.
@@ -4540,6 +4581,72 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, in view when shown")
+
+    def test_the_highlight_is_on_the_right_words(self):
+        """Words that are on a page more than once are marked only when it's
+        clear which are meant. Otherwise the agent is told, and nothing new
+        is marked."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prize = lambda id, name, who: f"<h2>{name}</h2><p>Winner</p><p id={id}>Harbor Glass</p><p>{who}</p>"
+        (folder / "prizes.html").write_text(
+            "<!doctype html><meta charset=utf-8><title>Prizes</title><style>"
+            ".reader{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style>"
+            "<nav>Best Cover, Best Story, Best Map, Best Hat</nav><h1>Prizes</h1>"
+            + prize("cover", "Best Cover", "Ada Brisk") + prize("story", "Best Story", "Jon Tarrow")
+            + "<h2>Best Map</h2><p>Winner</p><p id=map>Nine Bells</p><p>Entry was $85.</p><p class=reader>Tickets are $8.</p>"
+            "<p id=price>Tickets are $8.</p><p style='display:none'>Nine Bells</p><p>Bo Aster, Bo Aster</p>"
+            "<h3>Extra</h3><p>Kite Club</p><p>Extra</p><p>Kite Club</p><h2>Many</h2>" + "<i>zebra</i> " * 201)
+        url = self.pages_server(folder) + "/prizes.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        used = self.data_root / "used"
+        calls = [["webpane_open", {"url": url}], ["webpane_point", {"text": "Harbor Glass"}],
+                 ["webpane_point", {"text": "Harbor Glass", "near": "Best Story"}]]
+        self.run_item(m, "use " + json.dumps(calls))
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+        opened, unclear, clear = [json.loads(line) for line in used.read_text().splitlines()]
+        self.assertEqual([opened["failed"], unclear["failed"], clear["failed"]], [False, True, False], [opened, unclear, clear])
+        self.assertIn("more than once", unclear["text"])
+        self.assertIn("near", unclear["text"])
+
+        def run(code):
+            """`code` in the page as the browser: only it can ask for a mark, and see it."""
+            return m.execute_async_script("""
+                const [quote, near, ask, done] = arguments;
+                const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+                (async () => {
+                  const found = ask ? await global.getActor("SkinkPage").sendQuery("Skink:Point", {quote, near}) : {};
+                  const marked = await global.getActor("MarionetteCommands").executeScript(`
+                    const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
+                      .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
+                    if (marks.rangeCount !== 1) return null;
+                    const range = marks.getRangeAt(0);
+                    return [String(range), range.endContainer.parentElement.id];
+                  `, [], {sandboxName: "system", newSandbox: true, timeout: 5000});
+                  return [found.ok, !!found.many, marked];
+                })().then(done, e => done(String(e)));
+            """, script_args=code)
+        point = lambda quote, near=None: run([quote, near, True])
+        self.assertEqual(run([None, None, False])[2], ["Harbor Glass", "story"], "what the agent pointed at")
+
+        # There once: on its own, as a whole word, or where it can be seen.
+        self.assertEqual(point("Jon Tarrow")[:2], [True, False])
+        self.assertEqual(point("$8"), [True, False, ["$8", "price"]])
+        self.assertEqual(point("nine bells"), [True, False, ["Nine Bells", "map"]])
+        # What's just before it tells which, also when that has the words in it.
+        for near, id in (("Best Cover", "cover"), ("best story", "story"), ("Best Story Winner Harbor", "story")):
+            self.assertEqual(point("Harbor Glass", near), [True, False, ["Harbor Glass", id]], near)
+        self.assertEqual(point("Winner Harbor Glass", "Best Cover")[2][1], "cover")
+        # Nothing tells which: no hint, a wrong one, one that fits both, one that comes
+        # after, and a section or a name that only a menu has before the words.
+        self.assertEqual(point("$8")[0], True)
+        for near in (None, "", "Best Song", "Winner", "Winner Harbor Glass", "Jon Tarrow", "Best Map", "Best Hat"):
+            self.assertEqual(point("Harbor Glass", near), [False, True, ["$8", "price"]], near)
+        self.assertEqual(point("Bo Aster")[:2], [False, True])
+        self.assertEqual(point("Kite Club", "Extra")[:2], [False, True], "a heading doesn't settle a tie")
+        self.assertEqual(point("zebra", "Many")[:2], [False, True], "too many to check")
 
     def test_the_highlight_stays_on_its_words(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -6042,6 +6149,21 @@ class UINext(unittest.TestCase):
                 m.execute_script('window.stuckHost.request("close", [2]);')
                 self.wait(lambda: not alive(started()[1]), "the second agent to be stopped")
 
+    def test_each_thing_done_in_one_call_is_a_step(self):
+        """Skink can do several things on a page in one call. Each is a step:
+        the ones that worked fold, and what was left stays on show. While the
+        call is under way, what it's doing has a line of its own."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "act now")
+        self.wait(lambda: self.steps_on_show(m) == ["2 steps", "Clicking 2"], "what's done, and what's under way")
+        self.screenshot(m, f"{self._testMethodName}-under-way")
+        (self.data_root / "on").touch()
+        self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Left 3 alone"], "what was left, beside what worked")
+        self.real_click(m, "[data-testid=steps-toggle]")
+        self.wait(lambda: self.steps_on_show(m) == ["3 steps", "Clicked 0", "Clicked 1", "Clicked 2", "Left 3 alone"], "each step, once opened")
+
     def test_deny_reaches_the_agent_and_a_dead_agent_leaves_no_prompt(self):
         """A scripted agent asks for permission. Enter sends the message, Deny
         answers "deny", and an agent that dies while asking takes its prompt
@@ -6070,6 +6192,8 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=permission-deny]")
         self.wait(lambda: (self.tool_call_status(m, "_page__search") or {}).get("permission") == "denied",
                   "the tool row to say denied")
+        self.assertIn("you said no", m.execute_script(
+            "return getComputedStyle(document.querySelector('[data-testid=tool-call]'), '::after').content"))
         self.wait(lambda: not shown(), "the prompt to go away")
         reply = json.loads((self.data_root / "reply").read_text())
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "deny"})
@@ -7236,6 +7360,16 @@ class UINext(unittest.TestCase):
         self.assertIn(f'A page is already open: {host}/rooms/quiet, "Quiet room"', message)
         self.assertNotIn("7702", body)
 
+        # Nor what's in the address, decoded, in a title that repeats it.
+        self.ui_in_pane(m, tab, """
+            history.pushState({}, '', '/rooms/find?q=red%20shoes+for%20two&n=100%&x=%C3%A9%C3#caf%C3%A9%20corner');
+            document.title = 'Find ' + ['?q=red shoes for two&n=100%&x=\\u00e9%C3', '?q=red shoes+for two&n=100%&x=\\u00e9%C3', location.search,
+              '#caf\u00e9 corner', location.hash].join(' | ') + ' end';""")
+        self.wait(lambda: title().endswith("end"), "the title that repeats its address")
+        body, message = sent("What about this?")
+        self.assertIn(f'A page is already open: {host}/rooms/find, "Find | | | | end"', message)
+        self.assertNotIn("shoes", body)
+
         # Closed: nothing is left of either page.
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not title(), "the page to close")
@@ -7441,7 +7575,7 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         answer = finish()
-        steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+        steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
         self.screenshot(m, f"{self._testMethodName}-answer")
         self.assertRegex(answer, r"\b9\b", f"{answer!r} after {steps}")
         self.assertTrue(searches, steps)
@@ -7928,8 +8062,10 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m) or route() == "Local", "the message to go to the local model")
         self.assertIsNone(self.question(m), "the local model needs no yes")
+        # macOS compiles the agent's graphics code the first time it loads any
+        # model: 30 seconds in a new virtual Mac, and under half a second after.
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "failed",
-                  "the file that isn't a model to fail")
+                  "the file that isn't a model to fail", 90)
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, second)
         self.wait(lambda: not choice_open() and not working() and "Otari" in self.model_line(m), "the second server again")
@@ -8743,21 +8879,33 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             m.execute_script(find + "Services.tm.dispatchToMainThread(() => d.getElementById(id).doCommand());", script_args=[where, item])
 
         def windows():
-            return m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => [w.document.documentElement.getAttribute("windowtype"),
-                w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+            # A window that's still loading has no root element, so nothing says yet what kind it is.
+            found = []
+
+            def loaded():
+                found[:] = m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement &&
+                    [w.document.documentElement.getAttribute("windowtype"), w.gBrowser?.selectedBrowser?.currentURI.spec ?? ""])""")
+                return all(found)
+
+            self.wait(loaded, "every window to load")
+            return found
 
         kinds = lambda: [kind for kind, _ in windows()]
 
         def close_all(keep=("skink:app",)):
+            windows()  # once they've loaded, so that Skink's own is never mistaken for another
             m.execute_script("""for (const w of [...Services.wm.getEnumerator(null)])
-                if (!arguments[0].includes(w.document.documentElement.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
+                if (!arguments[0].includes(w.document.documentElement?.getAttribute("windowtype"))) w.close();""", script_args=[list(keep)])
             self.wait(lambda: all(kind in keep for kind in kinds()), "the other windows to close")
 
         def find_skink():
             for handle in m.chrome_window_handles:
-                m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app":
-                    return True
+                try:
+                    m.switch_to_window(handle)
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                        return True
+                except errors.MarionetteException:
+                    pass  # still opening or closing
             return False
 
         problems = []
@@ -8830,7 +8978,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             hidden.setTimeout(() => skink.close(), 0);
             hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
-        if find_skink():
+        deadline = time.monotonic() + 15
+        while not (found := find_skink()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
         else:
@@ -8955,7 +9106,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             for handle in m.chrome_window_handles:
                 try:
                     m.switch_to_window(handle)
-                    if m.execute_script("return document.documentElement.getAttribute('windowtype')") == "skink:app" and showing():
+                    if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app" and showing():
                         return True
                 except errors.MarionetteException:
                     pass  # still opening or closing
@@ -9194,7 +9345,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         def look_up(words):
             self.assertIn("closes at 9 p.m.", ask(words), "the model had no way to look it up")
-            steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)")
+            steps = m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)")
             self.assertEqual(steps[0], "Searched the web")
             self.assertNotIn("pages__", " ".join(steps))
             self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
@@ -9270,8 +9421,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.run_item(m, "when does the marlow street library close on tuesdays?")
         self.wait(lambda: "closes at 9 p.m." in m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText ?? ''"), "the answer", 60)
-        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.innerText)"),
-                         ["Searched the web", "Couldn't open that page", "Opened 127.0.0.1", "Read the page", "Pointed out the passage"])
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=tool-call]')].map(r => r.textContent)"),
+                         ["Searched the web", "Opened 127.0.0.1", "Read the page", "Pointed out the passage", "Couldn't open that page"])
+        self.assertEqual(self.steps_on_show(m), ["Searched the web and opened a page", "Couldn't open that page"],
+                         "the step that failed must not fold away with the rest")
         self.assertEqual(self.panes(m), [f"{site}/hours.html"], "the page that's gone isn't left behind")
         self.wait(lambda: self.pointed(m) == {"marked": True, "inView": True}, "the passage, marked and in view")
 
@@ -9651,6 +9804,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "aborted": "the same", "aborted at once": "the same", "aborted later": "resolved", "pretend abort": "resolved",
             "pretend signal": ["TypeError", True],
             "false signal": ["TypeError", True], "bad options": ["TypeError", True],
+            "long schema": ["QuotaExceededError", True], "long label": ["QuotaExceededError", True],
             "registered while read": invalid, "forty": 40, "too many": ["QuotaExceededError", True],
             "frame": "undefined", "addTool": "undefined", "bad addTool": "undefined", "unregisterTool": "undefined",
             "bad unregisterTool": "undefined", "assigned": True, "listening": "true", "again": "resolved",
@@ -9933,12 +10087,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
         self.assertEqual((used, showing(), errors), ([], base + "/", []))
 
-        # Looking is fine.
-        click_page()
+        # The page says this one only looks. That's its own word for it, so it waits too.
         done = send("Look around.", tool("look"))
-        allow()
+        allow(click_page)
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look"])
+        self.assertEqual(used, [])
 
         # Asked for after using the page, another one opens.
         clicked = time.monotonic()
@@ -9954,7 +10107,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         done = send("Buy it.", tool("buy"))
         allow()
         self.wait(done, "the turn to end", timeout=30)
-        self.assertEqual(used, ["/used/look", "/used/buy"])
+        self.assertEqual(used, ["/used/buy"])
 
         # The click opened a page of its own: the one behind it is in use too.
         done = send("Open the one with a link.", opening("/link"))
@@ -9966,7 +10119,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, f"{self._testMethodName}-popup")
         pages = m.execute_script("return [...document.querySelectorAll('browser')].map(b => b.currentURI.spec)")
         self.assertEqual((used, showing(), base + "/link" in pages),
-                         (["/used/look", "/used/buy"], base + "/popup", True), pages)
+                         (["/used/buy"], base + "/popup", True), pages)
 
 
 def alive(pid):
