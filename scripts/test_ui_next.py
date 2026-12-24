@@ -4524,7 +4524,9 @@ class UINext(unittest.TestCase):
         for url in (here(one), f"http://localhost:{one}/secret", f"http://2130706433:{one}/secret", f"http://0.0.0.0:{one}/secret",
                     f"http://[::ffff:127.0.0.1]:{one}/secret", sites["name"], "http://shop.example.com/to/one", "http://shop.example.com/to/name"):
             with self.subTest(refused=url):
+                began = time.monotonic()
                 opened, was_read = ask(go(url), read)
+                self.assertLess(time.monotonic() - began, 8, "a refusal takes no waiting")
                 self.assertEqual([opened["failed"], was_read["failed"]], [True, True], [opened, was_read])
                 self.assertIn("hasn't given it", opened["text"])
                 self.assertNotIn("/secret", [path for _, path in asked], "nothing may even be asked for")

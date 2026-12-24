@@ -308,11 +308,13 @@ export const SkinkAgent = {
   async _loaded(browser) {
     const start = Date.now();
     await new Promise(r => lazy.setTimeout(r, 200));
-    while (Date.now() - start < 15000 && (browser.webProgress?.isLoadingDocument || browser.currentURI.spec == "about:blank")) {
+    // One that was refused leaves nothing to wait for.
+    const refused = () => this.localAddresses.refused(browser);
+    while (Date.now() - start < 15000 && !refused() && (browser.webProgress?.isLoadingDocument || browser.currentURI.spec == "about:blank")) {
       await new Promise(r => lazy.setTimeout(r, 100));
     }
     // A page registers its tools as it hydrates: wait until the list is quiet.
-    while (Date.now() - start < 18000) {
+    while (Date.now() - start < 18000 && !refused()) {
       const p = this.page(browser);
       if (p && Date.now() - p.at > 400) {
         break;
