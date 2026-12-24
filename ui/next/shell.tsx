@@ -748,7 +748,11 @@ function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
     const row = () => (ref.current?.matches("li") ? ref.current : ref.current?.querySelector("li"));
     const show = () => row()?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     const raf = requestAnimationFrame(show);
-    const start = performance.now();
+    // On its way there for the first second, unless they scroll.
+    let until = performance.now() + 1000;
+    const theirs = () => (until = 0);
+    box.addEventListener("wheel", theirs, { passive: true });
+    box.addEventListener("touchmove", theirs, { passive: true });
     let height = box.clientHeight;
     const sized = new ResizeObserver(() => {
       const was = height;
@@ -759,13 +763,14 @@ function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
       // Out of sight, as in a narrow window: there's nothing to keep.
       if (!at || !was || !height || (opened && opened !== kept)) return;
       const top = box.getBoundingClientRect().top;
-      // On its way there for the first second, or there.
-      if (performance.now() - start < 1000 || (at.top >= top - 1 && at.bottom <= top + was + 1)) show();
+      if (performance.now() < until || (at.top >= top - 1 && at.bottom <= top + was + 1)) show();
     });
     sized.observe(box);
     return () => {
       cancelAnimationFrame(raf);
       sized.disconnect();
+      box.removeEventListener("wheel", theirs);
+      box.removeEventListener("touchmove", theirs);
     };
   }, [ref, now]);
 }

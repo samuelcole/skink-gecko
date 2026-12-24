@@ -2526,6 +2526,11 @@ class UINext(unittest.TestCase):
             self.assertTrue(in_view(-1), f"at {width}px, and to stay there")
             m.execute_script(shorter, script_args=["36px"])
             self.wait(lambda: in_view(-1), f"at {width}px, still in view in a shorter list")
+            # Not once they've scrolled away from it.
+            m.execute_script("document.querySelector('.skink-list').scrollTop = 0")
+            m.execute_script(shorter, script_args=["54px"])
+            time.sleep(0.6)
+            self.assertEqual(m.execute_script("return document.querySelector('.skink-list').scrollTop"), 0, "it stays where they scrolled")
             m.execute_script(shorter, script_args=[""])
             self.screenshot(m, f"{self._testMethodName}-{width}-new")
 
