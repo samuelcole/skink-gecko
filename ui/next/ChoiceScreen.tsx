@@ -51,9 +51,12 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
   }, [state.asking, state.working]);
 
   useEffect(() => {
-    if (state.asking) ref.current?.showModal();
-    else ref.current?.close();
-  }, [state.asking]);
+    if (!state.asking) return ref.current?.close();
+    ref.current?.showModal();
+    const { at } = choice;
+    if (at?.place === "otari") setServer(offeredServer(at.server ? [at.server] : []));
+    else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
+  }, [state.asking, choice]);
 
   return (
     <dialog
