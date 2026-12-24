@@ -11,6 +11,9 @@ import { setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const MAX_TOOLS = 64;
+// How long a tool's schema and annotations may be together, as JSON. An AI is
+// given the schema with every request while the page is open.
+const MAX_TOOL_JSON = 16_000;
 
 function fold(s) {
   return String(s)
@@ -163,6 +166,9 @@ export class PageActionsChild extends JSWindowActorChild {
       inputSchema: plain(t.inputSchema) ?? { type: "object" },
       annotations: legacy ? undefined : plain(t.annotations),
     };
+    if (JSON.stringify([desc.inputSchema, desc.annotations]).length > MAX_TOOL_JSON) {
+      refuse("the tool's schema is too long", "QuotaExceededError");
+    }
     const wanted = options === undefined || options === null ? undefined : waived(options, "options").signal;
     const signal = wanted === undefined || wanted === null ? null : Cu.unwaiveXrays(wanted);
     if (signal !== null && !win.AbortSignal.isInstance(signal)) {
