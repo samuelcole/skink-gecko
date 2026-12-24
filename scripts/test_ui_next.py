@@ -1109,6 +1109,9 @@ class UINext(unittest.TestCase):
         field = m.execute_script("return document.querySelector(arguments[0])", script_args=[selector])
         if field is None:
             self.fail(f"no element for {selector!r} to type into")
+        # Over a page the box starts with its address, all of it selected.
+        # Marionette moves the cursor to the end of a box it focuses itself.
+        m.execute_script("if (document.activeElement !== arguments[0]) arguments[0].focus()", script_args=[field])
         field.send_keys(text)
 
     def real_click(self, m: Marionette, selector: str) -> None:
@@ -2252,6 +2255,193 @@ class UINext(unittest.TestCase):
         """, script_args=[len(f"localhost:{port}")])
         self.screenshot(m, f"{self._testMethodName}-long")
         self.assertEqual(ends, [False, True], "too long: its start is cut, and its end is on show")
+
+    PAGE = """
+        const page = window.skinkPaneHost.selected(), choice = document.querySelector("[data-testid=choice]");
+        const box = document.querySelector("[data-testid=add-input]");
+        return {at: page?.currentURI.spec ?? null, id: page?.browserId ?? null, asks: !!choice?.open, value: box.value,
+                chosen: box.value.slice(box.selectionStart, box.selectionEnd), here: document.activeElement === box,
+                inPage: !!page && document.activeElement === page,
+                rows: [...document.querySelectorAll("[data-testid=item]")].map(r => r.querySelector("[data-testid=item-status]")?.textContent ?? ""),
+                starts: document.querySelectorAll("[data-testid=item-run]").length};
+    """
+
+    def two_pages(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in "ab":
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>{name}")
+        return self.pages_server(folder).rstrip("/")
+
+    def open_row(self, m, name):
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === arguments[0]).click();
+        """, script_args=[name])
+
+    def test_an_address_opens_with_no_ai_chosen(self):
+        """On a new computer, with no AI chosen, an address opens its page at
+        once: no question about AI, and nothing to start. Each task keeps its
+        own page, though neither has a conversation yet."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page")
+        time.sleep(0.5)
+        seen = look()
+        self.assertEqual((seen["asks"], seen["rows"], seen["starts"], seen["value"]), (False, [""], 0, ""))
+        self.screenshot(m, f"{self._testMethodName}-open")
+        self.real_type(m, "[data-testid=add-input]", f"{site}/b.html" + Keys.SHIFT + Keys.ENTER)
+        self.wait(lambda: len(look()["rows"]) == 2, "a second task")
+        self.assertEqual(look()["at"], f"{site}/a.html", "the first is still the one on show")
+        self.open_row(m, f"{site}/b.html")
+        self.wait(lambda: look()["at"] == f"{site}/b.html", "the second task's page")
+        self.open_row(m, f"{site}/a.html")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the first task's page again")
+        # Words still ask.
+        self.real_type(m, "[data-testid=add-input]", "fold the laundry" + Keys.ENTER)
+        self.wait(lambda: look()["asks"], "words to ask where the AI should run")
+
+    def test_an_address_never_waits_for_skink(self):
+        """It opens while Skink works on something else, is there again after
+        a restart, and is the same page once Skink answers about it."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        self.run_item(m, "say slow")
+        self.wait(lambda: look()["rows"] == ["Working…"], "it to work")
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page, meanwhile")
+        self.assertEqual(look()["rows"], ["Working…", ""])
+        self.wait(lambda: any(i.get("page") == f"{site}/a.html" for i in json.loads((self.data_root / "items.json").read_text())), "its page to be kept")
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(look()["rows"]) == 2, "the list")
+        self.open_row(m, f"{site}/a.html")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page again")
+        before = look()["id"]
+        (self.data_root / "go").touch()
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText") == "hello", "the answer")
+        self.assertEqual((look()["at"], look()["id"]), (f"{site}/a.html", before), "the same page, not another one")
+        self.open_row(m, "say slow")
+        self.wait(lambda: look()["at"] is None, "the other task has no page")
+        self.open_row(m, f"{site}/a.html")
+        self.wait(lambda: look()["id"] == before, "its page")
+
+    def test_the_page_beside_the_list(self):
+        """It goes with a task added while it was there, and not with one
+        that was there before it."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        beside = lambda url: m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[url])
+        self.add_item(m, "say slow")  # so the others wait, with no conversation yet
+        self.wait(lambda: look()["rows"] == ["Working…"], "it to work")
+        self.add_item(m, "Lunch")
+        beside(f"{site}/a.html")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "a page beside the list")
+        self.open_row(m, "Lunch")
+        self.wait(lambda: look()["at"] is None, "Lunch, without the page")
+        time.sleep(0.5)
+        self.assertIsNone(look()["at"])
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the list, with the page beside it")
+        self.add_item(m, "Tea")
+        self.open_row(m, "Tea")
+        time.sleep(0.5)
+        self.assertEqual(look()["at"], f"{site}/a.html", "the page Tea is about")
+
+    def test_the_address_can_be_changed(self):
+        """A click anywhere on the address selects all of it, as it was drawn.
+        An address goes there in the same task, words start a new one, and
+        leaving the box puts back where the page really is."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=address]')?.checkVisibility()"), "its address")
+        time.sleep(0.6)
+        leave = lambda: m.execute_script("window.skinkPaneHost.selected().focus()")
+        drawn = m.execute_script("""
+            const words = document.querySelector("[data-testid=address]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            const r = document.createRange(); r.selectNodeContents(words); const t = r.getBoundingClientRect();
+            return {left: t.left, right: t.right, y: t.top + t.height / 2, end: box.right - 30, height: box.height, size: getComputedStyle(words).fontSize};
+        """)
+        for x, where in ((drawn["left"] + 2, "its start"), ((drawn["left"] + drawn["right"]) / 2, "its middle"),
+                         (drawn["right"] - 2, "its end"), (drawn["end"], "the empty part")):
+            leave()
+            self.assertFalse(look()["here"])
+            m.execute_script("""
+                for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, arguments[0], arguments[1], {button: 0, clickCount: 1}, {});
+            """, script_args=[x, drawn["y"]])
+            self.wait(lambda: look()["here"], f"the box, after a click on {where}")
+            seen = look()
+            self.assertEqual((seen["value"], seen["chosen"]), (f"{site}/a.html", f"{site}/a.html"), where)
+        after = m.execute_script("""
+            const box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            return [box.height, getComputedStyle(document.querySelector("[data-testid=add-input]")).fontSize];
+        """)
+        self.assertEqual(after, [drawn["height"], drawn["size"]], "nothing changes size")
+        self.screenshot(m, f"{self._testMethodName}-chosen")
+
+        # Escape, or leaving it half changed, puts the real one back.
+        self.real_type(m, "[data-testid=add-input]", "nowhere.exam" + Keys.ESCAPE)
+        self.wait(lambda: not look()["here"], "Escape to leave the box")
+        self.assertEqual((look()["value"], look()["at"]), ("", f"{site}/a.html"))
+        self.real_type(m, "[data-testid=add-input]", "Lunch" + Keys.ESCAPE)
+        self.wait(lambda: not look()["here"], "Escape to leave the box")
+        self.assertEqual(look()["value"], "Lunch", "a word stays")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 5)
+        leave()
+        for keys, what in ((Keys.BACK_SPACE, "nothing"), (Keys.END + Keys.BACK_SPACE * 3, "a half-changed address"), (f"{site}/b.html", "another address")):
+            self.real_type(m, "[data-testid=add-input]", keys)
+            leave()
+            self.wait(lambda: look()["value"] == "", f"{what} to go")
+        self.assertEqual(look()["at"], f"{site}/a.html")
+
+        # Return with nothing changed only goes back to the page.
+        m.execute_script("window.skinkPaneHost.selected().skinkLoads = 0; window.skinkPaneHost.selected().addProgressListener("
+                         "window.loads = {QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),"
+                         " onStateChange() { window.skinkPaneHost.selected().skinkLoads++; }})")
+        self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+        self.wait(lambda: look()["inPage"], "the keyboard in the page")
+        time.sleep(0.5)
+        self.assertEqual((m.execute_script("return window.skinkPaneHost.selected().skinkLoads"), len(look()["rows"])), (0, 1))
+        # A word is not an address, and is never lost, even one that's in the
+        # address. Nor is a file's name one.
+        for word in ("Lunch", "html", "budget.xlsx"):
+            self.real_type(m, "[data-testid=add-input]", word)
+            leave()
+            time.sleep(0.2)
+            self.assertEqual(look()["value"], word)
+            self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len(word))
+            leave()
+        known = m.execute_script("return ['nytimes.com', 'bbc.co.uk', 'budget.xlsx', 'index.html', 'Dr.Smith'].map(n => window.skinkPaneHost.knownSite(n))")
+        self.assertEqual(known, [True, True, False, False, False])
+
+        self.real_type(m, "[data-testid=add-input]", f"{site}/b.html" + Keys.ENTER)
+        self.wait(lambda: look()["at"] == f"{site}/b.html", "the other page")
+        seen = look()
+        self.assertEqual((len(seen["rows"]), seen["value"]), (1, ""), "in the same task")
+        self.wait(lambda: look()["inPage"], "the keyboard in the page")
+        self.real_type(m, "[data-testid=add-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: len(look()["rows"]) == 2, "words to start a new task")
+        self.assertIsNone(look()["at"], "with no page")
+        self.real_type(m, "[data-testid=add-input]", "budget.xlsx" + Keys.ENTER)
+        self.wait(lambda: len(look()["rows"]) == 3, "a file's name to start one too")
+        time.sleep(0.5)
+        self.assertIsNone(look()["at"], "and open nothing")
 
     def test_a_full_box_scrolls(self):
         """More words than a box to type in has room for scroll inside it,

@@ -153,9 +153,9 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   return {
     add,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
-    adopt(task) {
+    adopt(from, task) {
       for (const n of notices) {
-        if (n.task === null) n.task = task;
+        if (n.task === from) n.task = task;
       }
       update();
     },
