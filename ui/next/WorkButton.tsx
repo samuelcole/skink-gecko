@@ -14,22 +14,29 @@ export const PRESS_GUARD_MS = 500;
 
 export function WorkButton({
   state,
+  onPage,
   place,
   narrow,
   sendable,
+  asking,
   testId,
   onStop,
   onHandBack,
   onGone,
 }: {
   /** "waiting": started, but Skink isn't on it (it's queued, or it asked
-   * something), so there's something to stop and nothing moves. */
+   * something), so nothing moves. */
   state: "idle" | "waiting" | "working";
-  /** Whether Skink's line is here or around the page. */
+  /** Skink has the page. */
+  onPage: boolean;
+  /** Where Skink's line is. */
   place: LinePlace;
   narrow: boolean;
   /** There are words to send. While Skink works, they're answered next. */
   sendable: boolean;
+  /** Skink waits for your answer. The question has its own buttons, so there's
+   * nothing here to stop. */
+  asking: boolean;
   testId: string;
   onStop: () => void;
   /** With nothing to send, and something Skink left when you took the page. */
@@ -39,10 +46,12 @@ export function WorkButton({
   onGone: () => void;
 }) {
   const busy = state !== "idle";
-  const now = sendable ? "send" : busy ? "stop" : onHandBack ? "back" : "rest";
+  const now = sendable ? "send" : busy ? (asking ? "rest" : "stop") : onHandBack ? "back" : "rest";
   // It doesn't change under a finger. Let go, and it's what it is by then.
   const [held, setHeld] = useState<typeof now | null>(null);
   const does = held ?? now;
+  const roundRef = useRef<SVGSVGElement | null>(null);
+  const thinks = state === "working" && !onPage;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const changedRef = useRef(-Infinity);
   const wasRef = useRef(now);
@@ -64,12 +73,15 @@ export function WorkButton({
     if (does === "rest" && document.activeElement === buttonRef.current) onGone();
   }, [does]);
   return (
+    <>
     <button
       ref={buttonRef}
       type={does === "send" || does === "rest" ? "submit" : "button"}
       data-testid={{ stop: "item-stop", send: testId, back: "hand-back", rest: testId }[does]}
       className="skink-work"
       data-does={does}
+      data-thinks={thinks || undefined}
+      data-asking={asking || undefined}
       disabled={does === "rest"}
       aria-label={{ stop: "Stop", send: "Send", back: "Hand back the page", rest: "Send" }[does]}
       title={does === "back" ? "Hand back the page" : does === "send" && busy ? "Skink answers this next. Escape stops Skink." : undefined}
@@ -91,8 +103,10 @@ export function WorkButton({
         <span data-on={does === "stop" || undefined}>Stop</span>
       </span>
       <span className="skink-work-mark">
-        <Spiral place={place} winding={state === "working"} narrow={narrow} />
+        <Spiral place={place} roundRef={roundRef} runs={thinks} narrow={narrow} />
       </span>
     </button>
+    <svg ref={roundRef} className="skink-work-round" aria-hidden="true" />
+    </>
   );
 }

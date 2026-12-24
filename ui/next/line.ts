@@ -3,20 +3,17 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // Skink's one line. There's only ever one, it is Skink, and where it is says
-// where Skink is: a small spiral in the reply's button, or around the page
-// while Skink has it. On its way it's one length shared between the two: what
-// has left the button is around the page. Plain functions, so the drawing can
-// be tested without a window; SkinkLine.tsx puts it on screen.
+// where Skink is: a small spiral in the reply's button at rest, round that
+// button while Skink thinks, or around the page while Skink has it. On its way
+// it's one length shared between the two: what has left one is at the other.
+// Plain functions, so the drawing can be tested without a window; SkinkLine.tsx
+// puts it on screen.
 
-/** One round of the working movement, which starts and ends at rest. */
-export const ROUND_MS = 4000;
 /** The new UI's one timing: cubic-bezier(.3, .7, .2, 1), in 300 ms. */
 export const MOVE_MS = 300;
 /** The line's move between the button and the page: slower than the rest, so
  * the two halves are seen as one. */
 export const HAND_MS = 500;
-/** How much of the inner end lets go at the far point of a round. */
-const LOOSE = 0.34;
 /** The button's drawing is this many units square. */
 export const MARK = 18;
 
@@ -38,11 +35,6 @@ export function eased(x: number): number {
   }
   const m = 1 - low;
   return 3 * m * m * low * 0.7 + 3 * m * low * low + low ** 3;
-}
-
-/** How much of the line's inner end has let go, `ms` into the movement. */
-export function looseAt(ms: number): number {
-  return (LOOSE * (1 - Math.cos((2 * Math.PI * ms) / ROUND_MS))) / 2;
 }
 
 /** The part of the line to draw: 0 is its middle, 1 its outer end. */
@@ -151,21 +143,21 @@ export function mark({ from, to }: Part): string {
   return d;
 }
 
-const soft = (v: number) => {
+export const soft = (v: number) => {
   const x = clamp(v);
   return x * x * (3 - 2 * x);
 };
 
-/** The spiral with `t` of it gone to the page, outer end first. `turn`, in
+/** The spiral with `t` of it gone, outer end first. `turn`, in
  * degrees around its middle, keeps its outer end pointing the way of `aim`
  * (in radians), as a reel turns while it's unwound. */
-export function unwound(t: number, aim: number, loose = 0): { d: string; turn: number } {
+export function unwound(t: number, aim: number): { d: string; turn: number } {
   const to = 1 - clamp(t);
   const { headings } = SHAPE;
   const last = headings[headings.length - 1];
   const off = Math.atan2(Math.sin(aim - last), Math.cos(aim - last));
   const turn = last - headings[Math.round(to * (headings.length - 1))] + off * soft(t / 0.3);
-  return { d: mark({ from: clamp(loose) * to, to }), turn: (turn * 180) / Math.PI };
+  return { d: mark({ from: 0, to }), turn: (turn * 180) / Math.PI };
 }
 
 export interface Box {
@@ -191,38 +183,154 @@ const arc = (x: number, y: number, r: number, from: number): Point[] =>
   });
 
 /** Where on the page's edge the line begins: the nearest place to the button. */
-export function meeting(page: Box, [x, y]: Point, narrow: boolean): Point {
+export function meeting(page: Box, [x, y]: [number, number], narrow: boolean): [number, number] {
   if (!narrow) return [page.right + GAP, Math.min(page.bottom, Math.max(page.top + PAGE_CORNER, y))];
   const corner = MAT_CORNER + MAT / 2;
   return [Math.min(page.right - corner, Math.max(page.left + corner, x)), page.bottom - MAT / 2];
 }
 
-/** The line around the page, `t` of the way: both ways from where it begins.
- * A wide window's page runs off the bottom, and so does the line. In a narrow
- * one its ends meet. */
-export function around(t: number, page: Box, button: Point, narrow: boolean): string {
-  if (t <= 0) return "";
-  const m = narrow ? MAT / 2 : -GAP;
-  const [l, u, r, b] = [page.left + m, page.top + m, page.right - m, page.bottom - (narrow ? m : 0)];
-  const q = narrow ? MAT_CORNER - m : PAGE_CORNER + GAP;
-  const start = meeting(page, button, narrow);
-  const over = [...arc(r - q, u + q, q, 270).reverse(), ...arc(l + q, u + q, q, 180).reverse()];
-  if (!narrow) return cut([start, ...over, [l, b]], t) + cut([start, [r, b]], t);
-  const loop: Point[] = [start, ...arc(r - q, b - q, q, 0).reverse(), ...over, ...arc(l + q, b - q, q, 90).reverse(), start];
-  return t >= 1 ? `${cut(loop, 1)}Z` : cut(loop, t / 2) + cut([...loop].reverse(), t / 2);
+/** How the line looks where it goes round something. It never closes: it goes
+ * round after its own tail. */
+export interface Look {
+  /** Once round, in ms. */
+  lap: number;
+  thick: number;
+  /** The tail's far end. */
+  thin: number;
+  /** How long the tail is at most: pixels, or a part of the way when under 1. */
+  tail: number;
+  /** A small one's tail fades as well. */
+  fades: boolean;
+  /** It's drawn in fixed lengths, so only its two ends change as it goes. */
+  fixed: number;
+}
+export const PAGE_LOOK: Look = { lap: 20000, thick: 2.4, thin: 0.5, tail: 170, fades: false, fixed: 40 };
+/** The same gesture, small. The same time for a lap would look slower. */
+export const BUTTON_LOOK: Look = { lap: 5200, thick: 2, thin: 0.7, tail: 0.45, fades: true, fixed: 6 };
+/** The part of the way that's open between its head and its tail. */
+const OPEN = 0.09;
+const THINNING = 16;
+
+/** A closed way with round corners, clockwise. */
+export interface Way {
+  points: [number, number][];
+  /** How far along each point is, and all of it at the end. */
+  at: number[];
 }
 
-/** The first `part` of the way along these points. */
-function cut(points: Point[], part: number): string {
-  const steps = points.slice(1).map((p, i) => Math.hypot(p[0] - points[i][0], p[1] - points[i][1]));
-  let left = steps.reduce((sum, step) => sum + step, 0) * part;
-  const line = [points[0]];
-  for (let i = 0; i < steps.length && left > 0; i++) {
-    const k = Math.min(1, left / (steps[i] || 1));
-    line.push([mix(points[i][0], points[i + 1][0], k), mix(points[i][1], points[i + 1][1], k)]);
-    left -= steps[i];
+export function wayRound({ left: l, top: u, right: r, bottom: b }: Box, q: number): Way {
+  const points = [...arc(l + q, u + q, q, 180), ...arc(r - q, u + q, q, 270), ...arc(r - q, b - q, q, 0), ...arc(l + q, b - q, q, 90)];
+  const at = [0];
+  for (let i = 1; i <= points.length; i++) {
+    const [p, n] = [points[i - 1], points[i % points.length]];
+    at.push(at[i - 1] + Math.hypot(n[0] - p[0], n[1] - p[1]));
   }
+  return { points, at };
+}
+
+/** A wide window's page runs off the bottom, and so does the line: `under` is
+ * how far below the page it crosses, out of sight. */
+export function wayAround({ left, top, right, bottom }: Box, narrow: boolean, under = 26): Way {
+  const m = narrow ? MAT / 2 : -GAP;
+  return wayRound({ left: left + m, top: top + m, right: right - m, bottom: narrow ? bottom - m : bottom + under }, narrow ? MAT_CORNER - m : PAGE_CORNER + GAP);
+}
+
+const whole = ({ at }: Way) => at[at.length - 1];
+const round = (s: number, all: number) => ((s % all) + all) % all;
+
+/** Which part of the way round the nearest place to a point is, 0 to 1. */
+export function nearest(way: Way, [x, y]: [number, number]): number {
+  const { points, at } = way;
+  let best = 0;
+  let far = Infinity;
+  points.forEach(([a, b], i) => {
+    const [c, d] = points[(i + 1) % points.length];
+    const size = (c - a) ** 2 + (d - b) ** 2;
+    const k = size === 0 ? 0 : clamp(((x - a) * (c - a) + (y - b) * (d - b)) / size);
+    const off = Math.hypot(a + (c - a) * k - x, b + (d - b) * k - y);
+    if (off < far) [far, best] = [off, at[i] + (at[i + 1] - at[i]) * k];
+  });
+  return round(best / whole(way), 1);
+}
+
+/** The way from `from` to `to`, which can be past the end of a turn. */
+function part(way: Way, from: number, to: number): string {
+  const { points, at } = way;
+  const all = whole(way);
+  const start = round(from, all);
+  const end = start + to - from;
+  let i = 0;
+  while (i < points.length - 1 && at[i + 1] <= start) i++;
+  let base = 0;
+  const place = (s: number) => {
+    const [p, n] = [points[i], points[(i + 1) % points.length]];
+    const k = (s - base - at[i]) / (at[i + 1] - at[i] || 1);
+    return [mix(p[0], n[0], k), mix(p[1], n[1], k)];
+  };
+  const line = [place(start)];
+  while (base + at[i + 1] < end) {
+    i++;
+    if (i === points.length) [i, base] = [0, base + all];
+    line.push(points[i]);
+  }
+  line.push(place(end));
   return `M${line.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}`;
+}
+
+/** One length of the line, with how wide and how strong it is. */
+export interface Piece {
+  d: string;
+  width: number;
+  strength: number;
+}
+
+/** `t` of the line, on this way. What isn't here has left, or is still to
+ * come, by `door`; the middle of the line is `off` further on. Both are parts
+ * of a turn. Every piece has its own place in the list, so one that hasn't
+ * changed needn't be drawn again. */
+export function chasing(way: Way, door: number, off: number, t: number, look: Look): Piece[] {
+  const { fixed, thick, thin, fades } = look;
+  const pieces: Piece[] = Array.from({ length: fixed + THINNING }, () => ({ d: "", width: thick, strength: 1 }));
+  if (t <= 0) return pieces;
+  const all = whole(way);
+  const half = (1 - OPEN) / 2;
+  const from = (door + (off - half) * t) * all;
+  const to = (door + (off + half) * t) * all;
+  const tail = Math.min(look.tail < 1 ? look.tail * all : look.tail, (to - from) * 0.45);
+  for (let i = 0; i < THINNING; i++) {
+    const [a, b] = [from + (tail * i) / THINNING, from + (tail * (i + 1)) / THINNING];
+    const far = (i + 0.5) / THINNING;
+    pieces[fixed + i] = { d: part(way, a, b), width: mix(thin, thick, far), strength: fades ? soft(far) : 1 };
+  }
+  const size = all / fixed;
+  for (let n = Math.floor((from + tail) / size); n * size < to; n++) {
+    const [a, b] = [Math.max(n * size, from + tail), Math.min((n + 1) * size, to)];
+    // Whole ones are the same each time round, to the last digit.
+    const lap = Math.floor(n / fixed) * all;
+    if (b > a) pieces[round(n, fixed)].d += part(way, a - lap, b - lap);
+  }
+  return pieces;
+}
+
+/** Where a line that goes round is. All there, it can be anywhere on its way.
+ * As it leaves or comes it has a door, chosen as it starts to and kept, even
+ * when it turns back halfway, so it never jumps. It takes the shorter way. */
+export class Lap {
+  /** The middle of the line, as a part of a turn. */
+  middle = 0;
+  #door: number | null = null;
+  #off = 0;
+  #was = 0;
+  at(t: number, choose: () => number): { door: number; off: number } {
+    if (t >= 1 || t <= 0) this.#door = null;
+    else if (this.#door === null) {
+      const door = (this.#door = choose());
+      this.#off = this.#was >= 1 ? round(this.middle - door + 0.5, 1) - 0.5 : 0;
+      this.middle = door + this.#off;
+    }
+    this.#was = t;
+    return this.#door === null ? { door: this.middle, off: 0 } : { door: this.#door, off: this.#off };
+  }
 }
 
 /** What covers the page's outer edge in a narrow window, like the mat around a
