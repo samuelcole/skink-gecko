@@ -1283,6 +1283,13 @@
   transition: opacity var(--move), display var(--move) allow-discrete, overlay var(--move) allow-discrete;
 }
 
+/* Room for the notes under the places. On every step, so the heading stays put. */
+@media (max-width: 899px) {
+  .skink-choice {
+    padding-block-start: max(24px, min(240px, 50vh - 235px));
+  }
+}
+
 .skink-choice[open] {
   opacity: 1;
 }
@@ -1344,6 +1351,11 @@
   margin-block: 14px 0;
   font-size: 12px;
   line-height: 18px;
+  text-wrap: balance;
+}
+
+.skink-choice-note + .skink-choice-note {
+  margin-block-start: 6px;
 }
 
 /* The one chosen is marked by its fill alone, like the open task. Before

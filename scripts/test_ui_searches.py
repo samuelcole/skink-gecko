@@ -10,7 +10,7 @@ https server on this machine, under made-up names:
   network leave nothing. The first-run screen says the notes never include what
   the person types, and this is what holds it to that.
 - test_a_private_window_teaches_nothing
-- test_off_it_watches_nothing: as people have it today.
+- test_off_it_watches_nothing: with the setting off.
 """
 
 import json
@@ -116,7 +116,7 @@ class UISearches(UIPages):
         tap.chmod(0o755)
         self.enterContext(mock.patch.dict(os.environ, SKINK_SCRIPTED_AGENT=str(tap)))
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={
-            "skink.ui.siteGuides": on or None,
+            "skink.ui.siteGuides": on,
             "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
