@@ -112,6 +112,8 @@ record every request, need no model either:
   moved is used while it works, and one that's refused is replaced by a new one.
 - test_sharing_names_where_otari_is_now: sharing needs a yes for a sign-in
   from before Otari moved too, and goes to where Otari is now.
+- test_another_choice_ends_the_question: choosing another AI or signing out is
+  no yes, even if that is stopped or fails, and the words come back.
 - test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_closing_the_window_loses_no_words, test_quitting_loses_no_words: both
@@ -9935,6 +9937,80 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
+    def test_another_choice_ends_the_question(self):
+        """Choosing another AI, or signing out, while the question about
+        sharing is open is a no from the first moment. It stays one if that is
+        then stopped or fails, and the words are back in the box."""
+        first, second, third = self.stand_in(), self.stand_in(), self.stand_in()
+        first.issues, second.issues, third.sign_in = "first-key", "second-key", "no"
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")
+        said = lambda: m.execute_script("return document.getElementById('root').innerText + document.getElementById('conversation-root').innerText")
+        self.wait(lambda: said().count("Noted.") == 1, "the first answer")
+        self.use_otari(m, second)
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+        chosen = lambda: json.loads(m.execute_script("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"]
+        self.real_type(m, "[data-testid=composer-input]", "And a wolf")
+
+        def ask():
+            self.press_soon(m, "[data-testid=composer-send]")
+            self.wait(lambda: self.question(m), "the question about sharing")
+            self.assertEqual(box(), "")
+
+        def over(why):
+            self.wait(lambda: not self.question(m) and box() == "And a wolf", f"the question to go and the words to come back: {why}")
+            self.assertEqual((len(self.chats(first)), self.chats(second), self.chats(third)), (1, [], []), why)
+
+        # Stopped half way. The question goes before the choice is complete.
+        ask()
+        first.hold_models = threading.Event()
+        self.addCleanup(first.hold_models.set)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, first)
+        self.wait(lambda: any(r["path"] == "/v1/models" for r in first.requests), "the choice to be under way")
+        over("under way")
+        self.screenshot(m, f"{self._testMethodName}-under-way")
+        self.real_click(m, "[data-testid=model-cancel]")
+        first.hold_models.set()
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')"), "the choice to stop")
+        over("stopped")
+        self.assertEqual(chosen(), second.api)
+
+        # One that fails.
+        ask()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, third)
+        self.wait(lambda: "Could not connect to Otari" in said(), "the sign-in to fail")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        over("failed")
+        self.assertEqual(chosen(), second.api)
+
+        # Signing out of the AI it asks about, first while Otari doesn't answer.
+        def sign_out():
+            self.open_settings(m)
+            button = m.execute_script("""
+                const all = [...document.querySelectorAll("[data-testid=settings-otari] button")];
+                return all.findIndex(button => button.ariaLabel.endsWith(arguments[0]));""", script_args=[second.api.split("/")[2]])
+            m.execute_script("document.querySelectorAll('[data-testid=settings-otari] button')[arguments[0]].click()", script_args=[button])
+        ask()
+        second.refuse_revokes = 9
+        sign_out()
+        over("signing out")
+        self.wait(lambda: "still signed in" in m.execute_script("return document.querySelector('[data-testid=settings]').innerText"), "why it didn't work", 40)
+        self.real_click(m, "[data-testid=settings-done]")
+        ask()
+        second.refuse_revokes = 0
+        sign_out()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", 30)
+        self.real_click(m, "[data-testid=choice-cancel]")
+        over("signed out")
+
     def test_a_waiting_task_outlives_its_agent(self):
         """The agent dies behind the question. Choosing a model starts another
         one, and it runs the task that was waiting."""
@@ -10531,6 +10607,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         there.sign_in(js, "refused-key")
         saved = lambda: js('return Services.prefs.getStringPref("skink.otari.providers")')
         before = saved()
+        self.choose_in_old_ui(m, old, yes=False)
+        m = self.restart(m)
+        self.wait(lambda: "needs your OK to use Otari" in self.status(m), "it to need a yes")
+        self.assertEqual(there.log, [], "nothing goes out before the yes")
         self.choose_in_old_ui(m, old)
         m = self.restart(m)
         self.wait(lambda: "couldn’t sign in to Otari. Sign in again" in self.status(m), "the refusal")
@@ -11686,16 +11766,22 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertEqual(answer["result"], {"stopReason": "cancelled", "_meta": {"skink": {"notSent": True}}})
             else:
                 self.assertIn("chose not to share", answer["error"]["message"])
-        # Nor is one after another choice of where Skink's AI runs.
+        # Nor is one after another choice of where Skink's AI runs, even while
+        # that choice is still under way.
         second.issues, second.lists = "second-key", "another-model"
         self.sign_in(m, second, "second-key")
         reply = self.say(m, session, "Only with a yes")
         self.wait(lambda: self.question(m), "the question about sharing")
         asked = m.execute_script("return window.onlineTest.asked.id")
-        self.assertEqual(self.request(m, "chooseProvider", "otari", second.api)(), {"value": True})
-        self.wait(lambda: not self.question(m), "the question to close")
+        second.hold_models = threading.Event()
+        self.addCleanup(second.hold_models.set)
+        chosen = self.request(m, "chooseProvider", "otari", second.api)
+        self.wait(lambda: any(r["path"] == "/v1/models" for r in second.requests), "the choice to be under way")
         self.request(m, "answerShare", asked, True)()
+        self.assertIsNone(self.question(m))
         self.assertIn("chose not to share", reply()["error"]["message"])
+        second.hold_models.set()
+        self.assertEqual(chosen(), {"value": True})
         self.assertNotIn("Only with a yes", json.dumps([first.requests, second.requests]))
         # Or when that yes was replaced from another window.
         reply = self.say(m, session, "Only with a yes")

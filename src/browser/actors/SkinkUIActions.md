@@ -154,11 +154,12 @@ window only shows the question, and never as a system dialog. There are two:
 - Before a conversation goes to another provider, the host pushes
   `shareQuestion` (`{id, session, provider}`) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
-  `true` with the open question's own `id` is a yes. `session/cancel`, a
-  reply sent instead, `chooseProvider`, `close`, another question and the window
-  closing are all a no; the host pushes `shareQuestion` with `null` once it's
-  over. After the yes, the sign-in is checked again, and so is the
-  provider's own yes if it had one when the question came. A choice made after
+  `true` with the open question's own `id` is a yes. `session/cancel`,
+  `chooseProvider` and `settings.signOut` (as soon as they're asked for, even if
+  they then fail), `close`, another question and the window closing are all a no. For a reply written instead, the window sends
+  the no. The host pushes `shareQuestion` with `null` once it's over. After the
+  yes, the sign-in is checked again, and so is the provider's own yes if it
+  had one when the question came. A choice made after
   that counts from the next message. A message that never reached the agent is
   answered with `error.data.reason` `"not_sent"`, or, if it was stopped, with
   `_meta.skink.notSent`, so that the window gives the words back.
