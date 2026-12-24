@@ -84,6 +84,7 @@ function copyOf(row: HTMLElement): HTMLElement {
     const look = getComputedStyle(element);
     for (const name of LOOK) to[i]!.style.setProperty(name, look.getPropertyValue(name));
     to[i]!.style.transition = "none";
+    if (element instanceof HTMLTextAreaElement) (to[i] as HTMLTextAreaElement).value = element.value;
     for (const name of ["id", "data-testid", "data-row", "role", "aria-live"]) to[i]!.removeAttribute(name);
   });
   return copy;

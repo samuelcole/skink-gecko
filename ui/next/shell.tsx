@@ -498,6 +498,18 @@ class BeforeChange extends Component<{ when: unknown; before: () => void }> {
   }
 }
 
+/** Whether a page is on show: a task's own, or one that belongs to none. The
+ * host's event follows every change to it. */
+function usePageShown(): boolean {
+  return useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-address", changed);
+      return () => window.removeEventListener("skink-address", changed);
+    },
+    () => document.documentElement.hasAttribute("pages"),
+  );
+}
+
 function Composer({
   testId = "composer",
   label,
@@ -612,9 +624,11 @@ function Composer({
   const freshSeenRef = useRef(fresh);
   useEffect(() => {
     const input = inputRef.current;
-    // Each press counts once, however often the agent comes and goes.
-    if (disabled || !input || fresh === freshSeenRef.current) return;
+    // Each press counts once, when it's made. A box that isn't ready takes the
+    // keyboard by itself once it is.
+    if (fresh === freshSeenRef.current) return;
     freshSeenRef.current = fresh;
+    if (disabled || !input) return;
     if (over) {
       setOver(false);
       input.blur();
@@ -625,6 +639,7 @@ function Composer({
     if (document.activeElement !== input) {
       freshRef.current = true;
       input.focus();
+      freshRef.current = false;
     }
   }, [fresh, disabled, over, address]);
 
@@ -749,10 +764,7 @@ function Composer({
             }}
             onFocus={event => {
               // New Task: fresh, not the page's address selected for editing.
-              if (freshRef.current) {
-                freshRef.current = false;
-                return;
-              }
+              if (freshRef.current) return;
               if (whole === "" || draft !== "") return;
               const input = event.currentTarget;
               flushSync(() => setChanging(true));
@@ -1344,7 +1356,8 @@ function ListScreen({
   const conversationShown = open !== undefined && !!agent && !!list;
   // Two conditions: a list with tasks on it has the middle too, and only one
   // with none gives its suggestions a fill.
-  const nothingOpen = !conversationShown;
+  const pageShown = usePageShown();
+  const nothingOpen = !conversationShown && !pageShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
   const viewed = open ? pagesOf(open) : null;
@@ -1368,46 +1381,32 @@ function ListScreen({
     }
     sessionsRef.current = sessions;
   }, [wire, state.items]);
-  const motionRef = useRef<{ rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
+  const motionRef = useRef<{ middle: boolean; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
-    const root = document.documentElement;
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
     const rows = document.querySelector<HTMLElement>("[data-testid=list]");
     if (!box || !rows) return;
-    // From the middle to the top. With a page open, it's up there already.
-    const rises = conversationShown && !root.hasAttribute("open") && !root.hasAttribute("pages");
+    const middle = !!rows.closest("[data-home]");
     // Go sends the words up with it. A task opened from the list has its own.
     const words = open?.text === wordsRef.current ? wordsRef.current : "";
-    motionRef.current = { rows: snapshotRows(rows), box: rises ? boxTravels(box, words) : null };
+    // From the middle to the top. A page has put it there already.
+    motionRef.current = { middle, rows: snapshotRows(rows), box: middle && !pageShown ? boxTravels(box, words) : null };
   }
+  // A closed task's page goes a moment after it, and the middle is free then.
+  const place = `${conversationShown} ${nothingOpen}`;
   useLayoutEffect(() => {
-    const root = document.documentElement;
+    document.documentElement.toggleAttribute("open", conversationShown);
     const motion = motionRef.current;
     motionRef.current = null;
-    root.toggleAttribute("open", conversationShown);
+    const box = document.querySelector<HTMLElement>("[data-testid=add]");
     const rows = document.querySelector<HTMLElement>("[data-testid=list]");
-    if (!motion || !rows) return;
-    if (conversationShown) {
-      // Where the open row will be, so its copy goes to the right place.
-      if (rows.checkVisibility()) rows.querySelector("[data-open]")?.scrollIntoView({ block: "nearest", behavior: "instant" });
-      motion.box?.go();
-      rowsTravel(rows, motion.rows);
-      return;
-    }
-    const back = () => {
-      const box = document.querySelector<HTMLElement>("[data-testid=add]");
-      if (box) boxArrives(box);
-      rowsTravel(rows, motion.rows);
-    };
-    if (!root.hasAttribute("pages")) return back();
-    // Its page goes a moment later, and only then is the middle free.
-    const gone = new MutationObserver(() => {
-      gone.disconnect();
-      back();
-    });
-    gone.observe(root, { attributeFilter: ["pages"] });
-    return () => gone.disconnect();
-  }, [conversationShown]);
+    if (!motion || !rows || !box || motion.middle === nothingOpen) return;
+    // Where the open row will be, so its copy goes to the right place.
+    if (rows.checkVisibility()) rows.querySelector("[data-open]")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    if (motion.box) motion.box.go();
+    else boxArrives(box);
+    rowsTravel(rows, motion.rows);
+  }, [place]);
   // What the box last said, to draw on its way up after Go empties it.
   const wordsRef = useRef("");
   useLayoutEffect(() => {
@@ -1503,8 +1502,8 @@ function ListScreen({
         // conversations is clicking a different row, below, which stays
         // on screen the whole time.
       }
-      <main className="skink-list" data-home={nothingOpen || undefined} data-empty={noTasks || undefined}>
-        <BeforeChange when={conversationShown} before={beforeMoving} />
+      <main className="skink-list" data-home={nothingOpen || undefined} data-empty={(nothingOpen && noTasks) || undefined}>
+        <BeforeChange when={place} before={beforeMoving} />
         <h1 data-testid="list-heading" className="skink-visually-hidden">What’s next?</h1>
         <Composer
           testId="add"

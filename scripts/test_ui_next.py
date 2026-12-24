@@ -3086,6 +3086,52 @@ class UINext(unittest.TestCase):
         self.assertIn(f"127.0.0.1:{server.server_port}", m.execute_script(
             "return document.querySelector('[data-testid=address]').textContent"))
 
+    def test_a_page_with_no_task_sends_the_list_to_the_left(self):
+        """A link from another app opens beside the list, with no task. The
+        list goes to the left for it and comes back when it closes, the AI's
+        name is in one place at a time, and Command-T opens the box over it."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><h1>Page a</h1>")
+        server = self.enterContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.set_window_rect(width=1280, height=800)
+        self.wait_agent_ready(m)
+        self.add_item(m, "fold the laundry")
+        look = lambda: m.execute_script("""
+            const at = name => document.querySelector(`[data-testid=${name}]`).getBoundingClientRect();
+            const names = [...document.querySelectorAll("[data-testid=model-change]")];
+            const box = at("add"), row = at("item"), name = names[0].getBoundingClientRect();
+            return {names: names.length, inBox: name.top >= box.top && name.bottom <= box.bottom && name.left >= box.left,
+                    asWide: Math.abs(row.width - box.width) < 1 && row.top >= box.bottom, left: row.left < 40 && row.width < 220, height: box.height};
+        """)
+        middle = look()
+        self.assertEqual([middle[k] for k in ("names", "inBox", "asWide", "left")], [1, True, True, False], middle)
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[url])
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
+        self.assertFalse(m.execute_script("return document.documentElement.hasAttribute('open')"), "the page has a task")
+        beside = look()
+        self.assertEqual([beside[k] for k in ("names", "inBox", "asWide", "left")], [1, False, False, True], beside)
+        self.screenshot(m, f"{self._testMethodName}-beside")
+        m.execute_script("""
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+            const held = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+            const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
+            tip.keydown(held); tip.keydown(t); tip.keyup(t); tip.keyup(held);
+        """, script_args=["Meta" if MAC else "Control"])
+        self.wait(lambda: look()["height"] >= 100, "the box at its full size over the page")
+        self.screenshot(m, f"{self._testMethodName}-over")
+        self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+        self.wait(lambda: look()["height"] < 40, "one line again")
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
+        self.wait(lambda: look() == middle, "everything back where it was")
+
     def test_no_memory_row_with_an_online_model(self):
         """Nothing to say about memory with a model that's really online: no
         row for it at all in the list, not an empty one (SKK-580). A

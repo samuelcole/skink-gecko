@@ -450,7 +450,7 @@
 }
 
 /* A new task over a page: its full size again, on top of the page. */
-:root[open] [data-testid="add"][data-over] {
+:root:is([open], [pages]) [data-testid="add"][data-over] {
   min-height: 104px;
   padding: 18px 14px 12px 24px;
   border-radius: 12px;
@@ -460,19 +460,19 @@
   letter-spacing: -0.02em;
 }
 
-:root[open] [data-testid="add"][data-over]:has(textarea:focus-visible) {
+:root:is([open], [pages]) [data-testid="add"][data-over]:has(textarea:focus-visible) {
   box-shadow: inset 0 0 0 2px var(--focus), 0 10px 30px var(--shadow);
 }
 
-:root[open] [data-testid="add"][data-over] .skink-box-body {
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-box-body {
   align-self: stretch;
 }
 
-:root[open] [data-testid="add"][data-over] .skink-field {
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-field {
   max-height: 128px;
 }
 
-:root[open] [data-testid="add"][data-over] .skink-main {
+:root:is([open], [pages]) [data-testid="add"][data-over] .skink-main {
   width: 64px;
   height: 44px;
   margin-block: -2px;
@@ -879,7 +879,7 @@
 
 /* With nothing open, all of the list is under the box and as wide as it is. It
    scrolls there, so the box stays where it is. */
-:root:not([open], [pages]) .skink-list[data-home] .skink-rows {
+:root .skink-list[data-home] .skink-rows {
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
@@ -891,36 +891,36 @@
 }
 
 /* First start: with no tasks, the suggestions are what there is to press. */
-:root:not([open], [pages]) .skink-list[data-empty] .skink-suggestion {
+:root .skink-list[data-empty] .skink-suggestion {
   margin-block-end: 4px;
   border-radius: 10px;
   background: var(--offer);
   color: var(--ink);
 }
 
-:root:not([open], [pages]) .skink-list[data-empty] .skink-suggestion:hover {
+:root .skink-list[data-empty] .skink-suggestion:hover {
   background: var(--press);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-accept"] {
+:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-accept"] {
   padding: 13px 0 14px 24px;
   border-radius: 10px;
   font: 17px / 23px var(--serif);
 }
 
-:root:not([open], [pages]) .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-dismiss"] {
+:root .skink-pane-root .skink-list[data-empty] [data-testid="suggestion-dismiss"] {
   width: 50px;
   border-radius: 10px;
 }
 
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
-:root:not([open], [pages]) .skink-list[data-home] .skink-item:not([data-state="done"]) .skink-item-name {
+:root .skink-list[data-home] .skink-item:not([data-state="done"]) .skink-item-name {
   color: var(--ink);
   font-weight: 500;
 }
 
 @media (min-width: 900px) {
-  :root:not([open], [pages]) .skink-list[data-home] {
+  :root .skink-list[data-home] {
     & .skink-item {
       padding: 12px 46px 12px 52px;
       font-size: 17px;
@@ -991,11 +991,11 @@
     }
   }
 
-  :root:not([open], [pages]) .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
+  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-accept"] {
     padding-inline-start: 52px;
   }
 
-  :root:not([open], [pages]) .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-dismiss"] {
+  :root .skink-pane-root .skink-list[data-home]:not([data-empty]) [data-testid="suggestion-dismiss"] {
     width: 50px;
   }
 }
