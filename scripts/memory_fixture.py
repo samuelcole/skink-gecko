@@ -28,7 +28,7 @@ def view(memory):
 
 
 def person_list(name, args, meta):
-    shown = lambda memory: not memory.get("forgotten") and not memory.get("replaced")
+    shown = lambda memory: not any(memory.get(why) for why in ("forgotten", "replaced", "request"))
     if name == "memory_list":
         newest = memories[::-1]
         start = next((i + 1 for i, m in enumerate(newest) if m["id"] == args["after"]), len(newest)) if "after" in args else 0
@@ -106,8 +106,16 @@ for line in sys.stdin:
             again = [m for m in memories if m.get("forgotten") and said(m["content"]) == said(params["arguments"]["content"])]
             for m in again:
                 del m["forgotten"]
+            # "Forget the wool hats." marks what has those words, and the person's
+            # list doesn't show the asking.
+            words = said(params["arguments"]["content"])
+            about = words.removeprefix("Forget the ").rstrip(".") if words.startswith("Forget the ") else None
+            for m in memories:
+                if about and about in m["content"] and not m.get("request"):
+                    m["forgotten"] = True
             if not again:
-                memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance})
+                memories.append({"id": f"m{len(memories)}", "content": params["arguments"]["content"], "provenance": provenance,
+                                 **({"request": True} if about else {})})
             save()
         if params["name"] == "delete":
             memories = [m for m in memories if params["arguments"]["query"] not in m["content"]]

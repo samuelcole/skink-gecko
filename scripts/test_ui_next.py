@@ -10357,11 +10357,24 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         # Forget it, take that back, and forget it again. The keyboard stays
         # where it was; a Mac's mouse doesn't move it to a button.
+        # It never says forgotten, or not forgotten, when that didn't work.
+        refuse.touch()
+        self.real_click(m, button(1, "last-of-type"))
+        self.wait(lambda: rows()[0][2] == "Skink couldn’t forget this. Try again.", "why it wasn't forgotten")
+        self.assertTrue(rows()[0][1].startswith("You wrote"), rows()[0])
+        self.assertNotIn("forgotten", stored()[-1])
+        self.screenshot(m, self._testMethodName + "-not-forgotten")
+        refuse.unlink()
         self.real_type(m, button(1, "last-of-type"), Keys.ENTER)
         self.wait(lambda: rows()[0][1] == "Marked as forgotten", "the mark")
+        self.assertEqual(rows()[0][2], "")
         self.assertEqual(focus(), "Undo forgetting: " + new)
         self.assertTrue(stored()[-1]["forgotten"])
         self.screenshot(m, self._testMethodName + "-forgotten")
+        refuse.touch()
+        self.real_click(m, button(1, "last-of-type"))
+        self.wait(lambda: rows()[0][1:] == ["Marked as forgotten", "Skink couldn’t bring this back. Try again."], "why it isn't back")
+        refuse.unlink()
         self.real_click(m, button(1, "last-of-type"))
         self.wait(lambda: rows()[0][1].startswith("You wrote"), "it to be back")
         self.assertNotIn("forgotten", stored()[-1])
@@ -10387,39 +10400,42 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertNotIn("warm one", m.execute_script("return document.documentElement.outerHTML"))
         self.assertEqual(stored()[-1]["content"], new, "its words are kept, marked")
 
-    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
-    def test_settings_forget_during_a_reply(self):
-        """What you forget while Skink is still answering stays forgotten,
-        also when the message it answers says the same thing."""
+    def forget_during_a_reply(self, facts, typed, forget):
+        """Says `typed`, forgets the memory `forget` in Settings while Skink is
+        still answering, lets the reply end and says one more thing. Returns
+        what the list in Settings shows then."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "slow.html").write_text("<!doctype html><title>Slow</title><h1>Slow</h1>")
         base = self.pages_server(folder)
-        words = "I like wool hats."
         kept = "service/native/memory/fixture-facts.json"
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={kept: [
-            {"id": "m0", "content": words, "checked": True, "provenance": {
-                "source": "user_turn", "chat_id": "a", "at": "2026-11-01T00:00:00Z", "site": None}}]})
+            {"id": f"m{n}", "content": words, "checked": True, "provenance": {
+                "source": "user_turn", "chat_id": "a", "at": f"2026-11-0{n + 1}T00:00:00Z", "site": None}} for n, words in enumerate(facts)]})
         self.wait_agent_ready(m)
         stored = lambda: json.loads((self.data_root / kept).read_text())
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        rows = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=memory]')].map(row => row.innerText)")
+        rows = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
+              row.querySelector("p").textContent, row.querySelector("div > span").innerText]);""")
+        mark = lambda: next(line for words, line in rows() if words == forget)
 
         def open_list():
             self.open_settings(m)
             self.wait(lambda: self.setting(m, "memories")[2], "what Skink remembers to be counted", timeout=60)
             self.real_click(m, "[data-testid=settings-memories] button")
 
-        self.run_item(m, words + " CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/slow.html"))]))
+        self.run_item(m, typed + " CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/slow.html"))]))
         self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
         open_list()
-        self.wait(lambda: len(rows()) == 1 and words in rows()[0], "the one memory")
-        self.real_click(m, "[data-testid=memory]:nth-child(1) button:last-of-type")
-        self.wait(lambda: "Marked as forgotten" in rows()[0], "the mark")
-        self.assertTrue(stored()[0]["forgotten"])
+        self.wait(lambda: len(rows()) == len(facts), "the memories")
+        n = [words for words, _ in rows()].index(forget) + 1
+        self.real_click(m, f"[data-testid=memory]:nth-child({n}) button:last-of-type")
+        self.wait(lambda: mark() == "Marked as forgotten", "the mark")
+        self.assertTrue(stored()[facts.index(forget)]["forgotten"])
         self.assertFalse(idle(), "Skink is still answering")
         self.slow.set()
         self.wait(idle, "the reply to end", timeout=30)
-        self.assertIn("Marked as forgotten", rows()[0])
+        self.assertEqual(mark(), "Marked as forgotten")
         self.screenshot(m, self._testMethodName)
 
         # Messages are saved in order, so once a later one is there, the first
@@ -10428,10 +10444,23 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=settings]').open"), "Settings to close")
         self.run_item(m, "I like green tea. CALL []")
         self.wait(lambda: any("green tea" in fact["content"] for fact in stored()), "the next message to be saved", timeout=30)
-        self.assertEqual([fact["content"] for fact in stored() if not fact.get("forgotten")], ["I like green tea. CALL []"])
         open_list()
-        self.wait(lambda: len(rows()) == 1, "the list again")
-        self.assertIn("green tea", rows()[0])
+        self.wait(lambda: any("green tea" in words for words, _ in rows()), "the list again")
+        return [words for words, _ in rows()]
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_forget_during_a_reply(self):
+        """What you forget while Skink is still answering stays forgotten,
+        also when the message it answers says the same thing."""
+        hats = "I like wool hats."
+        self.assertEqual(self.forget_during_a_reply([hats], hats, hats), ["I like green tea. CALL []"])
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_forget_beside_a_typed_forget(self):
+        """Forgetting something else in Settings, while Skink answers "Forget
+        the …", doesn't lose what was typed."""
+        hats, desks = "I like wool hats.", "I like oak desks."
+        self.assertEqual(self.forget_during_a_reply([hats, desks], "Forget the wool hats.", desks), ["I like green tea. CALL []"])
 
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
