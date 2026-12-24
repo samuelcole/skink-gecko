@@ -270,6 +270,15 @@ export function privateFields(document, found = { values: new Set(), all: new Se
   return found;
 }
 
+const holds = document => !!(document.body?.childElementCount || document.body?.textContent?.trim());
+
+/** Whether Firefox still has to build the tree of the page or a frame in it. */
+export function unbuilt(document, service, depth = 0) {
+  if (holds(document) && !service.getAccessibleFor(document)?.childCount) return true;
+  return depth < 10 && [...document.querySelectorAll("iframe,frame,object")]
+    .some(frame => frame.contentDocument && unbuilt(frame.contentDocument, service, depth + 1));
+}
+
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
   const shown = (text, values = hidden.values) =>
@@ -310,7 +319,8 @@ export function readNode(acc, document, R, S, hidden = { values: new Set(), all:
   const choices = node?.type === "select-multiple" && !isPrivate; // what's chosen shows only on each
   // Said whether or not anything is typed there: only that it's withheld.
   return { role, name, value: isPrivate ? "" : value, element, field: isField && !choices,
-    states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : [])] };
+    states: [...stateNames(bits.value, S, { role, level }), ...(isPrivate ? ["private"] : []),
+      ...(kind === R.ROLE_DOCUMENT && node !== document && !acc.firstChild && node && holds(node) ? ["what's inside isn't shown here"] : [])] };
 }
 
 /**
@@ -325,7 +335,7 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   let root = service.getAccessibleFor(document);
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
-  for (let i = 0; i < 100 && !root?.childCount; i++) {
+  for (let i = 0; i < 100 && unbuilt(document, service); i++) {
     await new Promise(resolve => win.setTimeout(resolve, 5));
     root = service.getAccessibleFor(document);
   }

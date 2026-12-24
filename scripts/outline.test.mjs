@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { cardNumber, formatTree, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -309,4 +309,19 @@ test("a list of several choices shows them, unless it's private", () => {
   assert.equal(readAll(list), '- listbox "L-multiple"\n  - option "One"\n  - option "Two"');
   list.DOMNode = field("select", { type: "select-multiple", autocomplete: "cc-exp" });
   assert.equal(readAll(list), '- listbox "L-multiple" [private]');
+});
+
+test("a frame Firefox hasn't built yet is waited for, and said to be missing if it never is", () => {
+  const inner = { nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => [] };
+  const page = { nodeType: 9, body: { childElementCount: 1 }, querySelectorAll: () => [{ contentDocument: inner }, { contentDocument: null }] };
+  const tree = new Map([[page, { childCount: 3 }], [inner, { childCount: 0 }]]);
+  const service = { getAccessibleFor: doc => tree.get(doc) };
+  assert.equal(unbuilt(page, service), true);
+  tree.set(inner, { childCount: 1 });
+  assert.equal(unbuilt(page, service), false);
+  inner.body.childElementCount = 0;
+  tree.set(inner, { childCount: 0 });
+  assert.equal(unbuilt(page, service), false, "an empty frame is just empty");
+  inner.body.childElementCount = 1;
+  assert.equal(readAll(acc("document", "Account", { role: R.ROLE_DOCUMENT, DOMNode: inner })), '- document "Account" [what\'s inside isn\'t shown here]');
 });
