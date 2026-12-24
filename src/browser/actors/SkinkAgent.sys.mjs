@@ -176,6 +176,16 @@ const LocalAddresses = {
     const now = browser.currentURI;
     return this.shown.get(browser) === uri.asciiHostPort && /^https?$/.test(now?.scheme) && now.asciiHostPort === uri.asciiHostPort;
   },
+  // The load the person asked for with Back, Forward or Reload, or a pop-up's
+  // first, with its own redirects there. Until it answers, the page from before
+  // is still on show, and may try to go there itself.
+  meant(load, { URI: uri, channelId, loadInfo }) {
+    if (load.to !== uri.asciiHostPort) return false;
+    const before = loadInfo.redirectChainIncludingInternalRedirects;
+    if (before.length) return before.every(({ principal }) => principal.URI?.asciiHostPort === load.to);
+    load.first ??= channelId;
+    return load.first === channelId;
+  },
   // The person gave it. Another port of the same computer only by a redirect.
   given(load, { URI: uri, loadInfo }) {
     return load.given?.asciiHost === uri.asciiHost &&
@@ -203,8 +213,10 @@ const LocalAddresses = {
     const browser = loadInfo.targetBrowsingContext?.top.embedderElement;
     if (!browser) return;
     const persons = this.persons(browser, loadInfo.hasValidUserGestureActivation);
-    const load = persons ? null : this.loads.get(browser);
-    const guarded = load && load.to !== uri.asciiHostPort && !this.staying(browser, uri);
+    const last = this.loads.get(browser);
+    const meant = last && this.meant(last, subject); // noted for the person's own load too
+    const load = persons ? null : last;
+    const guarded = load && !this.staying(browser, uri) && !meant;
     const given = guarded && this.given(load, subject);
     // Behind a proxy only the proxy knows where a name leads, and the address
     // connected to is the proxy's own.
@@ -234,10 +246,8 @@ const LocalAddresses = {
     if (here && guarded && !(given && (this.onlyLocal(uri) || this.led(browser, uri, true)))) {
       this.refuse(subject, load);
     } else if (subject.responseStatus < 300 || subject.responseStatus > 399) {
-      if (load) {
-        load.answered = true;
-        load.to = null; // that was for this one load
-      }
+      if (load) load.answered = true;
+      if (last) last.to = null; // that was for this one load
       if (here) {
         this.shown.set(browser, uri.asciiHostPort);
         // Not one that a page went to by itself.

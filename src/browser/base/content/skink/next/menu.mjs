@@ -86,7 +86,10 @@ export function installMenu() {
     // The person's own move, wherever it leads. What the page does then isn't.
     const go = (move, by) => () => {
       const history = browser.browsingContext?.sessionHistory;
-      const to = history?.count > history?.index + by && history.index + by >= 0 ? history.getEntryAtIndex(history.index + by).URI : null;
+      let at = (history?.index ?? 0) + by;
+      // Firefox passes over pages nobody touched, but for the first and last.
+      while (by && at > 0 && at < history?.count - 1 && !history.getEntryAtIndex(at).hasUserInteraction) at += by;
+      const to = at >= 0 && at < history?.count ? history.getEntryAtIndex(at).URI : null;
       SkinkAgent.localAddresses.moving(browser, by ? to : browser.currentURI);
       move();
     };

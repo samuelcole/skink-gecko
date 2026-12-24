@@ -5370,6 +5370,8 @@ class UINext(unittest.TestCase):
                     body += f"<script>setTimeout(() => location = {json.dumps(sites[path[8:]])}, 300)</script>"
                 if path.startswith("/hop/"):  # by itself to another public site, which then goes there
                     body += f"<script>setTimeout(() => location = 'http://other.example.com/script/{path[5:]}', 300)</script>"
+                if path.startswith("/keeps/"):  # tries again and again
+                    body += f"<script>setInterval(() => location = {json.dumps(sites[path[7:]])}, 1000)</script>"
                 if path.startswith("/sent/"):
                     self.send_response(302)
                     self.send_header("Location", "http://other.example.com/script/" + path[6:])
@@ -5383,11 +5385,18 @@ class UINext(unittest.TestCase):
                 for how, features in (("popup", ""), ("alone", "noopener")):
                     if path.startswith(f"/{how}/"):
                         body += f"<script>window.open({json.dumps(sites[path[7:]])}, '_blank', '{features}')</script>"
+                if path == "/slow":
+                    slow.wait(30)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
+                if path == "/slow":  # so that going back asks for it again
+                    self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body.encode())
 
+        slow = threading.Event()
+        slow.set()
+        self.addCleanup(slow.set)
         ports = []
         for _ in range(3):
             server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
@@ -5517,25 +5526,62 @@ class UINext(unittest.TestCase):
                 on_page('for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, x, y, {button: 0, clickCount: 1}, {});')
                 self.wait(lambda: "/secret" in [path for _, path in asked], f"the local page the person clicked to, from {page}")
 
+        def choose(name):
+            m.execute_script("""
+                document.getElementById("contentAreaContextMenu").replaceChildren();  // what's left of the last one
+                const at = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent("contextmenu", at.left + 200, at.top + 200, {button: 2, clickCount: 1}, {});
+            """)
+            self.wait(lambda: m.execute_script("""
+                const menu = document.getElementById("contentAreaContextMenu");
+                return menu.state === "open" && [...menu.querySelectorAll("menuitem")].some(i => i.getAttribute("label") === arguments[0] && !i.disabled);
+            """, script_args=[name]), "the page's menu")
+            m.execute_script("""
+                const item = [...document.querySelectorAll("#contentAreaContextMenu menuitem")].find(i => i.getAttribute("label") === arguments[0]);
+                item.doCommand();
+                document.getElementById("contentAreaContextMenu").hidePopup();
+            """, script_args=[name])
+
         with self.subTest("after a reload"):
             # The person's reload is theirs. Where the page goes after it isn't.
             ask(go("http://shop.example.com/script/one"))
             time.sleep(1)
             asked.clear()
-            m.execute_script("""
-                const at = window.skinkPaneHost.selected().getBoundingClientRect();
-                window.synthesizeMouseEvent("contextmenu", at.left + 200, at.top + 200, {button: 2, clickCount: 1}, {});
-            """)
-            label = lambda: m.execute_script("return [...document.querySelectorAll('#contentAreaContextMenu menuitem')].map(i => i.getAttribute('label'))")
-            self.wait(lambda: "Reload" in label(), "the page's menu")
-            m.execute_script("""
-                const item = [...document.querySelectorAll("#contentAreaContextMenu menuitem")].find(i => i.getAttribute("label") === "Reload");
-                item.doCommand();
-                document.getElementById("contentAreaContextMenu").hidePopup();
-            """)
+            choose("Reload")
             self.wait(lambda: ("shop.example.com", "/script/one") in asked, "the reload")
             time.sleep(2)
             self.assertNotIn("/secret", [path for _, path in asked])
+
+        with self.subTest("going back"):
+            # Firefox goes back only to a page someone touched.
+            touched = lambda: self.assertTrue(m.execute_script("""
+                const history = window.skinkPaneHost.selected().browsingContext.sessionHistory;
+                for (let i = 0; i < history.count; i++) {
+                    const page = history.getEntryAtIndex(i);
+                    if (page.URI.spec === arguments[0]) return page.hasUserInteraction = true;
+                }
+                return false;
+            """, script_args=[here(one, "/slow")]))
+            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/a"), go("http://other.example.com/b"))
+            touched()
+            asked.clear()
+            choose("Back")
+            self.wait(lambda: (one, "/slow") in asked, "the local page they went back to")
+            time.sleep(1)
+            self.assertEqual(showing(), here(one, "/slow"))
+
+        with self.subTest("while going back"):
+            # That much is the person's. Until it answers, the public page is
+            # still on show, and may not go there itself.
+            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/keeps/one"))
+            touched()
+            slow.clear()
+            asked.clear()
+            choose("Back")
+            self.wait(lambda: (one, "/slow") in asked, "the way back")
+            time.sleep(3)
+            self.assertNotIn("/secret", [path for _, path in asked])
+            slow.set()
 
         with self.subTest("a page that strayed"):
             # Opened by the person, it goes local by itself. That isn't kept as
