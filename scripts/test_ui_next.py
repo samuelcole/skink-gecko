@@ -6255,7 +6255,7 @@ class UINext(unittest.TestCase):
         point = ["webpane_point", {"text": self.WOODS.lower()}]
         self.ask_scripted_calls(m, [["webpane_open", {"url": page + "?from=here#top"}], point, point], same_task=False)
         # Marked twice, shown once.
-        self.assertEqual(self.passages(m), [[f"\u201c{self.WOODS.lower()}\u201d", "127.0.0.1"]])
+        self.assertEqual(self.passages(m), [[f"\u201c{self.WOODS}\u201d", "127.0.0.1"]], "as the page writes it")
         self.assertTrue(m.execute_script("""
             const [answer, quote, steps] = ["turn-text", "quote", "steps-toggle"].map(id => document.querySelector(`[data-testid=${id}]`));
             const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);

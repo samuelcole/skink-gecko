@@ -819,7 +819,7 @@ export function connect(window) {
     }
     // Kept only if every word of it is on the page: it's shown as the page's own.
     return { text: "Highlighted.",
-      ...(found.whole ? { structuredContent: { passage: { text: quote, url: found.url } } } : {}) };
+      ...(found.whole ? { structuredContent: { passage: { text: found.whole, url: found.url } } } : {}) };
   }
 
   // Marks words on the page that's open in `pane`, for Skink and for a click on

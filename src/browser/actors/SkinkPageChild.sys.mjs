@@ -500,8 +500,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   /**
-   * `whole` in the answer: `quote`, all of it, is one run of words on the page.
-   * With `requireWhole`, nothing is marked unless it is. A failure leaves the
+   * `whole` in the answer: `quote` as the page itself writes it, if all of it is
+   * one run of words there. With `requireWhole`, nothing is marked unless it is. A failure leaves the
    * last mark as it was.
    */
   #point(quote, { near, requireWhole = false }) {
@@ -517,7 +517,11 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
-    const whole = !!found.range && fold(doc.body.innerText ?? "").includes(fold(String(quote)).trim());
+    const shown = (doc.body.innerText ?? "").replace(/\s+/g, " ");
+    const all = fold(quote).trim();
+    const at = found.range ? fold(shown).indexOf(all) : -1;
+    // Folding changes the length of very few letters. Then it's as it was quoted.
+    const whole = at < 0 ? null : fold(shown).length === shown.length ? shown.slice(at, at + all.length) : String(quote);
     if (requireWhole && !whole) {
       return { ok: false, error: "That passage is not on this page as it was." };
     }
