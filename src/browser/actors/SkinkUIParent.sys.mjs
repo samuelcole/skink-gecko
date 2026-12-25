@@ -187,7 +187,7 @@ export async function startAgent(model, gateway, options = {}) {
   const bin = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin");
   const environment = agentEnvironment(testRoot, home);
   if (testRoot) {
-    for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS", "SKINK_TEST_LOAD_SECONDS", "SKINK_TEST_SEARCH_URL"]) {
+    for (const name of ["SKINK_TEST_MEMORY_STATE", "SKINK_TEST_IDLE_SECONDS", "SKINK_TEST_LOAD_SECONDS", "SKINK_TEST_SEARCH_URL", "SKINK_SHARE_SOCKET"]) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }

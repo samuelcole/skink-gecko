@@ -6218,6 +6218,71 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_words_from_another_client(self):
+        """What's typed in another client of the agent goes the way of a message
+        typed here. What this window won't send is said there, and never asked
+        about here."""
+        # A socket's path has to be short.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="skink-", dir="/tmp")))
+        address, key = folder / "run/agent", "k" * 40
+        m = self.run_app(ui_next=True, scripted_model=True,
+                         extra_env={"SKINK_SHARE_SOCKET": str(address), "SKINK_TEST_SHARE_KEY": key})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        shows = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')]"
+            ".filter(e => e.textContent.includes(arguments[0])).length", [text]) == 1
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+
+        link = self.enterContext(socket.socket(socket.AF_UNIX))
+        link.settimeout(30)
+        link.connect(str(address))
+        lines = self.enterContext(link.makefile("rw", encoding="utf-8"))
+        serial = iter(range(1, 1000))
+
+        def call(method, **params):
+            mine = next(serial)
+            print(json.dumps(dict(jsonrpc="2.0", id=mine, method=method, params=params)), file=lines, flush=True)
+            for line in lines:
+                reply = json.loads(line)
+                if reply.get("id") == mine and "method" not in reply:
+                    return reply
+            self.fail("the agent went away")
+
+        def sessions():
+            return {one["sessionId"] for one in call("session/list")["result"]["sessions"]}
+
+        def types(session, text):
+            return call("session/prompt", sessionId=session, prompt=[dict(type="text", text=text)])
+
+        self.assertIn("error", call("session/list"), "it was let in without the key")
+        self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
+        self.run_item(m, "Water the fern")
+        self.wait(idle, "the first answer", timeout=30)
+        (first,) = sessions()
+        load = lambda one: self.assertIn("result", call("session/load", sessionId=one, cwd=str(folder), mcpServers=[]))
+        load(first)
+
+        # The open task shows it, and is ready for the next message after.
+        self.assertIn("result", types(first, "From the kitchen"))
+        self.wait(lambda: shows("From the kitchen") and idle(), "the words to show here", timeout=30)
+        self.real_type(m, "[data-testid=composer-input]", "From the desk" + Keys.ENTER)
+        self.wait(lambda: shows("From the desk") and idle(), "a message from here after it", timeout=30)
+
+        # A task that isn't open here has no pages to work with.
+        self.real_click(m, "[data-testid=to-list]")
+        self.run_item(m, "Feed the cat")
+        self.wait(lambda: shows("Feed the cat") and idle(), "the second task", timeout=30)
+        (second,) = sessions() - {first}
+        load(second)
+        why = lambda reply: (reply.get("error", {}).get("data", {}).get("reason"), reply.get("error", {}).get("data", {}).get("message"))
+        self.assertEqual(why(types(first, "Not here")), ("not_sent", "Not sent. Open this task on your computer first."))
+
+        self.assertIn("result", types(second, "In the hall"))
+        self.wait(lambda: shows("In the hall") and idle(), "words in the task that is open", timeout=30)
+        self.assertFalse(shows("Not here"))
+
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""

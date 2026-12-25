@@ -1277,6 +1277,10 @@ export function connect(window) {
             }
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
+          if (parsed.method === "_skink/words") {
+            void sendWords(parsed, procRef);
+            return;
+          }
           // Nothing recalled reaches the model until this is answered. The
           // agent itself keeps recalled words away from pages, whichever UI
           // it serves, so there's nothing to set up here first.
@@ -1297,6 +1301,12 @@ export function connect(window) {
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
             endTurn(turn);
+            if (turn.words) {
+              // The shell never asked, so it isn't answered. An error can mean
+              // that the agent never took the words.
+              if (parsed.error) refuseWords(procRef, turn.words);
+              return;
+            }
           } else if (parsed.method === undefined && pendingRegistries.has(parsed.id)) {
             const record = pendingRegistries.get(parsed.id);
             pendingRegistries.delete(parsed.id);
@@ -1356,7 +1366,10 @@ export function connect(window) {
   // forwarding whatever the bundle sent.
   function rebuildParams(method, source) {
     const params = asObject(source);
-    if (method === "initialize") return several ? { _meta: { skink: { severalTasks: true } } } : {};
+    if (method === "initialize") {
+      const skink = { ...(several ? { severalTasks: true } : {}), ...(shareKey() ? { shareKey: shareKey() } : {}) };
+      return Object.keys(skink).length ? { _meta: { skink } } : {};
+    }
     if (method === "session/new" || method === "session/load") check(params.cwd === paths().cwd);
     if (method === "session/new") return { cwd: params.cwd };
     if (method === "session/load") {
@@ -1380,6 +1393,12 @@ export function connect(window) {
     }
     check(typeof params.sessionId === "string"); // session/cancel
     return { sessionId: params.sessionId };
+  }
+
+  // Lets another program of this user share the agent. Only for a check with a
+  // store of its own: nothing in Skink turns it on yet.
+  function shareKey() {
+    return paths().testRoot ? Services.env.get("SKINK_TEST_SHARE_KEY") : "";
   }
 
   function replyToBundle(id, reply) {
@@ -1470,7 +1489,7 @@ export function connect(window) {
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
   // the model for everything has.
-  async function agreedRoute(session, chosen, current) {
+  async function agreedRoute(session, chosen, current, ask = askToShare) {
     const record = chatRoute(session);
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
@@ -1492,14 +1511,14 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      if (!same && !await agreeToShare(askToShare, session, route, true)) throw new Told(notShared(route));
+      if (!same && !await agreeToShare(ask, session, route, true)) throw new Told(notShared(route));
       current();
       return route;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    if ((!record.agreed || !sameAccount(record.route, route)) && !await agreeToShare(askToShare, session, route)) {
+    if ((!record.agreed || !sameAccount(record.route, route)) && !await agreeToShare(ask, session, route)) {
       throw new Told(notShared(route));
     }
     current();
@@ -1517,14 +1536,14 @@ export function connect(window) {
     await null; // the question waits for an answer, and this was called from the agent's reader
     let error = null;
     try {
-      if (!await agreeToShare(askToShare, mine.session, mine.route, true)) error = notShared(mine.route);
-    } catch {
-      error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
+      if (!await agreeToShare(mine.words ? askElsewhere : askToShare, mine.session, mine.route, true)) error = notShared(mine.route);
+    } catch (reason) {
+      error = reason instanceof Told ? reason.message : "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
     if (proc !== liveProc || !running(mine)) return;
     if (error || mine.cancelled) {
       endTurn(mine);
-      replyToBundle(mine.id, mine.cancelled ? stoppedUnsent() : notSent(error));
+      answer(mine, liveProc, mine.cancelled ? stoppedUnsent() : notSent(error));
       return;
     }
     mine.recorded = mine.sent = true;
@@ -1536,11 +1555,45 @@ export function connect(window) {
   const notSent = message => ({ error: { code: -32603, message, data: { reason: "not_sent" } } });
   const stoppedUnsent = () => ({ result: { stopReason: "cancelled", _meta: { skink: { notSent: true } } } });
 
-  async function sendPrompt(id, params) {
-    const refuse = message => replyToBundle(id, notSent(message));
+  // What became of a message the agent never had, for whoever wrote it.
+  function answer({ id, words }, liveProc, reply) {
+    if (words) refuseWords(liveProc, words, reply.error?.message ?? "Stopped before it was sent.");
+    else replyToBundle(id, reply);
+  }
+
+  // The agent tells the client that its words weren't sent.
+  function refuseWords(liveProc, id, message = "Not sent.") {
+    liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message } }) + "\n").catch(() => {});
+  }
+
+  // Nobody may be at this computer to answer, so there's no question here.
+  function askElsewhere(_session, { provider }) {
+    throw new Told("Not sent. Sharing this conversation with " + provider + " needs your OK on your computer.");
+  }
+
+  // Something typed in another client of this agent, such as a phone. It goes
+  // the way of a message typed here, by the same rules. The agent checks that
+  // these are the client's own words, unchanged.
+  let lastWords = 0;
+  async function sendWords({ id, params }, liveProc) {
+    try {
+      const { sessionId, prompt } = asObject(params);
+      check(typeof id === "string" && typeof sessionId === "string" && Array.isArray(prompt));
+      // Its page and its tools are this window's, so it has to be open here.
+      if (!registries.has(sessionId)) return refuseWords(liveProc, id, "Not sent. Open this task on your computer first.");
+      await sendPrompt("elsewhere-" + ++lastWords, { sessionId, prompt, _meta: { skinkTyped: true, skinkWords: id } }, id);
+    } catch {
+      refuseWords(liveProc, id);
+    }
+  }
+
+  // `words`: the agent's number for words that were typed in another client.
+  async function sendPrompt(id, params, words = null) {
+    const liveProc = proc;
+    const refuse = message => answer({ id, words }, liveProc, notSent(message));
     check(id != null);
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
-    const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
+    const mine = { id, words, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
     turns.set(mine.session, mine);
     tellHolder();
@@ -1552,11 +1605,10 @@ export function connect(window) {
       endTurn(mine);
       return refuse("Not sent. The model this was for isn’t set up any more. Send it again.");
     }
-    const liveProc = proc;
     const current = () => check(proc === liveProc && running(mine));
     let method = "session/prompt";
     try {
-      const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
+      const route = mine.route = await agreedRoute(params.sessionId, chosen, current, words ? askElsewhere : askToShare);
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
       if (mine.recorded) params._meta.skinkShare = true;
@@ -1587,7 +1639,7 @@ export function connect(window) {
     } catch (error) {
       if (!running(mine)) return; // the agent was stopped; nothing is waiting for an answer
       endTurn(mine);
-      if (mine.cancelled) return replyToBundle(id, stoppedUnsent());
+      if (mine.cancelled) return answer(mine, liveProc, stoppedUnsent());
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
@@ -1597,7 +1649,7 @@ export function connect(window) {
     }
     if (mine.cancelled) {
       endTurn(mine);
-      return replyToBundle(id, stoppedUnsent());
+      return answer(mine, liveProc, stoppedUnsent());
     }
     if (params._meta.skinkLook) {
       // Read here, so the window's own code never holds a page's words. Marked
