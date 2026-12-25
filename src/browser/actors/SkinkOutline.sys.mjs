@@ -402,6 +402,33 @@ export function wordsOf(row, el, hidden) {
 const MAX_ROW_CHARS = 3000;
 const MAX_ROW_BUTTONS = 30;
 
+/**
+ * Which of `candidates` (each with at least `goes`, `role`, `name`, `under`,
+ * `alike`, `nth`, `near`, as pressFacts() keeps) is the one `facts` was
+ * pressed from, after a reload has made new objects of everything: by its
+ * link address first, since a page can rebuild everything else about a row
+ * and still link to the same place. A row that repeats the same link more
+ * than once (a thumbnail and its caption, say) is fine either way. Falls
+ * back to the same role, name and place only when there's no address to go
+ * by. -1, never a guess, when that's still more than one candidate or none.
+ */
+export function matchPressed(candidates, facts) {
+  if (!facts) return -1;
+  const sameRowPlace = c => c.role === facts.role && c.name === facts.name && c.under === facts.under &&
+    c.alike === facts.alike && c.nth === facts.nth && c.near === facts.near;
+  if (facts.goes) {
+    const byAddress = candidates.map((c, i) => [i, c]).filter(([, c]) => c.goes === facts.goes);
+    if (byAddress.length === 1) return byAddress[0][0];
+    if (byAddress.length > 1) {
+      const narrowed = byAddress.filter(([, c]) => sameRowPlace(c));
+      return narrowed.length ? narrowed[0][0] : byAddress[0][0]; // the same link again, however many: any is fine
+    }
+    return -1; // the page is no longer linking anywhere it did
+  }
+  const byPlace = candidates.map((c, i) => [i, c]).filter(([, c]) => sameRowPlace(c));
+  return byPlace.length === 1 ? byPlace[0][0] : -1;
+}
+
 // link or button, for telling one row's shape from another's; nothing finer.
 const linkOrButton = el => el.matches("a[href],[role=link]") ? "link" : "button";
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, rowItems, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, matchPressed, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, rowItems, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -740,4 +740,37 @@ test("the exact refs given out are the ones already known, or a fresh one otherw
   const refOf = el => known.get(el) ?? (known.set(el, "e" + (known.size + 100)), known.get(el));
   const found = rowItems(items[0].children[0], refOf, hiddenNone);
   assert.equal(found.find(i => i.at === 1).ref, "e9");
+});
+
+const facts = (more = {}) => ({ role: "link", name: "View", under: "Orders", goes: "https://a.example/42", alike: 1, nth: 1, near: "", ...more });
+const candidate = (more = {}) => ({ role: "link", name: "View", under: "Orders", goes: "https://a.example/42", alike: 1, nth: 1, near: "", ...more });
+
+test("the pressed item is found again by its address first, then its name and place", () => {
+  assert.equal(matchPressed([candidate({ goes: "https://a.example/1" }), candidate()], facts()), 1);
+  // Its row changed shape entirely, but the link is still there.
+  assert.equal(matchPressed([candidate({ under: "Work orders", alike: 3, nth: 2 })], facts()), 0);
+  // No address to go by (a button): told apart by role, name and place instead.
+  const button = (more = {}) => ({ role: "button", name: "Save", under: "Cart", goes: "", alike: 2, nth: 1, near: "x", ...more });
+  assert.equal(matchPressed([button({ nth: 2 }), button()], button()), 1);
+});
+
+test("repeated link names are told apart by place, but the same link twice is fine either way", () => {
+  // Six "View" links, told apart by nth: the fourth is found by its address.
+  const views = Array.from({ length: 6 }, (_, i) => candidate({ name: "View", goes: `https://a.example/${i}`, alike: 6, nth: i + 1 }));
+  assert.equal(matchPressed(views, facts({ goes: "https://a.example/3", alike: 6, nth: 4 })), 3);
+  // A thumbnail and its caption link to the same place: either is fine.
+  const same = [candidate({ nth: 1 }), candidate({ nth: 2 })];
+  assert.ok([0, 1].includes(matchPressed(same, facts())));
+  // Named and placed the one way: that one wins even among several to the same address.
+  assert.equal(matchPressed(same, facts({ nth: 2 })), 1);
+});
+
+test("nothing fits, or more than one does, never a guess", () => {
+  assert.equal(matchPressed([], facts()), -1);
+  // The list changed and the item is gone.
+  assert.equal(matchPressed([candidate({ goes: "https://a.example/9" })], facts()), -1);
+  // Ambiguous without an address: two candidates, same name and place.
+  const tie = { role: "button", name: "Save", under: "Cart", goes: "", alike: 2, nth: 1, near: "" };
+  assert.equal(matchPressed([tie, { ...tie }], tie), -1);
+  assert.equal(matchPressed([{ role: "button" }], undefined), -1);
 });
