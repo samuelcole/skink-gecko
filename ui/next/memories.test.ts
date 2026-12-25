@@ -228,6 +228,31 @@ test("a save that fails after another search still says so", async () => {
   assert.deepEqual([row.draft, row.editing, row.busy, row.note], ["Other words", true, false, "Skink couldn’t save this. Try again."]);
 });
 
+test("a memory shows once when the list is read while its new words are being saved", async () => {
+  const { memories, seen, state, words, key } = setup({
+    edit: async id => {
+      const memory = said("new", "Reworded memory");
+      seen.all.find(one => one.memory.id === id)!.shown = false;
+      seen.all.unshift({ memory, shown: true });
+      await new Promise<void>(resolve => { answer = resolve; }); // stored, but not answered yet
+      return memory;
+    },
+  });
+  let answer = () => {};
+  memories.open();
+  await settled();
+  memories.edit(key(0));
+  const saving = memories.save(key(0), "Reworded memory");
+  memories.search("emory");
+  await settled();
+  answer();
+  await saving;
+  assert.deepEqual(words().filter(one => one === "Reworded memory"), ["Reworded memory"]);
+  assert.equal(state().rows.some(row => row.busy), false);
+  await memories.forget(state().rows.find(row => row.memory.id === "new")!.key);
+  assert.equal(state().rows.some(row => row.memory.id === "new" && !row.gone), false);
+});
+
 test("Undo stays while the list is open, whatever is looked for", async () => {
   const { memories, seen, state, words, key } = setup();
   memories.open();

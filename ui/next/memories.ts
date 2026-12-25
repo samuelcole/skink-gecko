@@ -309,7 +309,12 @@ export class Memories {
       if (this.#state.open) await this.#read();
       return;
     }
-    if (change) return this.#change(key, { ...change, busy: false });
+    if (change) {
+      // A reading during the save may have found the new words already.
+      const id = change.memory?.id;
+      if (id) this.#set({ rows: this.#state.rows.filter(row => row.key === key || row.memory.id !== id) });
+      return this.#change(key, { ...change, busy: false });
+    }
     // It had changed or gone meanwhile, as when it was forgotten in a task.
     if (asked.draft !== null) this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
     else {
