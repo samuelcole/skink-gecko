@@ -64,16 +64,19 @@ async function stream(response, write) {
 export function serveResponses(account, send) {
   const {HttpServer} = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
   const server = new HttpServer();
-  // What each key is for: {route, active}. The first is the agent's own, for
-  // any turn, one at a time, so it has no route here.
+  // What each key is for: its route and its open requests. The first is the
+  // agent's own, for any turn, one at a time, so it has no route here and a new
+  // request ends the one before. A turn among several can have more than one:
+  // its words may be judged for memory while it answers.
   const uses = new Map();
   const newKey = route => {
     const key = randomBytes(32).toString("base64url");
-    uses.set("Bearer " + key, {route, active:null});
+    uses.set("Bearer " + key, {route, active:new Set()});
     return key;
   };
   const key = newKey(null);
   const own = uses.get("Bearer " + key);
+  const end = use => { for (const controller of use?.active ?? []) controller.abort(); };
   let closed = false;
   const path = "/" + account.id;
   server.registerPathHandler(path + "/chat/completions", (req, res) => {
@@ -88,8 +91,8 @@ export function serveResponses(account, send) {
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
     const controller = new AbortController();
-    use.active?.abort();
-    use.active = controller;
+    if (use === own) end(own);
+    use.active.add(controller);
     res.processAsync();
     res.setHeader("Content-Type", "text/event-stream", false);
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
@@ -99,7 +102,7 @@ export function serveResponses(account, send) {
     send(input(payload, account.model), signal, use.route).then(response => stream(response, write))
       .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
       .finally(() => {
-        if (use.active === controller) use.active = null;
+        use.active.delete(controller);
         res.finish();
       }).catch(() => {});
   });
@@ -119,15 +122,15 @@ export function serveResponses(account, send) {
       return {
         gateway:{api:"http://127.0.0.1:" + port + path, model:route.model, key},
         close() {
-          uses.get("Bearer " + key)?.active?.abort();
+          end(uses.get("Bearer " + key));
           uses.delete("Bearer " + key);
         },
       };
     },
-    cancel() { own.active?.abort(); },
+    cancel() { end(own); },
     close() {
       closed = true;
-      for (const {active} of uses.values()) active?.abort();
+      for (const use of uses.values()) end(use);
       server.stop(() => {});
     },
   };

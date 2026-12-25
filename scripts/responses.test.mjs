@@ -58,6 +58,16 @@ test("two turns on one account ask at once, each for its own model", () => {
   assert.deepEqual(sent.map(({ signal }) => signal.aborted), [false, false]);
 });
 
+test("a turn's words can be judged while it answers", () => {
+  const { made, sent, ask } = service();
+  const turn = made.forTurn({ model: "a" });
+  ask(turn.gateway.key);
+  ask(turn.gateway.key);
+  assert.deepEqual(sent.map(({ signal }) => signal.aborted), [false, false]);
+  turn.close();
+  assert.deepEqual(sent.map(({ signal }) => signal.aborted), [true, true]);
+});
+
 test("a turn that's over ends only its own, and its key with it", () => {
   const { made, sent, ask } = service();
   const [one, two] = [made.forTurn({ model: "a" }), made.forTurn({ model: "b" })];
