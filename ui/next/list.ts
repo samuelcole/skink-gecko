@@ -112,11 +112,16 @@ export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
+/** Trying again would fail the same way, since nothing about the text has
+ * changed: `RunButton` checks for this exact message to leave its button off. */
+export const TOO_LONG = "That's too long to send. Try a shorter version.";
+
 function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
+    if (error.reason === "no_space") return "Skink couldn’t save that. Free up some space on this Mac, then try again.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
     }
@@ -519,7 +524,7 @@ export class TaskList {
   #clean(text: string): string {
     const clean = text.toWellFormed().replaceAll("\0", "").trim();
     if (new TextEncoder().encode(clean).length > MAX_TEXT_BYTES) {
-      throw new Error("That's too long for one item. Try a shorter version.");
+      throw new Error(TOO_LONG);
     }
     return clean;
   }

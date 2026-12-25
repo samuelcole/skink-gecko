@@ -98,9 +98,9 @@ export async function installModel(job, replace) {
   const path = modelPath();
   const folder = PathUtils.parent(path);
   if (!replace && await cachedModel()) {
-    job.progress("Checking Nemotron…");
+    job.progress("Checking Skink’s AI…");
     if (await IOUtils.computeHexDigest(path, "sha256") === sha256) return path;
-    return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
+    return { error: "The download was damaged. Download it again.", damaged: true };
   }
   await IOUtils.makeDirectory(folder, { permissions: 0o700 });
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
@@ -133,7 +133,7 @@ export async function installModel(job, replace) {
     // Firefox counts a connection that closes early as a finished download.
     if (size < bytes) throw new Error("The model download ended early");
     if (size !== bytes || download.saver.getSha256HashHex() !== sha256) {
-      return { error: "Nemotron failed verification. Please download it again." };
+      return { error: "The download was damaged. Download it again." };
     }
     if (job.cancelled) return false;
     await IOUtils.move(temp, path);
@@ -143,11 +143,14 @@ export async function installModel(job, replace) {
   }
 }
 
-// The agent refuses when free memory is below its estimate, and reports both.
-export function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
-  const gb = bytes => (bytes / 2 ** 30).toFixed(1);
-  return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
-    `${gb(required)} GB and ${gb(available)} GB is free. ${advice}`;
+// The agent refuses when free memory is below its estimate. required and
+// available (bytes) stay on the error this builds, for whoever logs it, even
+// though the message itself no longer states them. suggestOnline is false
+// where switching providers wouldn't run the task at all (a summary, which
+// only ever runs on this device).
+export function memoryMessage(suggestOnline = true) {
+  return `Skink’s AI needs more free memory on ${DEVICE}. Close some apps and try again` +
+    (suggestOnline ? ", or choose an online AI in Settings." : ".");
 }
 
 // The agent's structured refusal in a failed reply, or null for any other failure.
@@ -156,13 +159,13 @@ export function memoryRefusal(reply) {
   if (data?.reason !== "memory" || !Number.isSafeInteger(data.required) || !Number.isSafeInteger(data.available))
     return null;
   const { required, available } = data;
-  return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
+  return Object.assign(new Error(memoryMessage()), { name: "SkinkNotEnoughMemory", required, available });
 }
 
 // Mirrors memoryMessage() above for the other reason a model load can fail:
 // there's no file there at all, rather than too little memory to load it.
 export function modelMissingMessage() {
-  return "There’s no model on this computer yet, so Skink can’t work on this.";
+  return "There’s no AI on this computer yet, so Skink can’t work on this.";
 }
 
 // Subprocess passes exactly these and nothing of the app's own environment.
@@ -1212,8 +1215,8 @@ export class SkinkUIParent extends JSWindowActorParent {
         win.clearTimeout(timer);
         if (result?.trim()) resolve(result.trim());
         else if (refusal) {
-          // Summaries only ever run on this device, so don't suggest Otari.
-          refusal.message = memoryMessage(refusal, "Close some apps and try again.");
+          // Summaries only ever run on this device, so don't suggest an online AI.
+          refusal.message = memoryMessage(false);
           reject(refusal);
         } else reject(new Error("Meeting summary unavailable"));
       };
@@ -1752,9 +1755,9 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
+          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage()
             : error.name === "ChatGPTPortBusy"
-            ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            ? "Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again."
             : error.name === "SkinkSignInRefused"
             ? { error: error.message, signInAgain: error.api }
             : source === "--gateway"

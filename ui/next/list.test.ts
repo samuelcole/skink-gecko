@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
-import { NO_MODEL, itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
+import { NO_MODEL, TOO_LONG, itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -330,6 +330,21 @@ test("words the browser kept from the agent come back as never sent", async () =
   assert.equal(await list.run("i1", "kept back"), null);
   assert.equal(list.getSnapshot().runErrors["i1"], "Not sent.");
   assert.equal(await list.run("i1", "went wrong"), false);
+});
+
+test("a reply too long to send never reaches the agent, and the earlier message stays what Try again sends", async () => {
+  const { list, prompts, finish } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  assert.equal(await list.run("i1", "x".repeat(4097)), null, "never reached the agent");
+  assert.equal(list.getSnapshot().runErrors["i1"], TOO_LONG);
+  assert.deepEqual(prompts(), [], "the too-long text was never sent");
+  // Try again (no followUp: the item's own text) still goes through,
+  // unaffected by the reply that never sent.
+  const ran = list.run("i1");
+  await settle();
+  finish("done");
+  assert.equal(await ran, true);
+  assert.deepEqual(prompts(), ["a"]);
 });
 
 test("what the browser asks about is on show until its run is over", async () => {
@@ -675,8 +690,9 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", "key"]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
+  assert.deepEqual(await refuse("no_space"), ["Skink couldn’t save that. Free up some space on this Mac, then try again.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.
   await refuse("model_refused");

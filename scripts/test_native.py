@@ -4035,16 +4035,10 @@ class Native(e2e.Skink):
 
     def test_memory_refusal(self):
         self.wait(lambda: "enough free memory" in self.text(), "memory refusal", 60)
-        self.assertIn("1.0 GB is free. Close some apps and try again, or use Otari.", self.text())
+        self.assertIn("Skink’s AI needs more free memory on this Mac. Close some apps and try again, "
+                      "or choose an online AI in Settings.", self.text())
         self.assertNotIn("Could not open the saved model", self.text())
-        # The agent refuses below its own estimate, so that's the number to show.
-        agent = next(e2e.resources(e2e.args.app.resolve()).glob("**/bin/skink-agent"))
-        with tempfile.TemporaryDirectory() as store:
-            run = subprocess.run([agent, "gecko", e2e.args.gguf, Path(store) / "store"],
-                                 input=b"", capture_output=True, timeout=30,
-                                 env=dict(os.environ, SKINK_TEST_MEMORY_STATE=str(self.root / "memory-state")))
-        required = int(run.stdout.split()[2])
-        self.assertIn(f"It needs about {required / 2 ** 30:.1f} GB and 1.0 GB is free", self.text())
+        self.assertNotIn("GB", self.text(), "no byte count, however it's refused")
 
     def unload_model(self):
         self.wait_for_chat()
@@ -4056,7 +4050,7 @@ class Native(e2e.Skink):
         self.send_question()
         self.wait(lambda: "enough free memory" in self.text(), "reload refusal", 60)
         time.sleep(3)
-        self.assertIn("1.0 GB is free", self.text())
+        self.assertIn("Skink’s AI needs more free memory on this Mac.", self.text())
         # On top at its own middle, not only in the document: a toast can cover it.
         shown = lambda: self.ui("""
             return [...document.querySelectorAll('[data-testid="message-container"].user')].some(message => {
@@ -4086,7 +4080,7 @@ class Native(e2e.Skink):
             try:
                 self.wait(shown, "the refused question after a restart", 20)
                 self.wait(
-                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    lambda: "This Mac ran short of memory. Close some apps and try again." in self.text(),
                     "the memory note after a restart",
                     20,
                 )

@@ -15,7 +15,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
   {
     place: "otari",
     name: "Otari",
-    needs: "Choose a server and sign in · No model download",
+    needs: "A service that runs AIs online · Sign in to use it",
     detail: "Your questions, pages and what Skink remembers go to the server you choose.",
   },
   {

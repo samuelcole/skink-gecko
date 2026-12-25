@@ -5661,9 +5661,8 @@ class UINext(unittest.TestCase):
         with its own required/available byte counts — gets the same
         plain-language treatment: on the item, row and conversation, no
         banner, no raw reason or number of bytes. The byte counts here are
-        realistic (not round, short numbers), so the row's text is as long
-        as a real refusal's, and must fit the box that clips it, not just
-        be present in innerText (which reads past any clipping)."""
+        realistic (not round, short numbers): the message must stay the
+        same plain sentence whatever they are, never showing them."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "model-state").write_text(json.dumps(
@@ -5676,9 +5675,8 @@ class UINext(unittest.TestCase):
             "the message to appear once something was actually asked for",
         )
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
-        self.assertIn("isn’t enough free memory", message, f"got: {message!r}")
-        self.assertIn("6.4 GB", message, f"got: {message!r}")
-        self.assertIn("1.0 GB", message, f"got: {message!r}")
+        self.assertIn("Skink’s AI needs more free memory", message, f"got: {message!r}")
+        self.assertIn("choose an online AI in Settings", message, f"got: {message!r}")
         self.assertNotIn("6871947674", message, "a raw byte count must never reach the window")
         self.assertNotIn("1073741824", message, "a raw byte count must never reach the window")
         self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
@@ -13555,7 +13553,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.pick_otari(m, server)
         self.wait(lambda: revoked() == ["late-key"], "the key to be revoked", 15)
         self.assertEqual(saved(), "[]")
-        self.wait(lambda: "Unlock credential storage" in m.execute_script(
+        self.wait(lambda: "enter your primary password" in m.execute_script(
             "return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''"), "why it didn't work")
 
     def test_choosing_an_online_model_is_the_yes(self):

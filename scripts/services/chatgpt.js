@@ -106,16 +106,16 @@ export const ChatGPT = {
     const config = await step("Could not reach OpenAI sign-in.", () => discovery(signal));
     const {code, issued, redirect} = await step("Browser sign-in did not finish.", () =>
       authorize(config, {client, host, state, nonce, verifier}, signal));
-    const grant = await step("Could not exchange the sign-in code.", () =>
+    const grant = await step("Try again in a few minutes.", () =>
       exchange(config, {grant_type:"authorization_code", code, client_id:issued,
         code_verifier:verifier, redirect_uri:redirect}, signal));
-    const claims = await step("Could not verify the identity signature.", () =>
+    const claims = await step("Try again in a few minutes.", () =>
       verify(config, grant.id_token, issued, nonce, signal));
     requireValue(!original || original.subject === claims.sub, "Choose the same ChatGPT account to reconnect.");
     const tokens = credentials(grant);
     const catalog = await step("Could not load ChatGPT models.", () =>
       request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal));
-    requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
+    requireValue(Array.isArray(catalog?.models), "Try again in a few minutes.");
     const model = catalog.models.find(m => m.visibility === "list" &&
       typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
     requireValue(model, "ChatGPT listed no available models.");

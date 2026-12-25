@@ -94,9 +94,6 @@ async function turnMemoryOn() {
 // Every window's choices under way, which can be the local model's download.
 const modelJobs = new Set();
 
-// What to do when the local model doesn't fit in memory.
-const MEMORY_ADVICE = "Close some apps and try again.";
-
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
 }
@@ -1357,7 +1354,7 @@ export function connect(window) {
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
           if (refusal) {
-            parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
+            parsed.error.message = memoryMessage();
             text = JSON.stringify(parsed);
           } else if (parsed.method === undefined && parsed.error?.data?.reason === "model_missing") {
             // Same plain-language rewrite as the memory refusal above, for
@@ -1532,6 +1529,13 @@ export function connect(window) {
     return "Not sent. You chose not to share this conversation with " + provider + ".";
   }
 
+  // ChatGPT's own sign-in can end on its own; saying so, and where to fix it,
+  // beats the generic message other providers get here.
+  function cantUse(provider) {
+    return provider === "ChatGPT" ? "Sign in to ChatGPT again in Settings."
+      : "Could not use " + provider + ". Check your sign-in.";
+  }
+
   // The agent says another provider started this conversation, so it goes on
   // only after a yes.
   async function continueHere(mine, liveProc) {
@@ -1541,7 +1545,7 @@ export function connect(window) {
     try {
       if (!await agreeToShare(askToShare, mine.session, mine.route, true)) error = notShared(mine.route);
     } catch {
-      error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
+      error = "Not sent. " + cantUse(mine.route.provider);
     }
     if (proc !== liveProc || turn !== mine) return;
     if (error || mine.cancelled) {
@@ -1612,9 +1616,9 @@ export function connect(window) {
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
-        : provider === "Local" ? "Not sent. The local model isn’t installed, or its file is damaged."
-        : error?.name === "ChatGPTPortBusy" ? "Not sent. ChatGPT’s local port is busy. Close other Skink windows and try again."
-        : "Not sent. Could not use " + provider + ". Check your sign-in.");
+        : provider === "Local" ? "Not sent. Skink’s AI isn’t installed, or its file is damaged."
+        : error?.name === "ChatGPTPortBusy" ? "Not sent. Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again."
+        : "Not sent. " + cantUse(provider));
     }
     if (mine.cancelled) {
       endTurn();
@@ -1848,7 +1852,7 @@ export function connect(window) {
         // One that was refused is replaced under its own address, because the
         // agent files that server's chats by it.
         const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
-        if (result === "locked") throw new Told("Unlock credential storage and try again.");
+        if (result === "locked") throw new Told("Your saved sign-ins are locked: enter your primary password, then try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
         if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
@@ -1951,7 +1955,7 @@ export function connect(window) {
     } catch (error) {
       if (job.cancelled) return false;
       return { ...(error?.unmarked && { unmarked: true }), error: error instanceof Told || ["SkinkSignInRefused", "SkinkNoModel"].includes(error?.name) ? error.message
-        : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : error?.name === "ChatGPTPortBusy" ? "Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again."
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
         : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
         : "Could not connect to ChatGPT. Check your sign-in, then try again." };
@@ -2169,8 +2173,8 @@ export function connect(window) {
           // wording, the one place that text lives): a generic local
           // failure has none of those to give, so it throws empty.
           throw new Error(error instanceof Told ? error.message
-            : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
-            : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : error?.name === "SkinkNotEnoughMemory" ? memoryMessage()
+            : error?.name === "ChatGPTPortBusy" ? "Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again."
             : error?.name === "SkinkInUse" ? "Skink is already open. Quit the other copy, then try again."
             : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
