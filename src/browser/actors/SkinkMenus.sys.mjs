@@ -145,12 +145,14 @@ function openLibraryInSkink(window) {
   window.openURL = url => openInSkink(url.spec ?? url);
 }
 
-// Whether the Mac's name for an app, with or without ".app", is this one's. The
-// app's name in its own settings is still Firefox.
+// Whether the Mac's name for an app, with or without ".app", is this one's: the
+// name people see, or its file's, which can differ. The app's name in its own
+// settings is still Firefox.
 export function isThisApp(name) {
   const bundle = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.parent.parent;
+  const shown = Services.strings.createBundle("chrome://branding/locale/brand.properties").GetStringFromName("brandShortName");
   const plain = app => app.replace(/\.app$/, "");
-  return plain(name) == plain(bundle.leafName);
+  return [shown, plain(bundle.leafName)].includes(plain(name));
 }
 
 // A PDF or another downloaded file that Firefox would show itself goes to the
