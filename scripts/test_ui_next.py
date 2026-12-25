@@ -6654,7 +6654,7 @@ class UINext(unittest.TestCase):
             (async () => {
                 const {outline} = await actor.sendQuery("Skink:Outline", {});
                 const ref = outline.match(/button "Show details".*\\[ref=(e\\d+)\\]/)?.[1];
-                done([(await actor.sendQuery("Skink:ActTargets", [ref])).targets[0]?.name, outline]);
+                done([(await actor.sendQuery("Skink:ActTargets", { refs: [ref] })).targets[0]?.name, outline]);
             })().catch(e => done([String(e)]));
         """)
         self.assertEqual(name[0], "Buy for $40 (Show details)", name)

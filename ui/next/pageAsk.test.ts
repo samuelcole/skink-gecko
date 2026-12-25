@@ -35,6 +35,14 @@ test("one step is a sentence that names the site", () => {
   assert.equal(text(sentence(read(step({ do: "press", key: "ArrowDown" }, { name: "Size" })))), "Skink wants to press the down arrow in “Size” under “Width” on fellside.example.");
 });
 
+test("choosing names the entry and its list", () => {
+  const choose = (page = {}) => step({ do: "choose", option: "Portugal" }, { role: "combobox", name: "Country", under: "", ...page });
+  assert.equal(text(sentence(read(choose()))), "Skink wants to choose “Portugal” in “Country” on fellside.example.");
+  assert.equal(text(sentence(read(choose({ name: "", holds: "Peru" })))), "Skink wants to choose “Portugal” in the menu that says “Peru” on fellside.example.");
+  const { what, where } = listed(read(choose({ under: "Address" })).steps[0]);
+  assert.deepEqual([text(what), text(where)], ["Choose “Portugal”", "in “Country”, under “Address”"]);
+});
+
 test("nothing is said about what it's under when the page has no word for it", () => {
   assert.equal(text(sentence(read(step({}, { under: "" })))), "Skink wants to press “Wide” on fellside.example.");
   const { where } = listed(read(step({ do: "press", key: "Enter" }, { name: "Search", under: "" })).steps[0]);
@@ -131,6 +139,8 @@ test("what can't be worded in full isn't worded at all", () => {
     "an act it doesn't know": call([step(), step({ do: "drag" })]),
     "typing without the text": call([step({ do: "type" })]),
     "a key without its name": call([step({ do: "press" })]),
+    "a choice without its entry": call([step({ do: "choose" })]),
+    "a choice of nothing": call([step({ do: "choose", option: " \n" })]),
     "no word from the browser": call([step({ browser: {} })]),
     "a list with a step that needs its own question": call([step(), step({}, {}, { effect: "pays" })]),
     "a list with a field that always asks": call([step(), step({}, {}, {}, ["sensitive"])]),

@@ -207,24 +207,89 @@ export function beside(el, hidden) {
   return words;
 }
 
-/** What each of these is now. null for any that can't be used. Changes nothing. */
-export async function targets(document, els) {
+// An entry's name in a list, as people read it.
+const entry = label => cut(clean(label), 120);
+// The same without the marks that skink-agent takes out of a page's words, so
+// that a name the AI was given still finds its entry. ' and \u2019 are one name.
+const MARKS = /["'[\]\u2018-\u201f\uff02\uff3b\uff3d]/gu;
+const key = label => cut(clean(clean(label).replace(MARKS, "")), 120);
+const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden);
+
+/** The one entry with this name, or why there's none. One that can't be chosen
+ * still counts when it shares its name: nobody could tell which was meant. */
+export function entryNamed(list, name) {
+  const wanted = typeof name === "string" ? key(name) : "";
+  if (!wanted) return { reason: "no_entry" };
+  const options = [...list.options];
+  const index = options.findIndex(option => key(option.label) === wanted);
+  if (index < 0) return { reason: "no_entry" };
+  const option = entry(options[index].label);
+  if (options.some((other, i) => i !== index && (key(other.label) === wanted || entry(other.label) === option))) return { reason: "same_name" };
+  return barred(options[index]) ? { reason: "no_entry" } : { index, option };
+}
+
+/** A short mark for everything in a list, in order, which another list doesn't
+ * share. It tells a list that has changed, and guards against nothing more: a
+ * page can do what it likes with any choice. (cyrb53) */
+export function listPrint(list) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  const all = JSON.stringify([...list.options].map(option => [option.label, option.value, barred(option),
+    option.parentNode?.localName === "optgroup" ? option.parentNode.label : null]));
+  for (let i = 0; i < all.length; i++) {
+    const code = all.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+/** The entry a step wants and the list it's in, or why it can't be chosen. If
+ * no entry has the name, the names there are: an outline shows only the one
+ * that's chosen now. */
+export function choice(el, name, hidden) {
+  const list = used(el);
+  if (secretField(list)) return { reason: "private" }; // and nothing about what's in it
+  if (list.localName !== "select") return { reason: "not_list" };
+  if (list.multiple) return { reason: "takes_several" }; // choosing one would drop the others
+  const shown = text => conceal(text, hidden, hidden.all);
+  const { index, option, reason } = entryNamed(list, name);
+  if (reason === "no_entry") {
+    const wanted = typeof name === "string" ? key(name).toLowerCase() : "";
+    const near = one => !!wanted && (one.toLowerCase().includes(wanted) || wanted.includes(one.toLowerCase()));
+    const names = [...list.options].filter(one => !barred(one) && !cardNumber(one.label)).map(one => key(shown(one.label))).filter(Boolean);
+    return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
+  }
+  if (reason) return { reason };
+  if (index === list.selectedIndex) return { reason: "already" };
+  return { option: entry(shown(option)), list: listPrint(list) };
+}
+
+/** What each of these is now. null for any that can't be used. Changes nothing.
+ * `options` has the entry each step wants to choose, or null. */
+export async function targets(document, els, options = []) {
   const service = await tree(els);
   const hidden = privateFields(document);
   const now = els.map(el => describe(el, service, hidden));
-  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
+  const choices = els.map((el, i) => now[i] && typeof options[i] === "string" ? choice(el, options[i], hidden) : null);
+  choices.forEach((found, i) => { if (found?.list) Object.assign(now[i], found); });
+  return { targets: now, choices, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */
-export function same(now, expect) {
-  return !!now && !!expect && FACTS.every(fact => fact in expect && now[fact] === expect[fact]);
+export function same(now, expect, step) {
+  const facts = step?.do === "choose" ? [...FACTS, "option", "list"] : FACTS;
+  return !!now && !!expect && facts.every(fact => fact in expect && now[fact] !== undefined && now[fact] === expect[fact]);
 }
 
 /** Why a step may not run on a target that is what it was, or "". */
 export function refusal(step, now, approved) {
-  const types = step.do === "type" || (step.do === "press" && ["Space", "Backspace", "Delete"].includes(step.key));
+  // Arrows change what's chosen in a list, a date or a number.
+  const changes = step.do === "type" || step.do === "choose" ||
+    (step.do === "press" && (["Space", "Backspace", "Delete"].includes(step.key) || step.key.startsWith("Arrow")));
   // A field the site doesn't mark as one for cards can still ask for a card.
-  if (types && (now.secret || cardNumber(step.text ?? ""))) return "private";
+  if (changes && (now.secret || cardNumber(step.text ?? step.option ?? ""))) return "private";
   if (approved === true) return "";
   if (step.do === "type") return /[\r\n]/.test(step.text) ? "now_asks" : "";
   if (step.do === "click" || step.key === "Space") return now.clickAlwaysAsks ? "now_asks" : "";
@@ -242,19 +307,36 @@ export function questionMeta({ title, _meta }, page) {
 /** The parent sends these, but a malformed step still does nothing. */
 export function validStep(step) {
   return step?.do === "click" || (step?.do === "type" && typeof step.text === "string") ||
+    (step?.do === "choose" && typeof step.option === "string" && !!key(step.option)) ||
     (step?.do === "press" && Object.hasOwn(KEYS, step.key));
+}
+
+function select(list, index) {
+  list.selectedIndex = index;
+  const win = list.ownerDocument.defaultView;
+  for (const type of ["input", "change"]) list.dispatchEvent(new win.Event(type, { bubbles: true, composed: type === "input" }));
+}
+
+/** Chooses the entry with this name. "" if it did, or why not. */
+export function choose(list, name) {
+  const { index, option } = entryNamed(list, name);
+  if (index === undefined) return "changed";
+  const win = list.ownerDocument.defaultView;
+  select(list, index);
+  // A page that goes away, or draws the list again, took the choice.
+  if (!list.isConnected || list.ownerDocument.defaultView !== win) return "";
+  return entry(list.options[list.selectedIndex]?.label) === option ? "" : "unconfirmed";
 }
 
 /** Moves a list to its next or previous choice that can be chosen. A real arrow key
  * would open the list's menu on a Mac, over whatever the person is doing. */
 function pick(list, by) {
   const { options } = list;
+  if (list.multiple) return false; // it would drop the person's other choices
   let to = list.selectedIndex + by;
-  while (options[to] && (options[to].disabled || options[to].parentNode.disabled || options[to].hidden)) to += by;
+  while (options[to] && barred(options[to])) to += by;
   if (!options[to]) return false;
-  list.selectedIndex = to;
-  const win = list.ownerDocument.defaultView;
-  for (const type of ["input", "change"]) list.dispatchEvent(new win.Event(type, { bubbles: true, composed: type === "input" }));
+  select(list, to);
   return true;
 }
 
@@ -351,8 +433,10 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
   if (stopped()) return no("failed");
   if (taken()) return no("page_in_use");
   const check = () => {
-    const now = describe(el, service);
-    return same(now, expect) ? refusal(step, now, approved) : "changed";
+    const hidden = privateFields(doc);
+    const now = describe(el, service, hidden);
+    if (now && step.do === "choose") Object.assign(now, choice(el, step.option, hidden));
+    return same(now, expect, step) ? refusal(step, now, approved) : "changed";
   };
   const refused = check();
   if (refused) return no(refused);
@@ -379,6 +463,10 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
     }
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.
+    if (step.do === "choose") {
+      const wrong = choose(target, step.option);
+      return wrong ? no(wrong) : { ok: true };
+    }
     if (step.do === "type") {
       if (target.isContentEditable) return await write(target, step.text, acting) ? { ok: true } : no("failed");
       if (target.readOnly || !(target.localName === "textarea" || (target.localName === "input" && (TEXT_TYPES.has(target.type) || TIME_TYPES.has(target.type))))) return no("not_text");

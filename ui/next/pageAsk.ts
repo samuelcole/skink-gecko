@@ -10,10 +10,12 @@
 export type Part = string | { quote: string; /** Set apart, since it can hold quote marks. */ own?: boolean };
 
 export interface AskedStep {
-  act: "click" | "type" | "press";
+  act: "click" | "type" | "press" | "choose";
   /** What would be typed, exactly. */
   text: string;
   key: string;
+  /** The entry in a list, by the page's own name for it. */
+  option: string;
   role: string;
   name: string;
   under: string;
@@ -59,9 +61,10 @@ const count = (value: unknown): number => (typeof value === "number" && Number.i
 function readStep(value: unknown): AskedStep | null {
   const step = record(value);
   const act = step.do;
-  if (act !== "click" && act !== "type" && act !== "press") return null;
+  if (act !== "click" && act !== "type" && act !== "press" && act !== "choose") return null;
   if (act === "type" && typeof step.text !== "string") return null;
   if (act === "press" && !plain(step.key)) return null;
+  if (act === "choose" && !plain(step.option)) return null;
   const { alwaysAsks } = record(step.browser);
   if (!Array.isArray(alwaysAsks)) return null;
   const page = record(step.page);
@@ -70,6 +73,7 @@ function readStep(value: unknown): AskedStep | null {
     act,
     text: act === "type" ? (step.text as string) : "",
     key: act === "press" ? plain(step.key) : "",
+    option: act === "choose" ? plain(step.option) : "",
     role: plain(page.role),
     name: plain(page.name),
     under: plain(page.under),
@@ -163,7 +167,9 @@ export function sentence({ site, steps: [step] }: PageAsk): Part[] {
       ? ["type ", { quote: step.text }, " in ", ...thing(step)]
       : step.act === "press"
         ? [`press ${keyName(step.key)} in `, ...thing(step)]
-        : ["press ", ...thing(step)];
+        : step.act === "choose"
+          ? ["choose ", { quote: step.option }, " in ", ...thing(step)]
+          : ["press ", ...thing(step)];
   return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
@@ -187,6 +193,7 @@ export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do 
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
   if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
   const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
+  if (step.act === "choose") return { what: ["Choose ", { quote: step.option }], where };
   return { what: step.act === "type" ? ["Type ", { quote: step.text, own: true }] : [`Press ${keyName(step.key)}`], where };
 }
 
