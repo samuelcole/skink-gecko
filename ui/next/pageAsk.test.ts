@@ -45,9 +45,9 @@ test("choosing names the entry and its list", () => {
 
 test("an entry's own optgroup is named beside it, after the verb", () => {
   const choose = (page = {}) => step({ do: "choose", option: "Today" }, { role: "combobox", name: "Country", under: "", group: "Cancel my order", ...page });
-  assert.equal(text(sentence(read(choose()))), "Skink wants to choose “Today” under “Cancel my order” in “Country” on fellside.example.");
+  assert.equal(text(sentence(read(choose()))), "Skink wants to choose “Today” from “Cancel my order” in “Country” on fellside.example.");
   const { what } = listed(read(choose()).steps[0]);
-  assert.equal(text(what), "Choose “Today” under “Cancel my order”");
+  assert.equal(text(what), "Choose “Today” from “Cancel my order”");
   // Nothing is said about a group when the entry doesn't have one.
   assert.equal(text(sentence(read(choose({ group: "" })))), "Skink wants to choose “Today” in “Country” on fellside.example.");
 });
