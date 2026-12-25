@@ -13342,7 +13342,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         refuse = next(self.data_root.rglob("python3.12")).with_name("refuse")
         rows = lambda: m.execute_script("""
             return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
-              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span").innerText,
+              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span")?.innerText ?? "",
               row.querySelector("[role=alert]").innerText]);""")
         words = lambda: [row[0] for row in rows()]
         focus = lambda: m.execute_script("const at = document.activeElement; return at?.getAttribute('aria-label') || at?.innerText;")
@@ -13475,7 +13475,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, button(1, "last-of-type"))
         self.wait(lambda: rows()[0][1].startswith("You wrote"), "it to be back again")
         self.assertNotIn("forgotten", stored()[-1])
-        self.real_click(m, button(1, "last-of-type"))
+        self.forget_row(m, 1)
         self.wait(lambda: rows()[0][1] == "Marked as forgotten", "the mark again")
         self.real_click(m, "[data-testid=settings-back]")
         self.wait(lambda: self.setting(m, "memories")[0].startswith("59 things"), "one fewer")
@@ -13502,7 +13502,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait_agent_ready(m)
         rows = lambda: m.execute_script("""
             return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
-              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span").innerText]);""")
+              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span")?.innerText ?? ""]);""")
         intro = lambda: m.execute_script("return document.querySelector('.skink-memories > p').innerText")
         only = "Only used on this computer"
 
