@@ -6,6 +6,7 @@
 // asks, not the agent, and only it can count the answer as a yes.
 
 import type { ReactNode } from "react";
+import { QuestionScroll } from "./QuestionScroll.tsx";
 import type { ShareAsked } from "../src/wire/client.ts";
 
 // Everything it says is here. It has to stay true: a remembered thing can be
@@ -15,22 +16,37 @@ const words = (provider: string) => ({
   what: "It gets what’s written and looked up here, the pages in this task, and things Skink remembers that seem related, even from other chats. Your sign-ins stay private.",
 });
 export const SHARE = "Share";
-const NOT_NOW = "Not now";
+export const NOT_NOW = "Not now";
 
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
   const { question, what } = words(asked.provider);
   return (
     <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
-      <div className="skink-permission-scroll" role="alert">
-        <p>{question}</p>
-        <p className="skink-share-what">{what}</p>
-      </div>
+      <QuestionScroll>
+        <div role="alert">
+          <p>{question}</p>
+          <p className="skink-share-what">{what}</p>
+        </div>
+      </QuestionScroll>
       <div className="skink-permission-actions">
         {yes}
         <button type="button" data-testid="share-no" className="skink-plain" onClick={onNo}>
           {NOT_NOW}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The agent's own question, before an online AI sees tasks done with another.
+ * `known`: all of those that fit are known to be another AI's. */
+export function OldTasksQuestion({ to, known }: { to: string; known: boolean }) {
+  return (
+    <div role="alert">
+      <p>Share old tasks with {to}?</p>
+      <p className="skink-share-what">
+        A different AI {known ? "did" : "may have done"} them. {to} gets what’s written in the ones that fit.
+      </p>
     </div>
   );
 }
