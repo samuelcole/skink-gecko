@@ -28,6 +28,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
   let failures: object[] = [];
+  let slowReads = false; // the list is answered later than changes to it
   const refused = new Map<string, object>(); // prompts the agent gets, and fails
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
   const task = (sessionId: string, status: string) =>
@@ -101,7 +102,9 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     send(line) {
       const message = JSON.parse(line) as Message;
       sent.push(message);
-      queueMicrotask(() => {
+      const read = message.method === "skink/items" && message.params.action === undefined;
+      const soon = slowReads && read ? (then: () => void) => setTimeout(then, 2) : queueMicrotask;
+      soon(() => {
         if (failures.length) {
           out({ id: message.id, error: failures.shift() });
           return;
@@ -124,6 +127,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   return {
     list, items, suggestions, sent, finish, refused, say,
     die: () => closed(),
+    readSlowly: () => { slowReads = true; },
     failNext(...errors: object[]) {
       failures = errors;
     },
@@ -193,6 +197,56 @@ test("items run one at a time, in order, each in its own chat", async () => {
   assert.deepEqual(list.getSnapshot().items!.map(item => [item.sessionId, item.result]), [["s1", "done one"], ["s2", "done two"]]);
   assert.equal(list.conversation("i1")!.getSnapshot().turns[0]!.text, "done one");
 });
+
+test("tasks added faster than they're saved are all on the list, in order, and each runs once", async () => {
+  const { list, items, finish, prompts } = fakeAgent();
+  await list.start();
+  const asked = [list.ask("a", true), list.ask("b", true), list.ask("c")];
+  assert.deepEqual(await Promise.all(asked), [true, true, true]);
+  await settle();
+  assert.deepEqual(items.map(item => item.text), ["a", "b", "c"]);
+  assert.equal(list.getSnapshot().open, "i3");
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2", "i3"]]);
+  for (let n = 0; n < 3; n++) {
+    finish("done");
+    await settle();
+  }
+  assert.deepEqual(prompts(), ["a", "b", "c"]);
+});
+
+test("tasks added together open and start in the order they were typed, whichever is read first", async () => {
+  const { list, readSlowly } = fakeAgent();
+  await list.start();
+  const order: string[] = [];
+  const show = list.show.bind(list);
+  list.show = id => { order.push(id!); return show(id); };
+  readSlowly();
+  await Promise.all([list.ask("a"), list.ask("b"), list.ask("c")]);
+  assert.deepEqual(order, ["i1", "i2", "i3"]);
+  assert.equal(list.getSnapshot().open, "i3");
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2", "i3"]]);
+});
+
+for (const kind of ["typed", "suggested"]) {
+  test(`a ${kind} task opens and starts, though the list is read again meanwhile`, async () => {
+    const { list, items, prompts, finish } = fakeAgent([], "ready", ["b"]);
+    await list.start();
+    await settle();
+    const asked = kind === "typed" ? list.ask("b") : list.accept("g1");
+    // What another task does reads the list too, and overtakes the new one's read.
+    for (let n = 0; n < 40; n++) {
+      await null;
+      if (items.length === 1) void list.refresh();
+    }
+    assert.equal(await asked, true);
+    await settle();
+    assert.deepEqual(prompts(), ["b"]);
+    assert.equal(list.getSnapshot().open, "i1");
+    finish("done");
+    await settle();
+    assert.deepEqual(prompts(), ["b"]);
+  });
+}
 
 test("a follow-up to an older chat loads it first, so its page tools are bound again", async () => {
   const { list, finish, methods } = fakeAgent([{ text: "first" }, { text: "second" }]);

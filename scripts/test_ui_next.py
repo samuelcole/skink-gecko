@@ -2391,6 +2391,58 @@ class UINext(unittest.TestCase):
         m.execute_script(press, ["item-open"])
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
+    def test_tasks_typed_one_right_after_another(self):
+        """Three typed while the agent takes a second to save each, and while
+        the task before them ends: all are on the list, in order, with just
+        the words typed, and each runs once."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        names = ["say one", "say two", "say three", "say four"]
+        self.add_item(m, names[0])
+        self.wait(lambda: self.rows(m)[0]["status"] == "Starting…", "the first to work")
+        (self.data_root / "slow-add").touch()
+        for name, enter in zip(names[1:], (Keys.SHIFT + Keys.ENTER, Keys.SHIFT + Keys.ENTER, Keys.ENTER)):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", enter)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        self.assertEqual(len(self.rows(m)), 1, "typed before any of them was saved")
+        (self.data_root / "go").touch()
+        try:
+            self.wait(lambda: [row["name"] for row in self.rows(m)] == names, "all on the list, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {[row['name'] for row in self.rows(m)]}, in the box: {box()!r}") from None
+        self.assertEqual(box(), "next", "what was typed after them")
+        self.wait(lambda: self.rows(m)[3]["open"], "the last one to open")
+        asked = {}
+        for i, name in enumerate(names):
+            m.execute_script("document.querySelectorAll('[data-testid=item-open]')[arguments[0]].click()", [i])
+            self.wait(lambda: self.rows(m)[i]["open"], f"{name!r} to open")
+            self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length"), f"{name!r} to be answered")
+            asked[name] = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.assertEqual(asked, {name: [name[4:]] for name in names}, "each runs once")
+        self.rows_settled(m)
+        self.assertEqual((box(), [row["status"] for row in self.rows(m)]), ("next", [None] * 4), "all read, and the box as it was")
+
+    def test_tasks_typed_as_the_agent_goes_away_come_back(self):
+        """Three typed one after another, and the agent goes while it saves
+        the first: the ones it never had are in the box again, in order."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "slow-add").touch()
+        for name in ("say one", "say two", "say three"):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        (self.data_root / "die").touch()
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        try:
+            self.wait(lambda: box() == "say two\n\nsay three\n\nnext", "the words in the box, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {box()!r}") from None
+
     def test_one_button_sends_works_and_stops(self):
         """Send and Stop are one button, whose right end never moves. While
         Skink thinks, its line goes round the button, never closed, and the
