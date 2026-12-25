@@ -602,6 +602,29 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
   assert.deepEqual(list.getSnapshot().runErrors, {});
 });
 
+test("a service that said no is named, and marked as not worth trying again", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const refuse = async (reason: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason } });
+    assert.equal(await list.run("i1"), null);
+    const { runErrors, refusals } = list.getSnapshot();
+    return [runErrors.i1, refusals.i1];
+  };
+  assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
+  list.ai = "Otari";
+  assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
+  // Another AI may take it.
+  await refuse("model_refused");
+  list.chose(1);
+  assert.deepEqual([list.getSnapshot().runErrors, list.getSnapshot().refusals], [{}, {}]);
+  await refuse("key_refused");
+  list.stop("i1");
+  assert.deepEqual([list.getSnapshot().runErrors, list.getSnapshot().refusals], [{}, {}]);
+});
+
 test("an item waiting for the model isn't marked, but one whose run failed is", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }], "loading");
   await list.start();

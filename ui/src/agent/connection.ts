@@ -119,8 +119,9 @@ export type SessionUpdate =
       content: ChunkContent;
       /** On the end of an answer that left a step because the person had the
        * page: there's something to go on with once it's handed back. `page` is
-       * the site it was on, as a tool's name has it, for a step that needs it. */
-      _meta?: { skink?: { handBack?: HandBack } };
+       * the site it was on, as a tool's name has it, for a step that needs it.
+       * `goOn`: the answer was cut short, with part of it above. */
+      _meta?: { skink?: { handBack?: HandBack; goOn?: boolean } };
     }
   | {
       sessionUpdate: "tool_call";
@@ -302,7 +303,7 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
  * the outcomes the wire defines, `step` (what the call does, in plain words)
  * must be text, and `steps` a list of what it has done so far. An answer's own
- * may have `handBack`. Any may be absent. */
+ * may have `handBack` or `goOn`. Any may be absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -314,6 +315,7 @@ function hasValidSkinkMeta(meta: unknown): boolean {
     (skink.step === undefined || typeof skink.step === "string") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
+    (skink.goOn === undefined || typeof skink.goOn === "boolean") &&
     (skink.handBack === undefined ||
       (isRecord(skink.handBack) &&
         (skink.handBack.page === undefined || typeof skink.handBack.page === "string") &&

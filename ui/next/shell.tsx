@@ -119,6 +119,8 @@ function waitingNote({ asking, working, progress }: ChoiceState): string {
   return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
 }
 const WaitingNote = createContext("");
+/** Asks which AI to use, or for the sign-in to one again. */
+const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
 function useShell(wire: SkinkWireClient, cwd: string) {
   const listRef = useRef<TaskList | undefined>(undefined);
@@ -1023,6 +1025,7 @@ function itemName(item: Item): string {
 /** Stop while Skink is on it. Items start by themselves, so the rest is for
  * ones that didn't finish, or were still waiting when Skink closed. */
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
+  const chooseAI = useContext(ChooseAI);
   const id = item.identifier;
   const name = itemName(item);
   if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
@@ -1033,6 +1036,17 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  // Its service said no, so the same thing again won't do.
+  const refusal = state.refusals[id];
+  if (refusal) {
+    const again = refusal === "key" && list.ai === "Otari";
+    const label = again ? "Sign in again" : "Choose another AI";
+    return (
+      <button type="button" data-testid="item-choose-ai" aria-label={`${label}: ${name}`} onClick={() => chooseAI(again ? { place: "otari", server: null } : null)}>
+        {label}
+      </button>
+    );
+  }
   // A page to look at: there's nothing to start.
   if (!item.sessionId && typedAddress(name) !== null) return null;
   const label = item.sessionId ? "Try again" : "Start";
@@ -1502,6 +1516,8 @@ function Conversation({
   // Only at rest, for the last answer, and while it can still be done.
   const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
+  // An offer to hand the page back takes up the same question.
+  const canGoOn = !canHandBack && !busy && item.state !== "archived" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
@@ -1529,6 +1545,11 @@ function Conversation({
     if (bar) setUp(false);
     else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     void list.handBack(id);
+  };
+  const goOn = () => {
+    // This button goes.
+    sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.run(id, "Go on");
   };
   useEffect(() => {
     // The button that had the keyboard went when Skink asked, or nothing had
@@ -1649,7 +1670,11 @@ function Conversation({
               {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
-            {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
+            {!disabled && !busy && (canGoOn ? (
+              <button type="button" data-testid="item-go-on" onClick={goOn}>
+                Go on
+              </button>
+            ) : <RunButton item={item} state={state} list={list} />)}
           </div>
           {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} shown={!away} />}
           {!disabled && share && (
@@ -1704,7 +1729,7 @@ const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-  runErrors: {}, asking: null,
+  runErrors: {}, refusals: {}, asking: null,
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
@@ -2234,6 +2259,10 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
+  const chooseAI = useCallback((at: SignIn | null) => choice.change(at), [choice]);
+  useEffect(() => {
+    if (agent) agent.list.ai = model.split(" · ")[0]!;
+  }, [agent, model]);
 
   // Tasks are this window's tabs, so closing one completes it.
   useEffect(
@@ -2302,6 +2331,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
+      <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
@@ -2325,6 +2355,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           />
         </Trouble>
       </WaitingNote>
+      </ChooseAI>
       <SettingsScreen
         settings={settings}
         ai={model.split(" · ")[0]}

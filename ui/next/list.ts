@@ -42,11 +42,18 @@ export interface ListState {
   /** A run's own failure, by item id, shown on that item, not the shared
    * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
+  /** Items whose AI service said no, by item id: sending the same again won't
+   * help, but another AI or signing in again may. */
+  refusals: Record<string, Refusal>;
   /** What was written that the browser asked about before it goes anywhere,
    * until that run is over. The agent didn't have it then, with `turns` in the
    * conversation; once there are more, the conversation shows it itself. */
   asking: { id: string; text: string; turns: number } | null;
 }
+
+/** What the service wouldn't take: the request, or the key it came with. */
+export type Refusal = "request" | "key";
+const REFUSALS: Record<string, Refusal> = { model_refused: "request", key_refused: "key" };
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
@@ -100,8 +107,10 @@ const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown): string {
+function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
+    const refusal = REFUSALS[error.reason ?? ""];
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
@@ -120,11 +129,13 @@ export type Sent = boolean | null;
 type Waiting = { text: string; closes: boolean; choice: number; before: object[]; answered?: boolean; held?: boolean };
 
 export class TaskList {
+  /** What people call the AI in use, such as "Otari". */
+  ai = "";
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
     items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-    runErrors: {}, asking: null,
+    runErrors: {}, refusals: {}, asking: null,
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -355,16 +366,21 @@ export class TaskList {
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
     let error: string | null = null;
+    let refusal: Refusal | undefined;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, this.ai);
+      if (caught instanceof AcpError) refusal = REFUSALS[caught.reason ?? ""];
     }
     if (error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
+      const refusals = { ...this.#state.refusals };
+      delete refusals[id];
       if (error === null) delete runErrors[id];
       else runErrors[id] = error;
-      this.#set({ runErrors });
+      if (refusal) refusals[id] = refusal;
+      this.#set({ runErrors, refusals });
     }
     await this.#refresh(false);
     return error === null;
@@ -375,7 +391,9 @@ export class TaskList {
     if (!(id in this.#state.runErrors)) return {};
     const runErrors = { ...this.#state.runErrors };
     delete runErrors[id];
-    return { runErrors };
+    const refusals = { ...this.#state.refusals };
+    delete refusals[id];
+    return { runErrors, refusals };
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -677,6 +695,13 @@ export class TaskList {
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
+    // What the last one said no to is worth another try.
+    const refused = Object.keys(this.#state.refusals);
+    if (refused.length) {
+      const runErrors = { ...this.#state.runErrors };
+      for (const id of refused) delete runErrors[id];
+      this.#set({ runErrors, refusals: {} });
+    }
     if (!this.#modelMissing) return;
     for (const entry of this.#modelWaitingEntries) {
       entry.choice = choice;

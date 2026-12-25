@@ -259,6 +259,20 @@ test("the end of an answer can offer to hand the page back, for that turn only",
   ]);
 });
 
+test("an answer that was cut short can be gone on with, that turn only", () => {
+  const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, goOn?: boolean): AgentEvent =>
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(goOn === undefined ? {} : { _meta: { skink: { goOn } } }) } });
+  const { turns } = fold([
+    say("user_message_chunk", "compare them"), say("agent_message_chunk", "The first"),
+    say("agent_message_chunk", "\n\nThis answer was cut short.", true),
+    say("user_message_chunk", "Go on"), say("agent_message_chunk", "one is lighter.", false),
+  ]);
+  assert.deepEqual(turns, [
+    { question: "compare them", text: "The first\n\nThis answer was cut short.", toolCalls: [], goOn: true },
+    { question: "Go on", text: "one is lighter.", toolCalls: [] },
+  ]);
+});
+
 test("an offer to hand the page back can come without words", () => {
   const say = (text: string, meta = {}): AgentEvent => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...meta } });
   const { turns } = fold([say("It closes at eight."), say("", { _meta: { skink: { handBack: { doing: "Back to fellside.example" } } } })]);
