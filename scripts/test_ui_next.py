@@ -6442,8 +6442,24 @@ class UINext(unittest.TestCase):
         self.assertEqual([self.showing(m), self.marked(m)], [other, "Nothing like the first one"], "the earlier click went on")
         self.assertEqual([site for _, site in self.passages(m)], ["127.0.0.1"] * 2, "a click that was replaced isn't a problem")
 
-        # While Skink is still answering, the page becomes the person's, and it can't take it back.
+        # Instead of the page Skink is opening, and Skink is told so.
         used = self.data_root / "used"
+        used.unlink()
+        self.slow.clear()
+        asked = len(self.slow_requests)
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_open", {"url": slow}]]) + Keys.ENTER)
+        self.wait(lambda: len(self.slow_requests) > asked, "Skink to be opening the slow page")
+        self.click_passage(m, 1)
+        self.wait(lambda: self.marked(m) == "Nothing like the first one", "the words, instead of the page Skink was opening")
+        self.wait(used.exists, "Skink's own try to end")
+        self.slow.set()
+        self.assertIn("using the page themselves", json.loads(used.read_text())["text"])
+        time.sleep(1)
+        self.assertEqual([self.showing(m), self.marked(m)], [other, "Nothing like the first one"], "Skink's page came after all")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the answer to end")
+
+        # While Skink is still answering, the page becomes the person's, and it can't take it back.
         used.unlink()
         self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps(
             [["webpane_open", {"url": other}], ["turn", ""], ["webpane_open", {"url": base + "/woods.html"}]]) + Keys.ENTER)
