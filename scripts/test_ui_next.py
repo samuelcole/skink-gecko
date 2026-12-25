@@ -6188,7 +6188,7 @@ class UINext(unittest.TestCase):
                   .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
                 if (marks.rangeCount !== 1) return null;
                 const range = marks.getRangeAt(0), box = range.getBoundingClientRect();
-                return box.top >= 0 && box.bottom <= innerHeight && box.height ? String(range).replace(/\\s+/g, " ").trim() : null;
+                return box.top >= 0 && box.bottom <= innerHeight && box.height ? String(range).replace(/\\\\s+/g, " ").trim() : null;
             `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
               .then(value => done({value}), () => done({value: null}));  // the page is changing
         """)
