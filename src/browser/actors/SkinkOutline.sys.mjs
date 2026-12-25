@@ -22,7 +22,7 @@ const TRACKING = new Set(["fbclid", "gclid", "gclsrc", "dclid", "msclkid", "ycli
 
 // Also the line breaks \s misses, and characters that hide or reorder text.
 // The joiners (U+200C, U+200D) stay: Persian and emoji need them.
-const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+export const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
   .replace(/[\s\p{Cc}]+/gu, " ").trim();
 
 const quote = text => {
@@ -155,6 +155,9 @@ export function formatTree(root, { read, children, pageUrl = "", firstRef = 1, l
 // skink-agent cuts a tool result at 12,288 bytes (tool_context.h), so what one
 // call returns has to stay under that with its header, in any script.
 const MAX_SHOWN_BYTES = 9_500;
+// An online AI is given all of it. In parts, its first look at a long page had
+// no button in it, and every step on the page took two looks.
+export const MAX_ONLINE_BYTES = 60_000;
 const bytes = text => new TextEncoder().encode(text).length;
 const clip = (text, max) => {
   if (bytes(text) <= max) return text;
@@ -332,11 +335,15 @@ function masker(value) {
   return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
 }
 
+/** `text` without the private values: the long ones, or those in `values`. */
+export function conceal(text, hidden, values = hidden.values) {
+  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
+  return [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+}
+
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
-  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  const shown = (text, values = hidden.values) =>
-    [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+  const shown = (text, values) => conceal(text, hidden, values);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };

@@ -37,6 +37,9 @@ for line in sys.stdin:
         result = {"content": [], "structuredContent": content}
     elif method == "tools/call":
         if params["name"] == "retain":
+            # Keeps the message's turn going, for checks of what waits for it.
+            while Path(__file__).with_name("hold").exists():
+                time.sleep(0.1)
             provenance = params["_meta"]["skink/provenance"]
             if not memories and Path(__file__).with_name("sample").exists():
                 prompt = {"type": "text", "text": "Reply with only the word marigold."}

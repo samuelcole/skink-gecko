@@ -8,6 +8,7 @@ const SEARCH = "pages__web_search";
 const OPEN = "pages__webpane_open";
 const READ = ["pages__webpane_read", "pages__webpane_snapshot"];
 const POINT = "pages__webpane_point";
+const LOOK = "tasks__search";
 
 const answered = (call: ToolCallView) => call.permission === undefined || call.permission === "allowed";
 const worked = (call: ToolCallView) => call.status === "completed" && answered(call);
@@ -22,6 +23,13 @@ function madeUpFor(call: ToolCallView, later: ToolCallView[]): boolean {
   const same = READ.includes(call.title) ? READ : call.title === POINT ? [POINT] : [];
   const moved = later.findIndex(next => next.title === OPEN);
   return (moved < 0 ? later : later.slice(0, moved)).some(next => same.includes(next.title) && worked(next));
+}
+
+/** The calls to show. Looking in completed tasks is one line, however often it
+ * looked, and a look that waits for a yes (`asking`) hasn't begun. */
+export function oneLook(calls: ToolCallView[], asking?: string): ToolCallView[] {
+  const begun = calls.filter(call => call.title !== LOOK || call.id !== asking);
+  return begun.filter((call, index) => call.title !== LOOK || call.status === "failed" || !begun.slice(index + 1).some(next => next.title === LOOK && next.status !== "failed"));
 }
 
 /** Every step as a line of its own. A call that did several things is a line for

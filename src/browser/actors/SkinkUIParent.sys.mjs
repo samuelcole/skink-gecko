@@ -178,7 +178,7 @@ export function agentEnvironment(testRoot, home) {
 export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;
+  const { browserApprovals = true, memory = true, onlineMemory = false, backgroundLoad = false, onSpawn, grant } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   // An online model starts only with the person's yes, whoever calls this.
@@ -191,7 +191,7 @@ export async function startAgent(model, gateway, options = {}) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
-  if (memory && PathUtils.isAbsolute(model)) {
+  if (memory && model !== "--setup") {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
@@ -205,6 +205,9 @@ export async function startAgent(model, gateway, options = {}) {
     environment: {
       ...environment,
       ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}),
+      // Lets an online model have what Skink remembers. Only for a window whose
+      // questions say so: the old UI's memory stays with the local model.
+      ...(onlineMemory ? { SKINK_ONLINE_MEMORY: "1" } : {}),
       // Only the new UI opts in: it alone reads the model's own background
       // state through initialize's _meta.skink.model and the later
       // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own
@@ -1172,6 +1175,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     try {
       win.document.getElementById("model-file").textContent = "Default · ChatGPT · " + service.label + " · Manage providers…";
       const proc = await startAgent("--gateway", service.gateway, {
+        memory: false,
         grant: grantSavedChoice({ provider: "ChatGPT", account: service.account }) });
       this.chatGPT = service;
       proc.wait().finally(() => service.close()).catch(() => {});
@@ -1190,6 +1194,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     await checkMovedSignIn(win, api);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
     return startAgent("--gateway", { api, model, key }, {
+      memory: false,
       grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
   }
   historyLoads = new Map();
@@ -1795,15 +1800,17 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (proc !== this.proc) return;
           this.window();
           if (type === "close" || type === "error") this.disconnectAgent(!!this.nativeVoice && !!this.window().skinkPaneHost.dictate);
-          if (type === "message" && this.localMemory) {
+          if (type === "message") {
             const reply = JSON.parse(text);
-            const request = this.memoryRequests.get(reply.id);
+            const request = this.localMemory && this.memoryRequests.get(reply.id);
             if (request && !reply.method) {
               this.memoryRequests.delete(reply.id);
               if (reply.error) request.reject(memoryRefusal(reply) ?? new Error("Memory unavailable"));
               else request.resolve(reply.result);
               return;
             }
+            // An online model's agent asks too, for a conversation in which
+            // something was recalled. Unanswered, every message there fails.
             if (reply.method === "_skink/recalled") {
               const {noteRecalled} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
               noteRecalled(reply.params.sessionId, reply.params.contents);

@@ -42,11 +42,26 @@ export interface ListState {
   /** A run's own failure, by item id, shown on that item, not the shared
    * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
+  /** Items whose AI service said no, by item id: sending the same again won't
+   * help, but another AI or signing in again may. */
+  refusals: Record<string, Refusal>;
+  /** What was written that the browser asked about before it goes anywhere,
+   * until that run is over. The agent didn't have it then, with `turns` in the
+   * conversation; once there are more, the conversation shows it itself. */
+  asking: { id: string; text: string; turns: number } | null;
 }
+
+/** What the service wouldn't take: the request, or the key it came with. */
+export type Refusal = "request" | "key";
+const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
-type FollowUp = string | typeof HAND_BACK;
+const LOOK = Symbol("look");
+const GO_ON = "Go on";
+/** Pressed to send the last thing again: see `#work`. */
+const AGAIN = Symbol("again");
+type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
 export interface ModelWaitingEntry {
   id: string;
@@ -65,6 +80,8 @@ export function itemOf(state: ListState, id: string | null): Item | undefined {
  * while it waited. */
 export interface HeldEntry extends ModelWaitingEntry {
   next?: { text: string; choice: number };
+  /** The item itself, if it's completed: no agent lists those. */
+  item?: Item;
   /** There's no agent to take it after all: its words go back in the box. */
   giveUp(): void;
 }
@@ -94,8 +111,10 @@ const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown): string {
+function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
+    const refusal = REFUSALS.get(error.reason ?? "");
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
@@ -110,12 +129,17 @@ function readable(error: unknown): string {
  * came from can keep it. */
 export type Sent = boolean | null;
 
+/** Words waiting to be sent to an item's conversation. */
+type Waiting = { text: string; closes: boolean; choice: number; before: object[]; answered?: boolean; held?: boolean };
+
 export class TaskList {
+  /** What people call the AI in use, such as "Otari". */
+  ai = "";
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
     items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-    runErrors: {},
+    runErrors: {}, refusals: {}, asking: null,
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -139,22 +163,38 @@ export class TaskList {
   // The same for what's in `next`, with what was in the line before it.
   // `answered`: the answer before it came while the item wasn't open.
   // `held`: its item still waits for the model, so it has no place yet.
-  #next = new Map<string, { text: string; choice: number; before: object[]; answered?: boolean; held?: boolean }>();
+  // `closes`: it was written instead of answering a question, so it goes on
+  // with the turn that asked, ahead of the rest of the line.
+  #next = new Map<string, Waiting>();
   // A reply on its way to the agent, until it says it's working on it.
   #sending: { id: string; text: string } | null = null;
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
-  #typed: Map<string, string>;
+  /** Told of a reply that's sent again. It's in its box as well, where a reply
+   * goes when it fails, and would be sent twice from there. */
+  retaken: ((id: string, text: string) => void) | null = null;
+  // Completed items that something waits to run, found or not: the agent's list
+  // doesn't have them until it does.
+  #kept = new Map<string, Item>();
+  // The conversation the browser asks about, and its item's own status.
+  #asks: { sessionId: string; status: Item["status"] } | null = null;
+  /** What an item's last turn was sent, if it failed or was stopped. */
+  #unanswered = new Map<string, FollowUp>();
+  #words: string | null = null; // of the turn under way, a task's own as well
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
   #refreshes = 0;
+  #reading: Promise<void> = Promise.resolve(); // the latest of them
   // Undo or Reopen is on its way to the agent, so they can't leave the list.
   #reopening = new Set<string>();
   #query = "";
   #finds = 0;
   #suggestionReads = 0;
+  // Suggestions being started. Each stays where it is until its task is there.
+  #accepting = new Set<string>();
+  #accepted = new Set<string>();
   // The running item was stopped, perhaps before there was a turn to cancel.
   #stopped = false;
   #disposed = false;
@@ -162,12 +202,9 @@ export class TaskList {
   #stopTask: Unsubscribe;
 
   /** `askForModel` resolves true once there's a model to use, or to what
-   * went wrong, if anything did. `typed` is the text of items typed in this
-   * window, which outlives each agent's list. `choice` is the number of the
-   * model this agent started with. The agent's own doesn't say who
-   * wrote an item, so any other text counts as not typed. */
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, typed = new Map<string, string>(), choice = 0) {
-    this.#typed = typed;
+   * went wrong, if anything did. `choice` is the number of the
+   * model this agent started with. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, choice = 0) {
     this.#choice = choice;
     this.#askForModel = askForModel;
     this.#client = client;
@@ -177,7 +214,7 @@ export class TaskList {
       const items = this.#state.items;
       if (task.status === "running" && this.#sending && this.#item(this.#sending.id)?.sessionId === sessionId) this.#sent();
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
-      this.#set({ items: items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item)) });
+      this.#set({ items: this.#asked(items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item))) });
     });
   }
 
@@ -205,6 +242,7 @@ export class TaskList {
     this.#modelWaitingEntries = [];
     if (waiting.length) this.#set({ modelWaiting: [] });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
@@ -221,6 +259,7 @@ export class TaskList {
       return {
         ...entry,
         next: next && { text: next.text, choice: next.choice },
+        item: this.#kept.get(entry.id),
         giveUp: () => {
           if (next) this.returned?.(entry.id, next.text, false);
           entry.resolve(null);
@@ -232,9 +271,10 @@ export class TaskList {
   }
 
   /** Runs what another agent's list was holding. */
-  take({ id, followUp, choice, resolve, next }: HeldEntry): void {
+  take({ id, followUp, choice, resolve, next, item }: HeldEntry): void {
+    if (item) this.#kept.set(id, item);
     void this.run(id, followUp, choice).then(resolve);
-    if (next) this.sendNext(id, next.text, next.choice);
+    if (next) this.sendNext(id, next.text, { choice: next.choice });
   }
 
   /** The model's state, at the start or from a later `_skink/model` push.
@@ -262,6 +302,7 @@ export class TaskList {
     for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) {
+      this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
@@ -306,7 +347,13 @@ export class TaskList {
   }
 
   #item(id: string): Item | undefined {
-    return itemOf(this.#state, id);
+    return itemOf(this.#state, id) ?? this.#kept.get(id);
+  }
+
+  /** What's open, for the next agent's list to show: see `show`. */
+  openItem(): Item | null {
+    const { open } = this.#state;
+    return (open !== null && this.#item(open)) || null;
   }
 
   /** Runs one change and shows its failure; true if it worked. */
@@ -325,16 +372,21 @@ export class TaskList {
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
     let error: string | null = null;
+    let refusal: Refusal | undefined;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, this.ai);
+      if (caught instanceof AcpError) refusal = REFUSALS.get(caught.reason ?? "");
     }
     if (error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
+      const refusals = { ...this.#state.refusals };
+      delete refusals[id];
       if (error === null) delete runErrors[id];
       else runErrors[id] = error;
-      this.#set({ runErrors });
+      if (refusal) refusals[id] = refusal;
+      this.#set({ runErrors, refusals });
     }
     await this.#refresh(false);
     return error === null;
@@ -345,13 +397,49 @@ export class TaskList {
     if (!(id in this.#state.runErrors)) return {};
     const runErrors = { ...this.#state.runErrors };
     delete runErrors[id];
-    return { runErrors };
+    const refusals = { ...this.#state.refusals };
+    delete refusals[id];
+    return { runErrors, refusals };
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
     const next = this.#chain.then(work);
-    this.#chain = next.catch(() => {});
+    this.#chain = next.catch(() => {}).then(() => this.#goOn());
     return next;
+  }
+
+  /** Sends what closed the question of the turn that just ended, and what
+   * closes the next one, before anything else in the line. */
+  async #goOn(): Promise<void> {
+    for (;;) {
+      const found = [...this.#next].find(([, entry]) => entry.closes);
+      if (!found) return;
+      await this.#sendWaiting(...found).catch(() => {});
+    }
+  }
+
+  /** The browser asks about this conversation, or no longer does (null). Its
+   * item waits for the person, like one the agent asks about. */
+  asks(sessionId: string | null): void {
+    const { items } = this.#state;
+    const before = this.#asks;
+    this.#asks = sessionId === null ? null : { sessionId, status: items?.find(item => item.sessionId === sessionId)?.status };
+    const { running } = this.#state;
+    if (sessionId !== null && running !== null && this.#words !== null) {
+      this.#set({ asking: { id: running, text: this.#words, turns: this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0 } });
+    }
+    if (!items) return;
+    this.#set({ items: this.#asked(items.map(item => (before && item.sessionId === before.sessionId ? { ...item, status: before.status } : item))) });
+  }
+
+  #asked(items: Item[]): Item[] {
+    const asks = this.#asks;
+    if (!asks) return items;
+    return items.map(item => {
+      if (item.sessionId !== asks.sessionId || item.status === "waiting") return item;
+      asks.status = item.status; // its latest, for when the question is over
+      return { ...item, status: "waiting" };
+    });
   }
 
   refresh(): Promise<void> {
@@ -360,7 +448,11 @@ export class TaskList {
 
   /** `keepError` when a change has just failed: its message says more than
    * this read failing too. */
-  async #refresh(keepError: boolean): Promise<void> {
+  #refresh(keepError: boolean): Promise<void> {
+    return (this.#reading = this.#read(keepError));
+  }
+
+  async #read(keepError: boolean): Promise<void> {
     const turn = ++this.#refreshes;
     try {
       const items = await this.#client.listItems();
@@ -370,7 +462,8 @@ export class TaskList {
       const found = this.#state.found.filter(item => !has(item.identifier));
       const visiting = has(this.#state.visiting?.identifier ?? null) ? null : this.#state.visiting;
       const open = has(this.#state.open) || visiting ? this.#state.open : null;
-      this.#set({ items, found, visiting, open });
+      const suggestions = this.#state.suggestions.filter(({ identifier }) => !this.#accepted.has(identifier));
+      this.#set({ items: this.#asked(items), found, visiting, open, suggestions });
     } catch (error) {
       if (turn === this.#refreshes && !keepError) this.#set({ error: readable(error) });
     }
@@ -415,6 +508,16 @@ export class TaskList {
     return clean;
   }
 
+  /** Whether a new item is on the list, once the last read of it is in: what
+   * another task does can start one that overtakes the item's own. */
+  async #listed(id: string): Promise<boolean> {
+    for (let read; !this.#item(id) && read !== this.#reading; ) {
+      read = this.#reading;
+      await read;
+    }
+    return !!this.#item(id);
+  }
+
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
   /** `page`: the text is only a page's address, so there's nothing for Skink
@@ -428,10 +531,9 @@ export class TaskList {
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
       if (!clean) return;
-      id = (await this.#client.addItem({ text: clean })).identifier;
-      this.#typed.set(id, clean);
+      id = (await this.#client.addItem({ text: clean, typed: true })).identifier;
     });
-    if (added && this.#item(id)) {
+    if (added && (await this.#listed(id))) {
       page?.(id);
       if (!stay) void this.show(id);
       if (!page) void this.run(id);
@@ -465,11 +567,17 @@ export class TaskList {
   }
 
   async #accept(id: string): Promise<Sent> {
+    if (this.#accepting.has(id) || !this.#state.suggestions.some(other => other.identifier === id)) return false;
+    this.#accepting.add(id);
     let item = "";
-    const added = await this.#settleSuggestion(id, async () => {
+    const added = await this.#try(async () => {
       item = (await this.#client.acceptSuggestion(id)).identifier;
+      this.#suggestionReads++; // an answer already on its way still has it
+      this.#accepted.add(id);
     });
-    if (added && this.#item(item)) {
+    this.#accepting.delete(id);
+    void this.#refreshSuggestions();
+    if (added && (await this.#listed(item))) {
       void this.show(item);
       void this.run(item);
     }
@@ -486,8 +594,6 @@ export class TaskList {
       const before = this.#item(id)?.text;
       if (!clean || clean === before) return;
       await this.#update(id, { text: clean });
-      // An edit can keep some of the words that were there.
-      if (before !== undefined && this.#typed.get(id) === before) this.#typed.set(id, clean);
     });
   }
 
@@ -528,7 +634,7 @@ export class TaskList {
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
       });
-      if (removed) this.#typed.delete(id);
+      if (removed) this.#kept.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
         this.#stores.delete(session);
@@ -549,11 +655,13 @@ export class TaskList {
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
       this.#set({ ...cleared, modelWaiting: this.#state.modelWaiting.filter(other => other !== id) });
+      this.#kept.delete(id);
       entry!.resolve(null);
       return;
     }
     const ticket = this.#tickets.get(id);
     if (ticket) {
+      this.#kept.delete(id);
       this.#tickets.delete(id);
       ticket.giveUp();
       this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
@@ -571,14 +679,9 @@ export class TaskList {
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
   run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
-    if (
-      this.#state.running === id ||
-      this.#state.queued.includes(id) ||
-      this.#state.modelWaiting.includes(id) ||
-      this.#next.has(id)
-    ) {
-      return Promise.resolve(null);
-    }
+    if (this.#going(id)) return Promise.resolve(null);
+    const item = this.#item(id);
+    if (item?.state === "archived") this.#kept.set(id, item);
     if (!this.#modelReady) {
       return new Promise<Sent>(resolve => {
         this.#modelWaitingEntries.push({ id, followUp, choice, resolve });
@@ -589,16 +692,57 @@ export class TaskList {
     return this.#enqueue(id, followUp, choice);
   }
 
+  /** Under way, or waiting to be. */
+  #going(id: string): boolean {
+    const { running, queued, modelWaiting } = this.#state;
+    return running === id || queued.includes(id) || modelWaiting.includes(id) || this.#next.has(id);
+  }
+
   /** Gives the page back to Skink, which goes on with what it left: see
    * `TurnView.handBack`. */
   handBack(id: string): Promise<Sent> {
     return this.run(id, HAND_BACK);
   }
 
+  /** Carries on with an answer that was cut short. */
+  goOn(id: string): Promise<Sent> {
+    return this.run(id, GO_ON);
+  }
+
+  /** Runs what didn't work once more: the last thing sent, or the item's own
+   * text if that's all there was. */
+  async again(id: string): Promise<Sent> {
+    if (this.#going(id)) return null;
+    const session = this.#item(id)?.sessionId;
+    const failed = this.#unanswered.get(id);
+    const turns = this.#stores.get(session ?? "")?.getSnapshot().turns ?? [];
+    // Only the person's own words: sent from the box, any others would count as theirs.
+    const last = turns.length > 1 ? turns.at(-1)! : undefined;
+    const words = failed ?? (last?.typed ? last.question : "");
+    // Out of the box as it's pressed: it may have to wait for its turn.
+    const boxed = typeof words === "string" && words !== GO_ON ? words : "";
+    if (boxed) this.retaken?.(id, boxed);
+    const sent = await this.run(id, session ? AGAIN : undefined);
+    if (boxed && !sent) this.returned?.(id, boxed, true);
+    return sent;
+  }
+
+  /** Has Skink say something about the page that's open, and only read it. */
+  look(id: string): Promise<Sent> {
+    return this.run(id, LOOK);
+  }
+
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
+    // What the last one said no to is worth another try.
+    const refused = Object.keys(this.#state.refusals);
+    if (refused.length) {
+      const runErrors = { ...this.#state.runErrors };
+      for (const id of refused) delete runErrors[id];
+      this.#set({ runErrors, refusals: {} });
+    }
     if (!this.#modelMissing) return;
     for (const entry of this.#modelWaitingEntries) {
       entry.choice = choice;
@@ -625,16 +769,18 @@ export class TaskList {
 
   /** Puts words for an item that Skink is busy with in the line, or for one
    * that waits for the model, to follow it. More of them join the ones already
-   * waiting, and are answered together. */
-  sendNext(id: string, text: string, choice = this.#choice): void {
+   * waiting, and are answered together. `closes`: they were written instead of
+   * answering its question. */
+  sendNext(id: string, text: string, { choice = this.#choice, closes = false } = {}): void {
     const waiting = this.#next.get(id);
     if (waiting) {
       waiting.text = `${waiting.text}\n\n${text}`;
+      waiting.closes ||= closes;
       this.#set({ next: this.#line() });
       return;
     }
     const held = this.#state.modelWaiting.includes(id);
-    this.#next.set(id, { text, choice, before: [], held });
+    this.#next.set(id, { text, closes, choice, before: [], held });
     if (held) this.#set({ next: this.#line() });
     else this.#lineUp(id);
   }
@@ -644,19 +790,21 @@ export class TaskList {
     entry.held = false;
     entry.before = [...this.#tickets.values(), ...[...this.#next.values()].filter(other => other !== entry && !other.held)];
     this.#set({ next: this.#line() });
-    void this.#inTurn(async () => {
-      if (this.#next.get(id) !== entry) return; // taken back
-      // What they were a reply to went wrong: they may want to say something else.
-      if (this.#state.runErrors[id]) return this.takeBack(id);
-      this.#next.delete(id);
-      const back = (sent: Sent) => {
-        if (!sent) this.returned?.(id, entry.text, sent === false);
-      };
-      if (this.#modelReady) return back(await this.#work(id, entry.text, entry.choice));
-      // Not awaited: it waits for the model outside this line.
-      this.#set({ next: this.#line() });
-      void this.run(id, entry.text, entry.choice).then(back);
-    });
+    void this.#inTurn(() => this.#sendWaiting(id, entry));
+  }
+
+  async #sendWaiting(id: string, entry: Waiting): Promise<void> {
+    if (this.#next.get(id) !== entry) return; // taken back, or sent already
+    // What they were a reply to went wrong: they may want to say something else.
+    if (this.#state.runErrors[id]) return this.takeBack(id);
+    this.#next.delete(id);
+    const back = (sent: Sent) => {
+      if (!sent) this.returned?.(id, entry.text, sent === false);
+    };
+    if (this.#modelReady) return back(await this.#work(id, entry.text, entry.choice));
+    // Not awaited: it waits for the model outside this line.
+    this.#set({ next: this.#line() });
+    void this.run(id, entry.text, entry.choice).then(back);
   }
 
   /** Takes them out of the line, and gives them back. */
@@ -687,11 +835,14 @@ export class TaskList {
 
   #line(): ListState["next"] {
     const still = new Set<object>([...this.#tickets.values(), ...this.#next.values()]);
-    return Object.fromEntries([...this.#next].map(([id, { text, before, held }]) => [id, { text, first: !held && !before.some(other => still.has(other)) }]));
+    return Object.fromEntries([...this.#next].map(([id, { text, closes, before, held }]) => [id, { text, first: closes || (!held && !before.some(other => still.has(other))) }]));
   }
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    let unopened = ""; // the words, if `again` couldn't know them yet
+    if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
+    const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
     this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
@@ -699,8 +850,12 @@ export class TaskList {
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
       const handBack = followUp === HAND_BACK;
+      const look = followUp === LOOK;
+      // The agent keeps whether the person typed the task's own words, over a
+      // restart too. Any it says nothing about count as not typed.
+      let typed = typeof followUp === "string" || (!handBack && !look && !!item?.text && item.typed === true);
       // The words are for the model: the conversation doesn't show them.
-      const text = handBack ? "Handed back the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      let text = handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -709,18 +864,49 @@ export class TaskList {
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
+      if (followUp === AGAIN) {
+        // After a restart the conversation says what was sent last. The first
+        // is the task's own text, which may have been edited since.
+        // One with no words was a press, to look or hand back.
+        const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
+        if (turns.length > 1) {
+          const last = turns.at(-1)!;
+          text = last.question || GO_ON;
+          typed = text !== GO_ON && last.typed === true;
+        }
+        if (turns.length > 1 && !known && typed) this.retaken?.(id, (unopened = text));
+      }
       prompted = !this.#client.closed;
-      const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
-      await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) });
+      this.#words = handBack || look ? null : text;
+      try {
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
+        if (_meta?.skink?.notSent) prompted = false;
+      } catch (error) {
+        // The browser kept it from the agent, so no conversation has it.
+        // The same when Skink's AI stopped while the browser still asked.
+        const { asking } = this.#state;
+        const kept = asking?.id === id && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
+        if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
+        throw error;
+      }
     });
+    // Words that never reached the agent go back in the box instead.
+    if (prompted || followUp === undefined || typeof followUp === "symbol" || followUp === GO_ON) {
+      if (followUp !== undefined && (!ran || this.#stopped)) this.#unanswered.set(id, followUp);
+      else this.#unanswered.delete(id);
+    }
+    this.#kept.delete(id);
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
     // With more to answer it isn't ready yet.
     const more = this.#next.get(id);
     if (more) more.answered = answered;
     const unseen = answered && !more;
-    this.#set({ running: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-    return prompted ? ran : null;
+    this.#words = null;
+    this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
+    const sent = prompted ? ran : null;
+    if (unopened && !sent) this.returned?.(id, unopened, true);
+    return sent;
   }
 
   async #newSession(id: string): Promise<string> {
@@ -748,9 +934,11 @@ export class TaskList {
     this.#bound = sessionId;
   }
 
-  /** Shows an item's conversation, or the list again with null. */
-  async show(id: string | null): Promise<void> {
-    const item = id === null ? undefined : this.#item(id);
+  /** Shows an item's conversation, or the list again with null. `was` is the
+   * item as another agent's list had it open: a completed one isn't on this
+   * list, so it couldn't be found here. */
+  async show(id: string | null, was?: Item): Promise<void> {
+    const item = id === null ? undefined : (this.#item(id) ?? (was?.state === "archived" ? was : undefined));
     const visiting = item?.state === "archived" ? item : null;
     this.#set({ open: id, visiting, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;

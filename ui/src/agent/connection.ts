@@ -81,11 +81,16 @@ export interface PromptParams {
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;
+  /** The same button, with a page open and nothing to go on with. The host puts
+   * the page's text in place of the prompt. */
+  look?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
 export interface PromptResult {
   stopReason: string;
+  /** `notSent`: stopped before the browser passed it to the agent. */
+  _meta?: { skink?: { notSent?: boolean } };
 }
 
 export interface HandBack {
@@ -95,7 +100,7 @@ export interface HandBack {
 }
 
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
-export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
+export type PermissionOutcome = "allowed" | "denied" | "replied" | "expired" | "cancelled";
 
 /** One thing done within a call that does several, in the agent's words.
  * `status` is "completed", "failed" or "skipped". */
@@ -120,14 +125,20 @@ export interface Passage {
  * a partial update may carry only `content` or `_meta`, leaving a tool
  * call's existing status alone (see ./task.ts). */
 export type SessionUpdate =
-  | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "user_message_chunk";
+      content: ChunkContent;
+      /** `typed`: the person typed these words, as this window said when it sent them. */
+      _meta?: { skink?: { typed?: boolean } };
+    }
   | {
       sessionUpdate: "agent_message_chunk";
       content: ChunkContent;
       /** On the end of an answer that left a step because the person had the
        * page: there's something to go on with once it's handed back. `page` is
-       * the site it was on, as a tool's name has it, for a step that needs it. */
-      _meta?: { skink?: { handBack?: HandBack } };
+       * the site it was on, as a tool's name has it, for a step that needs it.
+       * `goOn`: the answer was cut short, with part of it above. */
+      _meta?: { skink?: { handBack?: HandBack; goOn?: boolean } };
     }
   | {
       sessionUpdate: "tool_call";
@@ -216,6 +227,8 @@ export interface Item {
   updated_at: string;
   state: "open" | "done" | "archived";
   text?: string;
+  /** The person typed the text. Absent if that isn't known. */
+  typed?: boolean;
   url?: string;
   parent?: string;
   finished_at?: string;
@@ -291,6 +304,7 @@ const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running
 const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "allowed",
   "denied",
+  "replied",
   "expired",
   "cancelled",
 ]);
@@ -315,8 +329,8 @@ function isPassage(value: unknown): value is Passage {
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
  * the outcomes the wire defines, `step` (what the call does, in plain words)
  * must be text, `steps` a list of what it has done so far, and `passage` the
- * words it marked. An answer's own
- * may have `handBack`. Any may be absent. */
+ * words it marked. An answer's own may have `handBack` or `goOn`. Any may be
+ * absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -326,9 +340,11 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
     (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.typed === undefined || typeof skink.typed === "boolean") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
     (skink.passage === undefined || isPassage(skink.passage)) &&
+    (skink.goOn === undefined || typeof skink.goOn === "boolean") &&
     (skink.handBack === undefined ||
       (isRecord(skink.handBack) &&
         (skink.handBack.page === undefined || typeof skink.handBack.page === "string") &&
@@ -346,7 +362,6 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
     case "user_message_chunk":
-      return isContentLike(value.content);
     case "agent_message_chunk":
       return isContentLike(value.content) && hasValidSkinkMeta(value._meta);
     case "tool_call":
@@ -579,8 +594,12 @@ export class AcpClient {
    * already-answered id (the UI acted on a view that's since moved on), or
    * one left over from before the connection closed, is a silent no-op,
    * not an error — but the caller can still tell the two apart from the
-   * return value if it needs to. */
-  answerPermission(requestId: string, allow: boolean): boolean {
+   * return value if it needs to.
+   *
+   * "replied" is for a message written instead of an answer: nothing is
+   * done, and it isn't a no that lasts. It goes as a Deny with a mark, so an
+   * agent that doesn't know the mark does nothing either. */
+  answerPermission(requestId: string, answer: boolean | "replied"): boolean {
     for (const [key, id] of this.#pendingIncoming) {
       if (String(id) !== requestId) continue;
       this.#pendingIncoming.delete(key);
@@ -588,7 +607,10 @@ export class AcpClient {
         JSON.stringify({
           jsonrpc: "2.0",
           id,
-          result: { outcome: { outcome: "selected", optionId: allow ? "allow" : "deny" } },
+          result: {
+            outcome: { outcome: "selected", optionId: answer === true ? "allow" : "deny" },
+            ...(answer === "replied" ? { _meta: { skink: { replied: true } } } : {}),
+          },
         }),
       );
       return true;
@@ -643,7 +665,7 @@ export class AcpClient {
     return (await this.#request<{ items: Item[] }>("skink/items", { archived: true, query })).items;
   }
 
-  async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {
+  async addItem(item: { text?: string; typed?: true; url?: string; parent?: string }): Promise<Item> {
     return (await this.#request<{ item: Item }>("skink/items", { action: "add", ...item })).item;
   }
 

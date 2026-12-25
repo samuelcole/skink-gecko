@@ -57,6 +57,11 @@
 @starting-style { .notice { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .notice { transition: none; } }
 
+/* With no page there's no middle column: over the reply, in the conversation's. */
+@media (min-width: 900px) {
+  :root[open]:not([pages]) #notices { left: anchor(--conv left, 0px); right: anchor(--conv right, 0px); }
+}
+
 /* Narrow windows (shell.css): one thing at a time, so there are no columns to
    stay inside. Over the page, the question, the reply or What's next? */
 @media (max-width: 899px) {

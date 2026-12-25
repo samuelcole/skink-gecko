@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskView, ToolCallView, TurnView } from "../src/agent/task.ts";
-import { eachStep, sortSteps, summary, underWay } from "./steps.ts";
+import { eachStep, oneLook, sortSteps, summary, underWay } from "./steps.ts";
 
 let id = 0;
 const call = (title: string, over: Partial<ToolCallView> = {}): ToolCallView => ({ id: `tool-${id++}`, title: `pages__${title}`, kind: "other", status: "completed", ...over });
@@ -72,6 +72,19 @@ test("steps it has no words for are counted", () => {
   assert.equal(line("web_search", "webpane_open", "webpane_act", "webpane_act"), "Searched the web, opened a page and 2 more steps");
   assert.equal(line("webpane_read", "webpane_act"), "Read the page and 1 more step");
   assert.equal(line("webpane_act", "webpane_act"), "2 steps");
+});
+
+test("looking in completed tasks is one line, and none while its question is open", () => {
+  const look = (over: Partial<ToolCallView> = {}) => call("", { title: "tasks__search", ...over });
+  const first = look(), open = call("webpane_open"), pending = look({ status: "pending" });
+  assert.deepEqual(oneLook([first, open, pending], pending.id), [first, open], "asking");
+  assert.deepEqual(oneLook([pending], pending.id), []);
+  assert.deepEqual(oneLook([first, open, pending]), [open, pending], "after a yes");
+  const refused = look({ permission: "denied" });
+  assert.deepEqual(oneLook([first, refused]), [refused]);
+  const failed = look({ status: "failed" });
+  assert.deepEqual(oneLook([first, failed]), [first, failed], "a failure is still said");
+  assert.deepEqual(oneLook([open, call("webpane_act", { status: "pending", id: "act" })], "act").length, 2, "other questions keep their step");
 });
 
 const act = (statuses: string[], over: Partial<ToolCallView> = {}) =>

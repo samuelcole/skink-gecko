@@ -4,7 +4,7 @@
 
 import { useId, useState } from "react";
 import type { ToolCallView } from "../src/agent/task.ts";
-import { eachStep, sortSteps, summary } from "./steps.ts";
+import { eachStep, oneLook, sortSteps, summary } from "./steps.ts";
 
 function Step({ call }: { call: ToolCallView }) {
   return (
@@ -16,11 +16,12 @@ function Step({ call }: { call: ToolCallView }) {
 
 /** What Skink did, under its answer. More than one step that worked, with any
  * failed tries before them, is one line that opens. The rest is always on show.
- * `doing` is what it's taking up again, before its first step. */
-export function Steps({ calls, doing }: { calls: ToolCallView[]; doing?: string }) {
+ * `doing` is what it's taking up again, before its first step, and `asking`
+ * the call a question is open about. */
+export function Steps({ calls, doing, asking }: { calls: ToolCallView[]; doing?: string; asking?: string }) {
   const [open, setOpen] = useState(false);
   const list = useId();
-  const all = eachStep(calls);
+  const all = eachStep(oneLook(calls, asking));
   const { folded, shown } = sortSteps(all);
   const folds = folded.length > 1;
   return (

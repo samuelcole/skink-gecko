@@ -4,8 +4,9 @@
 
 // Online providers: the saved sign-ins, the questions Skink asks before
 // anything goes to one, and the grant that starting one requires. Both UIs
-// use this module. The questions are Gecko's own prompts, over the window:
-// a page or the model can't draw or answer them.
+// use this module. The old UI's questions are Gecko's own prompts, over the
+// window. The new UI's are drawn in its window, and SkinkUIHost takes only an
+// answer from there: a page or the model can't draw or answer either.
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -37,25 +38,6 @@ export function searchServers() {
   } catch {
     return [];
   }
-}
-
-// Whichever model a conversation uses, its searches go to one place. Said so
-// that it stays true if the person changes that later. The server named is the
-// one the search service uses: the latest whose key can be read.
-function whereSearchesGo() {
-  const servers = searchServers();
-  const readable = servers.find(api => {
-    try {
-      return gatewayCredentials(api).key;
-    } catch {
-      return false;
-    }
-  });
-  return servers.length
-    ? " When Skink looks something up, the search words go to " + requestApi(readable ?? servers[0]) +
-      ", or to another search service if you sign out there."
-    : " When Skink looks something up, the search words go to a separate web search service, " +
-      "or to Otari if you sign in to it for web search.";
 }
 
 // A replacement sign-in at the same URL needs its own sharing decision.
@@ -172,13 +154,13 @@ export function confirmChatGPT(win) {
 // sign-in has, which chats and a yes are kept under.
 const serverFor = ({ provider, destination }) => provider === "Otari" ? requestApi(destination) : destination;
 
-export function confirmShare(win, route, searches = "") {
+export function confirmShare(win, route) {
   return Services.prompt.confirm(win, "Share this conversation?",
     "Switch this chat to " + route.name + " at " + serverFor(route) + "? " +
     "Starting with your next message, Skink will send this chat’s earlier messages and replies, " +
     "including any page content or tool results in them. Replies may include things Skink remembered. " +
     "The new provider also receives tool definitions " +
-    "and any page content it reads. Other chats, the rest of what Skink remembers and credentials stay private." + searches);
+    "and any page content it reads. Your other chats aren’t sent, but Skink may send things it remembers from them that seem related to what you say. Your sign-ins stay private.");
 }
 
 // Proof of a yes. Only this module can make one, so startAgent can refuse an
@@ -199,13 +181,13 @@ export function checkGrant(grant) {
 
 // For the old UI only. It saves a choice of provider only after a yes, so
 // there the choice its document was opened with is the yes. It isn't one for
-// the new UI, which asks for itself.
+// the new UI, where the choice is made again.
 export function grantSavedChoice(target) {
   return grantFor(target);
 }
 
-// The new UI's questions. A yes given in the old UI doesn't count here: that
-// UI keeps no record of one that says so, and these keep their own.
+// The new UI's own yeses. One given in the old UI doesn't count here: that UI
+// keeps no record that says so.
 //
 // A route is {provider, destination, account, model, name}, as in the old UI.
 const YES_PREF = "skink.next.onlineYes";
@@ -238,28 +220,18 @@ function stillSignedIn(route) {
   if (route.provider === "Otari") check(gatewayIdentity(route.destination) === route.account);
 }
 
-// Asks once for each provider and account. Only the latest yes is kept, so a
-// change of provider, server or sign-in asks again. Returns the grant that
-// startAgent needs, or null after a no.
-export function agreeToUse(win, route) {
+// The grant that startAgent needs, or null without a yes to this provider and
+// account. It never asks: choosing the provider in Skink's own window is the
+// yes. Only the latest is kept, so another provider, server or sign-in has to
+// be chosen again.
+export function agreedToUse(route) {
   let yes = null;
   try {
     yes = JSON.parse(Services.prefs.getStringPref(YES_PREF, "null"));
   } catch {
     // Unreadable is not a yes.
   }
-  if (!sameAccount(yes, route)) {
-    const using = route.provider === "Otari" ? " using your Otari sign-in" : " using your ChatGPT plan";
-    if (!Services.prompt.confirm(win, "Use " + route.provider + "?",
-      "When you run a to-do item or send a message, Skink will send it to " + serverFor(route) + using +
-      ", with that conversation’s earlier messages, tool definitions and any page content the agent reads." +
-      whereSearchesGo() + " " +
-      "Items you don’t run aren’t sent. " +
-      "Skink asks again if you change the provider, server or account.")) return null;
-    // The sign-in can be replaced while the question is open.
-    saveYes(route);
-  }
-  return grantFor(route);
+  return sameAccount(yes, route) ? grantFor(route) : null;
 }
 
 // Records the yes without a question. Only for a provider the person has just
@@ -298,10 +270,17 @@ export function saveChatRoute(session, route, byDefault = false) {
 }
 
 // Asks before this conversation's earlier messages go to `route`. The local
-// model needs no yes: they stay on this computer.
-export function agreeToShare(win, session, route, byDefault = false) {
-  if (route.provider !== "Local" && !confirmShare(win, route, whereSearchesGo())) return false;
-  stillSignedIn(route);
+// model needs no yes: they stay on this computer. `ask` shows the question
+// and answers true only for a yes to this very one.
+export async function agreeToShare(ask, session, route, byDefault = false) {
+  if (route.provider !== "Local") {
+    const chosen = agreedToUse(route);
+    if (await ask(session, route) !== true) return false;
+    // Another provider can be chosen, or the sign-in replaced, while the
+    // question is open, here or in another window.
+    check(sameAccount(await onlineRoute(route), route));
+    if (chosen && !agreedToUse(route)) return false;
+  }
   saveChatRoute(session, route, byDefault);
   return true;
 }

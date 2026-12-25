@@ -15,6 +15,8 @@ export type Place = "local" | "otari" | "chatgpt";
 export interface SignIn {
   place: Place;
   server: string | null;
+  /** It's only the person's yes that's missing, not a sign-in. */
+  yes?: true;
 }
 
 export interface ChoiceHost {
