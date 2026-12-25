@@ -223,6 +223,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import shutil
 import signal
 import socket
@@ -401,7 +402,7 @@ def use(name, args, typed=None):
                 return {"failed": True, "text": "stopped"}
         reply = got[0]
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
-    return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
+    return {"failed": result.get("isError", False), "text": result["content"][0]["text"], "beside": result.get("structuredContent")}
 def open_page(url): use("webpane_open", {"url": url})
 def use_tools(calls):
     # Each call is announced as the real agent does, with its own words for it.
@@ -6275,7 +6276,13 @@ class UINext(unittest.TestCase):
         shelves = "".join(f"<section><h2>{name} lamp</h2><button>Add to basket</button></section>" for name in ("Alder", "Birch"))
         (folder / "rows.html").write_text(f"<!doctype html><meta charset=utf-8><title>Rows</title><h1>Rows</h1>{said}"
                                           f"<table>{table}</table><ul>{items}</ul><div>{cards}</div>{shelves}")
-        opened, rows = ask([["webpane_open", {"url": base + "/rows.html"}], ["webpane_snapshot", {}]])
+        opened, rows, part, again = ask([["webpane_open", {"url": base + "/rows.html"}], ["webpane_snapshot", {}], ["webpane_snapshot", {"part": 2}], ["webpane_snapshot", {}]])
+        # What the whole page was, though only a list of its parts is shown.
+        self.assertTrue(rows["beside"]["look"])
+        self.assertEqual((rows["beside"], part["beside"]), (again["beside"], {"sound": False}))
+        in_page("""window.wrappedJSObject.document.querySelectorAll("p")[90].textContent = "Changed far down the page"; return true;""")
+        [changed] = ask([["webpane_snapshot", {}]], same_task=True)
+        self.assertNotEqual(changed["beside"]["look"], rows["beside"]["look"])
         self.assertIn("The outline is too long to show at once", rows["text"])
         self.assertLess(len(rows["text"].encode()), 12_000)
         short = re.sub(r" \[ref=e\d+\]", "", rows["text"].split("without the page's text:\n")[1]).split("\n")
@@ -6302,6 +6309,69 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_press_that_opens_a_sound_is_waited_for(self):
+        """A link to a sound file on another site, slow to come. Looked at too
+        soon, the page seems unchanged, and between the two sites there's no
+        page at all."""
+        tone = b"\x00\x00" * 8000 * 40
+        head = b"RIFF" + struct.pack("<I", 36 + len(tone)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", len(tone))
+
+        class Book(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                sound = self.path.startswith("/tone")
+                if sound:
+                    time.sleep(1.5)
+                body = head + tone if sound else (
+                    f"<!doctype html><meta charset=utf-8><title>Book</title><h1>Book</h1><a href='http://localhost:{self.server.server_port}/tone.wav'>Listen</a>"
+                    "<button>Nothing</button>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav" if sound else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # the player has enough for now
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Book))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"media.volume_scale": "0.0"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        look = dict(name="pages__webpane_snapshot", arguments={})
+
+        def press(name):
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(ref, outline)
+            calls = [dict(name="pages__webpane_act", arguments=dict(actions=[dict(ref=ref[1], do="click", why="To hear it", happens="It plays", effect="none")])), look]
+            self.real_type(m, "[data-testid=composer-input]", "Go on. TELL CALL " + json.dumps(calls) + Keys.ENTER)
+            self.wait(asks, "the question", timeout=30)
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=40)
+            return said()[-1]
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
+        self.wait(lambda: said() and idle(), "the page", timeout=30)
+        self.assertIn("Book", press("Nothing"))
+        heard = press("Listen")
+        self.assertIn("tone.wav", heard)
+        self.assertIn("Pause", heard)
+        self.assertNotIn("No page is open", heard)
+        self.assertNotIn("can't see that anything", heard)
+        self.assertIs(m.execute_script("return window.skinkPaneHost.selected().browsingContext.mediaController.isPlaying"), True)
+
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""

@@ -703,7 +703,10 @@ export function connect(window) {
   }
 
   async function readPage(session, signal) {
-    const browser = panes.get(session)?.browser;
+    const pane = panes.get(session);
+    await arrived(pane, signal);
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    const browser = pane?.browser;
     const shown = webDocument(browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
     const page = await askPage(shown.global, "Skink:Read", {}, signal);
@@ -735,39 +738,44 @@ export function connect(window) {
     return Object.keys(said).length ? { structuredContent: said } : {};
   }
 
-  // A press can open another page, or a sound file, which takes a moment to
-  // come. Read at once, the old page looks as if the press did nothing. True if
-  // it waited. Not for a page that was still loading before the press: some
-  // never finish.
-  async function settled(pane, signal) {
+  // Waits for a page on its way. A press can open another page, or a sound file,
+  // which takes a moment to come: read at once, the old page looks as if the
+  // press did nothing. A load can begin a third of a second after the press. And
+  // between two sites there is briefly no page at all. One that was loading
+  // before the press gets less time, since some never finish.
+  async function arrived(pane, signal) {
+    if (!pane) return;
     const { browser, pressed } = pane;
-    if (!pressed || pressed.loading) return false;
     pane.pressed = null;
-    const until = pressed.at + PRESS_SETTLES_MS;
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    await sleep(Math.max(0, pressed.at + 200 - Date.now()));
-    while (browser.isConnected && browser.webProgress?.isLoadingDocument && Date.now() < until && !signal.aborted) await sleep(50);
-    return true;
+    const until = pressed ? pressed.at + (pressed.loading ? 2000 : PRESS_SETTLES_MS) : Date.now() + PRESS_SETTLES_MS;
+    const loading = () => browser.isConnected && browser.webProgress?.isLoadingDocument === true;
+    while (pressed && Date.now() < pressed.at + 500 && !signal.aborted) await sleep(50);
+    // An address that failed never becomes a page, so that isn't waited for long.
+    let quiet = 0;
+    while (!signal.aborted && browser.isConnected && Date.now() < until) {
+      const there = !!webDocument(browser);
+      if (there && !(pressed && loading())) return;
+      quiet = loading() ? 0 : quiet + 1;
+      if (quiet > (pressed ? 10 : 0)) return;
+      await sleep(50);
+    }
   }
 
   // peek: for the agent itself, to compare. The refs the model holds stay.
   async function outlinePage(session, args, signal, online, peek) {
     const pane = panes.get(session);
-    let shown = webDocument(pane?.browser);
+    await arrived(pane, signal);
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    const shown = webDocument(pane?.browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
-    let url = Services.io.createExposableURI(shown.uri).spec;
+    const url = Services.io.createExposableURI(shown.uri).spec;
     // The parts belong to the list the agent was shown, so they come from that
     // read. Some models fill in every optional argument, so a part that can't
     // be had is never an error: the page is read instead.
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
     if (!peek && kept?.parts[args.part - 1]) return { text: partReply(kept, args.part), ...beside(pane.browser) };
-    if (await settled(pane, signal)) {
-      shown = webDocument(pane.browser);
-      if (!shown) return { text: "No page is open beside the chat.", isError: true };
-      url = Services.io.createExposableURI(shown.uri).spec;
-    }
-    if (signal.aborted) return { text: "Stopped", isError: true };
     const page = await askPage(shown.global, "Skink:Outline", { peek, short: !online && !peek }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
