@@ -13489,34 +13489,73 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(pressed, ["ann"])
         self.only_its_own(server)
 
+    def test_tasks_typed_while_the_agent_is_slow(self):
+        """Three typed one after another, before the agent has answered about
+        the first: all of them are started, in order, and the last is open."""
+        m, server, _ = self.errands()
+        pid = int(self.agents()[0].split()[0])
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            for name, enter in (("ann", Keys.SHIFT + Keys.ENTER), ("bob", Keys.SHIFT + Keys.ENTER), ("cat", Keys.ENTER)):
+                self.real_type(m, "[data-testid=add-input]", f"hold {name}")
+                self.real_type(m, "[data-testid=add-input]", enter)
+            time.sleep(1)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        try:
+            self.wait(lambda: [row["name"] for row in self.rows(m)] == ["hold ann", "hold bob", "hold cat"], "all three on the list", 20)
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {self.rows(m)}, in the box: " + json.dumps(
+                m.execute_script("return document.querySelector('[data-testid=add-input]')?.value"))) from None
+        self.wait(lambda: self.rows(m)[2]["open"], "the last one to open")
+        self.wait(lambda: server.thinking == {"ann", "bob", "cat"}, "all at work", 30)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "")
+
     def test_a_new_task_opens_with_no_internet(self):
         """Pages that refuse, never answer or can't be found, in two tasks at
         once: a third still opens at once, and says something in the end."""
         silent = self.enterContext(socket.create_server(("127.0.0.1", 0)))
-        through = lambda port: {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": port}
         m, server, _ = self.errands()
+        self.opens_with_no_internet(m, silent, server)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_new_task_opens_with_no_internet_on_this_mac(self):
+        """The same with the Mac's own AI, which one task has at a time, and with memory on."""
+        silent = self.enterContext(socket.create_server(("127.0.0.1", 0)))
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        self.opens_with_no_internet(m, silent)
+
+    def opens_with_no_internet(self, m, silent, server=None):
+        through = lambda port: {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": port}
         took = {}
-        for kind, prefs in (("refused", through(1)), ("silent", through(silent.getsockname()[1])), ("unknown", {"network.proxy.type": 0})):
+        # Typed at different moments, also just as the first page fails.
+        for kind, prefs, pause in (*((f"refused{n}", through(1), n / 5) for n in range(6)), ("silent", through(silent.getsockname()[1]), 1),
+                                   ("unknown", {"network.proxy.type": 0}, 1)):
             m.execute_script("""
                 for (const [name, value] of Object.entries(arguments[0]))
                   typeof value == "number" ? Services.prefs.setIntPref(name, value) : Services.prefs.setStringPref(name, value);
             """, script_args=[prefs])
-            server.site = f"https://{kind}.invalid"
+            site = f"https://{kind}.invalid"
+            if server:
+                server.site = site
             names = [kind + n for n in ("one", "two", "three")]
             for name in names[:2]:
-                self.add_item(m, f"Open {server.site}/{name}.html and visit {name}")
-            time.sleep(1)
+                self.add_item(m, f"Open {site}/{name}.html and visit {name}")
+            time.sleep(pause)
             started = time.monotonic()
             try:
-                self.run_item(m, f"Open {server.site}/{names[2]}.html and visit {names[2]}")
+                self.run_item(m, f"Open {site}/{names[2]}.html and visit {names[2]}")
             except AssertionError as error:
                 self.screenshot(m, f"{self._testMethodName}-{kind}")
                 raise AssertionError(f"{kind}: {error}: {json.dumps(self.rows(m)[-3:])}, typed: " + json.dumps(m.execute_script(
                     "return [document.querySelector('[data-testid=add-input]')?.value, document.activeElement?.outerHTML.slice(0, 200)]"))) from None
             took[kind] = round(time.monotonic() - started, 1)
-            for name in names:
+            for name in names if server else ():
                 self.let_go(server, name)
-            self.wait(lambda: all(self.row(m, name)["status"] == "Ready" or self.row(m, name)["open"] for name in names), "all to end", 90)
+            self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item] [data-testid=item-stop]')"), "all to end", 120)
+            print(kind, json.dumps([row["status"] for row in self.rows(m)[-3:]]), flush=True)
         print("a third task opened after", took, "seconds", flush=True)
         self.assertLess(max(took.values()), 3)
 

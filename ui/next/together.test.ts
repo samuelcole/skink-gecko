@@ -54,6 +54,11 @@ function agent(texts: string[]) {
     }
     if (method === "skink/suggestions") return { suggestions: [] };
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
+    if (params.action === "add") {
+      const item = { ...items[0]!, identifier: `i${items.length + 1}`, text: params.text, sessionId: undefined } as Item;
+      items.push(item);
+      return { item };
+    }
     const item = items.find(other => other.identifier === params.id)!;
     if (params.action === "remove") {
       assert.ok(!turns.has(item.sessionId!), "a removal during its own turn");
@@ -95,6 +100,20 @@ test("a second task starts while the first is at work", async () => {
   await settle();
   assert.deepEqual(words(), ["a", "b"]);
   assert.equal(turns.size, 2);
+});
+
+test("a new task starts and opens, though the list is read again meanwhile", async () => {
+  const { list, words, items } = agent(["a"]);
+  await list.start();
+  void list.ask("b");
+  // What other tasks do reads the list too, and overtakes the new one's read.
+  for (let n = 0; n < 40; n++) {
+    await null;
+    if (items.length === 2) void list.refresh();
+  }
+  await settle();
+  assert.deepEqual(words(), ["b"]);
+  assert.equal(list.openItem()?.identifier, "i2");
 });
 
 test("a task that waits for an answer holds nobody up", async () => {
