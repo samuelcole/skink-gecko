@@ -11093,7 +11093,6 @@ class UINext(unittest.TestCase):
         self.addCleanup(server.hold_catalog.set)
         asked = len(catalog())
         m = self.restart(m, otari_own)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: len(catalog()) > asked, "the catalog to be asked again")
         self.ask_online(m, server, "I like walnut.")
@@ -11124,6 +11123,7 @@ class UINext(unittest.TestCase):
         server.catalog = {}
         asked = len(catalog())
         m = self.restart(m, otari_own)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: len(catalog()) > asked, "its mark to be asked about")
         self.assertFalse(saved().get("unmarked"), "no answer isn't one")
@@ -11273,6 +11273,7 @@ class UINext(unittest.TestCase):
         for width in (1280, 390):
             self.look(m, width, 800)
             self.screenshot(m, f"{self._testMethodName}-question-{width}")
+        self.look(m, 1280, 800)
         self.press_soon(m, "[data-testid=choice-not-anyway]")
         self.wait(lambda: focused() == "choice-server", "the address again")
         self.assertEqual((prefs(), len(server.requests)), (before, seen), "a no saves nothing and sends nothing")
