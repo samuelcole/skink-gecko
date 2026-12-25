@@ -6619,6 +6619,14 @@ class UINext(unittest.TestCase):
         self.assertEqual(value_in(tab_a, "#n"), before_a, "the hidden page was pressed anyway")
         self.assertEqual(value_in(tab_b, "#n"), before_b, "a ref for the hidden page must not act on the page in front either")
 
+        # Positive control: the guard refuses the hidden page's own ref, not
+        # every press. The page actually in front still works with its own ref.
+        press_ref_b = ref_for(outline_of(tab_b), "Press")
+        ask("Press it.", act_call(press_ref_b))
+        if asks():
+            answer(True)
+        self.assertEqual(value_in(tab_b, "#n"), str(int(before_b or 0) + 1), "the page in front refused its own press too")
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_leaves_a_cards_lists_alone(self):
         """An arrow key moves a list, after a yes. The month a card runs out is
