@@ -45,7 +45,7 @@ import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMov
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { backTo, pressFacts, pressOpened, questionMeta, withoutAddressParts } from "resource:///actors/SkinkAct.sys.mjs";
+import { backTo, listFrom, pressFacts, pressOpened, questionMeta, withoutAddressParts } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, pageLook, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -534,9 +534,7 @@ export function connect(window) {
   }
 
   // Notices the page a press opened: the first new history entry within
-  // PRESS_SETTLES_MS of it. A later one is the person's own doing. It's kept
-  // apart from the press, since pressing something on that page, such as Pause,
-  // mustn't lose the list it was opened from.
+  // PRESS_SETTLES_MS of it. A later one is the person's own doing.
   function settleLastPress(pane) {
     const press = pane.lastPress;
     if (!press) return;
@@ -544,7 +542,7 @@ export function connect(window) {
     const id = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
     const late = Date.now() > press.at + PRESS_SETTLES_MS;
     if (!late && (id === undefined || id === press.fromId)) return;
-    if (!late) pane.opened = { ...press, toId: id };
+    if (!late && press.list) pane.opened = { ...press.list, toId: id };
     pane.lastPress = null;
   }
 
@@ -826,20 +824,14 @@ export function connect(window) {
     if (signal.aborted) return { text: "Stopped", isError: true };
     const browser = pane?.browser;
     const none = reason => ({ text: "The list isn't there to go on from.", isError: true, structuredContent: { reason } });
-    const around = facts => {
-      const shown = webDocument(browser);
-      return shown && askPage(shown.global, "Skink:AroundPressed", facts, signal);
-    };
-    let facts = null;
-    if (!((await around(null))?.length > 1)) {
-      const history = browser?.browsingContext?.sessionHistory;
-      const { index, reason } = backTo(pane?.opened, history);
-      if (reason) return none(reason);
+    const history = browser?.browsingContext?.sessionHistory;
+    const { index, here, reason } = backTo(pane?.opened, history);
+    if (reason) return none(reason);
+    const { fromId, ref, facts } = pane.opened;
+    if (!here) {
       const busy = inUse(session);
       if (busy) return busy;
       takePage(session);
-      const { fromId } = pane.opened;
-      facts = pane.opened.facts;
       pane.outline = pane.lastPress = pane.pressed = null;
       await Promise.race([goTo(browser, index), new Promise(resolve => {
         setTimeout(resolve, PRESS_SETTLES_MS);
@@ -847,11 +839,13 @@ export function connect(window) {
       })]);
       if (signal.aborted) return { text: "Stopped", isError: true };
       if (!webDocument(browser) || history.getEntryAtIndex(history.index)?.ID !== fromId) return none("unconfirmed");
+      pane.opened = { ...pane.opened, toId: fromId }; // on the list again
     }
     // First, since it numbers the refs anew.
     const look = await outlinePage(session, args, signal, online);
     if (look.isError) return look;
-    const items = await around(facts);
+    const list = webDocument(browser);
+    const items = list && await askPage(list.global, "Skink:AroundPressed", { ref, facts }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (!items) return none("gone");
     return items.length > 1 ? { ...look, structuredContent: { ...look.structuredContent, items } } : none("nolist");
@@ -895,11 +889,14 @@ export function connect(window) {
     const history = pane.browser.browsingContext?.sessionHistory;
     const fromId = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
     const fromTitle = pageTitle(pane.browser), fromUri = shown.uri;
+    const row = await askPage(shown.global, "Skink:RowOf", actions[0].ref, signal);
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
     pane.pressed = { at: Date.now(), loading };
     // A page that opens at once can take the answer with it.
     if (done ? done.ok === true : !signal.aborted) {
-      pane.lastPress = { at: Date.now(), fromId, title: fromTitle, uri: fromUri, facts: pressFacts(expect) };
+      const list = row && fromId !== undefined ? { fromId, toId: fromId, ref: actions[0].ref, title: fromTitle, uri: fromUri, facts: pressFacts(expect), ...row } : null;
+      pane.lastPress = { at: Date.now(), fromId, list };
+      pane.opened = listFrom(pane.opened, list, history);
       settleLastPress(pane); // it may have come already
     }
     if (!done) stopActing(session); // stopped, or out of time
@@ -1211,11 +1208,12 @@ export function connect(window) {
       const { documentURI: uri, documentTitle } = shown.global;
       const oneLine = text => text.replace(/\s+/g, " ");
       const title = oneLine(withoutAddressParts(documentTitle, uri)).trim().slice(0, 200);
+      settleLastPress(pane);
       const opened = pressOpened(pane.opened, browser.browsingContext?.sessionHistory) ? pane.opened : null;
       const media = /^(audio|video)\//.test(browser.documentContentType || "") ? browser.documentContentType.split("/")[0] : undefined;
       return {
         host: uri.displayHostPort, path: uri.filePath, title,
-        ...(opened && { from: { name: (opened.facts.name ?? "").slice(0, 200), title: oneLine(withoutAddressParts(opened.title, opened.uri)).trim().slice(0, 200) } }),
+        ...(opened && { from: { item: oneLine(opened.item).slice(0, 200), title: oneLine(withoutAddressParts(opened.title, opened.uri)).trim().slice(0, 200) } }),
         ...(media && { media }),
       };
     } catch (error) {

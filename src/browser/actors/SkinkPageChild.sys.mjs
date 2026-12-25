@@ -41,11 +41,9 @@ export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
-  // The last thing a step pressed successfully in this document: a WeakRef,
-  // so holding it doesn't keep the element (or its document) alive past its
-  // own page. One actor per document, so it lasts across messages and ends
-  // with the page, with nothing to clear it on navigation.
-  #lastPressed = null;
+  // What steps pressed in this document, by ref, to find it and the items
+  // around it later. Weak, so that none is kept once the page lets go of it.
+  #inLists = new Map();
 
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
@@ -318,23 +316,30 @@ export class SkinkPageChild extends JSWindowActorChild {
       case "Skink:ActStep": {
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
-        const el = this.#outlined.get(data.step.ref);
-        const result = await this.#withAccessibility(() => act(el, data.step, { expect: data.expect, approved: data.approved,
+        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
           taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
-        if (result?.ok && el) this.#lastPressed = new WeakRef(el);
-        return result;
       }
-      // The items around what was pressed here last. `data` is what was kept of
-      // a press, to find it again if the page was loaded anew. Null if it's gone.
+      // Before a press: which item of a list it's in, or null. Asked first,
+      // since a page that opens takes the answer to the press with it.
+      case "Skink:RowOf": {
+        const el = this.#outlined.get(data);
+        if (!el?.isConnected) return null;
+        const { privateFields, rowOf } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+        const row = rowOf(el, privateFields(doc));
+        if (row) this.#inLists.set(data, new WeakRef(el));
+        return row;
+      }
+      // The items around what was pressed as `ref`. `facts` is what was kept of
+      // it, to find it again if the page was loaded anew. Null if it's gone.
       case "Skink:AroundPressed": {
         const { PRESSED, matchPressed, privateFields, rowItems } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        let el = this.#lastPressed?.deref();
-        if (!el?.isConnected && data) {
+        const { ref: pressed, facts } = data;
+        let el = this.#inLists.get(pressed)?.deref();
+        if (!el?.isConnected) {
           const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
-          const all = [...doc.querySelectorAll(PRESSED)].filter(one => !data.goes || one.href === data.goes).slice(0, 500);
+          const all = [...doc.querySelectorAll(PRESSED)].filter(one => !facts.goes || one.href === facts.goes).slice(0, 500);
           const found = await this.#withAccessibility(() => targets(doc, all));
-          el = all[matchPressed(found.targets.map(one => one ?? {}), data)];
-          if (el) this.#lastPressed = new WeakRef(el);
+          el = all[matchPressed(found.targets.map(one => one ?? {}), facts)];
         }
         if (!el?.isConnected) return null;
         const hidden = privateFields(doc);

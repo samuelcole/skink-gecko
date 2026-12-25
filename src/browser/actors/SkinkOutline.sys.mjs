@@ -403,30 +403,27 @@ const MAX_ROW_CHARS = 3000;
 const MAX_ROW_BUTTONS = 30;
 
 /**
- * Which of `candidates` (each with at least `goes`, `role`, `name`, `under`,
- * `alike`, `nth`, `near`, as pressFacts() keeps) is the one `facts` was
- * pressed from, after a reload has made new objects of everything: by its
- * link address first, since a page can rebuild everything else about a row
- * and still link to the same place. A row that repeats the same link more
- * than once (a thumbnail and its caption, say) is fine either way. Falls
- * back to the same role, name and place only when there's no address to go
- * by. -1, never a guess, when that's still more than one candidate or none.
+ * Which of `candidates` (as pressFacts() keeps them) is the one `facts` was
+ * kept of, after a reload has made everything anew. A link has to lead where it
+ * did. If several fit, the words in its row tell them apart, so a list may gain
+ * and lose others. Where nothing says which, its place counts only while there
+ * are as many as before. -1, never a guess, when none or more than one fits.
  */
 export function matchPressed(candidates, facts) {
   if (!facts) return -1;
-  const sameRowPlace = c => c.role === facts.role && c.name === facts.name && c.under === facts.under &&
-    c.alike === facts.alike && c.nth === facts.nth && c.near === facts.near;
-  if (facts.goes) {
-    const byAddress = candidates.map((c, i) => [i, c]).filter(([, c]) => c.goes === facts.goes);
-    if (byAddress.length === 1) return byAddress[0][0];
-    if (byAddress.length > 1) {
-      const narrowed = byAddress.filter(([, c]) => sameRowPlace(c));
-      return narrowed.length ? narrowed[0][0] : byAddress[0][0]; // the same link again, however many: any is fine
-    }
-    return -1; // the page is no longer linking anywhere it did
+  const only = fits => {
+    const found = candidates.flatMap((c, i) => (c.goes ?? "") === (facts.goes ?? "") && fits(c) ? [i] : []);
+    return found.length === 1 ? found[0] : -1;
+  };
+  const named = c => c.role === facts.role && c.name === facts.name;
+  const placed = c => named(c) && c.under === facts.under && c.near === facts.near;
+  if (facts.goes && only(() => true) >= 0) return only(() => true);
+  if (facts.near || facts.alike === 1) {
+    const found = only(placed);
+    if (found >= 0) return found;
   }
-  const byPlace = candidates.map((c, i) => [i, c]).filter(([, c]) => sameRowPlace(c));
-  return byPlace.length === 1 ? byPlace[0][0] : -1;
+  const same = only(c => placed(c) && c.alike === facts.alike && c.nth === facts.nth);
+  return same >= 0 || !facts.goes ? same : facts.alike === 1 ? only(named) : -1;
 }
 
 // link or button, for telling one row's shape from another's; nothing finer.
@@ -451,7 +448,7 @@ const kindOf = control => control.matches("a[href]")
  * `null` if `el` isn't in a list.
  */
 function rowShape(el) {
-  let largest = null;
+  let largest = null, sure = false;
   for (let row = el; row && !row.matches("body,html"); row = row.parentElement) {
     if (row.textContent.length > MAX_ROW_CHARS) break;
     const mine = controlsIn(row);
@@ -463,9 +460,12 @@ function rowShape(el) {
     largest = { row, list };
     const place = mine.indexOf(el), goes = el.getAttribute("href");
     const others = list.filter(other => other !== row).map(other => controlsIn(other)[place]).filter(Boolean);
-    if (others.length && others.every(other => kindOf(other) === kindOf(el) && !(goes && other.getAttribute("href") === goes))) break;
+    if (others.length && others.every(other => kindOf(other) === kindOf(el) && !(goes && other.getAttribute("href") === goes))) {
+      sure = true;
+      break;
+    }
   }
-  return largest;
+  return largest && { ...largest, sure };
 }
 
 /**
@@ -479,7 +479,7 @@ function rowShape(el) {
  */
 export function rowItems(el, refOf, hidden) {
   const item = (at, control, row) => ({ at, ref: refOf(control), role: linkOrButton(control),
-    name: cut(clean(control.getAttribute("aria-label") || control.innerText || ""), 200), words: wordsOf(row, control, hidden) });
+    name: cut(clean(conceal(control.getAttribute("aria-label") || control.innerText || "", hidden)), 200), words: wordsOf(row, control, hidden) });
   const shape = rowShape(el);
   if (!shape) return [item(0, el, el.parentElement)];
   const { row, list } = shape;
@@ -494,6 +494,23 @@ export function rowItems(el, refOf, hidden) {
     if (control) found.push(item(at, control, other));
   }
   return found;
+}
+
+/**
+ * What the item `el` is in is called, before it's pressed: its own name with
+ * the row's words, or those alone if every item's link or button says the
+ * same. `sure` is false for buttons that only stand side by side, such as a
+ * player's. Null if it isn't one of several.
+ */
+export function rowOf(el, hidden) {
+  const shape = rowShape(el);
+  if (!shape) return null;
+  const { row, list, sure } = shape;
+  const place = controlsIn(row).indexOf(el);
+  const nameOf = control => clean(control?.getAttribute("aria-label") || control?.innerText || "");
+  const name = nameOf(el), words = row === el ? "" : wordsOf(row, el, hidden);
+  const alike = list.every(other => nameOf(controlsIn(other)[place]) === name);
+  return { item: alike && words ? words : [cut(clean(conceal(name, hidden)), 80), words].filter(Boolean).join(", "), sure };
 }
 
 /**

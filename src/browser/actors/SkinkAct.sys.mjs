@@ -388,8 +388,18 @@ async function write(target, text, acting) {
 }
 
 /**
+ * Which press to go on from, of the one kept and a newer one (null if what it
+ * pressed is in no list). Until a page opens, a press's `toId` is its `fromId`.
+ * One that may be a player's Pause doesn't replace the list the page came from.
+ */
+export function listFrom(kept, press, history) {
+  const still = pressOpened(kept, history) ? kept : null;
+  return press && (press.sure || !still) ? press : still;
+}
+
+/**
  * Where going back to find what a press opened would land, or why not:
- * `{ index }` of the entry to go to, or `{ reason: "moved" | "form" }`.
+ * `{ index }` of the entry to go to (`here`: it's this one already), or `{ reason: "moved" | "form" }`.
  * "moved": the person has since gone to a different history entry (pressOpened
  * says so). "form": the list's own entry would resend a form, which Firefox
  * never does again just to look. Never guesses: the caller can only report one
@@ -407,6 +417,7 @@ export function backTo(record, history) {
   for (let i = 0; i < history.count; i++) {
     if (idAt(i) !== record.fromId) continue;
     const entry = history.getEntryAtIndex(i);
+    if (record.toId === record.fromId) return { index: i, here: true };
     if (entry?.hasPostData) return { reason: "form" };
     return { index: i };
   }

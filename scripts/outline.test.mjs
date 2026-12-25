@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, matchPressed, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, rowItems, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, matchPressed, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, rowItems, rowOf, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -753,15 +753,14 @@ test("the pressed item is found again by its address first, then its name and pl
   assert.equal(matchPressed([button({ nth: 2 }), button()], button()), 1);
 });
 
-test("repeated link names are told apart by place, but the same link twice is fine either way", () => {
+test("repeated link names are told apart by place, also when the same link comes twice", () => {
   // Six "View" links, told apart by nth: the fourth is found by its address.
   const views = Array.from({ length: 6 }, (_, i) => candidate({ name: "View", goes: `https://a.example/${i}`, alike: 6, nth: i + 1 }));
   assert.equal(matchPressed(views, facts({ goes: "https://a.example/3", alike: 6, nth: 4 })), 3);
-  // A thumbnail and its caption link to the same place: either is fine.
-  const same = [candidate({ nth: 1 }), candidate({ nth: 2 })];
-  assert.ok([0, 1].includes(matchPressed(same, facts())));
+  // A thumbnail and its caption link to the same place.
+  const same = [candidate({ nth: 1, alike: 2 }), candidate({ nth: 2, alike: 2 })];
   // Named and placed the one way: that one wins even among several to the same address.
-  assert.equal(matchPressed(same, facts({ nth: 2 })), 1);
+  assert.equal(matchPressed(same, facts({ nth: 2, alike: 2 })), 1);
 });
 
 test("nothing fits, or more than one does, never a guess", () => {
@@ -798,4 +797,41 @@ test("in a list with groups, next is the next one in the group", () => {
   dom("div", {}, groups);
   const found = rowItems(groups[1].children[0].children[0].children[1], refs(), hiddenNone);
   assert.match(found.find(i => i.at === 1).words, /Order 1\.1/);
+});
+
+test("an item is told by its own name, or by its row where every name is the same", () => {
+  const chairs = [0, 1, 2].map(i => dom("li", {}, [dom("span", { text: `Oak chair ${i}` }), dom("a", { href: `/chairs/${i}`, text: "See it" })]));
+  dom("ul", {}, chairs);
+  assert.deepEqual(rowOf(chairs[1].children[1], hiddenNone), { item: "Oak chair 1", sure: true });
+  const photos = [0, 1, 2].map(i => dom("a", { href: `/photo/${i}`, text: `Photo ${i}` }));
+  dom("div", {}, photos);
+  assert.deepEqual(rowOf(photos[1], hiddenNone), { item: "Photo 1", sure: true });
+  // The buttons of a player stand side by side, but aren't surely a list.
+  const player = ["Back", "Pause", "Forward"].map(text => dom("button", { text }));
+  dom("div", {}, player);
+  assert.equal(rowOf(player[1], hiddenNone).sure, false);
+  const lone = dom("button", { text: "Save" });
+  dom("div", {}, [lone]);
+  assert.equal(rowOf(lone, hiddenNone), null);
+});
+
+test("a row added above doesn't make another item the pressed one", () => {
+  // Every Play leads to the same address, or to none.
+  for (const goes of ["https://a.example/play", ""]) {
+    const play = (near, nth, alike) => ({ role: "button", name: "Play", under: "Tapes", goes, alike, nth, near });
+    const now = ["New one", "The ferryman", "Two sisters", "The smith"].map((near, i) => play(near, i + 1, 4));
+    assert.equal(matchPressed(now, play("Two sisters", 2, 3)), 2);
+    // Gone, or in a list whose rows say nothing: not the one in its old place.
+    assert.equal(matchPressed(now, play("The baker", 2, 3)), -1);
+    assert.equal(matchPressed(now.map(one => ({ ...one, near: "" })), play("", 2, 3)), -1);
+    assert.equal(matchPressed([play("", 1, 1)], play("", 2, 3)), goes ? 0 : -1); // the only link that leads there
+  }
+});
+
+test("a private value in a button's own words stays hidden", () => {
+  const codes = [0, 1, 2].map(i => dom("li", {}, [dom("button", { text: `Use 24681012 ${i}` })]));
+  dom("ul", {}, codes);
+  const hidden = () => ({ values: new Set(["24681012"]), all: new Set(["24681012"]), around: new Set() });
+  assert.ok(rowItems(codes[0].children[0], refs(), hidden()).every(i => !i.name.includes("24681012")));
+  assert.ok(!rowOf(codes[0].children[0], hidden()).item.includes("24681012"));
 });

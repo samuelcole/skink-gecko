@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, backTo, beside, describe, emptyBeside, holds, pressFacts, pressOpened, questionMeta, refusal, same, validStep, withoutAddressParts } =
+const { alikeAs, backTo, beside, describe, emptyBeside, holds, listFrom, pressFacts, pressOpened, questionMeta, refusal, same, validStep, withoutAddressParts } =
   await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 /** A session history of entries by ID, some with post data, at `index`. */
@@ -288,4 +288,17 @@ test("what a field without a name holds, unless it's private", () => {
   assert.ok(!holds(field("code 4821"), "", hidden).includes("4821"));
   assert.equal(holds({ localName: "select", selectedOptions: [{ label: "Leave now" }], getAttribute: () => null }, "", hidden), "Leave now");
   assert.equal(holds(button("Next"), "", hidden), "");
+});
+
+test("which list to go on from: a sure one, or whatever was opened from one", () => {
+  const at = (id, sure) => ({ fromId: id, toId: id, sure });
+  const list = fakeHistory([{ id: "a" }], 0), item = fakeHistory([{ id: "a" }, { id: "b" }], 1);
+  const opened = { fromId: "a", toId: "b", sure: true };
+  assert.equal(listFrom(null, at("a", false), list).fromId, "a"); // nothing better
+  assert.equal(listFrom(opened, at("b", false), item), opened); // Pause, on the page that was opened
+  assert.equal(listFrom(opened, at("b", true), item).fromId, "b"); // a track, in the album that was opened
+  assert.equal(listFrom(opened, at("a", false), list).fromId, "a"); // they went back by themselves
+  assert.equal(listFrom(opened, null, item), opened); // a press that's in no list
+  // On the same page there's nowhere to go back to.
+  assert.deepEqual(backTo(at("a", true), list), { index: 0, here: true });
 });
