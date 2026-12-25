@@ -41,6 +41,11 @@ export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
+  // The last thing a step pressed successfully in this document: a WeakRef,
+  // so holding it doesn't keep the element (or its document) alive past its
+  // own page. One actor per document, so it lasts across messages and ends
+  // with the page, with nothing to clear it on navigation.
+  #lastPressed = null;
 
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
@@ -313,8 +318,27 @@ export class SkinkPageChild extends JSWindowActorChild {
       case "Skink:ActStep": {
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
-        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+        const el = this.#outlined.get(data.step.ref);
+        const result = await this.#withAccessibility(() => act(el, data.step, { expect: data.expect, approved: data.approved,
           taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
+        if (result?.ok && el) this.#lastPressed = new WeakRef(el);
+        return result;
+      }
+      // What's around the thing this document's own last successful step
+      // pressed, for the agent to go on from (webpane_snapshot's back flag):
+      // null if nothing was pressed here, or it's gone.
+      case "Skink:AroundPressed": {
+        const el = this.#lastPressed?.deref();
+        if (!el?.isConnected) return null;
+        const { privateFields, rowItems } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+        const hidden = privateFields(doc);
+        const refOf = target => {
+          for (const [ref, had] of this.#outlined) if (had === target) return ref;
+          const ref = `e${this.#nextRef++}`;
+          this.#outlined.set(ref, target);
+          return ref;
+        };
+        return this.#withAccessibility(() => rowItems(el, refOf, hidden));
       }
       case "Skink:ActShow": {
         const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
