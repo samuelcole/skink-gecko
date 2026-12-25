@@ -121,8 +121,9 @@ export class Memories {
 
   /** For the line on the settings page. The list itself isn't read again. */
   async recount(): Promise<void> {
-    const page = await this.#host.list("", null).catch(() => null);
-    this.#set({ count: page?.total ?? null });
+    const page = await this.#host.list("", null).catch(() => undefined);
+    // undefined when it couldn't be read this once: the last count stands.
+    if (page !== undefined) this.#set({ count: page?.total ?? null });
   }
 
   open(): void {

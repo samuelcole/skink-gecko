@@ -57,9 +57,9 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
 /** `online` is the name of the online AI in use, or "". */
 export function MemoryList({ memories, state, online }: { memories: Memories; state: MemoriesState; online: string }) {
   const { status, rows, query } = state;
-  // Skink's AI, or its memory, may only be starting.
+  // Skink's AI, or its memory, may only be starting, or starting again.
   useEffect(() => {
-    if (status !== "away") return;
+    if (status !== "away" && status !== "failed") return;
     const timer = setInterval(() => memories.retry(), 3000);
     return () => clearInterval(timer);
   }, [status, memories]);

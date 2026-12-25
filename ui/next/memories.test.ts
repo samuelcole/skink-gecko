@@ -36,7 +36,7 @@ function setup(change: Partial<MemoriesHost> = {}, names = ["1", "2", "3", "4", 
   const memories = new Memories(host);
   const words = () => memories.getSnapshot().rows.map(row => row.draft ?? row.memory.content);
   const key = (index: number) => memories.getSnapshot().rows[index]!.key;
-  return { memories, seen, words, key, state: () => memories.getSnapshot() };
+  return { memories, host, seen, words, key, state: () => memories.getSnapshot() };
 }
 
 test("it opens on the newest, and goes on from there", async () => {
@@ -324,6 +324,40 @@ test("without an AI there's no list, and it comes when there is one", async () =
   memories.retry();
   await settled();
   assert.deepEqual([state().status, state().rows.length], ["ready", 1]);
+});
+
+test("a count that can't be read this once leaves the last one", async () => {
+  let fail = false;
+  const { memories, state } = setup({ list: async () => (fail ? Promise.reject(new Error("no")) : { memories: [said("1")], total: 1, more: false }) });
+  await memories.recount();
+  fail = true;
+  await memories.recount();
+  assert.equal(state().count, 1);
+});
+
+test("pressing Save again while it's being saved sends nothing more", async () => {
+  const sent: string[] = [];
+  const { memories, key } = setup({ edit: async (_, words) => (sent.push(words), settled().then(() => said("9", words))) });
+  memories.open();
+  await settled();
+  const saving = memories.save(key(0), "Other words");
+  await memories.save(key(0), "Other words still");
+  await saving;
+  assert.deepEqual(sent, ["Other words"]);
+});
+
+test("more that can't be read says so, and can be asked for again", async () => {
+  const pages = setup();
+  let fail = false;
+  const { memories, state, words } = setup({ list: (query, after) => (fail ? Promise.reject(new Error("no")) : pages.host.list(query, after)) });
+  memories.open();
+  await settled();
+  fail = true;
+  await memories.more();
+  assert.deepEqual([words(), state().note, state().more], [["Memory 1", "Memory 2"], "Skink couldn’t show more. Try again.", true]);
+  fail = false;
+  await memories.more();
+  assert.deepEqual([words().length, state().note], [4, ""]);
 });
 
 test("a line says where a memory is from, or that the AI in use isn't given it", () => {

@@ -13473,7 +13473,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         text = m.execute_script("return document.querySelector(arguments[0]).innerText", script_args=[page])
         self.assertIn("Nothing with those words.", text)
         self.assertNotIn("orget", text)
-        self.assertTrue(any("tuba" in fact["content"] for fact in stored()), "it's kept, marked")
+
+        # The list comes back by itself once it can be read again.
+        refuse.touch()
+        find("number 5")
+        failed = "Skink couldn’t read this."
+        shown = lambda: m.execute_script("return document.querySelector('.skink-memories [role=status]').innerText")
+        self.wait(lambda: shown() == failed, "that it couldn't be read")
+        self.screenshot(m, self._testMethodName + "-unread")
+        refuse.unlink()
+        self.wait(lambda: shown() == "" and "Errand number 5" in words(), "the list, with nothing pressed")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_settings_memories_an_online_ai_isnt_given(self):
