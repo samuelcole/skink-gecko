@@ -13562,9 +13562,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
               DownloadUIHelper.loadFileIn({leafName, launch: () => { did = "open"; }, reveal: () => { did = "show in Finder"; }});
               return did;
             };
-            return [["Skink Gecko", "Skink Gecko.app"].map(isThisApp), ["Preview", "Firefox", ""].map(isThisApp), done("map.pdf"), done("map")];""")
-        self.assertEqual((ours, others), ([True, True], [False] * 3))
-        self.assertEqual((pdf, unknown), ("show in Finder" if pdf_app.startswith("Skink Gecko") else "open", "show in Finder"))
+            const shown = Services.strings.createBundle("chrome://branding/locale/brand.properties").GetStringFromName("brandShortName");
+            const file = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.parent.parent.leafName;
+            return [[shown, `${shown}.app`, file, file.slice(0, -".app".length)].map(isThisApp), ["Preview", "Firefox", ""].map(isThisApp), done("map.pdf"), done("map")];""")
+        self.assertEqual((ours, others), ([True] * 4, [False] * 3))
+        self.assertEqual((pdf, unknown), ("show in Finder" if pdf_app.startswith("Skink") else "open", "show in Finder"))
 
         # Several at once: nothing Skink's window does, so it isn't offered.
         select(garden, pond)
