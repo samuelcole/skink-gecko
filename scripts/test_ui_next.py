@@ -10742,6 +10742,7 @@ class UINext(unittest.TestCase):
         is_kept("My boat is red.")
         first.silent = True
         self.ask_online(m, first, "Forget the boat.")
+        time.sleep(2)  # the times are kept to the second, so this is later
         use(second)
         self.ask_online(m, second, "I sold it, and have a new boat.")
         is_kept("I sold it, and have a new boat.")
