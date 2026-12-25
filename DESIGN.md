@@ -183,7 +183,7 @@ The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're
 - **Ink** for what matters now: the open task, the latest answer, and buttons. **Quiet** for the rest, including tasks that aren't open.
 - **Places to type** are lighter than the mat, with a thin edge. "What's next?" is the brightest thing in the open space. The reply is softer, because it's always beside the page and would compete with it. The address box has no fill at all.
 - **Suggestions on the start screen** have a quiet fill that's always there, so they look pressable before you point at them. In light it's a shade darker than the mat; in dark, a shade lighter. Pointing at one makes the fill stronger.
-- **Orange** means one thing: a task needs you. Never use it for decoration, errors or emphasis. It always comes with words.
+- **Orange** means a task needs you. It has one other use: the warnings that an AI may store what you send, or that Skink can't tell. Never use it for decoration, errors or emphasis. It always comes with words.
 - **Green** fills the one main button on a screen: Go, Send, Connect, Allow once. Other actions are plain words, except dismissing a suggestion, which is a small x.
 
 Dark is designed, not inverted: a green-black mat, soft off-white ink and a lighter orange.
@@ -342,7 +342,9 @@ Not now and Escape both leave, and everything comes back as it was, the page inc
 
 Otari's sign-in is a web page, so it's framed like one, still with nothing else around it. Its real address is above it the whole time, with Back on one side and Not now on the other. ChatGPT's sign-in happens in the person's own browser, so the question stays up and says it's waiting. The other choices go quiet and can't be pressed; Not now stops it.
 
-If a sign-in fails, the question stays, or comes back, at the step where it can be tried again, with the address as it was typed. Both messages take the place of a line that was already there, so nothing moves. They're in ink, not orange: orange means a task needs you.
+If a sign-in fails, the question stays, or comes back, at the step where it can be tried again, with the address as it was typed. Both messages take the place of a line that was already there, so nothing moves. They're in ink, not orange: neither is a warning about what an AI stores.
+
+**An AI that may store what you send** is a warning in orange, here and above a message that's waiting: "This AI may store your questions, the pages it reads and what Skink remembers about you." Choose another AI is the main button, and Use it anyway is beside it. For someone else's Otari server, Skink asks once, also in orange: "Skink can’t tell whether the AI at [address] stores your questions and pages. Use it anyway?" ChatGPT's own line on the choice says what OpenAI says it does. It's in ink, like the other two.
 
 Once a choice is made the list is back, with any download in it.
 

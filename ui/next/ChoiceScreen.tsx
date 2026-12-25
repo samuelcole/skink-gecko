@@ -9,7 +9,8 @@ import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
 
-// The website's own words (skink-web, app/page.tsx).
+// The website's own words (skink-web, app/page.tsx), except ChatGPT's line:
+// that follows what OpenAI publishes, so check it there before changing it.
 // The dialog starts with the focus on the first.
 const PLACES: { place: Place; name: string; needs: string; detail: string }[] = [
   {
@@ -28,7 +29,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
     place: "chatgpt",
     name: "ChatGPT",
     needs: "Sign in through your browser · Uses your ChatGPT plan",
-    detail: "Your questions, pages and what Skink remembers go to OpenAI.",
+    detail: "Your questions, the pages it reads and what Skink remembers about you go to OpenAI. OpenAI says it stores content and, on personal plans, may use it to train its models.",
   },
 ];
 

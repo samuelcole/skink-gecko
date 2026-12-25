@@ -11158,9 +11158,13 @@ class UINext(unittest.TestCase):
         self.pick_otari(m, server)
         self.wait(lambda: js("return document.getElementById('skink-choice-unmarked')?.innerText") == may_store, "the warning", 30)
         self.assertEqual(js("return document.activeElement?.dataset.testid"), "choice-another")
+        self.assert_orange(m, "#skink-choice-unmarked")
         self.pictures(m, "choice")
         self.press_soon(m, "[data-testid=choice-another]")
         self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-chatgpt]')"), "the three places again")
+        self.assertEqual(js("return document.querySelector('[data-testid=choice-chatgpt] span').innerText"),
+                         "Your questions, the pages it reads and what Skink remembers about you go to OpenAI. "
+                         "OpenAI says it stores content and, on personal plans, may use it to train its models.")
         self.assertEqual(gateway(), "", "nothing is chosen without a yes")
         server.catalog = {large: [("other:large", False), ("mistral:mistral-large-4", True)]}
         self.pick_otari(m, server)
@@ -11168,6 +11172,20 @@ class UINext(unittest.TestCase):
         self.assertIn(large, self.model_line(m))
         self.ask_online(m, server, "I like cedar.")
         self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"mistral:mistral-large-4"})
+
+    def assert_orange(self, m, selector):
+        for dark in (False, True):
+            self.look(m, 1280, 800, dark)
+            color, orange = m.execute_script("""
+                const words = document.querySelector(arguments[0]), probe = document.createElement("span");
+                probe.style.color = "var(--needs-you)";
+                words.parentNode.append(probe);
+                const colors = [words, probe].map(el => getComputedStyle(el).color);
+                probe.remove();
+                return colors;
+            """, script_args=[selector])
+            self.assertEqual(color, orange, f"{selector} {'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
 
     def pictures(self, m, name):
         """Light and dark, wide and narrow, for the maintainer to look at."""
@@ -11209,6 +11227,7 @@ class UINext(unittest.TestCase):
         for width in (1280, 390):
             self.look(m, width, 800)
             self.assertFalse(js(cut), f"the warning is cut off at {width}")
+        self.assert_orange(m, ".skink-may-store")
         self.pictures(m, "message")
         self.press_soon(m, "[data-testid=share-no]")
         self.wait(lambda: js("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of AI")
@@ -11249,6 +11268,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
                          f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
         self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
+        self.assert_orange(m, "#skink-choice-unsure")
         for width in (1280, 390):
             self.look(m, width, 800)
             self.screenshot(m, f"{self._testMethodName}-question-{width}")

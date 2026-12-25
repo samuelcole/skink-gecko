@@ -2139,13 +2139,13 @@
 #skink-choice-unmarked {
   margin: 0;
   font: 17px / 24px var(--serif);
-  color: var(--ink);
+  color: var(--needs-you);
 }
 #skink-choice-unsure {
   margin: 0;
   font-size: 14px;
   line-height: 21px;
-  color: var(--ink);
+  color: var(--needs-you);
   overflow-wrap: anywhere;
 }
 .skink-choice-server label {
