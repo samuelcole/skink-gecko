@@ -345,6 +345,7 @@ export function connect(window) {
   // the last one, unless several can be at work.
   const registries = new Map();
   const pendingRegistries = new Map(); // by request id: for a session/new or session/load, before its reply
+  const opening = new Map(); // by session: whether this host could open it by itself, for words from another client
 
   // Outlines what an open question is about on its own task's page, if that's
   // the one on show. With no refs, takes the outlines away.
@@ -1195,8 +1196,9 @@ export function connect(window) {
       () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
-    pendingRegistries.set(requestId, Object.assign(record, { method, knownSessionId, token: created.token, update: created.update }));
-    return [{ name: "pages", type: "http", url: created.url, headers: [{ name: "Authorization", value: "Bearer " + created.token }] }];
+    const servers = [{ name: "pages", type: "http", url: created.url, headers: [{ name: "Authorization", value: "Bearer " + created.token }] }];
+    pendingRegistries.set(requestId, Object.assign(record, { method, knownSessionId, servers, token: created.token, update: created.update }));
+    return servers;
   }
 
   // Replaces the known bearer tokens (the structural rewrite covers the
@@ -1240,6 +1242,8 @@ export function connect(window) {
     chatGPT = new Map();
     for (const turn of [...turns.values()]) endTurn(turn);
     revokeRegistries(pendingRegistries, registries);
+    for (const { resolve } of opening.values()) resolve(false);
+    opening.clear();
     // The panes themselves are left open: only the registries were the agent's.
     // Chained, so a later open also waits for a process an earlier one stopped.
     if (pending) stopping = Promise.all([stopping, pending.then(liveProc => liveProc && stopAgent(liveProc))]);
@@ -1277,6 +1281,9 @@ export function connect(window) {
             }
             for (const one of Array.isArray(items) ? items : [item]) learnItem(one);
           }
+          // What was said before, for a task this host opens by itself. The
+          // shell gets it when it opens the task.
+          if (parsed.method === "session/update" && opening.has(parsed.params?.sessionId)) return;
           if (parsed.method === "_skink/words") {
             void sendWords(parsed, procRef);
             return;
@@ -1313,6 +1320,9 @@ export function connect(window) {
             // session/load's reply carries no sessionId; it's already known
             // from the request that started this registry.
             const sessionId = record.method === "session/load" ? record.knownSessionId : parsed.result?.sessionId;
+            const opened = opening.get(sessionId);
+            const mine = opened?.id === parsed.id;
+            if (mine) opening.delete(sessionId);
             if (!parsed.error && typeof sessionId === "string") {
               if (record.method === "session/new") fresh.add(sessionId);
               record.sessionId = sessionId;
@@ -1322,6 +1332,10 @@ export function connect(window) {
               offerTools(sessionId);
             } else {
               SkinkPagesServer.revoke(record.token);
+            }
+            if (mine) {
+              opened.resolve(!parsed.error);
+              return;
             }
           }
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
@@ -1574,13 +1588,28 @@ export function connect(window) {
   // Something typed in another client of this agent, such as a phone. It goes
   // the way of a message typed here, by the same rules. The agent checks that
   // these are the client's own words, unchanged.
-  let lastWords = 0;
+  let lastWords = 0, lastOpened = 0;
+  function openByItself(session, liveProc) {
+    if (!opening.has(session)) {
+      const id = "open-" + ++lastOpened;
+      const { promise, resolve } = Promise.withResolvers();
+      opening.set(session, { id, promise, resolve });
+      const params = { sessionId: session, cwd: paths().cwd, mcpServers: startSession(id, "session/load", session) };
+      liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "session/load", params }) + "\n").catch(() => resolve(false));
+    }
+    return opening.get(session).promise;
+  }
+
   async function sendWords({ id, params }, liveProc) {
     try {
       const { sessionId, prompt } = asObject(params);
       check(typeof id === "string" && typeof sessionId === "string" && Array.isArray(prompt));
       // Its page and its tools are this window's, so it has to be open here.
-      if (!registries.has(sessionId)) return refuseWords(liveProc, id, "Not sent. Open this task on your computer first.");
+      // Without several tasks, opening it would close the one on show.
+      if (!registries.has(sessionId) && !(several && await openByItself(sessionId, liveProc))) {
+        return refuseWords(liveProc, id, "Not sent. Open this task on your computer first.");
+      }
+      check(proc === liveProc);
       await sendPrompt("elsewhere-" + ++lastWords, { sessionId, prompt, _meta: { skinkTyped: true, skinkWords: id } }, id);
     } catch {
       refuseWords(liveProc, id);
@@ -1764,7 +1793,12 @@ export function connect(window) {
     }
     const removes = msg.method === "skink/items" && params.action === "remove";
     const opens = msg.method === "session/new" || msg.method === "session/load";
-    if (opens) {
+    // Opened here while it answers another client: that turn goes on with the
+    // pages it has.
+    const going = msg.method === "session/load" && turns.get(params.sessionId)?.sent && registries.get(params.sessionId);
+    if (going) {
+      params.mcpServers = going.servers;
+    } else if (opens) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
     if (removes) {

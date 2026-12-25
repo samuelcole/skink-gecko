@@ -6289,6 +6289,55 @@ class UINext(unittest.TestCase):
         self.assertFalse(shows("Not here"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_words_from_another_client_open_their_task(self):
+        """With several tasks on, one that hasn't been opened since Skink
+        started takes words from another client, with a page of its own. Opened
+        here in the middle of that, it shows what was said once, and goes on
+        with its page."""
+        web = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("slow", "after"):
+            (web / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        site = self.pages_server(web)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="skink-", dir="/tmp")))
+        address, key = folder / "run/agent", "k" * 40
+        env = {"SKINK_SHARE_SOCKET": str(address), "SKINK_TEST_SHARE_KEY": key}
+        m = self.run_app(ui_next=True, scripted_model=True, extra_env=env, extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        said = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')]"
+            ".filter(e => e.textContent.includes(arguments[0])).length", [text])
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        self.run_item(m, "Water the fern")
+        self.wait(idle, "the first answer", timeout=30)
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True, extra_env=env)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        call, types = self.other_client(address)
+        self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
+        ((task,),) = [[one["sessionId"] for one in call("session/list")["result"]["sessions"]]]
+
+        ended = []
+        opens = [dict(name="pages__webpane_open", arguments=dict(url=f"{site}/{name}.html")) for name in ("slow", "after")]
+        words = f"Look at {site}/slow.html and {site}/after.html CALL " + json.dumps(opens)
+        typing = threading.Thread(target=lambda: ended.append(types(task, words)), daemon=True)
+        typing.start()
+        self.wait(lambda: self.slow_requests or ended, "its page to be asked for", 30)
+        self.assertEqual(ended, [], "it ended without its page")
+
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: said("Look at") == 1, "the words to show here", 30)
+        self.slow.set()
+        typing.join(60)
+        self.assertEqual(len(ended), 1, "it never ended")
+        self.assertIn("result", ended[0])
+        self.assertIn("/after.html", self.requests, "it lost its page when it was opened here")
+        self.wait(idle, "it to be ready for more", 30)
+        self.assertEqual((said("Water the fern"), said("Look at")), (1, 1))
+        self.assertIn("result", types(task, "And the ivy"))
+        self.wait(lambda: said("And the ivy") == 1 and idle(), "the next words", 30)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""
