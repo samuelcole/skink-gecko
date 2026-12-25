@@ -386,7 +386,7 @@ function Turn({ turn, doing, waitingOn, onLink, onPoint }: {
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {turnPassages(turn).map((passage, index) => <Quote key={index} passage={passage} onPoint={onPoint} />)}
+      {turnPassages(turn).map(passage => <Quote key={JSON.stringify([passage.text, passage.site, passage.url])} passage={passage} onPoint={onPoint} />)}
       {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} asking={waitingOn} />}
     </li>
   );

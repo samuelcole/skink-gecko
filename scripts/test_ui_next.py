@@ -6331,6 +6331,17 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         self.screenshot(m, f"{self._testMethodName}-390-page")
         back("the words, in a narrow window")
+        # With nothing to see on the page, the conversation stays up.
+        self.ui_in_pane(m, tab(), "document.getElementById('words').textContent = 'removed'")
+        self.real_click(m, "[data-testid=bar]")
+        time.sleep(0.6)
+        self.click_passage(m)
+        self.wait(lambda: self.passages(m)[0][1] == "No longer on the page", "that they're gone")
+        time.sleep(0.6)
+        self.assertTrue(m.execute_script("""
+            const {left, top, width} = document.querySelector("[data-testid=quote]").getBoundingClientRect();
+            return !!document.elementFromPoint(left + width / 2, top + 4)?.closest("[data-testid=quote]");
+        """), "the page came up with nothing to see on it")
 
     def test_a_passage_that_cant_be_shown_says_so(self):
         """Gone, there twice, on a page that doesn't open or leads elsewhere, or
@@ -6431,13 +6442,30 @@ class UINext(unittest.TestCase):
         self.assertEqual([self.showing(m), self.marked(m)], [other, "Nothing like the first one"], "the earlier click went on")
         self.assertEqual([site for _, site in self.passages(m)], ["127.0.0.1"] * 2, "a click that was replaced isn't a problem")
 
+        # While Skink is still answering, the page becomes the person's, and it can't take it back.
+        used = self.data_root / "used"
+        used.unlink()
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps(
+            [["webpane_open", {"url": other}], ["turn", ""], ["webpane_open", {"url": base + "/woods.html"}]]) + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "turn").exists(), "Skink to be in the middle of an answer")
+        self.click_passage(m, 0)
+        self.wait(lambda: self.marked(m) == self.WOODS, "the words, while Skink answers")
+        (self.data_root / "turn").unlink()
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == 3, "the rest of the answer")
+        self.assertTrue(json.loads(used.read_text().splitlines()[-1])["failed"], "Skink opened a page over the person's")
+        self.assertEqual(self.showing(m), slow)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the answer to end")
+
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}]])
         start()
         self.run_item(m, "say something else")
         self.slow.set()
         time.sleep(1)
         self.open_row(m, next(row["name"] for row in self.rows(m) if row["name"].startswith("use ")))
         self.wait(lambda: self.passages(m), "the first task again")
-        self.assertNotEqual(self.marked(m), self.WOODS, "a task that was left went on to its passage")
+        self.wait(lambda: self.showing(m) is not None, "its page")
+        self.assertEqual(self.showing(m), other, "a task that was left went on to its passage")
         self.assertEqual([site for _, site in self.passages(m)], ["127.0.0.1"] * 2)
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")

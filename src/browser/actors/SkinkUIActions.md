@@ -52,10 +52,10 @@ still rejects with `"<action>" is not available in the new UI yet`.
 Here `pane.point` is a click on a passage under an answer, and its `target` is
 `{text, url?, site?}`. If the task's page is the passage's (the same address
 without "?" and "#", or the same site when it has no `url`), the words are marked
-there. Otherwise `url` is opened in the task's own pane first. Nothing is marked,
-and the last mark stays, unless all the words are there (`"notFound"`) and it's
-clear which are meant (`"many"`). A page that doesn't open, or leads to another
-site, is `"cantOpen"`. A later click in the task, or leaving the task, ends one
+there. Otherwise `url` is opened in the task's own pane first. It answers
+`"notFound"` if the words aren't all there, `"many"` if they're there more than
+once, and `"cantOpen"` if there's no `url` to open, the page doesn't open or it
+leads to another site. Then nothing new is marked, and the last mark stays. A later click in the task, or leaving the task, ends one
 that's still loading with `"stale"`. The person asked for it, so it needs no
 agent and no question, and the page is theirs afterwards, as after any click in it.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
