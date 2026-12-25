@@ -109,6 +109,7 @@ class Release(harness.UINext):
     def test_memory_from_github(self):
         """The app as it was signed gets its memory from its own release,
         remembers something, and says so."""
+        self.require_model()
         self.app_src = self.newer
         m = self.run_app(None, model=True, extra_prefs=ONLINE)
         self.wait_agent_ready(m)
@@ -129,6 +130,8 @@ if __name__ == "__main__":
     if len(args) < 3 or not output or not harness.MAC or any(not a.startswith("Release.test_") for a in args[2:]):
         sys.exit(__doc__)
     Release.older, Release.newer = (Path(p).resolve() for p in args[:2])
+    if any(app.name != harness.APP_NAME for app in (Release.older, Release.newer)):
+        sys.exit(f"both apps must be called {harness.APP_NAME}, as in Skink-Gecko.zip")
     if not model and any("memory" in name for name in args[2:]):
         sys.exit("the memory check needs --model PATH")
     if update.build_of(Release.older) >= update.build_of(Release.newer):

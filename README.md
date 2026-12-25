@@ -37,7 +37,7 @@ With Otari or ChatGPT, your questions, the pages Skink reads for you and what it
 
 ### Memory
 
-Skink remembers what you tell it, whichever AI you use. There's no switch. Memory downloads by itself once you've chosen an AI, and a line under your tasks says whether it's downloading, starting or on. To make Skink forget something, tell it to. Nothing is deleted then: what you said last counts.
+Skink remembers what you tell it, whichever AI you use. There's no switch. Memory downloads by itself once you've chosen an AI, and a line under your tasks says whether it's downloading, starting, on, or couldn't start. To make Skink forget something, tell it to. Nothing is deleted then: what you said last counts.
 
 ### Settings
 
