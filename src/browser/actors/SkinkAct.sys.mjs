@@ -59,8 +59,16 @@ export function alwaysAsks(el, key) {
 }
 
 // Without marks that nobody sees, or that turn the words around them, and
-// without the letters icon fonts draw their pictures with.
-const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
+// without the letters icon fonts draw their pictures with. In one Unicode
+// form, so an accent stored as a letter and one stored apart still match.
+// \p{Default_Ignorable_Code_Point} covers most of what leaves nothing to see
+// (joiners, selectors, Hangul fillers); a blank braille cell isn't in it.
+const clean = text => plain(text ?? "").normalize("NFC")
+  .replace(/[\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u2800]/gu, "").replace(/\s+/g, " ").trim();
+// What Firefox shows for an entry, never just the label attribute: that stays
+// empty on screen only when it's absent, not when it's there but blank.
+// (`renderedLabel` is chrome-only; a plain object in a test has none.)
+const labelOf = option => option.renderedLabel ?? option.label;
 // Cut where it has to be, and it shows.
 const cut = (text, most) => text.length > most ? text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
@@ -171,8 +179,14 @@ export function describe(el, service, hidden) {
     if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   }
   const open = openList(el);
-  return { role: open ? (open === el ? "listbox" : "option") : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
-    secret: !!secretField(open ?? target),
+  const list = open ?? (el.localName === "select" ? el : null);
+  // Whether this is a list is said from the element itself: a page's own role
+  // never hides it, which matters for a closed one, whose AX role it could set.
+  // `select` says the role came from a real <select>, never from a page's own
+  // role on something else: a div with role="listbox" still reads "listbox",
+  // but choose() can't act on it, so the agent must tell the two apart.
+  return { role: open ? (open === el ? "listbox" : "option") : list ? "combobox" : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
+    secret: !!secretField(list ?? target), select: !!list,
     ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
@@ -212,7 +226,7 @@ export function emptyBeside(el, hidden) {
 export function holds(el, name, hidden) {
   if (name || !["input", "select", "textarea"].includes(el?.localName) || secretField(el)) return "";
   if (el.localName === "input" && !TEXT_TYPES.has(el.type) && !TIME_TYPES.has(el.type)) return "";
-  const value = (el.localName === "select" ? el.selectedOptions[0]?.label : el.value) ?? "";
+  const value = (el.localName === "select" ? (el.selectedOptions[0] ? labelOf(el.selectedOptions[0]) : undefined) : el.value) ?? "";
   return cardNumber(value) ? "" : cut(clean(conceal(value, hidden, hidden.all)), 40);
 }
 
@@ -227,13 +241,19 @@ export function beside(el, hidden) {
   return words;
 }
 
-// An entry's name in a list, as people read it.
-const entry = label => cut(clean(label), 120);
+// An entry's name in a list, as people read it. Never cut: a name too long to
+// show in full is left to the person, by the caller.
+const entry = label => clean(label);
 // The same without the marks that skink-agent takes out of a page's words, so
 // that a name the AI was given still finds its entry. ' and \u2019 are one name.
 const MARKS = /["'[\]\u2018-\u201f\uff02\uff3b\uff3d]/gu;
-const key = label => cut(clean(clean(label).replace(MARKS, "")), 120);
-const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden);
+const key = label => clean(clean(label).replace(MARKS, ""));
+// What the page draws with no box at all is never offered or chosen, whether
+// that's the hidden attribute or its own display: none.
+const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden ||
+  option.ownerDocument?.defaultView?.getComputedStyle(option).display === "none");
+// The entry's own optgroup, by its label, or "" with none.
+const groupOf = option => option.parentNode?.localName === "optgroup" ? option.parentNode.label : "";
 
 /** The one entry with this name, or why there's none. One that can't be chosen
  * still counts when it shares its name: nobody could tell which was meant. */
@@ -241,10 +261,10 @@ export function entryNamed(list, name) {
   const wanted = typeof name === "string" ? key(name) : "";
   if (!wanted) return { reason: "no_entry" };
   const options = [...list.options];
-  const index = options.findIndex(option => key(option.label) === wanted);
+  const index = options.findIndex(option => key(labelOf(option)) === wanted);
   if (index < 0) return { reason: "no_entry" };
-  const option = entry(options[index].label);
-  if (options.some((other, i) => i !== index && (key(other.label) === wanted || entry(other.label) === option))) return { reason: "same_name" };
+  const option = entry(labelOf(options[index]));
+  if (options.some((other, i) => i !== index && (key(labelOf(other)) === wanted || entry(labelOf(other)) === option))) return { reason: "same_name" };
   return barred(options[index]) ? { reason: "no_entry" } : { index, option };
 }
 
@@ -253,8 +273,7 @@ export function entryNamed(list, name) {
  * page can do what it likes with any choice. (cyrb53) */
 export function listPrint(list) {
   let a = 0xdeadbeef, b = 0x41c6ce57;
-  const all = JSON.stringify([...list.options].map(option => [option.label, option.value, barred(option),
-    option.parentNode?.localName === "optgroup" ? option.parentNode.label : null]));
+  const all = JSON.stringify([...list.options].map(option => [labelOf(option), option.value, barred(option), groupOf(option) || null]));
   for (let i = 0; i < all.length; i++) {
     const code = all.charCodeAt(i);
     a = Math.imul(a ^ code, 2654435761);
@@ -278,12 +297,12 @@ export function choice(el, name, hidden) {
   if (reason === "no_entry") {
     const wanted = typeof name === "string" ? key(name).toLowerCase() : "";
     const near = one => !!wanted && (one.toLowerCase().includes(wanted) || wanted.includes(one.toLowerCase()));
-    const names = [...list.options].filter(one => !barred(one) && !cardNumber(one.label)).map(one => key(shown(one.label))).filter(Boolean);
+    const names = [...list.options].filter(one => !barred(one) && !cardNumber(labelOf(one))).map(one => key(shown(labelOf(one)))).filter(Boolean);
     return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
   }
   if (reason) return { reason };
   if (index === list.selectedIndex) return { reason: "already" };
-  return { option: entry(shown(option)), list: listPrint(list) };
+  return { option: entry(shown(option)), group: entry(shown(groupOf(list.options[index]))), list: listPrint(list) };
 }
 
 /** What each of these is now. null for any that can't be used. Changes nothing.
@@ -344,9 +363,11 @@ export function choose(list, name) {
   if (index === undefined) return "changed";
   const win = list.ownerDocument.defaultView;
   select(list, index);
-  // A page that goes away, or draws the list again, took the choice.
-  if (!list.isConnected || list.ownerDocument.defaultView !== win) return "";
-  return entry(list.options[list.selectedIndex]?.label) === option ? "" : "unconfirmed";
+  // The page may have taken the list away, or drawn it again, while handling
+  // the choice: it may or may not have done something, never a plain yes.
+  if (!list.isConnected || list.ownerDocument.defaultView !== win) return "unconfirmed";
+  const chosen = list.options[list.selectedIndex];
+  return chosen && entry(labelOf(chosen)) === option ? "" : "unconfirmed";
 }
 
 /** Moves a list to its next or previous choice that can be chosen. A real arrow key

@@ -43,6 +43,15 @@ test("choosing names the entry and its list", () => {
   assert.deepEqual([text(what), text(where)], ["Choose “Portugal”", "in “Country”, under “Address”"]);
 });
 
+test("an entry's own optgroup is named beside it, after the verb", () => {
+  const choose = (page = {}) => step({ do: "choose", option: "Today" }, { role: "combobox", name: "Country", under: "", group: "Cancel my order", ...page });
+  assert.equal(text(sentence(read(choose()))), "Skink wants to choose “Today” under “Cancel my order” in “Country” on fellside.example.");
+  const { what } = listed(read(choose()).steps[0]);
+  assert.equal(text(what), "Choose “Today” under “Cancel my order”");
+  // Nothing is said about a group when the entry doesn't have one.
+  assert.equal(text(sentence(read(choose({ group: "" })))), "Skink wants to choose “Today” in “Country” on fellside.example.");
+});
+
 test("nothing is said about what it's under when the page has no word for it", () => {
   assert.equal(text(sentence(read(step({}, { under: "" })))), "Skink wants to press “Wide” on fellside.example.");
   const { where } = listed(read(step({ do: "press", key: "Enter" }, { name: "Search", under: "" })).steps[0]);
