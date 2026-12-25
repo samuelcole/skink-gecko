@@ -213,7 +213,7 @@ test("tasks added faster than they're saved are all on the list, in order, and e
   await settle();
   assert.deepEqual(items.map(item => item.text), ["a", "b", "c"]);
   assert.equal(list.getSnapshot().open, "i3");
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2", "i3"]]);
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], [["i1"], ["i2", "i3"]]);
   for (let n = 0; n < 3; n++) {
     finish("done");
     await settle();
@@ -231,7 +231,7 @@ test("tasks added together open and start in the order they were typed, whicheve
   await Promise.all([list.ask("a"), list.ask("b"), list.ask("c")]);
   assert.deepEqual(order, ["i1", "i2", "i3"]);
   assert.equal(list.getSnapshot().open, "i3");
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2", "i3"]]);
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], [["i1"], ["i2", "i3"]]);
 });
 
 for (const kind of ["typed", "suggested"]) {
