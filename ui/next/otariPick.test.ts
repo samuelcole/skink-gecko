@@ -59,6 +59,12 @@ test("of several offerings, only one that's marked and allowed will do", () => {
     offering("nebius:zai-org/GLM-5.3", true)] }), "nebius:zai-org/GLM-5.3");
 });
 
+test("Ergo is only taken where it stays in the US, and only if that's marked", () => {
+  const ergo = (us: boolean) => ({ id: "amazon/ergo-1.0", offerings: [offering("bedrock:global.amazon.ergo-1.0", true), offering("bedrock:us.amazon.ergo-1.0", us)] });
+  assert.equal(pickOffering(ergo(true)), "bedrock:us.amazon.ergo-1.0");
+  assert.equal(pickOffering(ergo(false)), null);
+});
+
 test("anything unclear counts as keeping data", () => {
   for (const zero of [undefined, null, "true", 1, []]) assert.equal(pickOffering({ offerings: [offering("mistral:x", zero)] }), null);
   const odd = [null, 3, { zero_data_retention: true }, { ...offering("mistral:x", true), selector: LARGE },

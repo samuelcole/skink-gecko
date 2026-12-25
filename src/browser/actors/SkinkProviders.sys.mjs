@@ -125,13 +125,17 @@ export async function checkMovedSignIn(win, api) {
 // with any change to the order.
 const PREFERRED = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
 const PICK_VERSION = 1;
+// Where one provider offers a model in several ways, the only one Skink takes.
+// Bedrock's other name for this one lets any AWS region in the world have it.
+const EXACT = { "amazon/ergo-1.0": "bedrock:us.amazon.ergo-1.0" };
 
 // The name to ask for in a model's catalog entry, or null when none will do.
 // It's the exact name of one provider's offering, which Otari never swaps for
 // another; with the model's plain name, it may use any provider. Only an
 // offering marked as zero retention counts.
 export function pickOffering(entry) {
-  const offering = entry.offerings.find(o => o?.zero_data_retention === true && o.provider_filtered !== true &&
+  const exact = EXACT[entry.id];
+  const offering = entry.offerings.find(o => o?.zero_data_retention === true && o.provider_filtered !== true && (!exact || o.selector === exact) &&
     typeof o.provider === "string" && o.provider &&
     typeof o.selector === "string" && /^[!-~]{1,256}$/.test(o.selector) && o.selector.startsWith(o.provider + ":"));
   return offering?.selector ?? null;
