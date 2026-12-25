@@ -59,6 +59,8 @@ The to-do list, with a scripted agent, needs no model either:
 - test_asking_to_notify_without_a_click: the page is told no, rather than
   left waiting.
 - test_saving_a_password: signing in offers to save the password.
+- test_no_answer_is_not_a_no: an AI is told whether the person said no or never
+  answered. Waits the full 90 seconds.
 - test_a_question_does_not_interrupt_typing: a permission request leaves a
   half-typed item alone, half-written replies and refused edits keep their
   text, and the keyboard is never left nowhere. There's no back button, so
@@ -14053,6 +14055,70 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(last), 1, "an old look was sent again")
         self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
         self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
+
+    def test_no_answer_is_not_a_no(self):
+        """Someone who was away hasn't refused. The AI is told which it was, and
+        nothing is pressed either way."""
+        pressed = []
+
+        class Shelf(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/pressed":
+                    pressed.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><title>Shelf</title><h1>Ferns</h1><button onclick=\"fetch('/pressed')\">Keep this fern</button>")
+
+        site = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shelf))
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.shutdown)
+
+        def press(messages):
+            ref = re.findall(r'"Keep this fern".*\[ref=(e\d+)\]', json.dumps([m["content"] for m in messages if m["role"] == "tool"], ensure_ascii=False).replace('\\"', '"'))
+            return ("webpane_act", {"actions": [dict(ref=ref[-1] if ref else "e1", do="click", why="You asked", happens="It is kept", effect="none")]})
+
+        server = self.stand_in(Scripted)
+        server.script = [f"http://127.0.0.1:{site.server_port}/", ("webpane_snapshot", {}), press, "First is over.",
+                         ("webpane_snapshot", {}), press, "Second is over."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        asks = lambda: js("return document.querySelector('[data-testid=permission-deny]')?.disabled === false")
+        left = lambda: [text for text in js("return [...document.querySelectorAll('[data-testid=tool-call]')].map(step => step.textContent)") if "Keep this fern" in text]
+        said = lambda: js("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText")
+
+        def told():
+            sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+            return [m["content"] for m in sent[-1] if m["role"] == "tool"][-1]
+
+        self.run_item(m, f"Keep the fern on http://127.0.0.1:{site.server_port}/")
+        self.wait(asks, "the question", timeout=60)
+        began = time.monotonic()
+        self.wait(lambda: said() == "First is over.", "the question to run out", timeout=150)
+        self.assertGreater(time.monotonic() - began, 80, "it has to be given time to answer")
+        self.assertFalse(asks(), "the question is still there")
+        self.screenshot(m, f"{self._testMethodName}-unanswered")
+        with self.subTest("nobody answered"):
+            self.assertIn("They didn't say no.", told())
+            self.assertNotIn("Denied", told())
+            self.assertEqual(left(), ["Left “Keep this fern” alone"])
+
+        self.real_type(m, "[data-testid=composer-input]", "Keep it now." + Keys.ENTER)
+        self.wait(asks, "the question again", timeout=60)
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: said() == "Second is over.", "the refusal", timeout=60)
+        self.screenshot(m, f"{self._testMethodName}-refused")
+        self.assertIn("Denied. Do not retry.", told())
+        self.assertEqual(left(), ["Left “Keep this fern” alone"] * 2)
+        self.assertEqual(pressed, [])
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
