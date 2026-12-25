@@ -6237,6 +6237,14 @@ class UINext(unittest.TestCase):
 
         return call, lambda session, text: call("session/prompt", sessionId=session, prompt=[dict(type="text", text=text)])
 
+    def answered(self, m):
+        """Skink has answered what was said last, and is ready for more. A task
+        that was just added says "idle" too, before anything has started."""
+        return m.execute_script("""
+            const last = [...document.querySelectorAll("[data-testid=turn]")].at(-1);
+            return document.querySelector("[data-testid=task-status]")?.dataset.status === "idle" &&
+              !!last?.querySelector("[data-testid=turn-question]") && !!last.querySelector("[data-testid=turn-text]")""")
+
     def follow(self, call, session):
         """Opens a task in another client, which it does before it writes to it."""
         self.assertIn("result", call("session/load", sessionId=session))
@@ -6338,7 +6346,7 @@ class UINext(unittest.TestCase):
         first = self.proc
         self.addCleanup(lambda: self.proc is first and first.poll() is None and self.screenshot(m, self._testMethodName))
         self.wait_agent_ready(m)
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        idle = lambda: self.answered(m)
         self.run_item(m, "Water the fern")
         self.wait(idle, "the first answer", timeout=30)
         self.assertIsNone(self.phone_ask(port, "/hello"), "a port was open before a phone was added")
@@ -6515,7 +6523,7 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         shows = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')]"
             ".filter(e => e.textContent.includes(arguments[0])).length", [text]) == 1
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        idle = lambda: self.answered(m)
 
         call, types = self.other_client(address)
         sessions = lambda: {one["sessionId"] for one in call("session/list")["result"]["sessions"]}
@@ -6561,7 +6569,7 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         said = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')]"
             ".filter(e => e.textContent.includes(arguments[0])).length", [text])
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        idle = lambda: self.answered(m)
         self.run_item(m, "Water the fern")
         self.wait(idle, "the first answer", timeout=30)
 
@@ -6600,7 +6608,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, scripted_model=True, extra_env=env, extra_prefs={"skink.tasks.several": True})
         self.wait_agent_ready(m)
         said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].map(e => e.textContent.trim())")
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        idle = lambda: self.answered(m)
         names = [f"Water plant {n}" for n in range(6)]
         for name in names:
             self.run_item(m, name)
