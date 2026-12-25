@@ -210,8 +210,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [agent, setAgent] = useState<Agent | null>(null);
   const [link, setLink] = useState<string | null>(null);
   // Carries the tool's input and page, which TaskView leaves out.
-  const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
-  const [shareAsked, setShareAsked] = useState<ShareAsked | null>(null);
+  // The last one of each session.
+  const [permissionRequests, setPermissionRequests] = useState<Record<string, PermissionRequest>>({});
+  const [shareAsked, setShareAsked] = useState<ShareAsked[]>([]);
 
   useEffect(() => {
     let list: TaskList | undefined;
@@ -219,17 +220,18 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     let shown = false;
     // A question waits only so long, so show it unless the person is
     // in the middle of something else.
-    const showQuestion = () => {
+    const showQuestion = (session: string) => {
       const state = list?.getSnapshot();
       const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
       const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
-      const asks = state?.running.find(id => itemOf(state, id)?.status === "waiting") ?? state?.running[0];
+      const asks = state?.running.find(id => itemOf(state, id)?.sessionId === session) ?? state?.running[0];
       if (asks !== undefined && state!.open === null && !typing) void list!.show(asks);
     };
     const stopAsked = wire.providers.onShareQuestion(asked => {
       setShareAsked(asked);
-      list?.asks(asked?.session ?? null);
-      if (asked) showQuestion();
+      list?.asks(asked.map(({ session }) => session));
+      const last = asked.at(-1);
+      if (last) showQuestion(last.session);
     });
     const handle = boot(wire, {
       onPhase(nextPhase, message, help) {
@@ -248,9 +250,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // The agent they were handed to is gone: their text goes back in the box.
         if (nextPhase === "closed" || nextPhase === "unavailable") for (const held of heldRef.current.splice(0)) held.giveUp();
       },
-      onReady(client, model, channel) {
+      onReady(client, model, channel, severalTasks) {
         list = new TaskList(client, cwd, model.state,
           async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), typedRef.current, -channel);
+        list.severalTasks = severalTasks;
         listRef.current = list;
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);
@@ -291,8 +294,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setMissing(model.reason === "model_missing");
       },
       onPermissionRequest(request) {
-        setPermissionRequest(request);
-        showQuestion();
+        setPermissionRequests(others => ({ ...others, [request.sessionId]: request }));
+        showQuestion(request.sessionId);
       },
       onIncomingLink(url) {
         setLink(url);
@@ -301,7 +304,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     });
     const dispose = () => {
       stopAsked();
-      setShareAsked(null);
+      setShareAsked([]);
       handle.dispose();
       list?.dispose();
       listRef.current = undefined;
@@ -315,7 +318,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   // Asked each time, since the next list takes them without a render here.
   const held = useCallback(() => unsentIn(heldRef.current), []);
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, link, permissionRequests, shareAsked, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -1456,8 +1459,7 @@ function Conversation({
   disabled,
   draft,
   setDraft,
-  permissionRequest,
-  setPermissionRequest,
+  permissionRequests,
   shareAsked,
 }: {
   item: Item;
@@ -1466,9 +1468,8 @@ function Conversation({
   disabled: boolean;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  permissionRequest: PermissionRequest | null;
-  setPermissionRequest: (request: PermissionRequest | null) => void;
-  shareAsked: ShareAsked | null;
+  permissionRequests: Record<string, PermissionRequest>;
+  shareAsked: ShareAsked[];
 }) {
   const { wire, client, list } = agent;
   const id = item.identifier;
@@ -1488,12 +1489,6 @@ function Conversation({
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
   const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, view) || taskStatusMessage(view.status);
-
-  useEffect(() => {
-    if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
-      setPermissionRequest(null);
-    }
-  }, [permissionRequest, view.waiting, item.sessionId, setPermissionRequest]);
 
   // In a narrow window with a page, this is a bar under the page until you
   // open it. It starts open when Skink brought the page to answer you: the
@@ -1588,7 +1583,7 @@ function Conversation({
     }
   }, [disabled, unstarted, narrow]);
 
-  const share = shareAsked?.session === item.sessionId ? shareAsked : null;
+  const share = shareAsked.find(({ session }) => session === item.sessionId);
   const answerShare = (yes: boolean) => {
     if (share) void wire.providers.answerShare(share.id, yes).catch(() => {});
   };
@@ -1643,7 +1638,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={state.asking?.id !== id && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking?.id === id && view.turns.length <= state.asking.turns ? state.asking.text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <Transcript view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
@@ -1655,7 +1650,7 @@ function Conversation({
             </p>
             {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
           </div>
-          {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} shown={!away} />}
+          {!disabled && <PermissionPrompt view={view} request={(item.sessionId && permissionRequests[item.sessionId]) || null} client={client} shown={!away} />}
           {!disabled && share && (
             <ShareQuestion
               asked={share}
@@ -1708,7 +1703,7 @@ const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-  runErrors: {}, asking: null,
+  runErrors: {}, asking: {},
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
@@ -1751,8 +1746,7 @@ function ListScreen({
   disabled,
   draft,
   setDraft,
-  permissionRequest,
-  setPermissionRequest,
+  permissionRequests,
   shareAsked,
   hostWire,
   memoryAbout,
@@ -1769,9 +1763,8 @@ function ListScreen({
   disabled: boolean;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  permissionRequest: PermissionRequest | null;
-  setPermissionRequest: (request: PermissionRequest | null) => void;
-  shareAsked: ShareAsked | null;
+  permissionRequests: Record<string, PermissionRequest>;
+  shareAsked: ShareAsked[];
   /** The chrome-host connection, for the memory row: it reads straight off
    * the host, so it has something to say even before any agent connects. */
   hostWire: SkinkWireClient;
@@ -2096,8 +2089,7 @@ function ListScreen({
                   return { ...all, [id]: typeof next === "function" ? next(all[id] ?? "") : next };
                 })
               }
-              permissionRequest={permissionRequest}
-              setPermissionRequest={setPermissionRequest}
+              permissionRequests={permissionRequests}
               shareAsked={shareAsked}
             />
           </div>,
@@ -2217,7 +2209,7 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, helps, agent, choice, settings, model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
+  const { phase, phaseMessageText, helps, agent, choice, settings, model, link, permissionRequests, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
   const signIn = helps !== "tryAgain" && helps;
@@ -2314,8 +2306,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             disabled={!ready}
             draft={draft}
             setDraft={setDraft}
-            permissionRequest={permissionRequest}
-            setPermissionRequest={setPermissionRequest}
+            permissionRequests={permissionRequests}
             shareAsked={shareAsked}
             hostWire={wire}
             memoryAbout={`${phase} ${model} ${choosing.working}`}

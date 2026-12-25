@@ -10757,7 +10757,7 @@ class UINext(unittest.TestCase):
             const test = window.onlineTest = {host: connect(window), results: {}, replies: {}, events: []};
             test.host.subscribe(event => {
               test.events.push(event.type);
-              if (event.pane === "shareQuestion") test.asked = event.args[0];
+              if (event.pane === "shareQuestion") test.asked = event.args[0][0] ?? null;
               if (event.type !== "message") return;
               const message = JSON.parse(event.text);
               if (!message.method) test.replies[message.id] = message;

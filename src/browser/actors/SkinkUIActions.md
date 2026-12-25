@@ -152,12 +152,15 @@ window only shows the question, and never as a system dialog. There are two:
   no request is made. `startAgent` refuses an online provider without the
   grant that the yes gives. A yes in the old UI doesn't count.
 - Before a conversation goes to another provider, the host pushes
-  `shareQuestion` (`{id, session, provider}`) and waits. The window shows it
+  `shareQuestion` with every question that's open (`{id, session, provider}`,
+  at most one for each conversation) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
   `true` with the open question's own `id` is a yes. `session/cancel`,
   `chooseProvider` and `settings.signOut` (as soon as they're asked for, even if
   they then fail), `close`, another question and the window closing are all a no. For a reply written instead, the window sends
-  the no. The host pushes `shareQuestion` with `null` once it's over. After the
+  the no. The host pushes the list again once it's over. With
+  `skink.tasks.several` on, `session/cancel` and another question end only the
+  one in their own conversation. After the
   yes, the sign-in is checked again, and so is the provider's own yes if it
   had one when the question came. A choice made after
   that counts from the next message. A message that never reached the agent is
@@ -240,7 +243,7 @@ returns `null`/throws if no pane is attached.
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
-| `answerShare` | `id`, `yes` | nothing | The answer to the open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
+| `answerShare` | `id`, `yes` | nothing | The answer to an open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
 | `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
 | `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
@@ -372,7 +375,7 @@ is `{channel, type, text}`.
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
-| `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
+| `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over. New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

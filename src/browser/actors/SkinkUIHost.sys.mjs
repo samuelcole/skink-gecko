@@ -338,14 +338,13 @@ export function connect(window) {
   // still scrubbed from agent output after the registry that issued it is
   // gone.
   const tokens = new Set();
-  let registry = null; // the pages registry bound to the live session, once known
-  let pendingRegistry = null; // created for an outgoing session/new or session/load, before its reply
-  // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
-  // so a permission request also carries the page's real address. The agent
-  // asks before every call. callPageTool() refuses one unless the last
-  // question about that name was for this document and this offer.
-  const pageTools = new Map();
-  const askedFor = new Map(); // tool name -> its pageTools entry when it was last asked about
+  // Whether several tasks can be at work at once, each on its own page. The
+  // agent is told when it starts.
+  const several = Services.prefs.getBoolPref("skink.tasks.several", false);
+  // The pages registry of each session that was created or loaded here: only
+  // the last one, unless several can be at work.
+  const registries = new Map();
+  const pendingRegistries = new Map(); // by request id: for a session/new or session/load, before its reply
 
   // Outlines what an open question is about on its own task's page, if that's
   // the one on show. With no refs, takes the outlines away.
@@ -368,11 +367,25 @@ export function connect(window) {
     }
   }
 
-  function revokeRegistryRecord(record) {
-    if (record) SkinkPagesServer.revoke(record.token);
+  function revokeRegistries(...maps) {
+    for (const map of maps) {
+      for (const { token } of map.values()) SkinkPagesServer.revoke(token);
+      map.clear();
+    }
   }
 
-  function computeTools(pane) {
+  // The agent's name for a page tool folds "a-b.com" and "a.b.com" together,
+  // so a permission request also carries the page's real address. The agent
+  // asks before every call. callPageTool() refuses one unless the last question
+  // its own task asked about that name was for this document and this offer.
+  // `pageTools` has what's behind each name, and `askedFor` its entry there
+  // when it was last asked about.
+  function offerTools(session) {
+    const record = registries.get(session);
+    if (record) record.update(computeTools(panes.get(session), record.pageTools));
+  }
+
+  function computeTools(pane, pageTools) {
     const tools = searchServers().length ? [...BASE_TOOLS, WEB_SEARCH] : [...BASE_TOOLS];
     const browser = pane?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) return tools;
@@ -560,8 +573,7 @@ export function connect(window) {
         }
       },
       report() {
-        // Only the live session's own page has tools to offer it.
-        if (registry && registry.sessionId === pane.task) registry.update(computeTools(pane));
+        offerTools(pane.task);
       },
       event(type) {
         if (type === "closed") {
@@ -776,6 +788,8 @@ export function connect(window) {
     const taken = inUse(session, origin);
     if (taken) return taken;
     if (signal.aborted || turns.get(session)?.stopping) return { text: "Stopped", isError: true };
+    // With several at work, only on the page that's on show.
+    if (several && window.skinkPaneHost?.selected() !== pane.browser) return result(false, "hidden");
     // Its parts describe the page before this step.
     pane.outline = null;
     // Firefox takes what follows for the person's own doing. It's Skink's, so it
@@ -887,6 +901,7 @@ export function connect(window) {
     if (!running(turn)) return;
     showAsked(turn.session); // a question nobody answered in time
     turns.delete(turn.session);
+    turn.service?.close();
     window.skinkPaneHost?.noneComing(turn.session);
     tellHolder();
   }
@@ -1029,7 +1044,7 @@ export function connect(window) {
       return { text: "The page changed before this tool ran.", isError: true };
     }
     const asked = "pages__" + name;
-    const approved = askedFor.get(asked);
+    const approved = registries.get(session)?.askedFor.get(asked);
     if (!approved) {
       return { text: "Nobody was asked about this tool.", isError: true };
     }
@@ -1173,20 +1188,13 @@ export function connect(window) {
   }
 
   function startSession(requestId, method, knownSessionId) {
-    if (pendingRegistry) {
-      revokeRegistryRecord(pendingRegistry);
-      pendingRegistry = null;
-    }
-    if (registry) {
-      revokeRegistryRecord(registry);
-      registry = null;
-    }
-    const record = { sessionId: null };
+    if (!several) revokeRegistries(pendingRegistries, registries);
+    const record = { sessionId: null, pageTools: new Map(), askedFor: new Map() };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
       () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
-    pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
+    pendingRegistries.set(requestId, Object.assign(record, { method, knownSessionId, token: created.token, update: created.update }));
     return [{ name: "pages", type: "http", url: created.url, headers: [{ name: "Authorization", value: "Bearer " + created.token }] }];
   }
 
@@ -1215,7 +1223,7 @@ export function connect(window) {
 
   function disconnectAgent() {
     attempt = null;
-    endQuestion(false);
+    endQuestions();
     memoryStarting = false;
     memoryWorks = null;
     const pending = starting;
@@ -1230,15 +1238,8 @@ export function connect(window) {
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
     for (const turn of [...turns.values()]) endTurn(turn);
-    if (pendingRegistry) {
-      revokeRegistryRecord(pendingRegistry);
-      pendingRegistry = null;
-    }
-    if (registry) {
-      revokeRegistryRecord(registry);
-      registry = null;
-    }
-    // The pane itself is left open: only the registry is this session's.
+    revokeRegistries(pendingRegistries, registries);
+    // The panes themselves are left open: only the registries were the agent's.
     // Chained, so a later open also waits for a process an earlier one stopped.
     if (pending) stopping = Promise.all([stopping, pending.then(liveProc => liveProc && stopAgent(liveProc))]);
   }
@@ -1295,25 +1296,28 @@ export function connect(window) {
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
             endTurn(turn);
-          } else if (pendingRegistry && parsed.id === pendingRegistry.requestId) {
+          } else if (parsed.method === undefined && pendingRegistries.has(parsed.id)) {
+            const record = pendingRegistries.get(parsed.id);
+            pendingRegistries.delete(parsed.id);
             // session/load's reply carries no sessionId; it's already known
             // from the request that started this registry.
-            const sessionId = pendingRegistry.method === "session/load"
-              ? pendingRegistry.knownSessionId : parsed.result?.sessionId;
+            const sessionId = record.method === "session/load" ? record.knownSessionId : parsed.result?.sessionId;
             if (!parsed.error && typeof sessionId === "string") {
-              if (pendingRegistry.method === "session/new") fresh.add(sessionId);
-              pendingRegistry.sessionId = sessionId;
-              registry = pendingRegistry;
-              registry.update(computeTools(panes.get(sessionId)));
+              if (record.method === "session/new") fresh.add(sessionId);
+              record.sessionId = sessionId;
+              const before = registries.get(sessionId);
+              if (before) SkinkPagesServer.revoke(before.token);
+              registries.set(sessionId, record);
+              offerTools(sessionId);
             } else {
-              revokeRegistryRecord(pendingRegistry);
+              SkinkPagesServer.revoke(record.token);
             }
-            pendingRegistry = null;
           }
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
           if (toolCall) {
-            const page = pageTools.get(toolCall.title);
-            askedFor.set(toolCall.title, page);
+            const record = registries.get(parsed.params.sessionId);
+            const page = record?.pageTools.get(toolCall.title);
+            record?.askedFor.set(toolCall.title, page);
             toolCall._meta = questionMeta(toolCall, page);
             const steps = toolCall._meta.skink.ask?.steps;
             if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
@@ -1343,7 +1347,7 @@ export function connect(window) {
   // forwarding whatever the bundle sent.
   function rebuildParams(method, source) {
     const params = asObject(source);
-    if (method === "initialize") return {};
+    if (method === "initialize") return several ? { _meta: { skink: { severalTasks: true } } } : {};
     if (method === "session/new" || method === "session/load") check(params.cwd === paths().cwd);
     if (method === "session/new") return { cwd: params.cwd };
     if (method === "session/load") {
@@ -1421,27 +1425,37 @@ export function connect(window) {
     }
   }
 
-  // The question that's open in the window. One at a time, like turns.
-  let question = null;
-  let questions = 0;
+  // The questions that are open in the window, by session: one for each.
+  const questions = new Map();
+  let lastQuestion = 0;
 
   // Asks in the conversation, and waits. Only an answer to this question's own
-  // number can be a yes. Stop, another question, choosing where Skink's AI runs,
+  // number can be a yes. Stop, another one in its conversation, choosing where Skink's AI runs,
   // the agent stopping and the window closing are all a no.
   function askToShare(session, { provider }) {
-    endQuestion(false);
+    if (several) endQuestion(session, false);
+    else endQuestions();
     const { promise, resolve } = Promise.withResolvers();
-    question = { id: ++questions, resolve };
-    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider }] });
+    questions.set(session, { id: ++lastQuestion, session, provider, resolve });
+    tellQuestions();
     return promise;
   }
 
-  function endQuestion(yes) {
+  function tellQuestions() {
+    emit({ pane: "shareQuestion", args: [[...questions.values()].map(({ id, session, provider }) => ({ id, session, provider }))] });
+  }
+
+  function endQuestion(session, yes) {
+    const question = questions.get(session);
     if (!question) return;
-    const { resolve } = question;
-    question = null;
-    emit({ pane: "shareQuestion", args: [null] });
-    resolve(yes);
+    questions.delete(session);
+    tellQuestions();
+    question.resolve(yes);
+  }
+
+  // A no to all of them.
+  function endQuestions() {
+    for (const session of [...questions.keys()]) endQuestion(session, false);
   }
 
   // The route this conversation's next message takes, asking first if it was
@@ -1516,9 +1530,7 @@ export function connect(window) {
   async function sendPrompt(id, params) {
     const refuse = message => replyToBundle(id, notSent(message));
     check(id != null);
-    // The agent takes one at a time too. Refused here so that the route of
-    // the running turn is never another turn's.
-    if (turns.size) return refuse("Skink is still working on something else.");
+    if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
     turns.set(mine.session, mine);
@@ -1539,7 +1551,8 @@ export function connect(window) {
       // Read again: a yes just now is recorded.
       mine.recorded = !!chatRoute(params.sessionId);
       if (mine.recorded) params._meta.skinkShare = true;
-      if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
+      if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model) ||
+          (several && route.provider === "ChatGPT")) {
         method = "_skink/prompt";
         if (route.provider === "Local") {
           if (!localVerified) await verifyLocalModel();
@@ -1557,7 +1570,8 @@ export function connect(window) {
           }
           const service = chatGPT.get(route.account);
           check(service);
-          params.route = service.gateway;
+          // A key of its own says which turn asks, and so which model.
+          params.route = several ? (mine.service = service.forTurn(route)).gateway : service.gateway;
         }
       }
       current();
@@ -1584,12 +1598,13 @@ export function connect(window) {
   // Moves a conversation to another model from its next message on. Returns
   // its name, or null after a no.
   async function switchModel(session, target) {
-    check(proc && !turns.size && typeof session === "string" && session);
+    const busy = () => several ? turns.has(session) : turns.size > 0;
+    check(proc && !busy() && typeof session === "string" && session);
     const liveProc = proc;
     const record = chatRoute(session);
     const { provider, destination, model } = asObject(target);
     const route = provider === "Local" ? LOCAL_ROUTE : await onlineRoute({ provider, destination, model });
-    check(route.model && proc === liveProc && !turns.size);
+    check(route.model && proc === liveProc && !busy());
     // Another model from the provider that already has this conversation
     // needs no new question, as long as the yes to that provider stands.
     // With no record, another model (the local one, say) may have had it,
@@ -1616,7 +1631,7 @@ export function connect(window) {
   // the old one.
   const watchSignIns = {
     observe() {
-      if (registry) registry.update(computeTools(panes.get(registry.sessionId)));
+      for (const session of registries.keys()) offerTools(session);
       const valid = route => {
         if (route?.provider !== "Otari") return true;
         try {
@@ -1664,7 +1679,7 @@ export function connect(window) {
     const turn = msg.method === "session/cancel" && turns.get(params.sessionId);
     if (turn && !turn.sent) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
-      endQuestion(false);
+      endQuestion(params.sessionId, false);
       return;
     }
     if (turn) {
@@ -1727,7 +1742,7 @@ export function connect(window) {
 
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
-    endQuestion(false); // it was about the one chosen before
+    endQuestions(); // it was about the one chosen before
     // Without an agent, the next "open" starts one with it.
     if (proc) defaultRoute = route;
     routes.set(modelJob.number, route);
@@ -1850,7 +1865,7 @@ export function connect(window) {
   async function choose(place, address, number) {
     // At once, not when the choice is complete: a download or a sign-in takes a
     // while, and a yes meanwhile would still go to the AI being left.
-    endQuestion(false);
+    endQuestions();
     // A cancelled one may still be closing its file or its sign-in.
     while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
     check(!modelJob);
@@ -1902,7 +1917,7 @@ export function connect(window) {
   let signingOut = null;
   async function signOut(provider, id) {
     check(!modelJob && !signingOut);
-    endQuestion(false); // at once: the provider can take a while to answer
+    endQuestions(); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
     try {
       return await endSignIn(provider, id);
@@ -2096,10 +2111,11 @@ export function connect(window) {
 
       if (action === "selectChatModel") return switchModel(...args);
 
-      // The number says which question was on show when it was answered.
+      // The number says which question was answered.
       if (action === "answerShare") {
         const [id, yes] = args;
-        if (question && question.id === id) endQuestion(yes === true);
+        const question = questions.values().find(open => open.id === id);
+        if (question) endQuestion(question.session, yes === true);
         return;
       }
 

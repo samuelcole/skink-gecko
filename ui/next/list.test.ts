@@ -283,14 +283,14 @@ test("what the browser asks about is on show until its run is over", async () =>
   await list.start();
   const ran = list.run("i1", "send this");
   await settle();
-  assert.equal(list.getSnapshot().asking, null);
-  list.asks("s1");
-  assert.equal(list.getSnapshot().asking?.text, "send this");
-  list.asks(null);
-  assert.equal(list.getSnapshot().asking?.text, "send this", "no gap after a yes");
+  assert.deepEqual(list.getSnapshot().asking, {});
+  list.asks(["s1"]);
+  assert.equal(list.getSnapshot().asking.i1?.text, "send this");
+  list.asks([]);
+  assert.equal(list.getSnapshot().asking.i1?.text, "send this", "no gap after a yes");
   finish("Done.");
   await ran;
-  assert.equal(list.getSnapshot().asking, null);
+  assert.deepEqual(list.getSnapshot().asking, {});
 });
 
 test("words asked about come back when Skink's AI closes meanwhile", async () => {
@@ -298,10 +298,10 @@ test("words asked about come back when Skink's AI closes meanwhile", async () =>
   await list.start();
   const ran = list.run("i1", "send this");
   await settle();
-  list.asks("s1");
+  list.asks(["s1"]);
   die();
   assert.equal(await ran, null);
-  assert.equal(list.getSnapshot().asking, null);
+  assert.deepEqual(list.getSnapshot().asking, {});
 });
 
 test("an item the browser asks about waits for the person, until that's over", async () => {
@@ -309,12 +309,12 @@ test("an item the browser asks about waits for the person, until that's over", a
   await list.refresh();
   const statuses = () => list.getSnapshot().items!.map(item => item.status);
   const before = statuses();
-  list.asks(list.getSnapshot().items![0]!.sessionId!);
+  list.asks([list.getSnapshot().items![0]!.sessionId!]);
   assert.equal(statuses()[0], "waiting");
   assert.equal(statuses()[1], before[1]);
   await list.refresh();
   assert.equal(statuses()[0], "waiting", "a new read of the list doesn't end the question");
-  list.asks(null);
+  list.asks([]);
   assert.deepEqual(statuses(), before);
 });
 

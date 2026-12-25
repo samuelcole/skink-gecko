@@ -212,3 +212,23 @@ test("one task failing or stopping leaves what the other says alone", async () =
   await settle();
   assert.deepEqual([list.getSnapshot().running, list.getSnapshot().unseen], [[], ["i2"]]);
 });
+
+test("two tasks the browser asks about each wait for their own answer", async () => {
+  const { list, items, end } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1", "one");
+  void list.run("i2", "two");
+  await settle();
+  const [one, two] = items.map(item => item.sessionId!);
+  const statuses = () => list.getSnapshot().items!.map(({ status }) => status);
+  const was = statuses();
+  list.asks([one!]);
+  list.asks([one!, two!]);
+  assert.deepEqual(statuses(), ["waiting", "waiting"]);
+  assert.deepEqual(Object.entries(list.getSnapshot().asking).map(([id, { text }]) => [id, text]), [["i1", "one"], ["i2", "two"]]);
+  list.asks([two!]);
+  assert.deepEqual(statuses(), [was[0], "waiting"], "the other one still asks");
+  end(one!);
+  await settle();
+  assert.deepEqual(Object.keys(list.getSnapshot().asking), ["i2"]);
+});

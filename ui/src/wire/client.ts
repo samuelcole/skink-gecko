@@ -439,8 +439,9 @@ export class SkinkWireClient {
       this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null, true?]))),
     /** Pushed when a message waits for a yes to share its conversation, and
      * with null once that's answered or over (new UI only). */
-    onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
-      this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
+    /** Every one that's open now, at most one for each conversation. */
+    onShareQuestion: (handler: (asked: ShareAsked[]) => void): Unsubscribe =>
+      this.on("shareQuestion", args => handler((args as [ShareAsked[]])[0])),
     answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
     /** Pushed just before `open` is refused because another copy of Skink
      * is open (new UI only). */

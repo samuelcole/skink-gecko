@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsc -p . && node --experimental-strip-types --test src/wire/client.test.ts src/wire/inProcessTransport.test.ts src/agent/task.test.ts src/agent/connection.test.ts src/agent/channelTransport.test.ts src/agent/store.test.ts next/boot.test.ts next/choice.test.ts next/settings.test.ts next/list.test.ts next/together.test.ts next/markdown.test.ts next/line.test.ts next/unsent.test.ts next/steps.test.ts next/pageAsk.test.ts ../scripts/renderer/bridge.test.ts ../scripts/outline.test.mjs ../scripts/act.test.mjs && node ../scripts/check-ui-actions.mjs",
+    "test": "tsc -p . && node --experimental-strip-types --test src/wire/client.test.ts src/wire/inProcessTransport.test.ts src/agent/task.test.ts src/agent/connection.test.ts src/agent/channelTransport.test.ts src/agent/store.test.ts next/boot.test.ts next/choice.test.ts next/settings.test.ts next/list.test.ts next/together.test.ts next/markdown.test.ts next/line.test.ts next/unsent.test.ts next/steps.test.ts next/pageAsk.test.ts ../scripts/renderer/bridge.test.ts ../scripts/outline.test.mjs ../scripts/act.test.mjs ../scripts/responses.test.mjs && node ../scripts/check-ui-actions.mjs",
     "test:live": "node --experimental-strip-types --test src/agent/agent.live.test.ts",
     "build": "vite build --config vite.config.ts"
   },

@@ -46,10 +46,10 @@ export interface ListState {
   /** A run's own failure, by item id, shown on that item, not the shared
    * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
-  /** What was written that the browser asked about before it goes anywhere,
-   * until that run is over. The agent didn't have it then, with `turns` in the
+  /** What was written that the browser asked about before it goes anywhere, by
+   * item id, until that run is over. The agent didn't have it then, with `turns` in the
    * conversation; once there are more, the conversation shows it itself. */
-  asking: { id: string; text: string; turns: number } | null;
+  asking: Record<string, { text: string; turns: number }>;
 }
 
 /** Pressed, not written: "Hand back", by the page. */
@@ -128,7 +128,7 @@ export class TaskList {
   #cwd: string;
   #state: ListState = {
     items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-    runErrors: {}, asking: null,
+    runErrors: {}, asking: {},
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -166,8 +166,8 @@ export class TaskList {
   // doesn't have them until it does.
   #kept = new Map<string, Item>();
   #typed: Map<string, string>;
-  // The conversation the browser asks about, and its item's own status.
-  #asks: { sessionId: string; status: Item["status"] } | null = null;
+  // The conversations the browser asks about, and their items' own status.
+  #asks = new Map<string, Item["status"]>();
   #words = new Map<string, string>(); // of the turns under way, by item id, a task's own as well
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
@@ -412,27 +412,29 @@ export class TaskList {
     }
   }
 
-  /** The browser asks about this conversation, or no longer does (null). Its
-   * item waits for the person, like one the agent asks about. */
-  asks(sessionId: string | null): void {
+  /** The conversations the browser asks about now. Their items wait for the
+   * person, like one the agent asks about. */
+  asks(sessionIds: string[]): void {
     const { items } = this.#state;
     const before = this.#asks;
-    this.#asks = sessionId === null ? null : { sessionId, status: items?.find(item => item.sessionId === sessionId)?.status };
-    const running = this.#state.running.find(id => this.#item(id)?.sessionId === sessionId);
-    const words = running === undefined ? undefined : this.#words.get(running);
-    if (sessionId !== null && running !== undefined && words !== undefined) {
-      this.#set({ asking: { id: running, text: words, turns: this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0 } });
+    this.#asks = new Map(sessionIds.map(sessionId => [sessionId, before.has(sessionId) ? before.get(sessionId) : items?.find(item => item.sessionId === sessionId)?.status]));
+    const asking = { ...this.#state.asking };
+    for (const id of this.#state.running) {
+      const sessionId = this.#item(id)?.sessionId;
+      const text = this.#words.get(id);
+      if (!sessionId || text === undefined || before.has(sessionId) || !this.#asks.has(sessionId)) continue;
+      asking[id] = { text, turns: this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0 };
     }
+    this.#set({ asking });
     if (!items) return;
-    this.#set({ items: this.#asked(items.map(item => (before && item.sessionId === before.sessionId ? { ...item, status: before.status } : item))) });
+    const over = (item: Item) => !!item.sessionId && before.has(item.sessionId) && !this.#asks.has(item.sessionId);
+    this.#set({ items: this.#asked(items.map(item => (over(item) ? { ...item, status: before.get(item.sessionId!) } : item))) });
   }
 
   #asked(items: Item[]): Item[] {
-    const asks = this.#asks;
-    if (!asks) return items;
     return items.map(item => {
-      if (item.sessionId !== asks.sessionId || item.status === "waiting") return item;
-      asks.status = item.status; // its latest, for when the question is over
+      if (!item.sessionId || !this.#asks.has(item.sessionId) || item.status === "waiting") return item;
+      this.#asks.set(item.sessionId, item.status); // its latest, for when the question is over
       return { ...item, status: "waiting" };
     });
   }
@@ -822,8 +824,8 @@ export class TaskList {
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.
         // The same when Skink's AI stopped while the browser still asked.
-        const { asking } = this.#state;
-        const kept = asking?.id === id && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
+        const asking = this.#state.asking[id];
+        const kept = asking !== undefined && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
         if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
         throw error;
       }
@@ -837,8 +839,8 @@ export class TaskList {
     const unseen = answered && !more;
     this.#stopped.delete(id);
     this.#words.delete(id);
-    const { running, asking } = this.#state;
-    this.#set({ running: running.filter(other => other !== id), asking: asking?.id === id ? null : asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
+    const { [id]: _, ...asking } = this.#state.asking;
+    this.#set({ running: this.#state.running.filter(other => other !== id), asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     return prompted ? ran : null;
   }
 

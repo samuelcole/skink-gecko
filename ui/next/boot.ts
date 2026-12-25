@@ -8,7 +8,7 @@
 // Node against a fake InProcessHost (boot.test.ts).
 
 import { SkinkWireError, type SkinkWireClient } from "../src/wire/client.ts";
-import { AcpClient, readModelState, type ModelState, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
+import { AcpClient, readModelState, readSeveralTasks, type ModelState, type PermissionRequest, type Unsubscribe } from "../src/agent/connection.ts";
 import { createChannelTransport, type ChannelTransport } from "../src/agent/channelTransport.ts";
 import type { SignIn } from "./choice.ts";
 
@@ -25,8 +25,9 @@ export interface BootCallbacks {
   onPhase(phase: ConnectionPhase, message?: string, helps?: SignIn | "tryAgain"): void;
   /** Called exactly once, the moment the phase first becomes "ready", with
    * the channel's number and the model's own starting state (read from `initialize`'s result; never
-   * waited on — "ready" here means the agent, not the model). */
-  onReady(client: AcpClient, model: ModelState, channel: number): void;
+   * waited on — "ready" here means the agent, not the model), and whether the
+   * agent takes several tasks at once. */
+  onReady(client: AcpClient, model: ModelState, channel: number, severalTasks: boolean): void;
   /** Every `_skink/model` push the agent sends once it's ready, in arrival
    * order, starting after the one `onReady` already carried. */
   onModelState(state: ModelState): void;
@@ -123,7 +124,7 @@ export function boot(wire: SkinkWireClient, callbacks: BootCallbacks): BootHandl
       setPhase("ready");
       if (disposed) return;
       readyModelCaptured = true;
-      callbacks.onReady(client, latestModel ?? readModelState(result), channel.id);
+      callbacks.onReady(client, latestModel ?? readModelState(result), channel.id, readSeveralTasks(result));
     } catch (error) {
       // `phase` can already be "closed" if the transport's own close push
       // raced this rejection; that phase change already carried no

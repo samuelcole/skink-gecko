@@ -381,6 +381,11 @@ export function readModelState(initializeResult: unknown): ModelState {
   return isModelState(model) ? model : { state: "ready" };
 }
 
+/** Whether the agent takes several tasks at once, from the same result. */
+export function readSeveralTasks(initializeResult: unknown): boolean {
+  return (initializeResult as { _meta?: { skink?: { severalTasks?: unknown } } } | null)?._meta?.skink?.severalTasks === true;
+}
+
 /** The shape check a `_skink/task` push's own `task` field must pass. */
 function isTaskNotification(value: unknown): value is TaskNotification {
   if (!isRecord(value)) return false;
