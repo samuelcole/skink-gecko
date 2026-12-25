@@ -502,9 +502,11 @@ export function connect(window) {
   }
 
   // Whether an item was started with the page beside the list, and nothing has
-  // changed since.
+  // changed since. A held page (a sign-in, for instance) isn't anyone's yet,
+  // so a new item started beside it doesn't take it.
   function startedWithPage(session) {
-    return session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page;
+    return session === added?.key && viewing === null &&
+      window.skinkPaneHost?.selected() === added.page && !added.page.skinkHeld;
   }
 
   // Whether opening an item brings a page with it, so its place can be there first.

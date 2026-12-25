@@ -13142,6 +13142,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(1)
             self.screenshot(m, f"{self._testMethodName}-{shot}")
             self.assertFalse(asking(), "the question is over the sign-in page")
+            self.assertEqual(m.execute_script("return window.signIn.outside"), 0, "never asked the system to open it")
 
         # Really pressed, so it has to be in reach.
         def press_page():
