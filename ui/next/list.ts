@@ -59,7 +59,9 @@ const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_r
 const HAND_BACK = Symbol("hand back");
 const LOOK = Symbol("look");
 const GO_ON = "Go on";
-type FollowUp = string | typeof HAND_BACK | typeof LOOK;
+/** Tried again after a restart: the conversation says what was sent last. */
+const AGAIN = Symbol("again");
+type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
 export interface ModelWaitingEntry {
   id: string;
@@ -703,7 +705,7 @@ export class TaskList {
   /** Runs what didn't work once more: the last thing sent, or the item's own
    * text if that's all there was. */
   again(id: string): Promise<Sent> {
-    return this.run(id, this.#unanswered.get(id));
+    return this.run(id, this.#unanswered.get(id) ?? (this.#item(id)?.sessionId ? AGAIN : undefined));
   }
 
   /** Has Skink say something about the page that's open, and only read it. */
@@ -828,7 +830,7 @@ export class TaskList {
       const handBack = followUp === HAND_BACK;
       const look = followUp === LOOK;
       // The words are for the model: the conversation doesn't show them.
-      const text = handBack ? "Handed back the page" : look ? "Looked at the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      let text = handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -837,9 +839,15 @@ export class TaskList {
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
+      if (followUp === AGAIN) {
+        // The first is the task's own text, which may have been edited since.
+        // One with no words was a press, to look or hand back.
+        const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
+        if (turns.length > 1) text = turns.at(-1)!.question || GO_ON;
+      }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
-      const typed = !handBack && !look && (followUp !== undefined || this.#typed.get(id) === text);
+      const typed = typeof followUp === "string" || (!handBack && !look && this.#typed.get(id) === text);
       try {
         const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;

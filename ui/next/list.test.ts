@@ -122,7 +122,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   };
   const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
   return {
-    list, items, suggestions, sent, finish, refused,
+    list, items, suggestions, sent, finish, refused, say,
     die: () => closed(),
     failNext(...errors: object[]) {
       failures = errors;
@@ -654,14 +654,28 @@ test("trying again sends what didn't work, once, and not the task's first words"
   finish("more");
   await more;
   assert.deepEqual(prompts().slice(3), ["Go on", "Go on"]);
-  // What never reached the agent is in the box again, so it isn't sent from here.
-  refused.set("kept back", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
-  assert.equal(await list.run("i1", "kept back"), null);
-  const last = list.again("i1");
-  await settle();
-  assert.equal(prompts().at(-1), "first");
-  finish("done");
-  await last;
+});
+
+test("trying again after a restart sends the conversation's last message", async () => {
+  const restarted = async (...asked: string[]) => {
+    const { list, sent, prompts, finish, say } = fakeAgent([{ text: "first, edited", sessionId: "s9", status: "failed" }]);
+    await list.start();
+    await list.show("i1");
+    for (const words of asked) {
+      say("s9", "user_message_chunk", words);
+      say("s9", "agent_message_chunk", "Something went wrong.");
+    }
+    const again = list.again("i1");
+    await settle();
+    finish("an answer");
+    await again;
+    assert.notEqual(sent.find(m => m.method === "session/prompt")!.params.typed, true, "it isn't known who typed it");
+    return prompts();
+  };
+  // With one message, that's the task's own text, which may have changed.
+  assert.deepEqual(await restarted(), ["first, edited"]);
+  assert.deepEqual(await restarted("and then?"), ["and then?"]);
+  assert.deepEqual(await restarted("and then?", "and after that?"), ["and after that?"]);
 });
 
 test("an item waiting for the model isn't marked, but one whose run failed is", async () => {
