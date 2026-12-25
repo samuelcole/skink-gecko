@@ -350,6 +350,7 @@ export class TaskList {
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
     for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
+    this.#set({}); // `replaceAgent` in shell.tsx waits for a change of AI to be over
   }
 
   #startWaiting(): void {
@@ -731,6 +732,7 @@ export class TaskList {
   }
 
   #wait(entry: ModelWaitingEntry): void {
+    if (this.#disposed) return entry.resolve(null);
     const { id } = entry;
     this.#modelWaitingEntries.push(entry);
     const next = this.#next.get(id);

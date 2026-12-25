@@ -1883,3 +1883,17 @@ test("a task that waits for the first AI to load goes on waiting when a change o
   await settle();
   assert.deepEqual(sentTo(sent), [["one", 0]]);
 });
+
+test("a list that's gone asks nothing for a task that was still in its line", async () => {
+  let asked = 0;
+  const { list, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], async () => { asked++; return false; });
+  await list.start();
+  void list.run("i1");
+  const reply = list.run("i2", "private");
+  await settle();
+  list.settingUp("local");
+  list.dispose();
+  finish("One.");
+  await settle();
+  assert.deepEqual([asked, await reply], [0, null], "its box keeps the words");
+});
