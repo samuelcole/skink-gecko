@@ -178,7 +178,7 @@ export function agentEnvironment(testRoot, home) {
 export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, onlineMemory = false, backgroundLoad = false, onSpawn, grant } = options;
+  const { browserApprovals = true, memory = true, onlineMemory = false, backgroundLoad = false, onSpawn, grant, share } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   // An online model starts only with the person's yes, whoever calls this.
@@ -191,6 +191,8 @@ export async function startAgent(model, gateway, options = {}) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
+  // A socket in a folder of this user's own, for the clients this window lets in.
+  if (share) environment.SKINK_SHARE_SOCKET = share;
   if (memory && model !== "--setup") {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {

@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import { accountLine, type Settings } from "./settings.ts";
+import { accountLine, phoneLine, type Settings, type SettingsState } from "./settings.ts";
 
 function Line({ id, name, children, note, action }: { id: string; name: string; children: ReactNode; note?: string; action?: ReactNode }) {
   return (
@@ -16,6 +16,58 @@ function Line({ id, name, children, note, action }: { id: string; name: string; 
       </div>
       {action}
     </div>
+  );
+}
+
+function Phones({ settings, state }: { settings: Settings; state: SettingsState }) {
+  const { phones: known, phoneNote } = state;
+  // It stops counting by itself, and then it mustn't look as if it did.
+  const until = known?.code?.until;
+  useEffect(() => {
+    if (until === undefined) return;
+    const timer = setTimeout(() => settings.phonesChanged(), Math.max(0, until - Date.now()) + 500);
+    return () => clearTimeout(timer);
+  }, [until, settings]);
+  if (!known) return null;
+  const { phones, code, ready } = known;
+  return (
+    <section data-testid="settings-phones" className="skink-phones">
+      <h3>Your phone</h3>
+      <p>See your tasks and answer Skink from your phone, while Skink is open on this computer.</p>
+      {phones.map(phone => (
+        <Line
+          key={phone.id}
+          id="phone"
+          name={phone.name}
+          action={
+            <button type="button" className="skink-plain" aria-label={`Remove ${phone.name}`} onClick={() => void settings.removePhone(phone.id)}>
+              Remove
+            </button>
+          }
+        >
+          {phoneLine(phone)}
+        </Line>
+      ))}
+      {code ? (
+        <div className="skink-phone-code">
+          <svg data-testid="phone-code" role="img" aria-label="Code for your phone’s camera" viewBox={`0 0 ${code.size} ${code.size}`} shapeRendering="crispEdges">
+            <path d={code.path} />
+          </svg>
+          <div>
+            <p>Point your phone’s camera at this, then press Pair.</p>
+            <p>It works once, for 5 minutes.</p>
+            <button type="button" className="skink-plain" data-testid="phone-cancel" onClick={() => void settings.cancelPhone()}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="skink-plain" data-testid="phone-add" disabled={!ready} onClick={() => void settings.addPhone()}>
+          {phones.length ? "Add another phone" : "Add a phone"}
+        </button>
+      )}
+      <p role="alert">{phoneNote}</p>
+    </section>
   );
 }
 
@@ -102,6 +154,7 @@ export function SettingsScreen({ settings, ai, busy, change }: { settings: Setti
       >
         {state.isDefault === null ? "" : state.isDefault ? "Links open in Skink." : "Links open in another browser."}
       </Line>
+      <Phones settings={settings} state={state} />
     </dialog>
   );
 }

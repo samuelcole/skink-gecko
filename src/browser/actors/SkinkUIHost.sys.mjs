@@ -41,6 +41,7 @@
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
+import { SkinkPhone } from "resource:///actors/SkinkPhone.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
@@ -344,6 +345,7 @@ export function connect(window) {
   // The pages registry of each session that was created or loaded here: only
   // the last one, unless several can be at work.
   const registries = new Map();
+  let phoneShare = null; // how phones reach the agent, if they may
   const pendingRegistries = new Map(); // by request id: for a session/new or session/load, before its reply
   const opening = new Map(); // by session: the request with which this host opens it by itself, for words from another client
 
@@ -1227,8 +1229,14 @@ export function connect(window) {
     return out;
   }
 
+  function endPhoneShare() {
+    if (phoneShare) SkinkPhone.stopped(phoneShare);
+    phoneShare = null;
+  }
+
   function disconnectAgent() {
     attempt = null;
+    endPhoneShare();
     endQuestions();
     memoryStarting = false;
     memoryWorks = null;
@@ -1409,10 +1417,10 @@ export function connect(window) {
     return { sessionId: params.sessionId };
   }
 
-  // Lets another program of this user share the agent. Only for a check with a
-  // store of its own: nothing in Skink turns it on yet.
+  // Lets another client share the agent: a paired phone, or a check with a
+  // store of its own.
   function shareKey() {
-    return paths().testRoot ? Services.env.get("SKINK_TEST_SHARE_KEY") : "";
+    return phoneShare?.key ?? (paths().testRoot ? Services.env.get("SKINK_TEST_SHARE_KEY") : "");
   }
 
   function replyToBundle(id, reply) {
@@ -1441,7 +1449,7 @@ export function connect(window) {
     const grant = agreedToUse(route);
     if (!grant || attempt !== token) return null;
     const start = gateway =>
-      startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
+      startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant, share: phoneShare?.socket }).catch(error => {
         throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
@@ -2105,7 +2113,9 @@ export function connect(window) {
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: MEMORY_START, method: "_skink/memory", params: { action: "connect" } }) + "\n").catch(() => {});
   }
 
+  const stopWatchingPhones = SkinkPhone.watch(() => emit({ pane: "phone", args: [] }));
   window.addEventListener("unload", () => {
+    stopWatchingPhones();
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
     Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
@@ -2172,9 +2182,11 @@ export function connect(window) {
           // no model state at all, which already reads as ready.
           memoryOn = await turnMemoryOn();
           if (attempt !== token) return onSpawn(null);
+          endPhoneShare();
+          if (SkinkPhone.on) phoneShare = SkinkPhone.newShare();
           started = online ? await startOnline(online, token, onSpawn)
             : { route: LOCAL_ROUTE, proc: await startAgent(resolvedModel, undefined,
-                { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn }) };
+                { browserApprovals: false, onlineMemory: true, backgroundLoad: true, onSpawn, share: phoneShare?.socket }) };
           if (!started) {
             if (attempt === token) emit({ pane: "signInNeeded", args: [provider === "Otari" ? "otari" : "chatgpt", server, true] });
             throw new Told("Skink needs your OK to use " + provider + ".");
@@ -2201,6 +2213,7 @@ export function connect(window) {
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
         const liveProc = proc = started.proc;
+        if (phoneShare) SkinkPhone.started(phoneShare, scrub);
         agentRoute = defaultRoute = started.route;
         routes.set(-id, defaultRoute);
         if (started.service) chatGPT.set(started.service.account, started.service);
@@ -2254,6 +2267,15 @@ export function connect(window) {
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
 
       if (action === "settings.makeDefaultBrowser") return void await ShellService.setDefaultBrowser(false);
+
+      // null when phones can't be used at all.
+      if (action === "settings.phone") {
+        const [what, id] = args;
+        if (what === "add") return SkinkPhone.add();
+        if (what === "cancel") return SkinkPhone.cancel();
+        if (what === "remove") return SkinkPhone.remove(id);
+        return SkinkPhone.state();
+      }
 
       if (action === "otari.chatServers") return [...savedGateways().keys()].map(api => new URL(api).origin);
 

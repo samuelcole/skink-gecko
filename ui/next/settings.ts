@@ -6,15 +6,19 @@
 // (settings.test.ts). It keeps nothing: each opening reads it all again.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
-import type { SignedInAccount, SignOutResult } from "../src/wire/client.ts";
+import type { Phones, SignedInAccount, SignOutResult } from "../src/wire/client.ts";
 
-export type { SignedInAccount, SignOutResult };
+export type { Phones, SignedInAccount, SignOutResult };
 
 export interface SettingsHost {
   accounts(): Promise<SignedInAccount[]>;
   signOut(account: SignedInAccount): Promise<SignOutResult>;
   isDefaultBrowser(): Promise<boolean>;
   makeDefaultBrowser(): Promise<void>;
+  phones(): Promise<Phones | null>;
+  addPhone(): Promise<Phones | null>;
+  cancelPhone(): Promise<Phones | null>;
+  removePhone(id: string): Promise<Phones | null>;
   /** The AI in use has been signed out of. */
   lost(): void;
   /** Ask where Skink's AI should run. */
@@ -32,6 +36,17 @@ export interface SettingsState {
   /** What signing out left to know, by provider. */
   notes: Partial<Record<SignedInAccount["provider"], string>>;
   isDefault: boolean | null;
+  /** null when phones can't be used, and until it's known. */
+  phones: Phones | null;
+  phoneNote: string;
+}
+
+/** Under a phone's name. */
+export function phoneLine({ since, here }: Phones["phones"][number], now = new Date()): string {
+  const added = new Date(since);
+  const day = added.toDateString() === now.toDateString() ? "today"
+    : added.toLocaleDateString("en-US", { day: "numeric", month: "long", ...(added.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+  return `Added ${day}.${here ? " Connected now." : ""}`;
 }
 
 /** What to say after signing out, or "" when there's nothing left to do. */
@@ -61,7 +76,7 @@ export function accountLine({ provider, name, inUse, search }: SignedInAccount):
 
 export class Settings {
   #host: SettingsHost;
-  #state: SettingsState = { open: false, accounts: null, unread: false, leaving: null, notes: {}, isDefault: null };
+  #state: SettingsState = { open: false, accounts: null, unread: false, leaving: null, notes: {}, isDefault: null, phones: null, phoneNote: "" };
   #listeners = new Set<() => void>();
   // Changes with each reading, so an older one can't answer over a newer.
   #reading = 0;
@@ -94,7 +109,8 @@ export class Settings {
   /** The notes go now, not when it opens: one that comes after is still to be
    * read the next time. */
   close(): void {
-    this.#set({ open: false, notes: {} });
+    if (this.#state.phones?.code) this.#phones(this.#host.cancelPhone());
+    this.#set({ open: false, notes: {}, phoneNote: "" });
     this.#askNow();
   }
 
@@ -108,6 +124,7 @@ export class Settings {
    * question about the default browser, and says nothing when it's answered. */
   async refresh(): Promise<void> {
     const reading = ++this.#reading;
+    this.#phones(this.#host.phones());
     let unread = false;
     const [accounts, isDefault] = await Promise.all([
       this.#host.accounts().catch(() => {
@@ -117,6 +134,36 @@ export class Settings {
       this.#host.isDefaultBrowser().catch(() => null),
     ]);
     if (reading === this.#reading) this.#set({ accounts, unread, isDefault });
+  }
+
+  // The last thing asked is what counts.
+  #asked: Promise<Phones | null> | null = null;
+  #phones(asked: Promise<Phones | null>, failed = ""): Promise<void> {
+    this.#asked = asked;
+    return asked.then(
+      phones => {
+        if (this.#asked === asked) this.#set({ phones, phoneNote: "" });
+      },
+      () => {
+        if (this.#asked === asked && failed) this.#set({ phoneNote: failed });
+      },
+    );
+  }
+
+  phonesChanged(): void {
+    if (this.#state.open) void this.#phones(this.#host.phones());
+  }
+
+  addPhone(): Promise<void> {
+    return this.#phones(this.#host.addPhone(), "Skink couldn’t get ready for a phone. Try again later.");
+  }
+
+  cancelPhone(): Promise<void> {
+    return this.#phones(this.#host.cancelPhone());
+  }
+
+  removePhone(id: string): Promise<void> {
+    return this.#phones(this.#host.removePhone(id), "Skink couldn’t save that. The phone can’t connect until you restart Skink.");
   }
 
   async signOut(account: SignedInAccount): Promise<void> {

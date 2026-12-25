@@ -2202,6 +2202,55 @@
   line-height: 21px;
 }
 
+/* The phones that may use Skink, under the rest. */
+.skink-phones {
+  margin-block-start: 39px;
+}
+
+.skink-pane-root .skink-phones > h3 {
+  margin: 0;
+  font: 17px/24px Georgia, serif;
+  color: var(--ink);
+}
+
+.skink-phones p {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+/* Its words line up with the lines above it. */
+.skink-phones > button,
+.skink-phone-code button {
+  margin: 9px 0 0 -12px;
+}
+
+.skink-phone-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+  margin-block-start: 18px;
+}
+
+/* Dark on white in the dark look too, or some cameras can't read it. */
+.skink-phone-code svg {
+  width: 196px;
+  height: 196px;
+  padding: 16px;
+  border-radius: 10px;
+  background: #fff;
+  fill: #1d332b;
+}
+
+.skink-phone-code > div {
+  flex: 1 1 180px;
+}
+
+.skink-phone-code p:first-child {
+  color: var(--ink);
+}
+
 .skink-setting .skink-setting-note {
   min-height: 0;
   color: var(--ink);

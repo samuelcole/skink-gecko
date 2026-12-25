@@ -4,13 +4,13 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Settings, accountLine, signOutNote, type SettingsHost, type SignedInAccount } from "./settings.ts";
+import { Settings, accountLine, phoneLine, signOutNote, type Phones, type SettingsHost, type SignedInAccount } from "./settings.ts";
 
 const OTARI: SignedInAccount = { provider: "Otari", id: "https://otari.example/api/v1", name: "otari.example", inUse: true, search: false };
 const CHATGPT: SignedInAccount = { provider: "ChatGPT", id: "abc", name: "ChatGPT", inUse: false, search: false };
 
 function setup(change: Partial<SettingsHost> = {}) {
-  const seen = { accounts: [OTARI, CHATGPT], lost: 0, asked: 0, out: [] as string[] };
+  const seen = { accounts: [OTARI, CHATGPT], lost: 0, asked: 0, out: [] as string[], phones: null as Phones | null };
   const settings = new Settings({
     accounts: async () => seen.accounts,
     async signOut(account) {
@@ -20,6 +20,16 @@ function setup(change: Partial<SettingsHost> = {}) {
     },
     isDefaultBrowser: async () => false,
     makeDefaultBrowser: async () => {},
+    phones: async () => seen.phones,
+    async addPhone() {
+      return (seen.phones = { ...seen.phones!, code: { size: 1, path: "M0 0h1v1h-1z", until: 9 } });
+    },
+    async cancelPhone() {
+      return (seen.phones = { ...seen.phones!, code: null });
+    },
+    async removePhone(id) {
+      return (seen.phones = { ...seen.phones!, phones: seen.phones!.phones.filter(one => one.id !== id) });
+    },
     lost: () => void seen.lost++,
     ask: () => void seen.asked++,
     ...change,
@@ -144,4 +154,44 @@ test("an account says where it is, what else uses it and what signing out does",
   assert.match(signOutNote("Otari", "failed"), /still signed in: Otari didn’t answer/);
   assert.match(signOutNote("Otari", "locked"), /still signed in.*locked/);
   assert.match(signOutNote("ChatGPT", "unrevoked"), /Signed out here, but OpenAI/);
+});
+
+const PHONE = { id: "p", name: "iPhone", since: new Date(2026, 11, 25, 9).getTime(), here: true };
+
+test("a code for a phone stops counting when the page is closed", async () => {
+  const { settings, seen } = setup();
+  seen.phones = { ready: true, phones: [], code: null };
+  settings.open();
+  await settings.refresh();
+  await settings.addPhone();
+  assert.equal(settings.getSnapshot().phones?.code?.size, 1);
+  settings.close();
+  await settings.refresh();
+  assert.equal(seen.phones.code, null);
+});
+
+test("a phone that was added shows, and goes when it's removed", async () => {
+  const { settings, seen } = setup();
+  settings.open();
+  seen.phones = { ready: true, phones: [PHONE], code: null };
+  settings.phonesChanged();
+  await settings.refresh();
+  assert.deepEqual(settings.getSnapshot().phones?.phones, [PHONE]);
+  await settings.removePhone("p");
+  assert.deepEqual(settings.getSnapshot().phones?.phones, []);
+});
+
+test("a phone that can't be added is said, and nothing shows where phones can't be used", async () => {
+  const { settings } = setup({ addPhone: () => Promise.reject(new Error("Port taken")) });
+  settings.open();
+  await settings.refresh();
+  assert.equal(settings.getSnapshot().phones, null);
+  await settings.addPhone();
+  assert.match(settings.getSnapshot().phoneNote, /couldn’t get ready/);
+});
+
+test("when a phone was added is said in plain words", () => {
+  assert.equal(phoneLine(PHONE, new Date(2026, 11, 25, 20)), "Added today. Connected now.");
+  assert.equal(phoneLine({ ...PHONE, here: false }, new Date(2026, 11, 29)), "Added December 25.");
+  assert.equal(phoneLine({ ...PHONE, here: false }, new Date(2027, 0, 2)), "Added December 25, 2026.");
 });

@@ -192,6 +192,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     signOut: ({ provider, id }) => wire.page.signOut(provider, id),
     isDefaultBrowser: () => wire.page.isDefaultBrowser(),
     makeDefaultBrowser: () => wire.page.makeDefaultBrowser(),
+    phones: () => wire.page.phones(),
+    addPhone: () => wire.page.addPhone(),
+    cancelPhone: () => wire.page.cancelPhone(),
+    removePhone: id => wire.page.removePhone(id),
     lost() {
       // The list still works without an AI, so an agent starts for it.
       setModel("");
@@ -200,6 +204,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     },
     ask: () => choice.change(),
   }));
+  useEffect(() => wire.page.onPhones(() => settings.phonesChanged()), [wire, settings]);
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.

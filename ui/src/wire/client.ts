@@ -142,6 +142,14 @@ export interface SignedInAccount {
   /** Skink's web searches go to it. */
   search: boolean;
 }
+/** The phones that may use Skink on this computer. */
+export interface Phones {
+  /** Skink is running, so one can be added. */
+  ready: boolean;
+  phones: { id: string; name: string; since: number; here: boolean }[];
+  /** The picture to point a phone's camera at, while it counts. */
+  code: { size: number; path: string; until: number } | null;
+}
 /** "unrevoked": signed out here, though its key may still work. "gone": it was
  * signed out already, as in another window. "locked" and "failed": still
  * signed in. */
@@ -494,6 +502,14 @@ export class SkinkWireClient {
     signOut: (provider: SignedInAccount["provider"], id: string): Promise<SignOutResult> =>
       this.request("settings.signOut", provider, id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
+    /** null when phones can't be used at all. */
+    phones: (): Promise<Phones | null> => this.request("settings.phone"),
+    addPhone: (): Promise<Phones | null> => this.request("settings.phone", "add"),
+    /** The code on show stops counting. */
+    cancelPhone: (): Promise<Phones | null> => this.request("settings.phone", "cancel"),
+    removePhone: (id: string): Promise<Phones | null> => this.request("settings.phone", "remove", id),
+    /** Pushed when a phone was added, removed or has come. */
+    onPhones: (handler: () => void): Unsubscribe => this.on("phone", handler),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),
   };
