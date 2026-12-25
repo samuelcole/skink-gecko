@@ -14631,7 +14631,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     time.sleep(3)
                     self.assertEqual((does(), len(texts())), ("stop", before), "the model never got what was selected")
                     self.real_click(m, ".skink-work")
-                    self.wait(lambda: status() == "idle" and does() == "look", "it to stop", timeout=30)
+                    self.wait(lambda: status() == "cancelled" and does() == "look", "it to stop", timeout=30)
                 else:
                     self.wait(lambda: status() == "idle" and len(texts()) == before + 1, "something about the page", timeout=30)
         kept = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.data_root.rglob("*") if p.suffix in (".jsonl", ".json"))
