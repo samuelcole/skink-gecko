@@ -46,7 +46,7 @@ import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMov
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
-import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, outlineParts, outlineReply, pageLook, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
@@ -56,6 +56,8 @@ const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 const PAGE_ANSWER_MS = 10000;
+// How long a page opened by a press may take to come before it's read as it is.
+const PRESS_SETTLES_MS = 8000;
 const PAGE_IN_USE = "The user is using the page. Don't act on it; tell the user what you would do and wait.";
 // One download, whichever window asks. The service's folder is this release's
 // own, so an update needs a new one.
@@ -726,24 +728,47 @@ export function connect(window) {
   // any of its frames. isPlaying, not isAudible: a muted player still plays.
   // Read each time, because another page has another controller. Firefox leaves
   // out very short clips and sound a script makes, so false isn't proof.
-  function playing(browser) {
-    const playing = browser.browsingContext?.mediaController?.isPlaying;
-    return typeof playing === "boolean" ? { structuredContent: { sound: playing } } : {};
+  // And what the whole page was, on a fresh read: see pageLook().
+  function beside(browser, look) {
+    const sound = browser.browsingContext?.mediaController?.isPlaying;
+    const said = { ...(typeof sound === "boolean" ? { sound } : {}), ...(look ? { look } : {}) };
+    return Object.keys(said).length ? { structuredContent: said } : {};
+  }
+
+  // A press can open another page, or a sound file, which takes a moment to
+  // come. Read at once, the old page looks as if the press did nothing. True if
+  // it waited. Not for a page that was still loading before the press: some
+  // never finish.
+  async function settled(pane, signal) {
+    const { browser, pressed } = pane;
+    if (!pressed || pressed.loading) return false;
+    pane.pressed = null;
+    const until = pressed.at + PRESS_SETTLES_MS;
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await sleep(Math.max(0, pressed.at + 200 - Date.now()));
+    while (browser.isConnected && browser.webProgress?.isLoadingDocument && Date.now() < until && !signal.aborted) await sleep(50);
+    return true;
   }
 
   // peek: for the agent itself, to compare. The refs the model holds stay.
   async function outlinePage(session, args, signal, online, peek) {
     const pane = panes.get(session);
-    const shown = webDocument(pane?.browser);
+    let shown = webDocument(pane?.browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
-    const url = Services.io.createExposableURI(shown.uri).spec;
+    let url = Services.io.createExposableURI(shown.uri).spec;
     // The parts belong to the list the agent was shown, so they come from that
     // read. Some models fill in every optional argument, so a part that can't
     // be had is never an error: the page is read instead.
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
-    if (!peek && kept?.parts[args.part - 1]) return { text: partReply(kept, args.part), ...playing(pane.browser) };
-    const page = await askPage(shown.global, "Skink:Outline", { peek }, signal);
+    if (!peek && kept?.parts[args.part - 1]) return { text: partReply(kept, args.part), ...beside(pane.browser) };
+    if (await settled(pane, signal)) {
+      shown = webDocument(pane.browser);
+      if (!shown) return { text: "No page is open beside the chat.", isError: true };
+      url = Services.io.createExposableURI(shown.uri).spec;
+    }
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    const page = await askPage(shown.global, "Skink:Outline", { peek, short: !online && !peek }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
     if (now?.global !== shown.global || Services.io.createExposableURI(now.uri).spec !== url) {
@@ -753,7 +778,7 @@ export function connect(window) {
     const parts = outlineParts(page.outline, online ? MAX_ONLINE_BYTES : undefined);
     const read = { global: shown.global, url, online, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
     if (!peek) pane.outline = read.parts && read;
-    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...playing(pane.browser) };
+    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...beside(pane.browser, pageLook(read)) };
   }
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
@@ -789,7 +814,9 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
+    const loading = pane.browser.webProgress?.isLoadingDocument === true;
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
+    pane.pressed = { at: Date.now(), loading };
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");

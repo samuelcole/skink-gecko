@@ -6266,6 +6266,25 @@ class UINext(unittest.TestCase):
         self.assertIn('heading "Now this"', fresh["text"])
         self.assertLess(len(fresh["text"].encode()), 12288)
 
+        # On a long page, what can be used comes with the first look, and what
+        # shares its name comes with the words of its own row, item or card.
+        said = "".join(f"<p>{n}: a long line about it, which nobody has to read to press the button, and which says little more than that.</p>" for n in range(120))
+        table = "".join(f"<tr><td><a href=/{n}.mp3>Play</a> 0{n}</td><td><a href=/{n}.html>Chapter {n}</a></td><td><a href=/reader>Orla Finch</a></td></tr>" for n in range(1, 8))
+        items = "".join(f"<li>{name} <button>Add to queue</button></li>" for name in ("Owls", "Fog", "Snow day"))
+        cards = "".join(f"<div class=card><div>{name}</div><div>Monday</div><div><button>Save a seat</button></div></div>" for name in ("Pottery", "Weaving"))
+        shelves = "".join(f"<section><h2>{name} lamp</h2><button>Add to basket</button></section>" for name in ("Alder", "Birch"))
+        (folder / "rows.html").write_text(f"<!doctype html><meta charset=utf-8><title>Rows</title><h1>Rows</h1>{said}"
+                                          f"<table>{table}</table><ul>{items}</ul><div>{cards}</div>{shelves}")
+        opened, rows = ask([["webpane_open", {"url": base + "/rows.html"}], ["webpane_snapshot", {}]])
+        self.assertIn("The outline is too long to show at once", rows["text"])
+        self.assertLess(len(rows["text"].encode()), 12_000)
+        short = re.sub(r" \[ref=e\d+\]", "", rows["text"].split("without the page's text:\n")[1]).split("\n")
+        for line in ('- link "Play" beside "03 Chapter 3 Orla Finch"', '- button "Add to queue" beside "Fog"', '- button "Save a seat" beside "Weaving Monday"'):
+            self.assertIn(line, short)
+        self.assertEqual([line for line in short if "Orla Finch" in line and "Play" not in line], ['- link "Orla Finch" [7 of these, all to the same address]'])
+        self.assertEqual(short[-4:], ['- heading "Alder lamp"', '- button "Add to basket"', '- heading "Birch lamp"', '- button "Add to basket"'])
+        self.assertNotIn("nobody has to read", "\n".join(short))
+
         # Too big to finish (by time or by length; the unit tests tell them apart): what there was in time, and it says so.
         opened, huge = ask([["webpane_open", {"url": base + "/huge.html"}], ["webpane_snapshot", {}]])
         self.assertFalse(huge["failed"], huge)
