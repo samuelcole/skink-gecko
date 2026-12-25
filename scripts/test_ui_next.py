@@ -6270,6 +6270,7 @@ class UINext(unittest.TestCase):
             while more := link.recv(65536):
                 answer += more
         head, _, said = answer.partition(b"\r\n\r\n")
+        self.assertTrue(head, "it hung up without an answer")
         return int(head.split()[1]), json.loads(said or b"{}")
 
     def phone_keys(self, m, what, *given):
@@ -6361,6 +6362,13 @@ class UINext(unittest.TestCase):
 
         # Everyone else is refused, in the same words.
         no = (403, {"error": "refused"})
+        lost = 0
+        for _ in range(200):
+            try:
+                self.assertEqual(self.phone_ask(port, "/hello"), no)
+            except (AssertionError, ConnectionError):
+                lost += 1
+        self.assertEqual(lost, 0, "answers of 200 never came whole")
         for path, headers in (("/hello", {"Origin": "https://other.example"}), ("/hello", {"Origin": None}),
                               ("/hello", {"Tailscale-User-Login": None}), ("/hello", {"Tailscale-User-Login": "other@login.example"}),
                               ("/hello", {"Host": f"127.0.0.1:{port}"}), ("/say", {}), ("/pair", {}), ("/open", {}), ("/", {}),
@@ -6526,7 +6534,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: shows("From the desk") and idle(), "a message from here after it", timeout=30)
 
         # A task that isn't open here has no pages to work with.
-        self.real_click(m, "[data-testid=to-list]")
         self.run_item(m, "Feed the cat")
         self.wait(lambda: shows("Feed the cat") and idle(), "the second task", timeout=30)
         (second,) = sessions() - {first}

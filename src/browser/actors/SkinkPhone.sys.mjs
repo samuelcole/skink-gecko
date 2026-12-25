@@ -46,11 +46,15 @@ function wire(transport, { got, ended }) {
   const { currentThread } = Services.tm;
   let unsent = "", waiting = false, open = true, last = false;
 
-  function close() {
+  // What was written waits in a pipe until the network takes it, and closing
+  // the transport throws that away. So once all is `said`, only the streams are
+  // closed: the transport follows by itself, or later if nobody reads.
+  function close(said = false) {
     if (!open) return;
     open = false;
     for (const stream of [input, output]) stream.closeWithStatus(Cr.NS_BASE_STREAM_CLOSED);
-    transport.close(Cr.NS_OK);
+    if (said) setTimeout(() => transport.close(Cr.NS_OK), SLOW_MS);
+    else transport.close(Cr.NS_OK);
     ended();
   }
   function flush() {
@@ -63,7 +67,7 @@ function wire(transport, { got, ended }) {
     } catch (error) {
       if (error.result !== Cr.NS_BASE_STREAM_WOULD_BLOCK) return close();
     }
-    if (!unsent) return last ? close() : undefined;
+    if (!unsent) return last ? close(true) : undefined;
     if (waiting) return undefined;
     waiting = true;
     return output.asyncWait({ onOutputStreamReady() {
@@ -85,7 +89,7 @@ function wire(transport, { got, ended }) {
   listen();
 
   return {
-    close,
+    close: () => close(),
     send(bytes) {
       if (!open || last) return;
       unsent += bytes;
