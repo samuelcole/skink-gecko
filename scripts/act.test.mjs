@@ -32,10 +32,18 @@ test("what must ask runs only with its own yes", () => {
 
 test("nothing is typed into a private field, whoever said yes", () => {
   const secret = { ...plain, role: "textbox", secret: true };
-  for (const step of [{ do: "type", text: "x" }, ...["Space", "Backspace", "Delete"].map(key => ({ do: "press", key }))]) {
+  for (const step of [{ do: "type", text: "x" }, ...["Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].map(key => ({ do: "press", key }))]) {
     for (const yes of [true, false]) assert.equal(refusal(step, secret, yes), "private");
   }
   assert.equal(refusal({ do: "press", key: "Tab" }, secret, false), "");
+});
+
+test("an arrow moves a list only until it's a card's", () => {
+  const month = { ...plain, role: "combobox", name: "Expiry month" }, down = { do: "press", key: "ArrowDown" };
+  assert.equal(refusal(down, month, true), "");
+  // It became one while the question was up: that isn't what they said yes to, and a yes wouldn't do.
+  assert.ok(!same({ ...month, secret: true }, month));
+  assert.equal(refusal(down, { ...month, secret: true }, true), "private");
 });
 
 test("a malformed step does nothing", () => {
