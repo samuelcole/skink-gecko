@@ -27,15 +27,16 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
-  const history: string[] = []; // what else was asked in a conversation that's loaded
+  // What else was asked in a conversation that's loaded, and if it's known, that it was typed.
+  const history: (string | { typed: string })[] = [];
   let failures: object[] = [];
   let slowReads = false; // the list is answered later than changes to it
   const refused = new Map<string, object>(); // prompts the agent gets, and fails
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
   const task = (sessionId: string, status: string) =>
     out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
-  const say = (sessionId: string, sessionUpdate: string, text: string) =>
-    out({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } });
+  const say = (sessionId: string, sessionUpdate: string, text: string, typed = false) =>
+    out({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text }, ...(typed ? { _meta: { skink: { typed } } } : {}) } } });
 
   function answer({ id, method, params }: Message): object | undefined {
     if (method === "session/cancel") {
@@ -60,7 +61,8 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       say(params.sessionId, "user_message_chunk", "earlier question");
       say(params.sessionId, "agent_message_chunk", "earlier answer");
       for (const words of history) {
-        say(params.sessionId, "user_message_chunk", words);
+        const typed = typeof words !== "string";
+        say(params.sessionId, "user_message_chunk", typed ? words.typed : words, typed);
         say(params.sessionId, "agent_message_chunk", "Something went wrong.");
       }
       task(params.sessionId, "idle");
@@ -78,7 +80,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     }
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
     if (params.action === "add") {
-      const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text } as Item;
+      const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text, ...(params.typed ? { typed: true } : {}) } as Item;
       items.push(item);
       return { item };
     }
@@ -128,7 +130,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     },
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
+  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, choice);
   return {
     list, items, suggestions, sent, finish, refused, history,
     die: () => closed(),
@@ -1274,7 +1276,43 @@ test("an address on its own adds a task and its page, and gives Skink nothing to
   assert.deepEqual([asked, methods(), list.getSnapshot().modelWaiting], [0, [], []], "no question, no chat");
 });
 
-test("only words typed in this window count as typed", async () => {
+test("trying again after a restart still knows what the person typed", async () => {
+  const restarted = async (item: Partial<Item>, asked: (string | { typed: string })[]) => {
+    const { list, sent, finish, history } = fakeAgent([{ sessionId: "s9", status: "failed", ...item }]);
+    await list.start();
+    history.push(...asked);
+    const again = list.again("i1");
+    await settle();
+    finish("an answer");
+    await again;
+    const { prompt, typed } = sent.find(m => m.method === "session/prompt")!.params;
+    return [prompt[0].text, typed];
+  };
+  const mine = { text: "My bike is green.", typed: true };
+  assert.deepEqual(await restarted(mine, []), ["My bike is green.", true]);
+  assert.deepEqual(await restarted({ text: "from before" }, []), ["from before", false], "nothing says who wrote it");
+  assert.deepEqual(await restarted({ ...mine, typed: "yes" as never }, []), ["My bike is green.", false]);
+  // A later message goes by its own mark, never by the task's.
+  assert.deepEqual(await restarted({ text: "from before" }, [{ typed: "My cat is Tom." }]), ["My cat is Tom.", true]);
+  assert.deepEqual(await restarted(mine, ["not known"]), ["not known", false]);
+  assert.deepEqual(await restarted(mine, [{ typed: "My cat is Tom." }, "not known"]), ["not known", false]);
+  // One with no words was a press.
+  assert.deepEqual(await restarted(mine, [""]), ["Go on", false]);
+});
+
+test("starting a task that never ran still knows what the person typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "My bike is green.", typed: true }, { url: "https://example.org/", typed: true }]);
+  await list.start();
+  for (const id of ["i1", "i2"]) {
+    void list.run(id);
+    await settle();
+    finish("ok");
+    await settle();
+  }
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.typed), [true, false], "an address on its own isn't their words");
+});
+
+test("only words the person typed count as typed", async () => {
   const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }], "ready", ["Skink's idea"]);
   const typed = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.typed]);
   const run = async (id: string, reply?: string) => {
@@ -1306,6 +1344,8 @@ test("only words typed in this window count as typed", async () => {
     ["https://example.org/", false], ["https://example.org/ please", false],
     ["typed here", true], ["typed again", true], ["Skink's idea", false],
   ]);
+  // The agent keeps it with the task, and hears it only for the one typed.
+  assert.deepEqual(sent.filter(m => "typed" in m.params && m.method === "skink/items").map(m => m.params), [{ action: "add", text: "typed here", typed: true }]);
 });
 
 test("what's sent belongs to the model chosen then, however long it waits", async () => {

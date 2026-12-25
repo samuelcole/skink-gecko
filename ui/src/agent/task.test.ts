@@ -246,7 +246,7 @@ test("each list of what a call has done replaces the one before it", () => {
 
 test("the end of an answer can offer to hand the page back, for that turn only", () => {
   const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, handBack?: { page?: string; doing?: string }): AgentEvent =>
-    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } });
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } as SessionUpdate });
   const { turns } = fold([
     say("user_message_chunk", "buy the lamp"), say("agent_message_chunk", "Not yet."),
     say("agent_message_chunk", "\n\nSkink left shop.example to you.", { page: "shop_example" }),
@@ -261,7 +261,7 @@ test("the end of an answer can offer to hand the page back, for that turn only",
 
 test("an answer that was cut short can be gone on with, that turn only", () => {
   const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, goOn?: boolean): AgentEvent =>
-    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(goOn === undefined ? {} : { _meta: { skink: { goOn } } }) } });
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(goOn === undefined ? {} : { _meta: { skink: { goOn } } }) } as SessionUpdate });
   const { turns } = fold([
     say("user_message_chunk", "compare them"), say("agent_message_chunk", "The first"),
     say("agent_message_chunk", "\n\nThis answer was cut short.", true),
