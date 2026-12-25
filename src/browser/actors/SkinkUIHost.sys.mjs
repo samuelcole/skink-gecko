@@ -328,7 +328,7 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
-  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage}
+  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
   // Every pages-registry token ever minted this window, so a stale one is
@@ -1353,7 +1353,7 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : {}) } };
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
@@ -1574,6 +1574,18 @@ export function connect(window) {
       endTurn();
       return replyToBundle(id, stoppedUnsent());
     }
+    if (params._meta.skinkLook) {
+      // Read here, so the window's own code never holds a page's words. Marked
+      // for the model alone, the agent can't take them for the person's.
+      mine.reading = new AbortController();
+      const page = await readPage(params.sessionId, mine.reading.signal);
+      if (proc !== liveProc || turn !== mine) return;
+      if (mine.cancelled || page.isError) {
+        endTurn();
+        return mine.cancelled ? replyToBundle(id, stoppedUnsent()) : refuse("Skink couldn’t read this page.");
+      }
+      params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
+    }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
@@ -1661,6 +1673,7 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
+      turn.reading?.abort();
       endQuestion(false);
       return;
     }
