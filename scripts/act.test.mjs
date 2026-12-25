@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { alikeAs, beside, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -230,4 +230,48 @@ test("what a field without a name holds, unless it's private", () => {
   assert.ok(!holds(field("code 4821"), "", hidden).includes("4821"));
   assert.equal(holds({ localName: "select", selectedOptions: [{ label: "Leave now" }], getAttribute: () => null }, "", hidden), "Leave now");
   assert.equal(holds(button("Next"), "", hidden), "");
+});
+
+// A list as a page has it. An entry is [label, more].
+const listOf = (...entries) => {
+  const list = { localName: "select", type: "select-one", selectedIndex: 0, getAttribute: () => null };
+  list.options = entries.map(([label, more = {}]) => ({ label, value: label, disabled: false, hidden: false, parentNode: list, ...more }));
+  return list;
+};
+const group = (label, disabled = false) => ({ localName: "optgroup", label, disabled });
+
+test("an entry in a list is found by its whole name, and only if there's one", () => {
+  const list = listOf(["Peru"], ["  Portugal\n"], ["Portugal (Azores)"], ["Georgia", { parentNode: group("Countries") }], ["Georgia", { parentNode: group("States") }]);
+  assert.deepEqual(entryNamed(list, "Portugal"), { index: 1, option: "Portugal" });
+  for (const name of ["Port", "portugal", "Spain", "", " ", null, undefined, 1]) assert.equal(entryNamed(list, name).index, undefined, String(name));
+  assert.equal(entryNamed(list, "Spain").reason, "no_entry");
+  assert.equal(entryNamed(list, "Georgia").reason, "same_name");
+});
+
+test("an entry that can't be chosen isn't, and one that shares its name still counts", () => {
+  for (const more of [{ disabled: true }, { hidden: true }, { parentNode: group("Europe", true) }]) {
+    assert.equal(entryNamed(listOf(["Peru"], ["Portugal", more]), "Portugal").reason, "no_entry", JSON.stringify(more));
+    assert.equal(entryNamed(listOf(["Portugal"], ["Portugal", more]), "Portugal").reason, "same_name", JSON.stringify(more));
+  }
+});
+
+test("a list that differs in any way isn't the same list", () => {
+  const before = listPrint(listOf(["Peru"], ["Portugal"]));
+  assert.equal(listPrint(listOf(["Peru"], ["Portugal"])), before);
+  for (const [what, list] of Object.entries({
+    order: listOf(["Portugal"], ["Peru"]), more: listOf(["Peru"], ["Portugal"], ["Spain"]), fewer: listOf(["Portugal"]),
+    value: listOf(["Peru"], ["Portugal", { value: "ES" }]), disabled: listOf(["Peru"], ["Portugal", { disabled: true }]),
+    hidden: listOf(["Peru", { hidden: true }], ["Portugal"]), group: listOf(["Peru"], ["Portugal", { parentNode: group("Europe") }]),
+    // Joined without care, these read the same as the first.
+    joined: listOf(["Peru\nPortugal"]), split: listOf(["Peru", { value: "Peru,Portugal" }]),
+  })) assert.notEqual(listPrint(list), before, what);
+});
+
+test("choosing needs a name, and a card's or a code's list is the person's", () => {
+  assert.ok(validStep({ do: "choose", option: "Portugal" }));
+  for (const option of [undefined, null, "", " ", 1]) assert.ok(!validStep({ do: "choose", option }), String(option));
+  for (const yes of [true, false]) {
+    assert.equal(refusal({ do: "choose", option: "2031" }, { ...plain, role: "combobox", secret: true }, yes), "private");
+    assert.equal(refusal({ do: "choose", option: "Portugal" }, { ...plain, role: "combobox" }, yes), "");
+  }
 });
