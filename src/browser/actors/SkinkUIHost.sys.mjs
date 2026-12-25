@@ -1830,8 +1830,7 @@ export function connect(window) {
       const login = new AbortController();
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
-      // As the default browser, Skink would get the page as any other link, and
-      // couldn't tell which to close.
+      // The system never hands Skink a page that Skink itself asked it to open.
       const here = await ShellService.isDefaultBrowserAsync(false, false).catch(() => false);
       let page = null;
       if (job.cancelled) return false;

@@ -13004,8 +13004,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual([row["name"] for row in self.rows(m)], ["Name a flower"], "signing out keeps the tasks")
 
     def test_chatgpt_signs_in_here_when_skink_is_the_default_browser(self):
-        """The sign-in page then opens in this window, so the question can't
-        stay over it. Neither the system's setting nor OpenAI is touched."""
+        """The system won't open the page then, so Skink does, in this window,
+        without the question over it. Neither the system's setting nor OpenAI is touched."""
         class Page(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -13042,10 +13042,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
               await asked(url);
               const page = address + window.signIn.page + new URL(url).search;
               if (here) return here(page);
-              // What the system does with it: Skink gets it as any other link.
+              // What Firefox does when it's the default itself (nsMIMEInfoBase::LaunchWithURI).
+              if (window.signIn.isDefault) throw new DOMException("Cannot launch default browser", "BrowserUnavailable");
               window.signIn.outside++;
-              if (window.signIn.isDefault) window.browserDOMWindow.openURI(Services.io.newURI(page), null,
-                Ci.nsIBrowserDOMWindow.OPEN_NEWTAB, Ci.nsIBrowserDOMWindow.OPEN_EXTERNAL, Services.scriptSecurityManager.createNullPrincipal({}));
             };
         """, script_args=[Path(__file__).resolve().parent.as_uri() + "/", f"http://127.0.0.1:{server.server_port}"])
         asking = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
@@ -13053,7 +13052,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
 
         def page_opens(shot):
-            self.wait(lambda: any("redirect_uri" in url for url in self.panes(m)), "the sign-in page")
+            self.wait(lambda: said() or any("redirect_uri" in url for url in self.panes(m)), "the sign-in page")
+            self.assertEqual(said(), "")
             time.sleep(1)
             self.screenshot(m, f"{self._testMethodName}-{shot}")
             self.assertFalse(asking(), "the question is over the sign-in page")
