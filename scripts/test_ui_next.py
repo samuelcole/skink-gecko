@@ -13327,6 +13327,27 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: focus() == "Undo forgetting: " + facts[2]["content"], "it to be forgotten")
         self.assertEqual((stored(2)["forgotten"], stored(2)["reason"]), (True, None))
 
+        # Return held down does one thing: it doesn't answer the question it
+        # opened, or press the Undo that comes under the keyboard.
+        def hold_return():
+            keys = m.actions.sequence("key", "keyboard")
+            for _ in range(8):
+                keys.key_down(Keys.ENTER).pause(150)
+            keys.key_up(Keys.ENTER).perform()
+            time.sleep(0.5)
+        m.execute_script("document.querySelector(arguments[0]).focus()", script_args=[row(4) + " button[aria-label^=Forget]"])
+        hold_return()
+        self.assertEqual((focus(), "forgotten" in stored(1)), ("memory-why", False), "it only asks")
+        # Escape is for the question from its buttons too.
+        self.real_type(m, row(4) + " button:last-of-type", Keys.ESCAPE)
+        self.wait(lambda: not there(), "the question to go")
+        self.assertEqual(focus(), "Forget: " + facts[1]["content"])
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=settings]').open"), "and Settings stays")
+        self.real_type(m, row(4) + " button[aria-label^=Forget]", Keys.ENTER)
+        self.wait(there, "the question")
+        hold_return()
+        self.assertEqual((focus(), stored(1).get("forgotten")), ("Undo forgetting: " + facts[1]["content"], True), "forgotten once, and not undone")
+
     def test_settings_what_skink_remembers(self):
         """The list in Settings: find a memory, reword one, forget one and take
         that back. Nothing of a forgotten one is left once the list closes."""

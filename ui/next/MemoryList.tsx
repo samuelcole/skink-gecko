@@ -25,6 +25,9 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
   useEffect(() => {
     if (asked.current === asking) return;
     asked.current = asking;
+    // It asks again when forgetting failed. By then the keyboard may be elsewhere.
+    const at = document.activeElement;
+    if (asking && note && at && at !== document.body && !why.current?.closest("li")?.contains(at)) return;
     (asking ? why : forget).current?.focus();
   }, [asking]);
 
@@ -40,9 +43,16 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
   };
   const onReasonKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape") memories.why(key, null);
-    else if (event.key === "Enter") void memories.forget(key, reason ?? "");
-    else return;
+    if (event.key !== "Enter") return;
+    void memories.forget(key, reason ?? "");
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const onRowKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" && asking) memories.why(key, null);
+    // Return held down would answer the question it opened, then press Undo.
+    else if (event.key !== "Enter" || !event.repeat || event.shiftKey) return;
     event.preventDefault();
     event.stopPropagation();
   };
@@ -51,7 +61,7 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
   const named = (what: string) => `${what}: ${text}`;
 
   return (
-    <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} data-asking={asking || undefined} aria-busy={busy}>
+    <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} data-asking={asking || undefined} aria-busy={busy} onKeyDownCapture={onRowKeyDown}>
       {editing ? <textarea ref={field} aria-label="Memory" rows={1} value={text} onChange={event => memories.type(key, event.target.value)} onKeyDown={onKeyDown} /> : <p>{text}</p>}
       <div>
         {asking ? (
@@ -65,7 +75,7 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
         {asking ? (
           <>
             <button type="button" className="skink-plain" aria-label={named("Forget")} onClick={once(() => memories.forget(key, reason))}>Forget</button>
-            <button type="button" className="skink-plain" onClick={() => memories.why(key, null)}>Cancel</button>
+            <button type="button" className="skink-plain" onClick={once(() => memories.why(key, null))}>Cancel</button>
           </>
         ) : editing ? (
           <>
