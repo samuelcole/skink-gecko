@@ -310,6 +310,9 @@ export interface ShareAsked {
   id: number;
   session: string;
   provider: string;
+  /** Not about sharing: what to say of an AI that may store what it's sent.
+   * The question is whether to use it anyway. */
+  instead?: string;
 }
 
 /**
@@ -405,11 +408,12 @@ export class SkinkWireClient {
 
   readonly providers = {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
-    /** `anyway`: a yes to using an Otari server that `unsureServer` named. */
+    /** `anyway`: a yes to an Otari server that `unsureServer` asks about, or to an AI
+     * that may store what it's sent, after a result with `unmarked`. */
     chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number, anyway?: true): Promise<ChooseProviderResult> =>
       this.request("chooseProvider", provider, accountOrServer, number, anyway),
-    /** The server at this address if Skink can't tell what it keeps and has
-     * yet to ask, or null (new UI only). */
+    /** What to ask about the server at this address, if Skink can't tell what
+     * it stores and has yet to ask, or null (new UI only). */
     unsureServer: (address: string): Promise<string | null> => this.request("unsureServer", address),
     /** Reloads the window into setup, so a success may never be answered. */
     resetProvider: (): Promise<unknown> => this.request("resetProvider"),

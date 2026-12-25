@@ -42,7 +42,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
+  MAY_STORE, mayKeep, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
@@ -1427,11 +1427,13 @@ export function connect(window) {
   // Asks in the conversation, and waits. Only an answer to this question's own
   // number can be a yes. Stop, another question, choosing where Skink's AI runs,
   // the agent stopping and the window closing are all a no.
-  function askToShare(session, { provider }) {
+  // `instead` asks something else in the same place: whether to use an AI that
+  // may store what it's sent.
+  function askToShare(session, { provider }, instead) {
     endQuestion(false);
     const { promise, resolve } = Promise.withResolvers();
     question = { id: ++questions, resolve };
-    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider }] });
+    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider, ...(instead && { instead }) }] });
     return promise;
   }
 
@@ -1462,6 +1464,12 @@ export function connect(window) {
         }
       }
       // The yes this agent started with may have been replaced since.
+      if (mayKeep(route)) {
+        const yes = await askToShare(session, route, MAY_STORE);
+        current();
+        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
+        useModelAnyway(route);
+      }
       if (route.provider !== "Local" && !agreedToUse(route)) {
         throw new Told("Not sent. Skink needs your OK to use " + route.provider + ". Choose it again where Skink’s AI runs.");
       }
@@ -1823,7 +1831,7 @@ export function connect(window) {
       const { origin } = new URL(otariRequestApi(api));
       if (origin !== originOf(address)) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
       try {
-        pick = await pickModel(window, api);
+        pick = await pickModel(window, api, anyway);
       } catch (error) {
         if (error?.name === "SkinkSignInRefused") refusedSignIns.add(route.account);
         // A sign-in the server no longer takes is replaced once, unless web
@@ -1897,7 +1905,7 @@ export function connect(window) {
       return await (place === "otari" ? chooseOtari(job, address, anyway) : chooseChatGPT(job));
     } catch (error) {
       if (job.cancelled) return false;
-      return { error: error instanceof Told || ["SkinkSignInRefused", "SkinkNoModel"].includes(error?.name) ? error.message
+      return { ...(error?.unmarked && { unmarked: true }), error: error instanceof Told || ["SkinkSignInRefused", "SkinkNoModel"].includes(error?.name) ? error.message
         : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
         : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
@@ -2153,7 +2161,8 @@ export function connect(window) {
         const [address] = args;
         check(typeof address === "string" && address.length <= 512);
         const origin = originOf(address);
-        return origin && unsureServer(origin);
+        const server = origin && unsureServer(origin);
+        return server ? unsureWords(server) : null;
       }
 
       // What new conversations use.

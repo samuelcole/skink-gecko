@@ -247,7 +247,7 @@ returns `null`/throws if no pane is attached.
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
-| `unsureServer` | `address` | `string \| null` | The Otari server at this address, if Skink can't tell what it keeps and has yet to ask about it. `chooseProvider` refuses that server until its fourth argument, `anyway`, says yes, which is remembered. New UI only. |
+| `unsureServer` | `address` | `string \| null` | What to ask about the Otari server at this address, if Skink can't tell what it stores and has yet to ask. `chooseProvider` refuses that server until its fourth argument, `anyway`, says yes, which is remembered. New UI only. |
 | `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |

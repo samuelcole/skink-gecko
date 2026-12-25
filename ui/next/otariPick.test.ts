@@ -19,7 +19,7 @@ Object.assign(globalThis, {
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useServerAnyway } = await import(module);
+const { chooseZeroRetention, mayKeep, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
@@ -116,11 +116,35 @@ test("a pick saved by release 5 is made again, once", async () => {
   }
 });
 
+test("a saved model that's marked itself is kept, by its exact name", async () => {
+  saved = JSON.stringify({ api: API, model: FIRST });
+  server({ [FIRST]: [offering("a:first", true)] });
+  assert.equal((await pickAgain(globalThis)).model, "a:first");
+});
+
+test("one that may keep data is asked about until there's a yes, and then not again", async () => {
+  saved = JSON.stringify({ api: API, model: FIRST });
+  const route = await onlineRoute({ provider: "Otari", destination: API, model: FIRST });
+  assert.equal(mayKeep(route), false, "not known yet");
+  const asked = server({ [FIRST]: [offering("a:first", false)] });
+  assert.equal(await pickAgain(globalThis), null);
+  assert.equal(mayKeep(route), true);
+  assert.equal(mayKeep({ ...route, model: "by/hand" }), false);
+  assert.equal(mayKeep({ provider: "ChatGPT" }), false);
+  useModelAnyway(route);
+  assert.equal(mayKeep(route), false);
+  asked.length = 0;
+  assert.equal(await pickAgain(globalThis), null);
+  assert.equal(asked.length, 0);
+  assert.deepEqual([JSON.parse(saved).model, mayKeep(route)], [FIRST, false]);
+});
+
 test("what's saved stays when nothing will do, or the server doesn't say", async () => {
   const old = saved = JSON.stringify({ api: API, model: FIRST });
-  server({ [LARGE]: [offering("mistral:mistral-large-4", false)] });
+  server({ [FIRST]: [offering("a:first", false)], [LARGE]: [offering("mistral:mistral-large-4", false)] });
   assert.equal(await pickAgain(globalThis), null);
-  assert.equal(saved, old);
+  assert.equal(JSON.parse(saved).model, FIRST);
+  saved = old;
   globalThis.fetch = (async () => { throw new TypeError("offline"); }) as typeof fetch;
   await assert.rejects(pickAgain(globalThis));
   assert.equal(saved, old);
@@ -144,11 +168,13 @@ test("with its provider or not, it's the same AI with the same name", async () =
 
 test("on Otari's own servers, Skink says so when it can't pick", async () => {
   server({ [FIRST]: [offering("a:first", true)], [LARGE]: [offering("mistral:mistral-large-4", false)] });
-  await assert.rejects(pickModel(globalThis, API), { message: "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send." });
+  await assert.rejects(pickModel(globalThis, API), { message: "This AI may store your questions, the pages it reads and what Skink remembers about you.", unmarked: true });
+  const anyway = await pickModel(globalThis, API, true);
+  assert.deepEqual([anyway.model, anyway.unmarked, anyway.anyway], [LARGE, true, true]);
   server({ [LARGE]: [] });
   globalThis.fetch = (original => async (url: string, init: RequestInit) =>
     url.includes("/catalog/") ? new Response("", { status: 503 }) : original(url, init))(globalThis.fetch) as typeof fetch;
-  await assert.rejects(pickModel(globalThis, API), { message: "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment." });
+  await assert.rejects(pickModel(globalThis, API), { message: "Skink couldn’t check whether Otari’s AIs store your questions and pages. Try again in a moment." });
 });
 
 test("another server is asked about once, and then used with no check", async () => {

@@ -28,7 +28,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
@@ -97,7 +97,7 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): Mo
       try {
         const result = await wire.providers.chooseProvider(place, address, number, anyway);
         const error = (result as { error?: unknown } | null)?.error;
-        if (typeof error === "string") throw new Error(error);
+        if (typeof error === "string") throw Object.assign(new Error(error), { unmarked: (result as { unmarked?: unknown }).unmarked === true });
         return result === true;
       } finally {
         stop();
@@ -1633,6 +1633,7 @@ function Conversation({
   }, [disabled, unstarted, narrow]);
 
   const share = shareAsked?.session === item.sessionId ? shareAsked : null;
+  const chooseAI = useContext(ChooseAI);
   const answerShare = (yes: boolean) => {
     if (share) void wire.providers.answerShare(share.id, yes).catch(() => {});
   };
@@ -1707,8 +1708,11 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={SHARE} onAllow={() => answerShare(true)} />}
-              onNo={() => answerShare(false)}
+              yes={<AllowButton key={share.id} shown={!away} label={share.instead ? USE_ANYWAY : SHARE} onAllow={() => answerShare(true)} />}
+              onNo={() => {
+                answerShare(false);
+                if (share.instead) chooseAI(null);
+              }}
             />
           )}
         </div>

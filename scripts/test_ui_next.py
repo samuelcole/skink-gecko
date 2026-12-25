@@ -10795,19 +10795,72 @@ class UINext(unittest.TestCase):
         gateway = lambda: js('return Services.prefs.getStringPref("skink.agent.gateway", "")')
         error = lambda: js("return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''")
         self.real_click(m, "[data-testid=model-change]")
-        for catalog, says in (({}, "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment."),
-                              ({large: [("mistral:mistral-large-4", False)]}, "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send.")):
-            server.catalog = catalog
-            self.pick_otari(m, server)
-            self.wait(lambda: error() == says, says, 30)
-            self.assertEqual(gateway(), "")
-            self.screenshot(m, f"{self._testMethodName}-{'none' if catalog else 'unknown'}")
+        may_store = "This AI may store your questions, the pages it reads and what Skink remembers about you."
+        self.pick_otari(m, server)
+        self.wait(lambda: error() == "Skink couldn’t check whether Otari’s AIs store your questions and pages. Try again in a moment.", "that it can't check", 30)
+        self.assertEqual(gateway(), "")
+        self.screenshot(m, f"{self._testMethodName}-unknown")
+        server.catalog = {large: [("mistral:mistral-large-4", False)]}
+        self.pick_otari(m, server)
+        self.wait(lambda: js("return document.getElementById('skink-choice-unmarked')?.innerText") == may_store, "the warning", 30)
+        self.assertEqual(js("return document.activeElement?.dataset.testid"), "choice-another")
+        self.pictures(m, "choice")
+        self.press_soon(m, "[data-testid=choice-another]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-chatgpt]')"), "the three places again")
+        self.assertEqual(gateway(), "", "nothing is chosen without a yes")
         server.catalog = {large: [("other:large", False), ("mistral:mistral-large-4", True)]}
         self.pick_otari(m, server)
         self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
         self.assertIn(large, self.model_line(m))
         self.ask_online(m, server, "I like cedar.")
         self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"mistral:mistral-large-4"})
+
+    def pictures(self, m, name):
+        """Light and dark, wide and narrow, for the maintainer to look at."""
+        for dark in (False, True):
+            for width in (1280, 390):
+                self.look(m, width, 800, dark)
+                self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
+
+    def test_a_saved_ai_that_may_store_is_asked_about_once(self):
+        """Release 5 can have picked an AI that stores what it's sent. Once
+        that's known, the next message waits for one answer, and keeps its
+        words if it isn't sent."""
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", "a/first"
+        server.catalog = {"a/first": [("a:first", False)]}
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        js = lambda *a, **k: m.execute_script(*a, **k)
+        js('Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "a/first"}))', script_args=[server.api])
+        saved = lambda: js('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway"))')
+        m = self.restart(m, {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: saved().get("unmarked"), "it to be known")
+        before = len(self.chats(server))
+        self.run_item(m, "I like cedar.")
+        self.wait(lambda: self.question(m), "the question")
+        self.assertIn("This AI may store your questions, the pages it reads and what Skink remembers about you.", self.question(m))
+        self.assertEqual(len(self.chats(server)), before, "nothing goes before the answer")
+        self.pictures(m, "message")
+        self.press_soon(m, "[data-testid=share-no]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of AI")
+        self.assertEqual(len(self.chats(server)), before)
+        self.assertTrue(js("return [...document.querySelectorAll('textarea')].some(t => t.value === 'I like cedar.')"), "the words are kept")
+        self.press_soon(m, "[data-testid=choice-cancel]")
+        self.run_item(m, "I like walnut.")
+        self.wait(lambda: self.question(m), "the question again")
+        yes = "[data-testid=share-question] .skink-main"
+        self.wait(lambda: js("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
+        self.real_click(m, yes)
+        self.wait(lambda: len(self.chats(server)) > before, "the message to go")
+        self.assertIn("walnut", self.chats(server)[before]["body"])
+        self.ask_online(m, server, "I like oak.")
+        self.assertIsNone(self.question(m), "one answer is enough")
 
     def test_another_otari_server_is_asked_about_once(self):
         """Skink can't tell what someone else's Otari server keeps. It asks
@@ -10831,7 +10884,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=choice-connect]")
         self.wait(lambda: has("choice-unsure") and focused() == "choice-anyway", "the question")
         self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
-                         f"Skink can’t tell whether the AI at {origin} keeps what you send. Use it anyway?")
+                         f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
         self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
         for width in (1280, 390):
             self.look(m, width, 800)

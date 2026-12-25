@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
+import { ANOTHER_AI, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
@@ -38,8 +39,9 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
 
   // Otari's server address, once Otari is picked.
   const [server, setServer] = useState<string | null>(null);
-  // The server it's asking about, in place of the address.
+  // What it asks about that server first, in place of the address.
   const [unsure, setUnsure] = useState<string | null>(null);
+  const { unmarked } = choice;
   const field = useRef<HTMLInputElement | null>(null);
 
   async function pick(place: Place) {
@@ -76,12 +78,26 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       }}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
+      {unmarked !== null && !state.working && (
+        <div role="group" aria-labelledby="skink-choice-unmarked" data-testid="choice-unmarked" className="skink-choice-server">
+          <p id="skink-choice-unmarked" role="alert">{state.error}</p>
+          <div>
+            <button type="button" autoFocus data-testid="choice-another" className="skink-main" onClick={() => {
+              setServer(null);
+              choice.another();
+              requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[data-testid=choice-otari]")?.focus());
+            }}>
+              {ANOTHER_AI}
+            </button>
+            <button type="button" data-testid="choice-keeps-anyway" className="skink-plain" onClick={() => void choice.choose("otari", unmarked, true)}>
+              {USE_ANYWAY}
+            </button>
+          </div>
+        </div>
+      )}
       {server !== null && unsure !== null && (
         <div role="group" aria-labelledby="skink-choice-unsure" data-testid="choice-unsure" className="skink-choice-server">
-          {/* The old window has the same words (SkinkProviders.sys.mjs). */}
-          <p id="skink-choice-unsure" role="alert">
-            Skink can’t tell whether the AI at {unsure} keeps what you send. Use it anyway?
-          </p>
+          <p id="skink-choice-unsure" role="alert">{unsure}</p>
           <div>
             <button type="button" autoFocus data-testid="choice-anyway" className="skink-main" onClick={() => void choice.choose("otari", server.trim(), true)}>
               Use it
@@ -96,7 +112,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           </div>
         </div>
       )}
-      {server !== null && unsure === null && (
+      {unmarked === null && server !== null && unsure === null && (
         <form
           className="skink-choice-server"
           onSubmit={event => {
@@ -124,7 +140,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           </div>
         </form>
       )}
-      {server === null && PLACES.map(({ place, name, needs, detail }) => (
+      {unmarked === null && server === null && PLACES.map(({ place, name, needs, detail }) => (
         <button
           key={place}
           type="button"
@@ -139,7 +155,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           <small>{needs}</small>
         </button>
       ))}
-      {server === null && (
+      {unmarked === null && server === null && (
         <p className="skink-choice-note" data-testid="choice-search">
           When Skink searches the web, your search words go to a search service.
         </p>
@@ -148,12 +164,12 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       <p role="status" aria-live={state.progress ? "off" : "polite"} data-testid="choice-status">
         {state.working ? (state.progress ?? "Waiting for you to sign in…") : ""}
       </p>
-      {state.error && (
+      {state.error && unmarked === null && (
         <p role="alert" data-testid="choice-error" className="skink-error">
           {state.error}
         </p>
       )}
-      {unsure === null && <div className="skink-choice-later">
+      {unmarked === null && unsure === null && <div className="skink-choice-later">
         <button
           type="button"
           data-testid="choice-cancel"

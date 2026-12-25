@@ -60,9 +60,6 @@ export function gatewayCredentials(api) {
   return { secret, key: saved.key };
 }
 
-// The new window has the same words (ui/next/ChoiceScreen.tsx).
-const unsureWords = server => "Skink can’t tell whether the AI at " + server + " keeps what you send. Use it anyway?";
-
 export async function chooseGateway(win) {
   const apis = [...savedGateways().keys()];
   check(apis.length);
@@ -79,7 +76,10 @@ export async function chooseGateway(win) {
     if (!Services.prompt.confirm(win, "Use Otari?", unsureWords(server))) return null;
     useServerAnyway(origin);
   }
-  return pickModel(win, api);
+  return pickModel(win, api).catch(error => {
+    if (!error?.unmarked) throw error;
+    return Services.prompt.confirm(win, "Use it anyway?", MAY_STORE) ? pickModel(win, api, true) : null;
+  });
 }
 
 // Otari's own API moved, and a key saved before that may not work where it is
@@ -146,12 +146,15 @@ export function pickOffering(entry) {
 // providers keep data. The sign-in goes along, so the answer counts the
 // account's own provider keys, and only to the server that has just listed
 // `models` for it.
-export async function chooseZeroRetention(win, api, models) {
+// `saved` is a model from before there was a check, looked at last.
+export async function chooseZeroRetention(win, api, models, saved) {
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), 15000);
   try {
-    for (const name of PREFERRED.filter(wanted => models.some(m => m.id === wanted))) {
+    const wanted = PREFERRED.filter(id => models.some(m => m.id === id));
+    if (/^[\w.-]+\/[\w.:-]+$/.test(saved) && !wanted.includes(saved) && !saved.split("/").includes("..")) wanted.push(saved);
+    for (const name of wanted) {
       const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
         headers: { Authorization: "Bearer " + key }, credentials: "omit",
         redirect: "error", signal: controller.signal,
@@ -172,8 +175,10 @@ export async function chooseZeroRetention(win, api, models) {
 // uses another one is asked once whether to, and nothing is checked there.
 const OTARI = ["https://api.otari.ai", "https://eu.api.otari.ai"];
 const ANYWAY_PREF = "skink.otari.useAnyway";
-const NONE_FOUND = "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send.";
-const CANT_CHECK = "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment.";
+// Everything Skink says about what an Otari AI stores, for both windows.
+export const MAY_STORE = "This AI may store your questions, the pages it reads and what Skink remembers about you.";
+const CANT_CHECK = "Skink couldn’t check whether Otari’s AIs store your questions and pages. Try again in a moment.";
+export const unsureWords = server => "Skink can’t tell whether the AI at " + server + " stores your questions and pages. Use it anyway?";
 
 function promised(api) {
   const { origin } = new URL(requestApi(api));
@@ -205,30 +210,40 @@ export function useServerAnyway(origin) {
 }
 
 // What saveGateway keeps for someone who chose Otari but no model. It throws
-// what the person is told when Skink can't pick one.
-export async function pickModel(win, api) {
+// what the person is told when Skink can't pick one. `anyway` is their yes to
+// an AI that may keep what they send, after hearing that none is marked.
+export async function pickModel(win, api, anyway) {
   check(!unsureServer(new URL(requestApi(api)).origin));
   const models = await gatewayModels(win, api);
-  if (!promised(api)) return { api, model: (models.find(m => m.id === PREFERRED[0]) || models[0]).id };
+  const plain = PREFERRED.find(id => models.some(m => m.id === id)) ?? models[0].id;
+  if (!promised(api)) return { api, model: plain };
   const told = message => Object.assign(new Error(message), { name: "SkinkNoModel" });
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
     throw told(CANT_CHECK);
   });
-  if (!pick) throw told(NONE_FOUND);
+  if (!pick && anyway) return { api, model: plain, version: PICK_VERSION, unmarked: true, anyway: true };
+  if (!pick) throw Object.assign(told(MAY_STORE), { unmarked: true });
   return pick;
 }
 
 // The saved model is always one Skink picked: a model the person chooses is
 // kept with its task (saveChatRoute). So a pick from an older list, or from
 // before there was a check, is made again. Returns the new one, or null to
-// keep what's saved. It throws when it can't tell, and can be tried later.
+// keep what's saved, noting there if nothing is marked. It throws when it
+// can't tell, and can be tried later.
 export async function pickAgain(win) {
   const before = Services.prefs.getStringPref(GATEWAY_PREF);
-  const { api, version } = savedGateway();
+  const old = savedGateway();
+  const { api, version } = old;
   if (version === PICK_VERSION || !promised(api)) return null;
-  const pick = await chooseZeroRetention(win, api, await gatewayModels(win, api));
+  const pick = await chooseZeroRetention(win, api, await gatewayModels(win, api), old.name ?? old.model);
   // Another AI or server may have been chosen meanwhile.
-  if (!pick || Services.prefs.getStringPref(GATEWAY_PREF) !== before) return null;
+  if (Services.prefs.getStringPref(GATEWAY_PREF) !== before) return null;
+  if (!pick) {
+    // One the person has said yes to isn't looked at again with this list.
+    saveGateway({ ...old, unmarked: true, version: old.anyway ? PICK_VERSION : undefined });
+    return null;
+  }
   saveGateway(pick);
   return pick;
 }
@@ -261,8 +276,22 @@ export function savedGateway() {
 }
 
 // `name` is the model's plain name, when `model` also names a provider.
-export function saveGateway({ api, model, name, version }) {
-  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version }));
+// `unmarked`: nothing on Otari was found to be marked as keeping nothing, and
+// `anyway`: the person said to use this model all the same.
+export function saveGateway({ api, model, name, version, unmarked, anyway }) {
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, unmarked, anyway }));
+}
+
+// Whether `route` goes to Skink's own pick, known to be one that may keep what
+// it's sent, with no yes to that.
+export function mayKeep(route) {
+  if (route.provider !== "Otari") return false;
+  const { api, model, unmarked, anyway } = savedGateway();
+  return unmarked === true && anyway !== true && api === route.destination && model === route.model;
+}
+
+export function useModelAnyway(route) {
+  if (mayKeep(route)) saveGateway({ ...savedGateway(), anyway: true, version: PICK_VERSION });
 }
 
 export function confirmChatGPT(win) {

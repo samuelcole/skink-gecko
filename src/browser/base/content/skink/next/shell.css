@@ -2116,6 +2116,16 @@
   font-weight: 500;
 }
 
+/* A message is held until this is answered. */
+.skink-permission .skink-may-store {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+#skink-choice-unmarked {
+  margin: 0;
+  font: 17px / 24px var(--serif);
+  color: var(--ink);
+}
 #skink-choice-unsure {
   margin: 0;
   font-size: 14px;
