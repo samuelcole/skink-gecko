@@ -14215,6 +14215,69 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_going_on_and_looking_are_two_things(self):
+        """An answer cut short beside an open page: Go on carries on with the
+        answer, and the spiral looks at the page."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "ferns.html").write_text("<!doctype html><title>Ferns</title><h1>Ferns</h1><p>Marmalade day is Friday.</p>")
+        base = self.pages_server(folder)
+        server = self.stand_in(Scripted)
+        server.script = []
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        texts = lambda name: js("return [...document.querySelectorAll(`[data-testid=conversation] [data-testid=${arguments[0]}]`)].filter(e => e.checkVisibility()).map(e => e.innerText)", script_args=[name])
+        does = lambda: js("const b = document.querySelector('[data-testid=conversation] .skink-work'); return b && !b.disabled ? b.dataset.does : null")
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        sent = lambda: [json.dumps(json.loads(r["body"])["messages"], ensure_ascii=False) for r in server.requests if r["path"].endswith("/chat/completions")]
+        cut = lambda words: Cut(words + " " + "They like shade. " * 12)
+
+        def both(words):
+            """The answer is cut short, and both ways on are offered."""
+            self.wait(lambda: words in "".join(texts("turn-text")[-1:]) and idle() and texts("item-go-on") == ["Go on"], "a way to go on", timeout=60)
+            self.wait(lambda: does() == "look", "the spiral to offer a look")
+            time.sleep(1)  # A press right after the work ends was meant for Stop.
+            self.assertIn("This answer was cut short.", texts("turn-text")[-1])
+
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: js("return innerWidth") == width, f"{width} px")
+            server.script = [f"{base}/ferns.html", cut("First part."), "Second part.", cut("Third part."), "Marmalade day is worth noting."]
+            self.run_item(m, f"Tell me about {base}/ferns.html at {width}")
+            both("First part.")
+            self.screenshot(m, f"{self._testMethodName}-{width}-both")
+            pages, asked, questions = len(self.requests), len(sent()), len(texts("turn-question"))
+
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-go-on]")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Second part." and idle(), "the answer to go on", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Go on", json.loads(sent()[-1])[-1]["content"] if isinstance(json.loads(sent()[-1])[-1]["content"], str) else sent()[-1])
+            self.assertNotIn("Marmalade", sent()[-1], "going on read the page")
+            self.assertEqual(len(texts("turn-question")), questions + 1)
+            self.wait(lambda: texts("item-go-on") == [], "nothing left to go on with")
+            self.wait(lambda: does() == "look", "the page can still be looked at")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-went-on")
+
+            self.real_type(m, "[data-testid=composer-input]", "What else?" + Keys.ENTER)
+            both("Third part.")
+            asked, questions = len(sent()), len(texts("turn-question"))
+            self.real_click(m, "[data-testid=conversation] .skink-work")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Marmalade day is worth noting." and idle(), "something about the page", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Marmalade day is Friday.", sent()[-1], "it never read the page")
+            self.assertEqual(len(texts("turn-question")), questions, "pressing it isn't something you said")
+            self.wait(lambda: texts("item-go-on") == [], "the earlier answer isn't the last one now")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-looked")
+            self.assertEqual((showing(), len(self.requests)), (f"{base}/ferns.html", pages), "a press opened something")
+            self.assertEqual(server.script, [])
+
     def test_no_answer_is_not_a_no(self):
         """Someone who was away hasn't refused. The AI is told which it was, and
         nothing is pressed either way."""
