@@ -147,6 +147,8 @@ record every request, need no model either:
 These run the shipped agent's own code, with a scripted model. They need
 skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
+- test_the_next_one_goes_back_to_the_list: after something was opened from a
+  list, "the next one" goes back, asks about the row after it, and opens that.
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
 - test_skink_leaves_a_cards_lists_alone: an arrow key moves a list, but not one
@@ -10076,14 +10078,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
 
     class ListSite(BaseHTTPRequestHandler):
-        """A short list of items, for "the next one": three ordinary pages, a
-        recording, and a form that must never be resent just to look."""
-        posts: list
+        """Work orders, the last with a recording; photos shown on the page they're
+        listed on; and results that came from a form."""
 
         def log_message(self, *a):
             pass
 
-        def html(self, title, body=""):
+        def html(self, title, body):
             page = f"<!doctype html><title>{title}</title><h1>{title}</h1>{body}".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -10092,149 +10093,147 @@ class UINext(unittest.TestCase):
             self.wfile.write(page)
 
         def do_GET(self):
-            if self.path == "/":
-                self.html("Orders", "<ul>" + "".join(f'<li><a href="/order/{i}">Order {i}</a></li>' for i in range(3)) +
-                          '<li><a href="/recording.mp3">Recording</a></li>' +
-                          '<li><form method="post" action="/sent"><button>Send</button></form></li></ul>')
-            elif self.path.startswith("/order/"):
-                self.html(f"Order {self.path.rsplit('/', 1)[-1]}")
-            elif self.path == "/recording.mp3":
-                body = b"\0" * 32
+            path = self.path
+            self.server.seen.append(path)
+            if path == "/orders":
+                self.html("Orders", "<ul>" + "".join(f'<li>{what} <a href="/order/{i}">View</a></li>'
+                          for i, what in enumerate(("Leaking tap", "Broken lamp", "Loose tile"))) +
+                          '<li>Noise in the hall <a href="/noise.wav">View</a></li></ul>')
+            elif path.startswith("/order/"):
+                self.html("Order " + path[-1], "<button onclick=\"this.textContent = 'Seen'\">Mark seen</button><button>Print</button><a href='/elsewhere'>Elsewhere</a>")
+            elif path == "/photos":
+                self.html("Photos", "<p id=big>None</p><ul>" + "".join(
+                    f"<li>{what} <button onclick=\"big.textContent = '{what}'\">Enlarge</button></li>" for what in ("Beans", "Rhubarb", "Pumpkins")) + "</ul>")
+            elif path == "/find":
+                self.html("Find", "<form method=post action=/found><button>Search flats</button></form>")
+            elif path == "/noise.wav":
+                import io, wave
+                sound = io.BytesIO()
+                with wave.open(sound, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(8000)
+                    w.writeframes(b"\0\0" * 8000)
                 self.send_response(200)
-                self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(sound.getvalue())))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(sound.getvalue())
             else:
-                self.send_response(404)
-                self.end_headers()
+                self.html("Another page", "<p>Nothing here.</p>")
 
         def do_POST(self):
-            self.posts.append(self.path)
-            self.html("Sent")
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.server.seen.append("POST " + self.path)
+            self.html("Flats", "<ul>" + "".join(f'<li>{where} <a href="/flat/{i}">View</a></li>' for i, where in enumerate(("Elm Street", "Oak Avenue"))) + "</ul>")
 
-    def list_site(self):
-        """A fresh ListSite server; its own posts list, per test."""
-        posts = []
-        handler = type("ListSite", (self.ListSite,), {"posts": posts})
-        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}/", posts
-
-    def ref_of(self, m, name):
-        """The ref webpane_snapshot would give the link or button called `name`,
-        read straight from the page's own outline (see press() above)."""
-        outline = m.execute_async_script("""
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_next_one_goes_back_to_the_list(self):
+        """After Skink opened something from a list, "the next one" goes back,
+        finds the row after it and asks. The scripted model takes MOVE ON for
+        that; everything after its answer is the shipped code."""
+        site = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), self.ListSite))
+        site.seen = []
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.shutdown)
+        root = f"http://127.0.0.1:{site.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"media.volume_scale": "0.0"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        at = lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec ?? ''").removeprefix(root)
+        chat = lambda: js("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        ready = lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        page = lambda: m.execute_async_script("""
             const done = arguments[0];
             window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
-              .sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
-        """)["outline"]
-        ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
-        self.assertTrue(ref, outline)
-        return ref[1]
+              .sendQuery("Skink:Outline", {}).then(({outline}) => done(outline), e => done(String(e)));
+        """)
+        send = lambda text: self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
 
-    # These four are written, not run: SKINK_SCRIPTED_AGENT's memory-agent
-    # only makes the calls a message's own "CALL [...]" literally asks for, so
-    # it can never set webpane_snapshot's internal back flag itself — that's
-    # the point of keeping it internal (see SkinkUIHost's outlinePage()). In
-    # the shipped agent, going back follows the person's own "yes" to "are you
-    # asking to open the next item from that list", which skink-agent decides
-    # and then injects the snapshot call for, with the flag, itself; nothing
-    # the model writes ever reaches it. To actually run one of these against a
-    # build that has that wired up, either teach the memory-agent test double
-    # to forward an extra `meta` key from its CALL dict (below) into the
-    # tools/call request's own `_meta.skink.back`, unconditionally for that
-    # one test double and never for a real model, or drive the MCP endpoint
-    # directly over HTTP with the pane's own bearer token (from
-    # skinkPaneHost's registry) and a crafted `_meta`, bypassing the scripted
-    # agent altogether. Either way the flag itself stays out of reach of
-    # anything a model or a page can write.
-    def back_call(self, ref=None, part=None):
-        args = {} if ref is None else dict(part=part)
-        return dict(name="pages__webpane_snapshot", arguments=args, meta=dict(skink=dict(back=True)))
+        def answer(yes=True):
+            self.wait(ready, "the question", timeout=30)
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not ready() and idle(), "the turn to end", timeout=40)
 
-    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, and the back flag driven as noted above")
-    def test_the_next_one_after_an_item_page(self):
-        """List, an item's page, then back to the list, with the pressed
-        item and a couple of its neighbours in webpane_snapshot's items."""
-        url, _posts = self.list_site()
-        m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))]))
-        self.wait(lambda: showing() == url and idle(), "the list")
-        ref = self.ref_of(m, "Order 1")
-        self.real_type(m, "[data-testid=composer-input]", "Open Order 1. CALL " + json.dumps([
-            dict(name="pages__webpane_act", arguments=dict(actions=[dict(ref=ref, do="click", why="Asked", happens="Opens it", effect="none")]))]) + Keys.ENTER)
-        self.wait(lambda: showing() == url + "order/1" and idle(), "the order's own page")
-        self.real_type(m, "[data-testid=composer-input]", "The next one. CALL " + json.dumps([self.back_call()]) + Keys.ENTER)
-        self.wait(idle, "the look back at the list")
-        # The real check, once the flag can be driven: showing() is url again,
-        # and the tool's structuredContent.items has Order 1 at at:0 and
-        # Order 2 at at:1 (Order 0 at at:-1).
+        def visit(path):
+            text = "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=root + path))])
+            self.run_item(m, text) if not chat() else send(text)
+            self.wait(lambda: at() == path and idle(), path, timeout=30)
 
-    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, and the back flag driven as noted above")
-    def test_the_next_one_after_a_media_file(self):
-        """List, a sound file (no page of its own to go back from, since
-        pressing it never navigated this pane away), then items."""
-        url, _posts = self.list_site()
-        m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))]))
-        self.wait(lambda: showing() == url and idle(), "the list")
-        ref = self.ref_of(m, "Recording")
-        self.real_type(m, "[data-testid=composer-input]", "Play it. CALL " + json.dumps([
-            dict(name="pages__webpane_act", arguments=dict(actions=[dict(ref=ref, do="click", why="Asked", happens="Plays it", effect="none")]))]) + Keys.ENTER)
-        self.wait(lambda: showing() == url + "recording.mp3" and idle(), "the recording, opened in this pane")
-        self.real_type(m, "[data-testid=composer-input]", "The next one. CALL " + json.dumps([self.back_call()]) + Keys.ENTER)
-        self.wait(idle, "the look back at the list")
-        # Once driven: items has the Recording at at:0; the form is never in it.
+        def press(name, nth=0):
+            refs = re.findall(rf'"{name}".*\[ref=(e\d+)\]', page())
+            self.assertGreater(len(refs), nth, page())
+            send("Press it. CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[
+                dict(ref=refs[nth], do="click", why="You asked", happens="It opens", effect="none")]))]))
+            answer()
 
-    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, and the back flag driven as noted above")
-    def test_the_next_one_on_the_same_page(self):
-        """Scrolling or otherwise using the page a press opened is the normal
-        case, not "moved on": still on it, so there's nothing to go back to."""
-        url, _posts = self.list_site()
-        m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url + "order/1"))]))
-        self.wait(lambda: showing() == url + "order/1" and idle(), "the order's own page, opened directly (no press on it here)")
-        m.execute_script("window.scrollTo(0, 0)")  # using the page, not leaving it
-        self.real_type(m, "[data-testid=composer-input]", "The next one. CALL " + json.dumps([self.back_call()]) + Keys.ENTER)
-        self.wait(idle, "the look at this same page")
-        # Once driven: items is just the pressed item alone (nothing was
-        # pressed in this pane at all, so there's no row to find it in).
+        def says(words, path):
+            """It ends by saying so: nothing is asked, and nothing is pressed."""
+            before = len(chat())
+            send("MOVE ON please. CALL []")
+            self.wait(lambda: len(chat()) > before and idle(), "the answer", timeout=40)
+            self.assertIn(words, chat()[-1])
+            self.assertFalse(ready())
+            self.assertEqual(at(), path)
 
-    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, and the back flag driven as noted above")
-    def test_going_back_never_resends_a_form(self):
-        """A list entry that would resend a form is never gone back to, even
-        to only look: the drop reason says "form", and nothing is posted twice."""
-        url, posts = self.list_site()
-        m = self.run_app(ui_next=True, scripted_model=True)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.wait_agent_ready(m)
-        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))]))
-        self.wait(lambda: showing() == url and idle(), "the list")
-        ref = self.ref_of(m, "Send")
-        self.real_type(m, "[data-testid=composer-input]", "Send it. CALL " + json.dumps([
-            dict(name="pages__webpane_act", arguments=dict(actions=[dict(ref=ref, do="click", why="Asked", happens="Sends it", effect="none")]))]) + Keys.ENTER)
-        self.wait(lambda: showing() == url + "sent" and idle(), "the sent page")
-        self.assertEqual(posts, ["/sent"])
-        self.real_type(m, "[data-testid=composer-input]", "The next one. CALL " + json.dumps([self.back_call()]) + Keys.ENTER)
-        self.wait(idle, "the answer")
-        # Once driven: structuredContent.reason is "form", and posts is still
-        # just the one post: going back never resent it.
+        # Work orders, whose links all say "View".
+        visit("/orders")
+        press("View", 0)
+        self.wait(lambda: at() == "/order/0", "the first order")
+        # Using that page doesn't lose the list, nor make its buttons the list.
+        press("Mark seen")
+        send("MOVE ON please. CALL []")
+        self.wait(ready, "the question", timeout=30)
+        self.assertEqual(at(), "/orders")
+        self.assertIn("Broken lamp", js("return document.querySelector('[data-testid=permission-prompt]').innerText"))
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        answer(False)
+        self.assertNotIn("/order/1", site.seen)
+        self.assertEqual(at(), "/orders")
+        # Asked again on the list itself, it's the same one, and nothing goes back.
+        send("MOVE ON please. CALL []")
+        answer()
+        self.wait(lambda: at() == "/order/1", "the second order")
+        send("MOVE ON please. CALL []")
+        answer()
+        self.wait(lambda: at() == "/order/2", "the third order")
+        # The last is a recording, which opens as a page with nothing but a player.
+        send("MOVE ON please. CALL []")
+        answer()
+        self.wait(lambda: at() == "/noise.wav", "the recording")
+        says("the last one in the list", "/orders")
+
+        # The person went on to another page by themselves: nothing goes back.
+        press("View", 0)
+        self.wait(lambda: at() == "/order/0", "the first order again")
+        js("""const browser = window.skinkPaneHost.selected();
+              browser.fixupAndLoadURIString(arguments[0], {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});""", script_args=[root + "/elsewhere"])
+        self.wait(lambda: at() == "/elsewhere", "the other page")
+        time.sleep(1)
+        send("MOVE ON please. CALL []")
+        self.wait(idle, "the answer", timeout=40)
+        self.assertEqual(at(), "/elsewhere")
+        self.assertFalse(ready())
+
+        # Photos that open on the same page: it stays there.
+        visit("/photos")
+        press("Enlarge", 0)
+        loads = site.seen.count("/photos")
+        send("MOVE ON please. CALL []")
+        answer()
+        self.wait(lambda: page().count("Rhubarb") == 2, "the second photo, beside its place in the list")
+        self.assertEqual((at(), site.seen.count("/photos")), ("/photos", loads))
+
+        # A list that came from a form: it's never sent again.
+        visit("/find")
+        press("Search flats")
+        self.wait(lambda: at() == "/found", "the flats")
+        press("View", 0)
+        self.wait(lambda: at() == "/flat/0", "the first flat")
+        says("form again", "/flat/0")
+        self.assertEqual(site.seen.count("POST /found"), 1)
 
     def add_memory(self, app: Path, data: Path) -> None:
         """Installs a stand-in memory service the way a download leaves it.
