@@ -1830,9 +1830,17 @@ export function connect(window) {
       const login = new AbortController();
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
+      // As the default browser, Skink would get the page as any other link, and
+      // couldn't tell which to close.
+      const here = await ShellService.isDefaultBrowserAsync(false, false).catch(() => false);
+      let page = null;
       if (job.cancelled) return false;
       try {
-        await ChatGPT.connect(null, login.signal);
+        await ChatGPT.connect(null, login.signal, here && (async url => {
+          job.progress("Waiting for you to sign in");
+          page = await window.skinkPaneHost.open(url, { window: true });
+          window.skinkPaneHost.hold(page);
+        }));
       } catch (error) {
         if (job.cancelled) return false;
         throw new Told(error?.name === "BrowserUnavailable"
@@ -1840,6 +1848,7 @@ export function connect(window) {
           : "Could not connect to ChatGPT. " + ChatGPT.failure(error));
       } finally {
         clearTimeout(timer);
+        if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
       }
     }
     if (job.cancelled) return false;

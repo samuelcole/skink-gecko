@@ -117,13 +117,14 @@ export class ModelChoice {
     this.#at = null;
     this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
-    // a page in this window, so for those the question goes.
+    // a page in this window, so for those the question goes. ChatGPT's goes when
+    // there's word that its page is in this window too.
     this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
     let ready = false;
     let error: string | null = null;
     try {
       ready = await this.#host.choose(place, progress => {
-        if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
+        if (attempt === this.#attempt && this.#state.working) this.#set({ progress, asking: false });
       }, address, attempt);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
