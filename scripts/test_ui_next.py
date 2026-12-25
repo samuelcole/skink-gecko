@@ -159,6 +159,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   searches go to Otari once it's signed in for web search, not before.
 - test_a_second_chat_remembers_the_first: what's typed in one
   item's chat is recalled in another's. A stand-in memory service (Mac only).
+- test_trying_again_after_a_restart_is_remembered: what was typed before a quit
+  is remembered once it's sent again. A stand-in memory service (Mac only).
 - test_each_item_goes_to_the_model_it_was_sent_to,
   test_an_item_whose_model_is_gone_stays: the model changes while items wait.
 - test_nothing_waits_while_memory_starts, test_memory_starts_on_a_second_try: a
@@ -9992,6 +9994,79 @@ class UINext(unittest.TestCase):
         (root / "installed").write_text(digest)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_trying_again_after_a_restart_is_remembered(self):
+        """Quit while Skink works on a reply and two tasks wait. After the
+        restart all of them are sent once more, and what the person typed is
+        remembered. A task whose record doesn't say that they typed it isn't."""
+        free, asked = threading.Event(), []
+        self.addCleanup(free.set)
+
+        class Slow(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                free.wait(60)
+                body = b"<!doctype html><title>Hives</title><h1>Hives</h1>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Slow))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+
+        def facts():
+            path = self.data_root / "service/native/memory/fixture-facts.json"
+            return path.read_text() if path.exists() else ""
+
+        def kept(words):
+            self.wait(lambda: words in facts(), f"{words!r} to be remembered", timeout=45)
+
+        # Each has its own CALL: the scripted model would follow one it recalls.
+        bees, bike, boat = (words + " CALL []" for words in (
+            "I keep bees behind the old barn.", "My bike is a green Peugeot.", "My boat is a red canoe."))
+        self.run_item(m, bees)
+        kept("I keep bees")
+        script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/hives"))])
+        self.real_type(m, "[data-testid=composer-input]", "My hives are painted blue. CALL " + script + Keys.ENTER)
+        self.wait(lambda: asked, "Skink to be at work on the reply")
+        self.add_item(m, bike)
+        self.add_item(m, boat)
+        self.quit_app(m)
+        for words in ("hives", "bike", "boat"):
+            self.assertNotIn(words, facts(), "too late to show anything")
+
+        # As a record from before the mark, or one a suggestion made, would be.
+        [path] = self.data_root.rglob("items/items.json")
+        saved = json.loads(path.read_text())
+        self.assertEqual([item["text"] for item in saved["items"]], [bees, bike, boat])
+        saved["items"][2].pop("typed", None)
+        path.write_text(json.dumps(saved))
+        free.set()
+
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(self.rows(m)) == 3, "the list")
+        for n in (3, 1, 2):
+            self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-run]")
+            self.wait(lambda: self.rows(m)[n - 1]["run"] is None and not m.execute_script(
+                "return !!document.querySelector('[data-testid=item-stop]')"), f"task {n} to be done", timeout=60)
+        kept("My hives are painted blue.")
+        kept("My bike is a green Peugeot.")
+        self.run_item(m, "My kite is an orange diamond. CALL []")
+        kept("My kite")
+        self.assertNotIn("boat", facts(), "nothing says that a person typed it")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_second_chat_remembers_the_first(self):
         """What you say in one item's chat is there in another's. The scripted
         model can't repeat a memory, so the agent's own rule shows that it
@@ -10296,7 +10371,11 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
 
         self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
-        self.wait(lambda: self.kept("walnut"), "what was typed next to be remembered", 240)
+        # In the memories themselves: the search index has the words a moment
+        # earlier, and a question asked then is answered without them.
+        self.wait(lambda: any("walnut" in path.read_text(encoding="utf-8")
+                              for path in self.data_root.rglob("memory/**/canonical.json")),
+                  "what was typed next to be remembered", 240)
         self.run_item(m, "Use your memory. What wood do I prefer for tables? Reply with the wood only.")
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
@@ -10739,6 +10818,7 @@ class UINext(unittest.TestCase):
         is_kept("My boat is red.")
         first.silent = True
         self.ask_online(m, first, "Forget the boat.")
+        time.sleep(2)  # the times are kept to the second, so this is later
         use(second)
         self.ask_online(m, second, "I sold it, and have a new boat.")
         is_kept("I sold it, and have a new boat.")
