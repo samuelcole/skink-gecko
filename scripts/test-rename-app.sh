@@ -59,12 +59,23 @@ for stage in 1 2 3; do for way in "" --undo; do
   run $way; check "cut off at step $stage, then '$way': works" "$?" 0; rm -rf "$D"/before-rename-*
   if [ -z "$way" ]; then check "cut off at step $stage: finishes" "$(state)" "$done_state"; else check "cut off at step $stage: undoes" "$(state)" "$before"; fi
 done; done
-# Stopped with Control-C, or its window closed, at each step: a stand-in for sed or mv sends the signal.
-for tool in mv sed; do for signal in INT TERM HUP; do
-  fresh; before=$(state); mkdir -p "$tmp/bin"; printf '#!/bin/bash\n/usr/bin/env PATH=/usr/bin:/bin %s "$@"\nkill -%s $PPID; sleep 0.2\n' $tool $signal > "$tmp/bin/$tool"; chmod +x "$tmp/bin/$tool"
-  PATH="$tmp/bin:$PATH" run; check "$signal during $tool: says so" "$?" 1; rm -rf "$tmp/bin" "$D"/before-rename-*
-  check "$signal during $tool: puts everything back" "$(state)" "$before"
+# A stand-in for one of its tools: runs the real one, then, on its nth call only, does something more.
+stand_in() { # <tool> <nth> <what>
+  mkdir -p "$tmp/bin"; rm -f "$tmp/calls"
+  printf '#!/bin/bash\n/usr/bin/env PATH=/usr/bin:/bin %s "$@"; code=$?\necho >> "%s/calls"; [ "$(wc -l < "%s/calls")" -ne %s ] || { %s; }\nexit $code\n' "$1" "$tmp" "$tmp" "$2" "$3" > "$tmp/bin/$1"
+  chmod +x "$tmp/bin/$1"
+}
+# Stopped with Control-C, or its window closed, after each step: mv renames the app, then replaces each file.
+for step in "mv 1" "sed 1" "mv 2" "sed 2" "mv 3"; do for signal in INT TERM HUP; do
+  fresh; before=$(state); stand_in $step "kill -$signal \$PPID; sleep 0.2"
+  PATH="$tmp/bin:$PATH" run; check "$signal at $step: says so" "$?" 1; rm -rf "$tmp/bin" "$D"/before-rename-*
+  grep -qF "everything was put back" "$tmp/out" || { echo "FAIL $signal at $step: message"; fail=1; }
+  check "$signal at $step: puts everything back" "$(state)" "$before"
 done; done
+# Skink opens after the first check (its 3rd look at what's running), or while the app is renamed (its 5th).
+fresh; stand_in ps 3 "echo '$A/Skink Gecko.app/Contents/MacOS/skink'"; PATH="$tmp/bin:$PATH" refuses "Skink opens before the rename" "Skink is open"
+fresh; before=$(state); stand_in ps 5 "echo '$A/Skink Gecko.app/Contents/MacOS/skink'"; PATH="$tmp/bin:$PATH" run; check "Skink opens during the rename: says so" "$?" 1
+rm -rf "$tmp/bin" "$D"/before-rename-*; check "Skink opens during the rename: puts everything back" "$(state)" "$before"
 # Fails halfway: the second file can't be replaced, so the first and the app go back.
 fresh; before=$(state); mkdir "$D/profiles.ini.skink-new"; run; check "a failure halfway: says so" "$?" 1
 rmdir "$D/profiles.ini.skink-new" 2>/dev/null; rm -rf "$D"/before-rename-*; check "a failure halfway: puts everything back" "$(state)" "$before"
