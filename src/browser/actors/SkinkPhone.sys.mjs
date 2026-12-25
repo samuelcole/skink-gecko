@@ -14,7 +14,7 @@
 //   Tailscale, is the person's own, and Skink never changes that.
 // - What a phone may ask is decided by the agent, which has it as a guest.
 
-import { makeDoor, readRequest, textOf } from "resource:///actors/SkinkDoor.sys.mjs";
+import { base64, makeDoor, readRequest, textOf } from "resource:///actors/SkinkDoor.sys.mjs";
 import { paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
@@ -155,9 +155,8 @@ function serve(transport, handle, connections) {
 }
 
 // One phone's way to the agent, as a guest with this window's key.
-function guest({ socket, key, scrub }, deliver, over) {
+function guest({ socket, key, scrub }, phone, deliver, over) {
   let bytes = "", joined = false;
-  const { cwd } = paths();
   const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
   file.initWithPath(socket);
   const early = [];
@@ -175,8 +174,6 @@ function guest({ socket, key, scrub }, deliver, over) {
           for (const said of early.splice(0)) link.send(said);
           continue;
         }
-        // Where Skink keeps its files on this computer is nothing to a phone.
-        if (message.result?._meta) delete message.result._meta.workingDir;
         deliver(scrub(JSON.stringify(message)));
       }
       return undefined;
@@ -190,8 +187,9 @@ function guest({ socket, key, scrub }, deliver, over) {
     send(line) {
       const said = JSON.parse(line);
       if (said.method !== undefined && !METHODS.has(said.method)) return;
-      const params = said.method === "session/load" ? { sessionId: said.params?.sessionId, cwd, mcpServers: [] } : said.params;
-      const out = bytesOf(JSON.stringify({ ...said, jsonrpc: "2.0", ...(params === undefined ? {} : { params }) }) + "\n");
+      // Before the agent has it, so that Remove finds it.
+      if (said.method === "session/prompt") writers.set(said.params?.sessionId, phone.id);
+      const out = bytesOf(JSON.stringify({ ...said, jsonrpc: "2.0" }) + "\n");
       if (joined) link.send(out);
       else if (early.push(out) > 20) link.close();
     },
@@ -209,12 +207,33 @@ function savedPhones() {
   }
 }
 
+// This computer's own key, made when it's first needed. A phone knows it from the picture.
+let mine = null;
+const computerKey = () => mine ??= (async () => {
+  const curve = { name: "ECDSA", namedCurve: "P-256" };
+  let saved = JSON.parse(text("key", "null"));
+  if (!saved) {
+    const pair = await crypto.subtle.generateKey(curve, true, ["sign", "verify"]);
+    saved = await crypto.subtle.exportKey("jwk", pair.privateKey);
+    Services.prefs.setStringPref(PREFS + "key", JSON.stringify(saved));
+    Services.prefs.savePrefFile(null);
+  }
+  const { kty, crv, x, y } = saved;
+  const open = await crypto.subtle.importKey("jwk", { kty, crv, x, y }, curve, true, ["verify"]);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", open));
+  return { key: base64(raw), sign: await crypto.subtle.importKey("jwk", saved, curve, false, ["sign"]),
+    print: base64(new Uint8Array(await crypto.subtle.digest("SHA-256", raw))) };
+})();
+
 let share = null; // the agent phones share now: { socket, key, scrub }
+let starting = null; // the socket of the agent that's wanted
+let print = ""; // the fingerprint of this computer's key
 let door = null;
 let server = null;
 let watch = null;
 let shown = null; // the picture of the code on show: { size, path, until }
 let address = ""; // what the picture says
+const writers = new Map(); // task -> the phone that wrote in it last
 const connections = new Set();
 const told = new Set();
 const tell = () => told.forEach(listener => listener());
@@ -262,14 +281,18 @@ export const SkinkPhone = {
   },
 
   /** The agent runs. `scrub` takes out what no client of it should see. */
-  started({ socket, key }, scrub) {
+  async started({ socket, key }, scrub) {
+    starting = socket;
+    const computer = await computerKey();
+    if (starting !== socket) return; // stopped meanwhile
     share = { socket, key, scrub };
-    door ??= makeDoor({ crypto, origin: text("site"), host: text("address"), phones: savedPhones(),
+    print = computer.print;
+    door ??= makeDoor({ crypto, origin: text("site"), host: text("address"), computer, login: text("login"), phones: savedPhones(),
       async save(phones) {
         Services.prefs.setStringPref(PREFS + "paired", JSON.stringify(phones));
         Services.prefs.savePrefFile(null); // a phone that was removed stays out after a crash
       },
-      enter: (_phone, deliver, over) => guest(share, deliver, over) });
+      enter: (phone, deliver, over) => guest(share, phone, deliver, over) });
     try {
       settle();
     } catch (error) {
@@ -279,6 +302,7 @@ export const SkinkPhone = {
   },
 
   stopped({ socket, folder }) {
+    if (starting === socket) starting = null;
     if (share?.socket === socket) {
       share = null;
       door?.close();
@@ -309,7 +333,7 @@ export const SkinkPhone = {
     }
     const { qrcode } = ChromeUtils.importESModule("moz-src:///third_party/js/qrcode/qrcode.mjs", { global: "current" });
     const picture = qrcode(0, "M");
-    address = `${text("site")}/phone#${text("address")}/${code}`;
+    address = `${text("site")}/phone#${text("address")}/${code}/${print}`;
     picture.addData(address);
     picture.make();
     const size = picture.getModuleCount();
@@ -326,8 +350,15 @@ export const SkinkPhone = {
     return this.state();
   },
 
-  async remove(id) {
+  /** The phone that wrote in this task last, if it may still. */
+  wrote: session => writers.get(session) ?? null,
+
+  /** Also what the phone started ends: `stop` gets the tasks it wrote in. */
+  async remove(id, stop) {
     const done = door?.remove(id);
+    const theirs = [...writers].filter(([, phone]) => phone === id).map(([session]) => session);
+    for (const session of theirs) writers.delete(session);
+    stop(theirs);
     settle();
     tell();
     await done;

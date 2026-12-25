@@ -1619,9 +1619,20 @@ export function connect(window) {
         return refuseWords(liveProc, id, "Not sent. Open this task on your computer first.");
       }
       check(proc === liveProc);
+      // Its phone may have been removed since.
+      check(!phoneShare || SkinkPhone.wrote(sessionId));
       await sendPrompt("elsewhere-" + ++lastWords, { sessionId, prompt, _meta: { skinkTyped: true, skinkWords: id } }, id);
     } catch {
       refuseWords(liveProc, id);
+    }
+  }
+
+  // Ends what goes on in these tasks because of another client's words. What
+  // was typed here since goes on.
+  function stopElsewhere(sessions) {
+    for (const session of sessions) {
+      const turn = turns.get(session);
+      if (turn && !turn.typedHere) sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
     }
   }
 
@@ -1632,7 +1643,7 @@ export function connect(window) {
     check(id != null);
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, words, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
-      hasPage: params._meta.skinkHandBack === true };
+      hasPage: params._meta.skinkHandBack === true, typedHere: !words && (params._meta.skinkTyped === true || params._meta.skinkHandBack === true || params._meta.skinkLook === true) };
     turns.set(mine.session, mine);
     tellHolder();
     const { choice } = params;
@@ -2273,7 +2284,7 @@ export function connect(window) {
         const [what, id] = args;
         if (what === "add") return SkinkPhone.add();
         if (what === "cancel") return SkinkPhone.cancel();
-        if (what === "remove") return SkinkPhone.remove(id);
+        if (what === "remove") return SkinkPhone.remove(id, stopElsewhere);
         return SkinkPhone.state();
       }
 

@@ -5,11 +5,16 @@
 // Who may come in from a phone, and what passes. This file holds only the
 // rules: it opens no port and reads no file, so all of it runs in node too.
 //
+// - The computer proves itself first. The picture that a phone is paired with
+//   holds the fingerprint of its key, and the phone sends nothing, the code
+//   included, to anything that can't sign with it. Another program could have
+//   the port while Skink is closed.
+// - What passes then is sealed with keys made for that one time, which nobody in
+//   between has, nor a program that takes the port later.
 // - A phone is paired with a code that Skink shows on the computer. It makes a
 //   key of its own, which never leaves it, and the computer keeps the public half.
-// - After that it proves it has the key, each time it comes back: it signs a
-//   number that is used once, along with the site and the computer it's for.
-// - What it gets then lasts a short while, in memory only.
+// - After that it proves it has the key, each time it comes back.
+// - A visit lasts until the person has done nothing for a while, in memory only.
 // - Every refusal reads the same. Nothing about tasks, or about which phones
 //   are paired, is said to anyone who hasn't proved a key.
 //
@@ -27,12 +32,19 @@ const MAX_WAITING = 8 * 1024 * 1024; // said to a phone that hasn't begun to lis
 // No letters or digits that look alike. 32 of them, so that a byte's low five bits choose evenly.
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CURVE = { name: "ECDSA", namedCurve: "P-256" };
+const AGREE = { name: "ECDH", namedCurve: "P-256" };
+const SIGN = { name: "ECDSA", hash: "SHA-256" };
 
-const base64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+export function base64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+// Null for anything else, or for another length than it should have.
 function fromBase64(text, length) {
-  if (typeof text !== "string" || !/^[\w-]{1,200}$/.test(text) || text.length % 4 === 1) return null;
-  const bytes = Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
-  return bytes.length === length ? bytes : null;
+  if (typeof text !== "string" || !/^[\w-]+$/.test(text) || text.length % 4 === 1) return null;
+  const bytes = bytesFrom(atob(text.replaceAll("-", "+").replaceAll("_", "/")));
+  return length === undefined || bytes.length === length ? bytes : null;
 }
 
 function bytesFrom(text) {
@@ -66,9 +78,38 @@ export function readRequest(bytes) {
   return { method, path, headers, body: textOf(bytes.slice(start, start + Number(length))) };
 }
 
-// What a phone signs. The page builds the same bytes.
-export function toSign({ origin, host, phone, nonce }) {
-  return new TextEncoder().encode(["skink door 1", origin, host, phone, nonce].join("\n"));
+// What each side signs, about the one time it's for. The page builds the same bytes.
+const signed = (who, parts) => new TextEncoder().encode([`skink ${who} 2`, ...parts].join("\n"));
+export const computerSigns = ({ origin, host, theirs, mine, nonce }) => signed("computer", [origin, host, theirs, mine, nonce]);
+export const phoneSigns = ({ origin, host, phone, theirs, mine, nonce }) => signed("phone", [origin, host, phone, theirs, mine, nonce]);
+
+/** What's sealed on one side can be opened only on the other, once, and in the
+ * order it was sealed. `key` is this side's own, and `other` the public half of
+ * the other side's: both were made for this one time. */
+export async function makeChannel({ crypto, key, other, nonce, side }) {
+  const secret = await crypto.subtle.deriveBits({ name: "ECDH", public: await crypto.subtle.importKey("raw", other, AGREE, false, []) }, key, 256);
+  const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
+  const way = to => crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: nonce, info: new TextEncoder().encode("skink to " + to) },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const [out, into] = await Promise.all((side === "computer" ? ["phone", "computer"] : ["computer", "phone"]).map(way));
+  const counted = n => {
+    const iv = new Uint8Array(12);
+    new DataView(iv.buffer).setUint32(8, n);
+    return { name: "AES-GCM", iv };
+  };
+  let sealed = 0, opened = 0;
+  return {
+    async seal(text) {
+      return base64(new Uint8Array(await crypto.subtle.encrypt(counted(sealed++), out, new TextEncoder().encode(text))));
+    },
+    async open(box) {
+      const n = opened, bytes = fromBase64(box);
+      const text = new TextDecoder().decode(await crypto.subtle.decrypt(counted(n), into, bytes ?? new Uint8Array()));
+      if (n !== opened) throw new Error("Opened before");
+      opened++;
+      return text;
+    },
+  };
 }
 
 /**
@@ -76,36 +117,50 @@ export function toSign({ origin, host, phone, nonce }) {
  * @param {Crypto} options.crypto
  * @param {string} options.origin The one site whose page may come in.
  * @param {string} options.host The name the phone reaches this computer by.
+ * @param {{key: string, sign: CryptoKey}} options.computer This computer's own key: its public half, and the other.
+ * @param {string} [options.login] Whose devices may come, as Tailscale says it.
+ *   Only one check more: a program on this computer can say anything.
  * @param {{id: string, name: string, key: string}[]} options.phones Those paired before.
  * @param {(phones: object[]) => Promise<void>} options.save
  * @param {(phone: object, deliver: (line: string) => void, over: () => void) => {send(line: string): void, close(): void}} options.enter
  *   Connects one visit to the agent.
  * @param {() => number} [options.now]
  */
-export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date.now }) {
+export function makeDoor({ crypto, origin, host, computer, login = "", phones, save, enter, now = Date.now }) {
   let paired = phones.map(phone => ({ ...phone }));
   let code = null; // {text, until, left}
   let saving = Promise.resolve();
-  const nonces = new Map(); // nonce -> when it stops counting
-  const visits = new Map(); // token -> {phone, until, link, waiting, deliver}
+  const nonces = new Map(); // nonce -> {until, channel, theirs, mine}
+  const visits = new Map(); // token -> {phone, until, link, channel, waiting, deliver}
 
   const random = length => crypto.getRandomValues(new Uint8Array(length));
   const reply = (status, body) => ({ status, body, headers: {
     "Access-Control-Allow-Origin": origin, "Cache-Control": "no-store", Vary: "Origin" } });
   const refused = () => reply(403, { error: "refused" });
 
-  function leave(token) {
+  function leave(token, why = null) {
     const visit = visits.get(token);
     if (!visit) return;
     visits.delete(token);
     visit.link.close();
-    visit.end?.();
+    if (why) pass(visit, JSON.stringify({ over: why }), () => true).then(() => visit.end?.());
+    else visit.end?.();
+  }
+
+  // One after the other, so that they come in the order they're sealed.
+  function pass(visit, line, still = () => [...visits.values()].includes(visit)) {
+    visit.passing = visit.passing.then(async () => {
+      if (!still()) return;
+      const box = await visit.channel.seal(line);
+      if (still()) visit.deliver?.(box);
+    }).catch(() => {});
+    return visit.passing;
   }
 
   function expire() {
     const time = now();
-    for (const [nonce, until] of nonces) if (until <= time) nonces.delete(nonce);
-    for (const [token, visit] of visits) if (visit.until <= time) leave(token);
+    for (const [nonce, { until }] of nonces) if (until <= time) nonces.delete(nonce);
+    for (const [token, visit] of visits) if (visit.until <= time) leave(token, "quiet");
     if (code && code.until <= time) code = null;
   }
 
@@ -116,7 +171,46 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
     return done;
   }
 
-  async function pair({ code: typed, key, name }) {
+  // The computer goes first. Anyone may ask, and learns only that it's this one.
+  async function hello({ key: theirs }) {
+    const other = fromBase64(theirs, 65), nonce = random(32);
+    if (!other) return refused();
+    let channel, mine;
+    try {
+      const pair = await crypto.subtle.generateKey(AGREE, false, ["deriveBits"]);
+      channel = await makeChannel({ crypto, key: pair.privateKey, other, nonce, side: "computer" });
+      mine = base64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+    } catch {
+      return refused(); // not a key
+    }
+    const once = base64(nonce);
+    const signature = await crypto.subtle.sign(SIGN, computer.sign, computerSigns({ origin, host, theirs, mine, nonce: once }));
+    if (nonces.size >= MAX_NONCES) nonces.delete(nonces.keys().next().value);
+    nonces.set(once, { until: now() + NONCE_MS, channel, theirs, mine });
+    return reply(200, { nonce: once, key: mine, computer: computer.key, signature: base64(new Uint8Array(signature)) });
+  }
+
+  // What's in a box that was sealed for this one time. Null if it can't be opened.
+  async function first({ nonce, box }) {
+    const met = typeof nonce === "string" && nonces.get(nonce);
+    if (!met) return null;
+    nonces.delete(nonce); // whatever comes of it
+    const said = await read(met.channel, box);
+    return said && { ...met, nonce, said };
+  }
+
+  async function read(channel, box) {
+    try {
+      const said = JSON.parse(await channel.open(box));
+      return said && typeof said === "object" && !Array.isArray(said) ? said : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const sealed = async (channel, body) => reply(200, { box: await channel.seal(JSON.stringify(body)) });
+
+  async function pair({ channel, said: { code: typed, key, name } }) {
     if (!code || typeof typed !== "string") return refused();
     if (typed.toUpperCase().replace(/[^A-Z0-9]/g, "") !== code.text) {
       if (--code.left <= 0) code = null;
@@ -143,27 +237,26 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
       paired = paired.filter(one => one !== phone);
       throw error;
     }
-    return reply(200, { phone: phone.id });
+    return sealed(channel, { phone: phone.id });
   }
 
-  async function open({ phone: id, nonce, signature }) {
-    const known = typeof nonce === "string" && nonces.delete(nonce); // whatever comes of it
+  async function open({ channel, nonce, theirs, mine, said: { phone: id, signature } }) {
     const phone = paired.find(one => one.id === id);
-    const signed = fromBase64(signature, 64);
-    if (!known || !phone || !signed) return refused();
+    const proof = fromBase64(signature, 64);
+    if (!phone || !proof) return refused();
     const key = await crypto.subtle.importKey("raw", fromBase64(phone.key, 65), CURVE, false, ["verify"]);
-    const right = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signed,
-      toSign({ origin, host, phone: id, nonce }));
+    const right = await crypto.subtle.verify(SIGN, key, proof, phoneSigns({ origin, host, phone: id, theirs, mine, nonce }));
     if (!right || !paired.includes(phone)) return refused(); // it may have been removed meanwhile
     // One visit for each phone: a new one ends the last.
     for (const [token, visit] of visits) if (visit.phone === phone) leave(token);
     const token = base64(random(32));
-    const visit = { phone, until: now() + VISIT_MS, waiting: [], size: 0, deliver: null, end: null };
+    const visit = { phone, until: now() + VISIT_MS, channel, passing: Promise.resolve(),
+      waiting: [], size: 0, deliver: null, end: null };
     visits.set(token, visit);
     visit.link = { send() {}, close() {} };
     try {
       visit.link = enter({ id: phone.id, name: phone.name }, line => {
-        if (visit.deliver) return visit.deliver(line);
+        if (visit.deliver) return void pass(visit, line);
         visit.size += line.length;
         if (visit.waiting.push(line) > 1000 || visit.size > MAX_WAITING) leave(token);
         return undefined;
@@ -172,7 +265,7 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
       leave(token); // the agent went away meanwhile
       return refused();
     }
-    return reply(200, { token, minutes: VISIT_MS / 60000 });
+    return sealed(channel, { token });
   }
 
   /**
@@ -187,7 +280,7 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
     // made to point here. Nor anything that came by Tailscale's Funnel, which
     // is open to the whole internet.
     if (headers.origin !== origin || headers.host !== host || body.length > MAX_BODY ||
-        headers["tailscale-funnel-request"] !== undefined) {
+        headers["tailscale-funnel-request"] !== undefined || (login && headers["tailscale-user-login"] !== login)) {
       return { status: 403, headers: { "Cache-Control": "no-store" }, body: { error: "refused" } };
     }
     if (method === "OPTIONS") {
@@ -203,7 +296,8 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
       return { ...reply(200), stream(deliver, end) {
         visit.deliver = deliver;
         visit.end = end;
-        for (const line of visit.waiting.splice(0)) deliver(line);
+        // First that it's still this computer, which only it can say.
+        for (const line of ["{}", ...visit.waiting.splice(0)]) pass(visit, line);
         // What was on its way when a connection broke is lost, so the phone
         // comes in anew and reads it all again.
         return () => leave(token);
@@ -217,20 +311,23 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
       return refused();
     }
     if (!said || typeof said !== "object" || Array.isArray(said)) return refused();
+    if (path === "/hello") return hello(said);
     if (path === "/say") {
-      if (!visit) return refused();
-      visit.until = now() + VISIT_MS;
-      visit.link.send(JSON.stringify(said));
+      const words = visit && await read(visit.channel, said.box);
+      if (!words || visits.get(token) !== visit) return refused(); // it may have been removed meanwhile
+      // The page asks for the list by itself. Anything else is the person's doing.
+      if (words.method !== "skink/items") visit.until = now() + VISIT_MS;
+      visit.link.send(JSON.stringify(words));
       return reply(202, {});
     }
-    if (path === "/nonce") {
-      if (nonces.size >= MAX_NONCES) nonces.delete(nonces.keys().next().value);
-      const nonce = base64(random(32));
-      nonces.set(nonce, now() + NONCE_MS);
-      return reply(200, { nonce });
+    if (path === "/pair" || path === "/open") {
+      const met = await first(said);
+      if (!met) return refused();
+      const answer = await (path === "/pair" ? pair(met) : open(met));
+      // Sealed too, so that nobody else can tell a phone it was removed.
+      if (answer.status === 403) answer.body.box = await met.channel.seal("{}");
+      return answer;
     }
-    if (path === "/pair") return pair(said);
-    if (path === "/open") return open(said);
     return refused();
   }
 
