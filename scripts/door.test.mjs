@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computerSigns, makeChannel, makeDoor, phoneSigns, readRequest } from "../src/browser/actors/SkinkDoor.sys.mjs";
+import { computerSigns, makeChannel, makeDoor, makeWriters, phoneSigns, readRequest } from "../src/browser/actors/SkinkDoor.sys.mjs";
 
 const origin = "https://site.example", host = "computer.example:8443";
 const b64 = bytes => Buffer.from(bytes).toString("base64url");
@@ -273,12 +273,31 @@ test("a request is read whole, or refused, and never slowly", () => {
 });
 
 test("a phone paired again with its key is one phone, and Remove takes it out", async () => {
-  const it = setUp(), phone = await join(it);
+  const it = setUp(), phone = await join(it), visit = await enter(it, phone);
   const again = await pairing(it, { code: it.door.newCode().code, key: phone.key, name: "Again" });
   assert.deepEqual(it.door.phones().map(one => one.id), [again.body.phone]);
-  no(await enter(it, phone));
+  no(await say(it, visit, { method: "skink/items" })); // its visit from before is over
   await it.door.remove(again.body.phone);
   no(await enter(it, { ...phone, id: again.body.phone }));
+});
+
+test("a phone paired again with its key keeps its number, so Remove finds what it wrote", async () => {
+  const it = setUp(), phone = await makePhone();
+  const pairs = async () => (await pairing(it, { code: it.door.newCode().code, key: phone.key, name: "x" })).body.phone;
+  assert.equal(await pairs(), await pairs());
+});
+
+test("Remove finds a phone's work after another phone wrote there too", () => {
+  const writers = makeWriters();
+  writers.wrote("one", "A");
+  writers.wrote("one", "B"); // refused by the window: Skink is busy with A's
+  writers.wrote("two", "B");
+  assert.deepEqual(writers.leave("A"), ["one"]);
+  // Nobody can tell whose words are still on their way there, so none count.
+  assert.deepEqual([writers.has("one"), writers.has("two")], [false, true]);
+  assert.deepEqual(writers.leave("A"), []);
+  writers.wrote("one", "B");
+  assert.deepEqual(writers.leave("B").sort(), ["one", "two"]);
 });
 
 test("a phone removed while it comes in stays out", async () => {

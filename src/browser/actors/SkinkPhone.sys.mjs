@@ -14,7 +14,7 @@
 //   Tailscale, is the person's own, and Skink never changes that.
 // - What a phone may ask is decided by the agent, which has it as a guest.
 
-import { base64, makeDoor, readRequest, textOf } from "resource:///actors/SkinkDoor.sys.mjs";
+import { base64, makeDoor, makeWriters, readRequest, textOf } from "resource:///actors/SkinkDoor.sys.mjs";
 import { paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
@@ -192,7 +192,7 @@ function guest({ socket, key, scrub }, phone, deliver, over) {
       const said = JSON.parse(line);
       if (said.method !== undefined && !METHODS.has(said.method)) return;
       // Before the agent has it, so that Remove finds it.
-      if (said.method === "session/prompt") writers.set(said.params?.sessionId, phone.id);
+      if (said.method === "session/prompt") writers.wrote(said.params?.sessionId, phone.id);
       const out = bytesOf(JSON.stringify({ ...said, jsonrpc: "2.0" }) + "\n");
       if (joined) link.send(out);
       else if (early.push(out) > 20) link.close();
@@ -237,7 +237,7 @@ let server = null;
 let watch = null;
 let shown = null; // the picture of the code on show: { size, path, until }
 let address = ""; // what the picture says
-const writers = new Map(); // task -> the phone that wrote in it last
+const writers = makeWriters();
 const connections = new Set();
 const told = new Set();
 const tell = () => told.forEach(listener => listener());
@@ -354,15 +354,13 @@ export const SkinkPhone = {
     return this.state();
   },
 
-  /** The phone that wrote in this task last, if it may still. */
-  wrote: session => writers.get(session) ?? null,
+  /** Whether a phone that may still do so wrote in this task. */
+  wrote: session => writers.has(session),
 
   /** Also what the phone started ends: `stop` gets the tasks it wrote in. */
   async remove(id, stop) {
     const done = door?.remove(id);
-    const theirs = [...writers].filter(([, phone]) => phone === id).map(([session]) => session);
-    for (const session of theirs) writers.delete(session);
-    stop(theirs);
+    stop(writers.leave(id));
     settle();
     tell();
     await done;

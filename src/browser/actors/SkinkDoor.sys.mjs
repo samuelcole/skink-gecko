@@ -112,6 +112,23 @@ export async function makeChannel({ crypto, key, other, nonce, side }) {
   };
 }
 
+/** Which phones wrote in which tasks, for Remove. */
+export function makeWriters() {
+  const tasks = new Map(); // task -> the phones, also one whose words were refused
+  return {
+    wrote(session, phone) {
+      tasks.set(session, (tasks.get(session) ?? new Set()).add(phone));
+    },
+    has: session => tasks.has(session),
+    /** The tasks this phone wrote in. Nobody's words from before count there any more. */
+    leave(phone) {
+      const theirs = [...tasks].filter(([, phones]) => phones.has(phone)).map(([session]) => session);
+      for (const session of theirs) tasks.delete(session);
+      return theirs;
+    },
+  };
+}
+
 /**
  * @param {object} options
  * @param {Crypto} options.crypto
@@ -224,11 +241,11 @@ export function makeDoor({ crypto, origin, host, computer, login = "", phones, s
     } catch {
       return refused();
     }
-    const phone = { id: base64(random(16)), key, since: now(),
+    // The same key again is the same phone, with the number that Remove knows.
+    const before = paired.filter(one => one.key === key);
+    const phone = { id: before[0]?.id ?? base64(random(16)), key, since: now(),
       name: name.replace(/[\p{C}\p{Z}]+/gu, " ").trim().slice(0, 40) || "Phone" };
     // In before it's saved, so that a removal meanwhile counts for both.
-    // The same key again is the same phone.
-    const before = paired.filter(one => one.key === key);
     for (const [token, visit] of visits) if (before.includes(visit.phone)) leave(token);
     paired = [...paired.filter(one => !before.includes(one)), phone];
     try {
