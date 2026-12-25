@@ -3339,6 +3339,164 @@ class UINext(unittest.TestCase):
         problems += self.cut_at_sizes(m, "a page", [((".skink-address", False), wide), word])
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
+    def test_larger_text_keeps_its_place(self):
+        """Circles, dots and crosses stay beside the first line, buttons hold
+        their words, and the question about the AI leaves room for its answers,
+        with double-size text. Done in Settings is in line with the rest."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=suggestion]')"), "suggestions")
+        self.real_type(m, "[data-testid=add-input]", "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        problems = []
+
+        def at_sizes(state, script):
+            for width in (1280, 800, 390):
+                for zoom in (1, 2):
+                    self.look(m, width, 800)
+                    m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                    time.sleep(0.8)
+                    self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{zoom}")
+                    problems.extend(f"{state} at {width}px, text x{zoom}: {problem}" for problem in m.execute_script("""
+                        const out = [], middle = box => (box.top + box.bottom) / 2;
+                        const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range; };
+                        // The words of a button, as far from its top as from its bottom, and inside it.
+                        const holds = button => {
+                          const box = button.getBoundingClientRect(), text = words(button).getBoundingClientRect();
+                          if (text.top < box.top || text.bottom > box.bottom || Math.abs(middle(text) - middle(box)) > 1.5)
+                            out.push(`${button.dataset.testid ?? button.innerText}: words from ${text.top} to ${text.bottom}, button from ${box.top} to ${box.bottom}`);
+                        };
+                        const lined = (what, at, line) => { if (Math.abs(at - middle(line)) > 1.5) out.push(`${what} is at ${at}, and its line at ${middle(line)}`); };
+                    """ + script + " return out;"))
+            m.execute_script("window.browsingContext.textZoom = 1")
+            self.look(m, 1280, 800)
+
+        at_sizes("choice", """
+            const title = document.querySelector("#skink-choice-title").getBoundingClientRect().height;
+            if (title > innerHeight / 4) out.push(`the question takes ${title}px of ${innerHeight}`);
+        """)
+        self.real_click(m, "[data-testid=choice-otari]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+        at_sizes("address", "document.querySelectorAll('.skink-choice-server button').forEach(holds);")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the list")
+        at_sizes("list", """
+            for (const row of document.querySelectorAll("[data-testid=item]"))
+              lined("a task's circle", middle(row.querySelector("[data-testid=item-check]").getBoundingClientRect()), words(row.querySelector("[data-testid=item-open]")).getClientRects()[0]);
+            for (const row of document.querySelectorAll("[data-testid=suggestion]")) {
+              const line = words(row.querySelector("[data-testid=suggestion-accept]")).getClientRects()[0], circle = getComputedStyle(row, "::before");
+              lined("a suggestion's circle", row.getBoundingClientRect().top + parseFloat(circle.top) + parseFloat(circle.height) / 2, line);
+              lined("a suggestion's cross", middle(row.querySelector("svg").getBoundingClientRect()), line);
+            }
+        """)
+        self.open_settings(m)
+        at_sizes("settings", """
+            const [done, ...others] = [...document.querySelectorAll("[data-testid=settings] button")];
+            [done, ...others].forEach(holds);
+            for (const other of others) {
+              const ends = [done, other].map(button => button.getBoundingClientRect().right);
+              if (Math.abs(ends[0] - ends[1]) > 1) out.push(`Done ends at ${ends[0]}, and ${other.innerText} at ${ends[1]}`);
+            }
+        """)
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    def test_rows_ease_when_a_task_comes_or_goes(self):
+        """With a task open, starting another moves what's under it in the
+        list, and so does deleting one. Neither happens in one step."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "say Hello.")
+        still = lambda: self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "the rows to be there")
+        still()
+        m.execute_script("""
+            window.eased = 0;
+            new MutationObserver(changes => { for (const {addedNodes} of changes) for (const node of addedNodes) if (node.classList?.contains("skink-rows-travel")) window.eased++; })
+              .observe(document.querySelector(".skink-pane-root"), {childList: true});""")
+        self.run_item(m, "say Goodbye.")
+        self.assertGreater(m.execute_script("return window.eased"), 0, "a new task moved the rows in one step")
+        still()
+        self.assertEqual([row["name"] for row in self.rows(m)], ["say Hello.", "say Goodbye."])
+        self.wait(lambda: not self.rows(m)[1]["status"], "the second one to finish")
+        m.execute_script("window.eased = 0")
+        self.remove_item(m)
+        self.wait(lambda: [row["name"] for row in self.rows(m)] == ["say Goodbye."], "the first one to go")
+        self.assertGreater(m.execute_script("return window.eased"), 0, "a deleted task moved the rows in one step")
+        still()
+
+    def test_an_ai_chosen_later_is_said_on_the_task(self):
+        """A task left with no AI says that one is on its way once it's chosen,
+        wherever the task is read. And why a download failed is never cut."""
+        content = b"not a model" * 40000
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content[:len(content) // 2])
+                self.wfile.flush()
+                go.wait(120)
+                self.connection.shutdown(socket.SHUT_RDWR)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL,
+                         extra_env={"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{server.server_port}/model",
+                                                                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}},
+                         extra_prefs={"skink.agent.model": ""})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+
+        def whole(words):
+            for width in (1280, 800, 390):
+                self.look(m, width, 800)
+                self.wait(lambda: said() == words, f"{words!r} on the open task at {width}px, not {said()!r}")
+                self.screenshot(m, f"{self._testMethodName}-{words.split('.')[1 if words.startswith('Not') else 0].strip().replace(' ', '-')[:12]}-{width}")
+                problem = lambda: m.execute_script("""
+                    const el = document.querySelector("[data-testid=task-status]"), range = document.createRange();
+                    range.selectNodeContents(el);
+                    const box = id => document.querySelector(`[data-testid=conversation] ${id}`)?.getBoundingClientRect();
+                    const words = range.getBoundingClientRect(), start = box("[data-testid=item-run]"), said = box("[data-testid=transcript]"), reply = box("[data-testid=composer]");
+                    if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) return "cut";
+                    if (words.left < 0 || words.right > (start?.left ?? innerWidth) + 1) return `from ${words.left} to ${words.right}, with Start at ${start?.left}`;
+                    if (words.top < said.bottom - 1 || words.bottom > reply.top + 1) return `from ${words.top} to ${words.bottom}, between ${said.bottom} and ${reply.top}`;
+                    return "";""")
+                self.wait(lambda: problem() == "", f"{words!r} to be whole at {width}px, not {problem()}", 3)
+            self.look(m, 1280, 800)
+
+        self.add_item(m, "say Hello.")
+        self.choose(m, "cancel")
+        self.wait(lambda: status() == "Not started. Skink's AI isn't set up.", "a no to leave the task")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: status() == "Not started. Downloading 50%.", "the task to say an AI is on its way")
+        self.real_click(m, "[data-testid=item-open]")
+        whole("Not started. Downloading 50%.")
+        # Started, it waits for that same download, and hears how it ended.
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        whole("Downloading 50%. Starts when done.")
+        go.set()
+        whole("Skink couldn’t finish the download. Check your connection and free space, then start this again.")
+        # Chosen again from the corner, it's on its way again.
+        go.clear()
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        whole("Not started. Downloading 50%.")
+
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
         and none of them moves when the earlier messages come and go. They
@@ -11750,7 +11908,7 @@ class UINext(unittest.TestCase):
         first.sign_in = "wait"
         self.real_click(m, "[data-testid=item-run]")
         self.pick_otari(m, first)
-        self.wait(lambda: "Sign in to Otari beside this" in status(), "the task to say what's happening")
+        self.wait(lambda: "Sign in to Otari. Starts when done." in status(), "the task to say what's happening")
         self.wait(lambda: any("/oauth/apps/authorize" in url for url in self.panes(m)), "the sign-in page")
         self.screenshot(m, f"{self._testMethodName}-signing-in")
         self.real_click(m, "[data-testid=item-stop]")

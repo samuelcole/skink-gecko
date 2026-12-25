@@ -107,7 +107,8 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
-const NO_MODEL = "Not started. Skink's AI isn't set up.";
+/** A task that was sent, and then nobody chose an AI. */
+export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
@@ -151,6 +152,8 @@ export class TaskList {
   #modelMissing = false;
   #askForModel: (() => Promise<boolean | string>) | undefined;
   #asking = false;
+  // What a task says that was left because setting one up failed.
+  #setUpFailed = new Map<string, string>();
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -299,13 +302,26 @@ export class TaskList {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     const runErrors = { ...this.#state.runErrors };
-    for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
+    for (const { id } of waiting) {
+      runErrors[id] = ready || NO_MODEL;
+      if (ready) this.#setUpFailed.set(id, ready);
+    }
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) {
       this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
+  }
+
+  /** One is being set up, so why the last try failed is old news. */
+  settingUp(): void {
+    const runErrors = { ...this.#state.runErrors };
+    const old = [...this.#setUpFailed].filter(([id, reason]) => runErrors[id] === reason);
+    this.#setUpFailed.clear();
+    if (!old.length) return;
+    for (const [id] of old) runErrors[id] = NO_MODEL;
+    this.#set({ runErrors });
   }
 
   #startWaiting(): void {
