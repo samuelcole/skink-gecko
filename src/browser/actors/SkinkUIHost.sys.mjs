@@ -71,6 +71,9 @@ function memoryDownload() {
 
 // The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
+// The person's own list, in Settings. An edit can wait for an AI that looks for
+// passwords in it, as long as a message being saved can.
+const MEMORY_LIST = ["memory_list", "memory_edit"];
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -1212,6 +1215,8 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
+    for (const { reject } of memoryCalls.values()) reject(new Error("Skink's AI stopped"));
+    memoryCalls.clear();
     const pending = starting;
     starting = null;
     proc = null;
@@ -1251,6 +1256,15 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            const offered = asObject(parsed.result).tools;
+            memoryLists = Array.isArray(offered) && MEMORY_LIST.every(name => offered.some(tool => tool?.name === name));
+            return;
+          }
+          if (parsed.method === undefined && memoryCalls.has(parsed.id)) {
+            const call = memoryCalls.get(parsed.id);
+            memoryCalls.delete(parsed.id);
+            if (parsed.error) call.reject(new Error("Skink's memory refused"));
+            else call.resolve(asObject(parsed.result));
             return;
           }
           if (parsed.method === undefined) {
@@ -1726,6 +1740,9 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  let memoryLists = false; // its service can list memories
+  const memoryCalls = new Map(); // the person's list's own, by id
+  let memoryCallCount = 0;
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -1991,6 +2008,22 @@ export function connect(window) {
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: MEMORY_START, method: "_skink/memory", params: { action: "connect" } }) + "\n").catch(() => {});
   }
 
+  // One of the four calls behind the list in Settings. Null while no agent with
+  // a working memory runs. The bundle can't send these to the agent itself.
+  function callMemoryList(name, args, meta = {}) {
+    if (!proc || !memoryWorks) return null;
+    check(memoryLists);
+    const id = "skink-memory-list-" + ++memoryCallCount;
+    const call = Promise.withResolvers();
+    memoryCalls.set(id, call);
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory",
+      params: { action: "call", name, arguments: args, _meta: meta } }) + "\n").catch(error => {
+      memoryCalls.delete(id);
+      call.reject(error);
+    });
+    return call.promise;
+  }
+
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
@@ -2135,6 +2168,23 @@ export function connect(window) {
       if (action === "settings.accounts") return signedIn();
 
       if (action === "settings.signOut") return signOut(...args);
+
+      if (action === "settings.memories") {
+        const [query, after] = args;
+        check(typeof query === "string" && (after === null || typeof after === "string"));
+        return callMemoryList("memory_list", { query: [...query].slice(0, 1000).join(""), ...(after !== null && { after }) });
+      }
+
+      if (action === "settings.editMemory") {
+        const [id, content] = args;
+        check(typeof id === "string" && typeof content === "string");
+        // The person's own words, whoever wrote the memory: no page and no
+        // task takes part.
+        const provenance = { source: "user_turn", chat_id: "settings", at: new Date().toISOString(), site: null, fragment: null };
+        const answer = callMemoryList("memory_edit", { id, content }, { "skink/provenance": provenance });
+        check(answer);
+        return (await answer).memory;
+      }
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
 

@@ -2221,6 +2221,128 @@
   color: var(--ink);
 }
 
+/* Its words line up with the heading's column, 580px wide in the middle. */
+.skink-pane-root .skink-settings-back {
+  position: absolute;
+  inset-block-start: 48px;
+  inset-inline-start: calc(50% - 306px);
+  margin: 0;
+  padding-inline: 16px;
+}
+
+.skink-memories > p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-memories > input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-block: 14px 10px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--type);
+  box-shadow: inset 0 0 0 1px var(--field-line);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.skink-memories > input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.skink-memories ul {
+  margin: 0 -16px;
+  padding: 0;
+  list-style: none;
+}
+
+.skink-pane-root .skink-memories > .skink-plain {
+  margin-inline-start: -16px;
+  padding-inline: 16px;
+}
+
+.skink-memory {
+  margin-block-end: 2px;
+  padding: 9px 16px;
+  border-radius: 7px;
+}
+
+.skink-memory:is(:hover, :focus-within) {
+  background: var(--press);
+}
+
+.skink-memory > p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.skink-memory > textarea {
+  box-sizing: border-box;
+  display: block;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--type);
+  box-shadow: 0 0 0 1px var(--field-line);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+  resize: none;
+  field-sizing: content;
+}
+
+.skink-memory > div {
+  display: flex;
+  align-items: center;
+  height: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.skink-memory > div > span {
+  overflow: hidden;
+  margin-inline-end: 8px;
+  text-overflow: ellipsis;
+}
+
+.skink-memory > div > span:empty {
+  margin-inline-end: -8px;
+}
+
+.skink-pane-root .skink-memory .skink-plain {
+  flex: none;
+  height: 18px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Where there's no pointer to bring them out, they're always there. */
+@media (min-width: 900px) and (hover: hover) {
+  .skink-pane-root .skink-memory:not(:hover, :focus-within) .skink-plain {
+    opacity: 0;
+  }
+}
+
+.skink-memory-note:empty {
+  display: none;
+}
+
 @media (max-width: 899px) {
   .skink-settings {
     padding: 64px 20px 72px;
@@ -2242,6 +2364,39 @@
   .skink-settings > header > button {
     position: absolute;
     inset: 12px 20px auto auto;
+  }
+
+  .skink-pane-root .skink-settings-back {
+    inset-block-start: 12px;
+    inset-inline-start: 4px;
+  }
+
+  .skink-memories > input {
+    font-size: 16px;
+  }
+
+  .skink-memory {
+    padding-block-end: 0;
+  }
+
+  .skink-memory > div {
+    flex-wrap: wrap;
+    align-content: start;
+    height: 44px;
+  }
+
+  .skink-memory > div > span,
+  .skink-memory > div > span:empty {
+    margin-inline-end: auto;
+  }
+
+  .skink-pane-root .skink-memory .skink-plain {
+    height: 44px;
+    padding-inline: 12px;
+  }
+
+  .skink-pane-root .skink-memory .skink-plain:last-child {
+    margin-inline-end: -12px;
   }
 }
 
