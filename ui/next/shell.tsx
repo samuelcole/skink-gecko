@@ -683,6 +683,8 @@ function Composer({
   onClose?: () => void;
 }) {
   const [sending, setSending] = useState(false);
+  // How many are being sent, and the words of those that failed, in order.
+  const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
   const composingRef = useRef(false);
@@ -781,12 +783,18 @@ function Composer({
     const mine = at !== undefined ? { text: draft, at } : null;
     if (mine) setSent(mine);
     setDraft("");
+    const out = outRef.current;
+    out.count++;
     const taken = await send(text);
-    setSending(false);
+    if (taken === null) out.failed.push(text);
     setSent(current => (current === mine ? null : current));
-    if (taken === null) setDraft(current => putBack(text, current));
+    if (--out.count === 0) {
+      setSending(false);
+      const failed = out.failed.splice(0).join("\n\n");
+      if (failed) setDraft(current => putBack(failed, current));
+    }
     // The conversation shows it already, so it gives way to anything newer.
-    else if (!taken) setDraft(current => (current === "" ? text : current));
+    if (taken === false) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {

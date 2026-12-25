@@ -2416,6 +2416,24 @@ class UINext(unittest.TestCase):
             asked[name] = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
         self.assertEqual(asked, {name: [name[4:]] for name in names}, "each runs once")
 
+    def test_tasks_typed_as_the_agent_goes_away_come_back(self):
+        """Three typed one after another, and the agent goes while it saves
+        the first: the ones it never had are in the box again, in order."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "slow-add").touch()
+        for name in ("say one", "say two", "say three"):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        (self.data_root / "die").touch()
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        try:
+            self.wait(lambda: box() == "say two\n\nsay three\n\nnext", "the words in the box, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {box()!r}") from None
+
     def test_one_button_sends_works_and_stops(self):
         """Send and Stop are one button, whose right end never moves. While
         Skink thinks, its line goes round the button, never closed, and the
