@@ -912,10 +912,19 @@ function Composer({
               setDraft(value);
             }}
             onMouseDown={event => {
-              // The click would put the cursor somewhere in the address instead.
-              if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
+              // The click would put the cursor somewhere in the address
+              // instead of selecting it — including when the box already
+              // has the keyboard (choosing an AI can give it back that way,
+              // already selected, but a plain click would still collapse
+              // that selection to where it landed).
+              if (whole === "" || draft !== "" || event.button !== 0) return;
               event.preventDefault();
-              event.currentTarget.focus();
+              if (document.activeElement === event.currentTarget) {
+                flushSync(() => setChanging(true));
+                event.currentTarget.select();
+              } else {
+                event.currentTarget.focus(); // runs onFocus, which selects
+              }
             }}
             onFocus={event => {
               // New Task: fresh, not the page's address selected for editing.

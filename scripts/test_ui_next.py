@@ -3203,6 +3203,45 @@ class UINext(unittest.TestCase):
         time.sleep(0.5)
         self.assertIsNone(look()["at"], "and open nothing")
 
+    def test_a_click_still_replaces_the_address_once_the_box_already_has_the_keyboard(self):
+        """Choosing an AI (SKK-649) can give the box the keyboard back without
+        a click: its address is still selected right after, the same as a
+        fresh click would leave it. A click then — on an already-focused
+        box — must still select all of the address, not just move where
+        typing lands, or the next word runs into the address instead of
+        replacing it."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        look = lambda: m.execute_script(self.PAGE)
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=address]')?.checkVisibility()"), "its address")
+        time.sleep(0.6)
+        # The keyboard returns to the box on its own, the way it does once an
+        # AI is chosen and the dialog that asked closes: not through a click.
+        m.execute_script("window.skinkPaneHost.selected().focus()")
+        self.assertFalse(look()["here"])
+        m.execute_script("document.querySelector('[data-testid=add-input]').focus()")
+        self.wait(lambda: look()["here"], "the box to already have the keyboard")
+        seen = look()
+        self.assertEqual((seen["value"], seen["chosen"]), (f"{site}/a.html", f"{site}/a.html"), "selected as soon as it has the keyboard")
+        drawn = m.execute_script("""
+            const words = document.querySelector("[data-testid=address]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            const r = document.createRange(); r.selectNodeContents(words); const t = r.getBoundingClientRect();
+            return {x: (t.left + t.right) / 2, y: t.top + t.height / 2};
+        """)
+        # A click, with the box already focused and already fully selected.
+        m.execute_script("""
+            for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, arguments[0], arguments[1], {button: 0, clickCount: 1}, {});
+        """, script_args=[drawn["x"], drawn["y"]])
+        seen = look()
+        self.assertEqual((seen["value"], seen["chosen"]), (f"{site}/a.html", f"{site}/a.html"), "still all selected after the click")
+        self.real_type(m, "[data-testid=add-input]", "L")
+        self.assertEqual(look()["value"], "L", "typing replaces the address, not inserts into it")
+
     def test_a_full_box_scrolls(self):
         """More words than a box to type in has room for scroll inside it,
         with the last of them on show: What's next? on its own and above a
