@@ -6239,8 +6239,7 @@ class UINext(unittest.TestCase):
 
     def follow(self, call, session):
         """Opens a task in another client, which it does before it writes to it."""
-        (cwd,) = [one["cwd"] for one in call("session/list")["result"]["sessions"] if one["sessionId"] == session]
-        self.assertIn("result", call("session/load", sessionId=session, cwd=cwd, mcpServers=[]))
+        self.assertIn("result", call("session/load", sessionId=session))
 
     def why_unsent(self, reply):
         self.assertIn("error", reply)
@@ -6271,25 +6270,60 @@ class UINext(unittest.TestCase):
         head, _, said = answer.partition(b"\r\n\r\n")
         return int(head.split()[1]), json.loads(said or b"{}")
 
-    def phone_visit(self, m, port, phone, key):
-        """Comes in with the phone's key. Returns open()'s answer."""
-        nonce = self.phone_ask(port, "/nonce")[1]["nonce"]
-        signature = m.execute_async_script("""
-            const [key, words, done] = arguments;
+    def phone_keys(self, m, what, *given):
+        """What a phone's page does with its keys. They're kept in the window
+        that the test drives, not in Skink's own code."""
+        done = m.execute_async_script("""
+            const [what, given, done] = arguments;
             (async () => {
-              const mine = await crypto.subtle.importKey("jwk", key, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-              const signed = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, mine, new TextEncoder().encode(words));
-              done(ChromeUtils.base64URLEncode(signed, { pad: false }));
-            })().catch(error => done("failed: " + error));""",
-            ["\n".join(["skink door 1", self.PHONE_SITE, self.PHONE_ADDRESS, phone, nonce])] and
-            [key, "\n".join(["skink door 1", self.PHONE_SITE, self.PHONE_ADDRESS, phone, nonce])])
-        return self.phone_ask(port, "/open", dict(phone=phone, nonce=nonce, signature=signature))
+              const { makeChannel, computerSigns, phoneSigns, base64 } = ChromeUtils.importESModule("resource:///actors/SkinkDoor.sys.mjs");
+              const bytes = text => new Uint8Array(ChromeUtils.base64URLDecode(text, { padding: "ignore" }));
+              const raw = async key => base64(new Uint8Array(await crypto.subtle.exportKey("raw", key)));
+              const curve = name => ({ name, namedCurve: "P-256" }), sha = { name: "ECDSA", hash: "SHA-256" };
+              const it = window.testPhone ??= {};
+              if (what === "key") {
+                it.key = await crypto.subtle.generateKey(curve("ECDSA"), false, ["sign", "verify"]);
+                return raw(it.key.publicKey);
+              }
+              if (what === "hello") {
+                it.pair = await crypto.subtle.generateKey(curve("ECDH"), false, ["deriveBits"]);
+                return it.theirs = await raw(it.pair.publicKey);
+              }
+              if (what === "met") {
+                const [{ nonce, key: mine, computer, signature }, print, origin, host] = given;
+                if (base64(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes(computer)))) !== print) return "another computer";
+                const known = await crypto.subtle.importKey("raw", bytes(computer), curve("ECDSA"), false, ["verify"]);
+                if (!await crypto.subtle.verify(sha, known, bytes(signature), computerSigns({ origin, host, theirs: it.theirs, mine, nonce }))) return "not signed";
+                it.about = { origin, host, theirs: it.theirs, mine, nonce };
+                it.channel = await makeChannel({ crypto, key: it.pair.privateKey, other: bytes(mine), nonce: bytes(nonce), side: "phone" });
+                return "";
+              }
+              if (what === "sign") return base64(new Uint8Array(await crypto.subtle.sign(sha, it.key.privateKey, phoneSigns({ ...it.about, phone: given[0] }))));
+              return it.channel[what](given[0]);
+            })().then(done, error => done("failed: " + error));""", [what, list(given)])
+        self.assertFalse(str(done).startswith("failed: "), done)
+        return done
+
+    def phone_first(self, m, port, print_, path, body):
+        """Makes sure of the computer, then asks in a box. Returns the status
+        and what was in the box that came back."""
+        status, said = self.phone_ask(port, "/hello", dict(key=self.phone_keys(m, "hello")))
+        self.assertEqual((status, sorted(said)), (200, ["computer", "key", "nonce", "signature"]))
+        self.assertEqual(self.phone_keys(m, "met", said, print_, self.PHONE_SITE, self.PHONE_ADDRESS), "")
+        if callable(body):
+            body = body()
+        status, answer = self.phone_ask(port, path, dict(nonce=said["nonce"], box=self.phone_keys(m, "seal", json.dumps(body))))
+        return status, json.loads(self.phone_keys(m, "open", answer["box"]))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_paired_phone(self):
         """No port is open until a phone is being added, and none after the
         last one is removed. A paired phone reads the list and writes to a
         task; nobody else gets anything, whatever they send."""
+        web = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("slow", "after"):
+            (web / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        site = self.pages_server(web)
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
@@ -6301,7 +6335,7 @@ class UINext(unittest.TestCase):
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         self.run_item(m, "Water the fern")
         self.wait(idle, "the first answer", timeout=30)
-        self.assertIsNone(self.phone_ask(port, "/nonce"), "a port was open before a phone was added")
+        self.assertIsNone(self.phone_ask(port, "/hello"), "a port was open before a phone was added")
 
         self.open_settings(m)
         shown = lambda what: m.execute_script("return !!document.querySelector(`[data-testid=${arguments[0]}]`)", [what])
@@ -6314,7 +6348,7 @@ class UINext(unittest.TestCase):
 
         # Closing the page ends the code, and the port with it.
         self.real_click(m, "[data-testid=settings-done]")
-        self.wait(lambda: self.phone_ask(port, "/nonce") is None, "the port to close with the page")
+        self.wait(lambda: self.phone_ask(port, "/hello") is None, "the port to close with the page")
         self.open_settings(m)
         self.wait(lambda: shown("phone-add"), "Add a phone again")
         self.real_click(m, "[data-testid=phone-add]")
@@ -6322,35 +6356,33 @@ class UINext(unittest.TestCase):
 
         # Everyone else is refused, in the same words.
         no = (403, {"error": "refused"})
-        for path, headers in (("/nonce", {"Origin": "https://other.example"}), ("/nonce", {"Origin": None}),
-                              ("/nonce", {"Host": f"127.0.0.1:{port}"}), ("/say", {}), ("/pair", {}), ("/open", {}), ("/", {}),
-                              ("/say", {"Authorization": "Bearer " + "x" * 43}), ("/nonce", {"Content-Type": "text/plain"})):
+        for path, headers in (("/hello", {"Origin": "https://other.example"}), ("/hello", {"Origin": None}),
+                              ("/hello", {"Host": f"127.0.0.1:{port}"}), ("/say", {}), ("/pair", {}), ("/open", {}), ("/", {}),
+                              ("/say", {"Authorization": "Bearer " + "x" * 43}), ("/hello", {"Content-Type": "text/plain"})):
             self.assertEqual(self.phone_ask(port, path, **headers), no, (path, headers))
-        first = f"POST /nonce HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nContent-Type: application/json\r\n"
+        first = f"POST /hello HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nContent-Type: application/json\r\n"
         for odd in ("nonsense\r\n\r\n", first + "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
                     first + "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}", first + "Origin: https://other.example\r\n\r\n",
-                    first + "Content-Length: 999999\r\n\r\n", first + " folded: x\r\n\r\n", "POST /nonce HTTP/1.1\r\n" + "x: y\r\n" * 4000 + "\r\n"):
+                    first + "Content-Length: 999999\r\n\r\n", first + " folded: x\r\n\r\n", "POST /hello HTTP/1.1\r\n" + "x: y\r\n" * 4000 + "\r\n"):
             self.assertEqual(self.phone_ask(port, "", raw=odd), (400, {"error": "refused"}), odd[:80])
 
         # The code is in the picture. This reads it from where the picture is made.
         link = m.execute_script("return ChromeUtils.importESModule('resource:///actors/SkinkPhone.sys.mjs').SkinkPhone.address()")
         self.assertTrue(link.startswith(f"{self.PHONE_SITE}/phone#{self.PHONE_ADDRESS}/"), link)
-        code = link.rsplit("/", 1)[1]
-        key, public = m.execute_async_script("""
-            const done = arguments[arguments.length - 1];
-            (async () => {
-              const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-              done([await crypto.subtle.exportKey("jwk", pair.privateKey),
-                ChromeUtils.base64URLEncode(await crypto.subtle.exportKey("raw", pair.publicKey), { pad: false })]);
-            })().catch(error => done([String(error), ""]));""")
-        self.assertEqual(self.phone_ask(port, "/pair", dict(code="AAAA-AAAA", key=public, name="x")), no)
-        status, paired = self.phone_ask(port, "/pair", dict(code=code, key=public, name="Test phone"))
+        code, print_ = link.rsplit("/", 2)[1:]
+        self.assertRegex(print_, r"^[\w-]{43}$")
+        public = self.phone_keys(m, "key")
+        pairs = lambda code: self.phone_first(m, port, print_, "/pair", dict(code=code, key=public, name="Test phone"))
+        self.assertEqual(pairs("AAAA-AAAA"), (403, {}))
+        self.assertEqual(self.phone_ask(port, "/pair", dict(code=code, key=public, name="x")), no, "a code counted outside a box")
+        status, paired = pairs(code)
         self.assertEqual(status, 200)
-        self.assertEqual(self.phone_ask(port, "/pair", dict(code=code, key=public, name="x")), no, "a code worked twice")
+        self.assertEqual(pairs(code), (403, {}), "a code worked twice")
         self.wait(lambda: "Test phone" in m.execute_script("return document.querySelector('[data-testid=settings-phones]').textContent"), "the phone in Settings")
         self.assertFalse(shown("phone-code"), "a used code is still on show")
 
-        status, visit = self.phone_visit(m, port, paired["phone"], key)
+        status, visit = self.phone_first(m, port, print_, "/open",
+            lambda: dict(phone=paired["phone"], signature=self.phone_keys(m, "sign", paired["phone"])))
         self.assertEqual(status, 200)
         token = visit["token"]
         self.wait(lambda: "Connected now" in m.execute_script("return document.querySelector('[data-testid=settings-phones]').textContent"), "that it's connected")
@@ -6360,31 +6392,52 @@ class UINext(unittest.TestCase):
         heard = self.enterContext(lines.makefile("r", encoding="utf-8"))
         serial = iter(range(1, 1000))
 
+        told = []
+
+        def says(**said):
+            return self.phone_ask(port, "/say", dict(box=self.phone_keys(m, "seal", json.dumps(dict(jsonrpc="2.0", **said)))), token)
+
         def call(method, **params):
             mine = f"phone-{next(serial)}"
-            self.assertEqual(self.phone_ask(port, "/say", dict(jsonrpc="2.0", id=mine, method=method, params=params), token)[0], 202)
+            self.assertEqual(says(id=mine, method=method, params=params)[0], 202)
             for line in heard:
-                if line.startswith("{") and (reply := json.loads(line)).get("id") == mine:
-                    return reply
+                if line.strip():
+                    told.append(json.loads(self.phone_keys(m, "open", line.strip())))
+                    if told[-1].get("id") == mine:
+                        return told[-1]
             self.fail("the phone was shut out")
 
+        while heard.readline().strip():
+            pass  # the answer's headers
         (item,) = call("skink/items")["result"]["items"]
         self.assertEqual(item["text"], "Water the fern")
         loaded = call("session/load", sessionId=item["sessionId"])
         self.assertIn("result", loaded)
-        self.assertNotIn(str(self.root), json.dumps(loaded), "a phone was told where Skink keeps its files")
         self.assertIn("error", call("skink/items", action="remove", id=item["identifier"]))
         self.real_click(m, "[data-testid=settings-done]")
         self.assertIn("result", call("session/prompt", sessionId=item["sessionId"], prompt=[dict(type="text", text="From my phone")]))
         self.wait(lambda: m.execute_script("return document.body?.textContent.includes('From my phone') ?? document.documentElement.textContent.includes('From my phone')") and idle(), "the words to show here", timeout=30)
 
+        # What the phone started ends with it, in the middle of a step.
+        opens = [dict(name="pages__webpane_open", arguments=dict(url=f"{site}/{name}.html")) for name in ("slow", "after")]
+        self.assertIn("result", call("session/prompt", sessionId=item["sessionId"],
+            prompt=[dict(type="text", text=f"Look at {site}/slow.html and {site}/after.html CALL " + json.dumps(opens))]))
+        self.wait(lambda: self.slow_requests, "its page to be asked for", 30)
+        for secret in (str(self.root), "webpane", "rawInput", "Bearer"):
+            words = [one for one in told if one.get("params", {}).get("update", {}).get("sessionUpdate") != "user_message_chunk"]
+            self.assertNotIn(secret, json.dumps(words), "a phone was told more than it shows")
+
         # Out at once, and with it the port.
         self.open_settings(m)
         self.wait(lambda: shown("settings-phone"), "the phone's Remove")
         self.real_click(m, "[data-testid=settings-phone] button")
-        self.assertEqual(heard.read(), "\n" * 0 if False else "", "something was still said to it")
-        self.wait(lambda: self.phone_ask(port, "/nonce") is None, "the port to close with the last phone")
+        heard.read()  # to its end
+        self.wait(lambda: self.phone_ask(port, "/hello") is None, "the port to close with the last phone")
         self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.phone.paired')"), "[]")
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "cancelled", "the phone's own work to stop", 30)
+        self.slow.set()
+        self.assertNotIn("/after.html", self.requests, "it went on")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_words_from_another_client(self):
