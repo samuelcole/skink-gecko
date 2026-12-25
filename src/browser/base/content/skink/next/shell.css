@@ -128,7 +128,8 @@
 
 .skink-pane-root :is(.skink-main, .skink-plain) {
   flex: none;
-  height: 32px;
+  /* 32px, and more with larger text. */
+  height: max(32px, 2.2em);
   padding: 0 12px;
   border-radius: 8px;
   font-weight: 500;
@@ -267,11 +268,11 @@
   width: calc(var(--spiral) + 2 * var(--inset) + 8px + 34em / 13);
 }
 
-.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]) {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="look"], [data-does="stop"]) {
   background: color-mix(in srgb, var(--ink) 13%, var(--reply));
 }
 
-.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]):hover {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="look"], [data-does="stop"]):hover {
   background: color-mix(in srgb, var(--ink) 20%, var(--reply));
 }
 
@@ -350,6 +351,8 @@
   top: 0;
   bottom: 0;
   display: grid;
+  /* Larger text can be taller than the button, and stays in its middle. */
+  align-content: center;
   align-items: center;
   text-align: end;
 }
@@ -551,7 +554,17 @@
   }
 
   :root:is([open], [pages]) [data-testid="add"]:not(:focus-within) .skink-field {
-    max-height: 18px;
+    max-height: calc(18em / 13);
+  }
+
+  /* Larger text takes some of the 7px above and below it, so the box still
+     ends above the page. */
+  :root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
+    padding-block: max(4px, 20px - 1em);
+
+    & .skink-address {
+      top: max(4px, 20px - 1em);
+    }
   }
 }
 
@@ -767,9 +780,12 @@
   appearance: none;
   position: absolute;
   left: 10px;
-  top: 7px;
+  /* 7px. In the middle of the first line, with larger text too, here and for
+     the circles, dots and crosses below. */
+  top: calc(9em / 13 - 2px);
   width: 14px;
   height: 14px;
+  font-size: inherit;
   margin: 0;
   border: 1.3px solid var(--tick);
   border-radius: 50%;
@@ -1077,7 +1093,7 @@
   content: "";
   position: absolute;
   left: 10px;
-  top: 7px;
+  top: calc(9em / 13 - 2px);
   box-sizing: border-box;
   width: 14px;
   height: 14px;
@@ -1106,7 +1122,7 @@
   display: grid;
   place-items: start center;
   width: 32px;
-  padding: 9px 0 0;
+  padding: calc(9em / 13) 0 0;
   border-radius: 7px;
   color: inherit;
 }
@@ -1180,14 +1196,14 @@
 
     & .skink-item input[type="checkbox"] {
       left: 24px;
-      top: 16px;
+      top: calc(12em / 17 + 4px);
       width: 15px;
       height: 15px;
     }
 
     & .skink-item-mark {
       right: 22px;
-      top: 20px;
+      top: calc(12em / 17 + 8px);
       bottom: auto;
     }
 
@@ -1254,7 +1270,7 @@
 
     & .skink-suggestion::before {
       left: 24px;
-      top: 16px;
+      top: calc(12em / 17 + 4px);
       width: 15px;
       height: 15px;
     }
@@ -1271,7 +1287,7 @@
 
   :root .skink-pane-root .skink-list[data-home] [data-testid="suggestion-dismiss"] {
     width: 50px;
-    padding-block-start: 19px;
+    padding-block-start: calc(12em / 17 + 7px);
   }
 }
 
@@ -1401,7 +1417,7 @@
 
 .skink-pane-root .skink-item-head button {
   flex: none;
-  height: 18px;
+  height: 1.5em;
   font-size: 12px;
   font-weight: 500;
 }
@@ -1660,18 +1676,19 @@
 
 .skink-task-status {
   min-width: 0;
-  height: 24px;
+  /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
+  min-height: 2em;
   margin: 0;
   font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* With nothing to say it leaves no gap before the button. */
+.skink-task-status:has(> span:empty) {
+  margin-inline-end: -12px;
 }
 
 .skink-task-status[data-status="failed"] {
-  height: auto;
-  min-height: 24px;
-  white-space: normal;
   color: var(--ink);
 }
 
@@ -1969,9 +1986,18 @@
 
 /* --- Where Skink's AI runs --------------------------------------------- */
 
+@property --unzoom {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
 /* It has to be settled first, so it takes the whole window: the same mat,
    not a box over a dimmed one. */
 .skink-choice {
+  /* 1, or a half with double-size text, which makes every font size larger,
+     the window's width in one too. */
+  --unzoom: tan(atan2(13px, 1em));
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -2009,8 +2035,10 @@
 
 .skink-pane-root .skink-choice h2 {
   margin: 0 auto 28px;
-  font-size: 36px;
-  line-height: 44px;
+  /* Larger text makes it larger, but not past two lines in the narrowest
+     window: the answers are what the screen is for. */
+  font-size: min(36px, 12vw * var(--unzoom));
+  line-height: calc(44em / 36);
   letter-spacing: -0.03em;
 }
 
@@ -2228,7 +2256,8 @@
 
   .skink-settings > header > button {
     position: absolute;
-    inset: 12px 20px auto auto;
+    /* In line with the buttons under it, which stop at the text's edge. */
+    inset: 12px max(20px, (100% - 580px) / 2) auto auto;
   }
 }
 
@@ -2416,7 +2445,7 @@
 
     & .skink-item input[type="checkbox"] {
       left: 17px;
-      top: 10px;
+      top: calc(0.7em - 0.5px);
       width: 20px;
       height: 20px;
     }
@@ -2447,28 +2476,45 @@
       bottom: 14px;
     }
 
+    & .skink-suggestion {
+      font-size: 15px;
+    }
+
     & .skink-suggestion::before {
       left: 17px;
-      top: 10px;
+      top: calc(0.7em + 1.5px);
       width: 20px;
       height: 20px;
     }
 
     & .skink-list .skink-suggestion [data-testid="suggestion-accept"] {
-      min-height: 44px;
-      padding: 9px 0 9px 50px;
+      /* 44px with one line. */
+      padding: 11.5px 0 11.5px 50px;
       font-size: 15px;
       line-height: 21px;
     }
 
     & .skink-list .skink-suggestion [data-testid="suggestion-dismiss"] {
       width: 48px;
-      padding-block-start: 15px;
+      padding-block-start: calc(0.7em + 6.5px);
+    }
+
+    & .skink-list[data-home] .skink-suggestion {
+      font-size: 17px;
+    }
+
+    & .skink-list[data-home] .skink-suggestion::before {
+      top: calc(11em / 17 + 1px);
     }
 
     & .skink-list[data-home] .skink-suggestion [data-testid="suggestion-accept"] {
+      padding-block: 11px;
       font-size: 17px;
       line-height: 22px;
+    }
+
+    & .skink-list[data-home] .skink-suggestion [data-testid="suggestion-dismiss"] {
+      padding-block-start: calc(11em / 17 + 6px);
     }
 
     /* One thing at a time has the whole window; the wide layout's own
@@ -2480,6 +2526,10 @@
     & .skink-list[data-home] .skink-item {
       font-size: 17px;
       line-height: 22px;
+    }
+
+    & .skink-list[data-home] .skink-item input[type="checkbox"] {
+      top: calc(11em / 17 - 1px);
     }
 
     & .skink-list[data-home] .skink-rows {
@@ -2502,7 +2552,7 @@
        status's line. */
     & .skink-pane-root .skink-item-head button {
       height: 44px;
-      margin: -13px -12px;
+      margin: calc(9em / 13 - 22px) -12px;
       padding: 0 12px;
       font-size: 13px;
     }
@@ -2588,7 +2638,8 @@
 
       & button {
         min-height: 44px;
-        padding: 0 12px;
+        /* Room above and below when larger text takes two lines. */
+        padding: 8px 12px;
         border-radius: 8px;
         font-size: 15px;
         font-weight: 500;
@@ -2698,7 +2749,7 @@
       }
 
       & .skink-task-status:has(> :empty, > .skink-visually-hidden) {
-        height: 0;
+        min-height: 0;
       }
 
       & [data-testid="composer"] {

@@ -328,7 +328,7 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
-  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage}
+  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
   // Every pages-registry token ever minted this window, so a stale one is
@@ -1307,7 +1307,15 @@ export function connect(window) {
           if (toolCall) {
             const page = pageTools.get(toolCall.title);
             askedFor.set(toolCall.title, page);
+            const known = toolCall._meta?.skink?.known === true;
             toolCall._meta = questionMeta(toolCall, page);
+            // The agent's own question, before an online model sees tasks that
+            // were done with another one. Who gets them is said here, by what
+            // the turn really uses.
+            if (toolCall.title === "tasks__search") {
+              const route = turn?.session === parsed.params.sessionId ? turn.route : null;
+              toolCall._meta.skink.share = { to: route ? route.provider : "this AI", known };
+            }
             const steps = toolCall._meta.skink.ask?.steps;
             if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
             text = JSON.stringify(parsed);
@@ -1345,7 +1353,7 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : {}) } };
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
@@ -1397,7 +1405,7 @@ export function connect(window) {
         throw error;
       });
       if (attempt !== token) return null;
-      return { route, proc: await start({ api, model, key }) };
+      return { route, proc: await start({ api, model, key, account: route.account }) };
     }
     const service = await startChatGPT();
     try {
@@ -1537,7 +1545,7 @@ export function connect(window) {
           params.route = "local";
         } else if (route.provider === "Otari") {
           const { destination: api, model } = route;
-          params.route = { api, model, key: gatewayCredentials(api).key };
+          params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
         } else {
           if (!chatGPT.has(route.account)) {
             const service = await startChatGPT();
@@ -1565,6 +1573,18 @@ export function connect(window) {
     if (mine.cancelled) {
       endTurn();
       return replyToBundle(id, stoppedUnsent());
+    }
+    if (params._meta.skinkLook) {
+      // Read here, so the window's own code never holds a page's words. Marked
+      // for the model alone, the agent can't take them for the person's.
+      mine.reading = new AbortController();
+      const page = await readPage(params.sessionId, mine.reading.signal);
+      if (proc !== liveProc || turn !== mine) return;
+      if (mine.cancelled || page.isError) {
+        endTurn();
+        return mine.cancelled ? replyToBundle(id, stoppedUnsent()) : refuse("Skink couldn’t read this page.");
+      }
+      params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
@@ -1653,6 +1673,7 @@ export function connect(window) {
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
+      turn.reading?.abort();
       endQuestion(false);
       return;
     }
@@ -1739,7 +1760,7 @@ export function connect(window) {
       page = await window.skinkPaneHost.open(url, { window: true });
       // A sign-in page is never where a task was, so it isn't kept as that.
       window.skinkPaneHost.hold(page);
-      job.progress("Sign in to Otari beside this");
+      job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
     // The sign-in for this server, or one from before Otari's API moved here.
