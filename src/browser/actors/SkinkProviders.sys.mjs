@@ -120,9 +120,8 @@ export async function checkMovedSignIn(win, api) {
   if (REFUSED.includes(status)) throw signInRefused(api);
 }
 
-// The Otari models Skink takes when nobody chose one, the best first. A saved
-// pick is looked at again once for each version of this list: raise the number
-// with any change to the order.
+// The Otari models Skink takes when nobody chose one, the best first. Raise the
+// number with any change to the order, and Skink picks again.
 const PREFERRED = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
 const PICK_VERSION = 1;
 // Where one provider offers a model in several ways, the only one Skink takes.
@@ -133,8 +132,7 @@ const EXACT = { "amazon/ergo-1.0": "bedrock:us.amazon.ergo-1.0" };
 // It's the exact name of one provider's offering, which Otari never swaps for
 // another; with the model's plain name, it may use any provider. Only an
 // offering marked as zero retention counts, and nothing unclear does.
-export function pickOffering(entry) {
-  const exact = EXACT[entry.id];
+export function pickOffering(entry, exact = EXACT[entry.id]) {
   const marked = o => o?.zero_data_retention === true && o.provider_filtered === false;
   const offering = entry.offerings.find(o => marked(o) && (!exact || o.selector === exact) &&
     entry.offerings.every(other => other?.selector !== o.selector || marked(other)) &&
@@ -143,45 +141,47 @@ export function pickOffering(entry) {
   return offering?.selector ?? null;
 }
 
-// {api, model, name, version} for someone who didn't choose a model, or null
-// when none of `models` will do. Throws when none is found and the server
-// didn't say for one of them who keeps data. The sign-in goes along, so the answer counts the
-// account's own provider keys, and only to the server that has just listed
-// `models` for it.
-// `saved` is a model from before there was a check, looked at last.
+// {api, model, name, version, checked} for someone who didn't choose a model,
+// or null when none of `models` will do. Throws when none is found and the
+// server didn't say for one of them who keeps data. The sign-in goes along, so
+// the answer counts the account's own provider keys, and only to the server
+// that has just listed `models` for it.
+// `saved` is the one in use, looked at last.
 export async function chooseZeroRetention(win, api, models, saved) {
+  const wanted = PREFERRED.filter(id => models.some(m => m.id === id));
+  if (models.some(m => m.id === saved) && !wanted.includes(saved)) wanted.push(saved);
+  let unknown = false;
+  for (const name of wanted) {
+    const entry = await catalogEntry(win, api, name);
+    const model = entry && pickOffering(entry);
+    // Without a version, the next start looks at the better one again.
+    if (model) return { api, model, name, version: unknown ? undefined : PICK_VERSION, checked: true };
+    unknown ||= !entry;
+  }
+  check(!unknown);
+  return null;
+}
+
+// What the server says of one model, or null without a clear answer.
+async function catalogEntry(win, api, name) {
+  if (!/^[\w.-]+\/[\w.:-]+$/.test(name) || name.split("/").includes("..")) return null;
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), 15000);
+  let entry = null;
   try {
-    const wanted = PREFERRED.filter(id => models.some(m => m.id === id));
-    if (/^[\w.-]+\/[\w.:-]+$/.test(saved) && !wanted.includes(saved) && !saved.split("/").includes("..")) wanted.push(saved);
-    let unknown = false;
-    for (const name of wanted) {
-      let entry = null;
-      try {
-        const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
-          headers: { Authorization: "Bearer " + key }, credentials: "omit",
-          redirect: "error", signal: controller.signal,
-        });
-        if (response.ok) entry = await response.json();
-      } catch {
-        // No answer about this one.
-      }
-      check(savedGateways().get(api)?.secret === secret);
-      if (entry?.id !== name || !Array.isArray(entry.offerings)) {
-        unknown = true;
-        continue;
-      }
-      const model = pickOffering(entry);
-      // Without a version, the next start looks at the better one again.
-      if (model && !model.includes(key)) return { api, model, name, version: unknown ? undefined : PICK_VERSION };
-    }
-    check(!unknown);
-    return null;
+    const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
+      headers: { Authorization: "Bearer " + key }, credentials: "omit",
+      redirect: "error", signal: controller.signal,
+    });
+    if (response.ok) entry = await response.json();
+  } catch {
+    // No answer.
   } finally {
     win.clearTimeout(timer);
   }
+  check(savedGateways().get(api)?.secret === secret);
+  return entry?.id === name && Array.isArray(entry.offerings) && !JSON.stringify(entry).includes(key) ? entry : null;
 }
 
 // Skink's word on who keeps data covers Otari's own two servers. Someone who
@@ -234,27 +234,45 @@ export async function pickModel(win, api, anyway) {
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
     throw told(CANT_CHECK);
   });
-  if (!pick && anyway) return { api, model: plain, version: PICK_VERSION, unmarked: true, anyway: true };
+  if (!pick && anyway) return { api, model: plain, version: PICK_VERSION, checked: true, unmarked: true, anyway: true };
   if (!pick) throw Object.assign(told(MAY_STORE), { unmarked: true });
   return pick;
 }
 
 // The saved model is always one Skink picked: a model the person chooses is
-// kept with its task (saveChatRoute). So a pick from an older list, or from
-// before there was a check, is made again. Returns the new one, or null to
-// keep what's saved, noting there if nothing is marked. It throws when it
-// can't tell, and can be tried later.
+// kept with its task (saveChatRoute). So a pick is made again if it's from an
+// older list or from before there was a check, or if its mark or the model is
+// gone. Returns the new one, or null to keep what's saved, noting there if
+// nothing is marked. It throws when it can't tell, and can be tried later: no
+// answer is never noted as a check.
 export async function pickAgain(win) {
   const before = Services.prefs.getStringPref(GATEWAY_PREF);
   const old = savedGateway();
   const { api, version } = old;
-  if (version === PICK_VERSION || !promised(api)) return null;
-  const pick = await chooseZeroRetention(win, api, await gatewayModels(win, api), old.name ?? old.model);
-  // Another AI or server may have been chosen meanwhile.
-  if (Services.prefs.getStringPref(GATEWAY_PREF) !== before) return null;
+  // One the person has said yes to isn't looked at again with this list.
+  if (!promised(api) || (old.anyway && version === PICK_VERSION)) return null;
+  // Another AI or server may be chosen meanwhile.
+  const moved = () => Services.prefs.getStringPref(GATEWAY_PREF) !== before;
+  const unmarked = { ...old, unmarked: true, checked: true, version: old.anyway ? PICK_VERSION : undefined };
+  const models = await gatewayModels(win, api);
+  const name = old.name ?? old.model;
+  let gone = !models.some(m => m.id === name);
+  if (!gone) {
+    const entry = await catalogEntry(win, api, name);
+    if (version === PICK_VERSION) check(entry);
+    gone = !!entry && !pickOffering(entry, old.name && old.model);
+    if (version === PICK_VERSION && !gone) return null;
+  }
+  let pick;
+  try {
+    pick = await chooseZeroRetention(win, api, models, name);
+  } catch (error) {
+    if (gone && !moved()) saveGateway(unmarked);
+    throw error;
+  }
+  if (moved()) return null;
   if (!pick) {
-    // One the person has said yes to isn't looked at again with this list.
-    saveGateway({ ...old, unmarked: true, version: old.anyway ? PICK_VERSION : undefined });
+    saveGateway(unmarked);
     return null;
   }
   saveGateway(pick);
@@ -296,10 +314,11 @@ export function savedGateway() {
 }
 
 // `name` is the model's plain name, when `model` also names a provider.
+// `checked`: the server has said, at least once, whether this one is marked.
 // `unmarked`: nothing on Otari was found to be marked as keeping nothing, and
 // `anyway`: the person said to use this model all the same.
-export function saveGateway({ api, model, name, version, unmarked, anyway }) {
-  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, unmarked, anyway }));
+export function saveGateway({ api, model, name, version, checked, unmarked, anyway }) {
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway }));
 }
 
 // Whether `route` goes to Skink's own pick, known to be one that may keep what

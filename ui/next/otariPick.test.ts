@@ -127,15 +127,15 @@ test("a sign-in replaced meanwhile gets no model", async () => {
   secret = "saved";
 });
 
-test("a pick saved by release 5 is made again, once", async () => {
+test("a pick saved by release 5 is made again, and then kept", async () => {
   for (const old of [LARGE, FIRST]) {
     saved = JSON.stringify({ api: API, model: old });
-    const asked = server({ [FIRST]: [offering("a:first", false)], [LARGE]: large });
+    server({ [FIRST]: [offering("a:first", false)], [LARGE]: large });
     assert.equal((await pickAgain(globalThis)).model, "mistral:mistral-large-4");
     assert.equal(JSON.parse(saved).model, "mistral:mistral-large-4");
-    const before = asked.length;
+    const picked = saved;
     assert.equal(await pickAgain(globalThis), null);
-    assert.equal(asked.length, before);
+    assert.equal(saved, picked);
   }
 });
 
@@ -171,6 +171,59 @@ test("what's saved stays when nothing will do, or the server doesn't say", async
   globalThis.fetch = (async () => { throw new TypeError("offline"); }) as typeof fetch;
   await assert.rejects(pickAgain(globalThis));
   assert.equal(saved, old);
+});
+
+const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
+
+test("a pick whose mark still holds is looked at on its own, and kept", async () => {
+  saved = PINNED;
+  const asked = server({ [LARGE]: large, [GLM]: [offering("nebius:zai-org/GLM-5.3", true)] });
+  assert.equal(await pickAgain(globalThis), null);
+  assert.equal(saved, PINNED);
+  assert.deepEqual(asked.map(a => a.url), [API + "/models", API + "/catalog/models/" + LARGE]);
+});
+
+test("a mark that's gone, or a model that is, moves Skink to another that's marked", async () => {
+  const glm = { [GLM]: [offering("nebius:zai-org/GLM-5.3", true)] };
+  for (const models of [{ [LARGE]: [offering("mistral:mistral-large-4", false)], ...glm }, { [LARGE]: [], ...glm }, glm]) {
+    saved = PINNED;
+    server(models);
+    assert.equal((await pickAgain(globalThis)).model, "nebius:zai-org/GLM-5.3");
+  }
+  // The same model from another provider that's marked will do too.
+  saved = PINNED;
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false), offering("other:mistral-large-4", true)] });
+  assert.equal((await pickAgain(globalThis)).model, "other:mistral-large-4");
+});
+
+test("with no other, it's asked about, also when the others gave no answer", async () => {
+  const route = await onlineRoute({ provider: "Otari", destination: API, model: "mistral:mistral-large-4", name: LARGE });
+  for (const models of [{ [LARGE]: [offering("mistral:mistral-large-4", false)] }, { [FIRST]: [offering("a:first", true)] }] as Record<string, Offering[]>[]) {
+    saved = PINNED;
+    server(models);
+    assert.equal(await pickAgain(globalThis), null);
+    assert.equal(mayKeep(route), true);
+  }
+  saved = PINNED;
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false)], [GLM]: [] });
+  globalThis.fetch = (original => async (url: string, init: RequestInit) =>
+    url.endsWith(GLM) ? new Response("", { status: 503 }) : original(url, init))(globalThis.fetch) as typeof fetch;
+  await assert.rejects(pickAgain(globalThis), /./, "tried again for a better one");
+  assert.equal(mayKeep(route), true);
+});
+
+test("no answer changes nothing, and is never taken for a check", async () => {
+  for (const old of [PINNED, JSON.stringify({ api: API, model: LARGE })]) {
+    saved = old;
+    server({ [LARGE]: large });
+    globalThis.fetch = (original => async (url: string, init: RequestInit) =>
+      url.includes("/catalog/") ? new Response("", { status: 503 }) : original(url, init))(globalThis.fetch) as typeof fetch;
+    await assert.rejects(pickAgain(globalThis));
+    assert.equal(saved, old);
+  }
+  server({ [LARGE]: large }); // it was never checked until now
+  await pickAgain(globalThis);
+  assert.equal(JSON.parse(saved).checked, true);
 });
 
 test("a choice made while it looks isn't replaced", async () => {

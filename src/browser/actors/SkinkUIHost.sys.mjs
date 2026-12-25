@@ -1746,10 +1746,12 @@ export function connect(window) {
     return modelJob.download?.cancel();
   }
 
-  // Looks again at a model that Skink picked before the list it picks from
-  // changed. Nothing waits for it, and a reply that's under way keeps its
-  // model. When it can't tell, what's saved stays until the next start.
-  async function renewPick(liveProc, started) {
+  // Looks again at the model that Skink picked: its mark can have gone, or the
+  // list Skink picks from can have changed. Nothing waits for it, and a reply
+  // that's under way keeps its model. Without an answer it tries again, after
+  // 5 seconds at first and an hour at most.
+  async function renewPick(liveProc, started, wait = 5000) {
+    if (proc !== liveProc || defaultRoute !== started) return;
     try {
       const pick = await pickAgain(window);
       if (!pick) return;
@@ -1760,7 +1762,8 @@ export function connect(window) {
       for (const [number, waiting] of routes) if (waiting === started) routes.set(number, route);
       emit({ pane: "modelRenewed", args: [] });
     } catch {
-      // Offline, or a server that doesn't say. Tried again at the next start.
+      // Offline, or a server that doesn't say.
+      if (proc === liveProc) setTimeout(() => void renewPick(liveProc, started, Math.min(wait * 2, 3600000)), wait);
     }
   }
 

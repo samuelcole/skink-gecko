@@ -10726,7 +10726,7 @@ class UINext(unittest.TestCase):
 
     def test_a_model_release_5_picked_is_looked_at_again(self):
         """Release 5 saved the model it picked with no word on who keeps data.
-        After the update Skink picks again, once, without holding up a message.
+        After the update Skink picks again, without holding up a message.
         The task goes on as the same AI's: no question, and nothing lost."""
         large, exact = "mistralai/mistral-large-4", "mistral:mistral-large-4"
         server = self.stand_in()
@@ -10773,12 +10773,29 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.model_line(m), shown, "the name people see stays")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer")
 
-        # Once is enough for this list.
+        # Looked at again at each start, and kept while its mark holds.
         asked = len(catalog())
         m = self.restart(m, otari_own)
         self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "its mark to be looked at")
         self.ask_online(m, server, "I like oak.")
-        self.assertEqual((len(catalog()), models()[-1]), (asked, exact))
+        self.assertEqual((len(catalog()), models()[-1], saved()["model"]), (asked + 1, exact, exact))
+
+        # No answer at a start: it's tried again by itself. Once the mark is
+        # known to be gone, the next message waits.
+        server.catalog = {}
+        asked = len(catalog())
+        m = self.restart(m, otari_own)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "its mark to be asked about")
+        self.assertFalse(saved().get("unmarked"), "no answer isn't one")
+        server.catalog = {large: [(exact, False)]}
+        self.wait(lambda: saved().get("unmarked"), "the answer, with no restart", 40)
+        before = len(models())
+        self.run_item(m, "I like birch.")
+        self.wait(lambda: self.question(m), "the question")
+        self.assertIn("This AI may store your questions", self.question(m))
+        self.assertEqual(len(models()), before, "nothing goes before the answer")
 
     def test_otari_only_with_an_ai_that_keeps_nothing(self):
         """On Otari's own servers Skink takes only an AI that's marked as not
