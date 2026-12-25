@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeDoor, toSign } from "../src/browser/actors/SkinkDoor.sys.mjs";
+import { makeDoor, readRequest, toSign } from "../src/browser/actors/SkinkDoor.sys.mjs";
 
 const origin = "https://site.example", host = "computer.example:8443";
 const b64 = bytes => Buffer.from(bytes).toString("base64url");
@@ -90,7 +90,7 @@ test("a code lets in one phone, for five minutes, after five tries at most", asy
   no(await ask(code));
   ({ code } = it.door.newCode());
   for (const odd of ["", "x", 7, null, b64(new Uint8Array(65))]) no(await it.ask("/pair", { code, key: odd, name: "x" }));
-  assert.equal(it.door.phones().length, 2);
+  assert.equal(it.door.phones().length, 1, "the same key twice, and none of the odd ones");
 });
 
 test("only the right key opens it, once for each number", async () => {
@@ -175,4 +175,47 @@ test("nothing from the public internet, by Tailscale's own mark", async () => {
   const headers = { "tailscale-funnel-request": "?1", ...bearer(token).headers };
   for (const path of ["/nonce", "/pair", "/open", "/say"]) no(await it.ask(path, {}, { headers }));
   assert.deepEqual(it.said, []);
+});
+
+test("a request is read whole, or refused, and never slowly", () => {
+  const head = "POST /say HTTP/1.1\r\nHost: a\r\nX:  two words \t \r\nContent-Length: 2\r\n\r\n";
+  assert.equal(readRequest(head.slice(0, -1)), null);
+  assert.equal(readRequest(head + "{"), null);
+  assert.deepEqual({ ...readRequest(head + "{}"), headers: { ...readRequest(head + "{}").headers } },
+    { method: "POST", path: "/say", headers: { host: "a", x: "two words", "content-length": "2" }, body: "{}" });
+  const start = performance.now();
+  for (let i = 0; i < 20; i++) assert.throws(() => readRequest("GET / HTTP/1.1\r\nX: a" + " ".repeat(15000) + "\x7f\r\n\r\n"));
+  assert.ok(performance.now() - start < 200, "one line of spaces holds everything up");
+});
+
+test("a phone paired again with its key is one phone, and Remove takes it out", async () => {
+  const it = setUp(), phone = await join(it);
+  const again = await it.ask("/pair", { code: it.door.newCode().code, key: phone.key, name: "Again" });
+  assert.deepEqual(it.door.phones().map(one => one.id), [again.body.phone]);
+  no(await enter(it, phone));
+  await it.door.remove(again.body.phone);
+  no(await enter(it, { ...phone, id: again.body.phone }));
+});
+
+test("a phone removed while it comes in stays out", async () => {
+  const it = setUp(), phone = await join(it);
+  const { nonce } = (await it.ask("/nonce", {})).body;
+  const signature = await sign(phone, { origin, host, phone: phone.id, nonce });
+  const coming = it.ask("/open", { phone: phone.id, nonce, signature });
+  await it.door.remove(phone.id);
+  no(await coming);
+});
+
+test("what waits for a phone that doesn't listen has a limit in bytes", async () => {
+  const it = setUp(), phone = await join(it);
+  await enter(it, phone);
+  for (let i = 0; i < 20 && !it.closed; i++) it.deliver("x".repeat(1024 * 1024));
+  assert.equal(it.closed, 1);
+});
+
+test("a visit the agent can't take leaves nothing behind", async () => {
+  const it = setUp(), phone = await join(it);
+  const door = makeDoor({ crypto, origin, host, phones: it.saved.at(-1), save: async () => {}, enter: () => { throw new Error("gone"); } });
+  no(await enter({ ...it, door, ask: (path, body) => door.handle({ method: "POST", path, body: JSON.stringify(body), headers: { origin, host, "content-type": "application/json" } }) }, phone));
+  assert.equal(door.phones()[0].here, false);
 });

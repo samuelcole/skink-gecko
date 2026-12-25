@@ -6288,7 +6288,7 @@ class UINext(unittest.TestCase):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={
+        m = self.run_app(ui_next=True, scripted_model=True, extra_env={"SKINK_TEST_PHONE": "1"}, extra_prefs={
             "skink.phone.enabled": True, "skink.phone.site": self.PHONE_SITE,
             "skink.phone.address": self.PHONE_ADDRESS, "skink.phone.port": port})
         self.addCleanup(self.screenshot, m, self._testMethodName)

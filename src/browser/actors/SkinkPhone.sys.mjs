@@ -6,20 +6,19 @@
 // rules are in SkinkDoor.sys.mjs; this has the port, what's kept, and the way
 // to the agent.
 //
-// - It's off, and for now only a check with a store of its own can turn it on.
+// - It's off, and for now only a check with a store of its own can turn it on,
+//   by how it starts Skink. No setting or profile can.
 // - Even then no port is open until the person asks for a code, and none once
 //   the code has run out and no phone is paired.
 // - The port is on this computer only. What brings a phone to it, such as
 //   Tailscale, is the person's own, and Skink never changes that.
 // - What a phone may ask is decided by the agent, which has it as a guest.
 
-import { makeDoor } from "resource:///actors/SkinkDoor.sys.mjs";
+import { makeDoor, readRequest, textOf } from "resource:///actors/SkinkDoor.sys.mjs";
 import { paths } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const PREFS = "skink.phone.";
-const MAX_HEAD = 16 * 1024;
-const MAX_BODY = 64 * 1024;
 const MAX_LINE = 8 * 1024 * 1024; // the agent's
 const MAX_UNSENT = 8 * 1024 * 1024; // for a phone that doesn't read
 const MAX_CONNECTIONS = 32;
@@ -30,7 +29,12 @@ const FIRST = "computer-0"; // this file's own request to the agent
 const METHODS = new Set(["session/load", "session/prompt", "session/cancel", "session/close", "skink/items"]);
 
 const encoder = new TextEncoder();
-const bytesOf = text => Array.from(encoder.encode(text), byte => String.fromCharCode(byte)).join("");
+function bytesOf(text) {
+  const bytes = encoder.encode(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return out;
+}
 
 // Both ends of one connection, on the main thread and never waiting there.
 // `got` is told what came, as a string of bytes, and `ended` once.
@@ -96,35 +100,9 @@ function wire(transport, { got, ended }) {
   };
 }
 
-const textOf = bytes => new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
-
-// The request in `bytes`, null while there's more to come. Throws at anything
-// that two readers could read in two ways.
-export function readRequest(bytes) {
-  const end = bytes.indexOf("\r\n\r\n");
-  if (end > MAX_HEAD || (end < 0 && bytes.length > MAX_HEAD)) throw new Error("Too long");
-  if (end < 0) return null;
-  const [first, ...lines] = bytes.slice(0, end).split("\r\n");
-  const [, method, path] = /^([A-Z]{1,10}) (\/[!-~]{0,500}) HTTP\/1\.[01]$/.exec(first) ?? [];
-  if (!method) throw new Error("Not a request");
-  const headers = Object.create(null);
-  for (const line of lines) {
-    const [, name, value] = /^([!#$%&'*+.^_`|~\w-]+):[ \t]*([\t -~\x80-\xff]*?)[ \t]*$/.exec(line) ?? [];
-    if (!name) throw new Error("Not a header");
-    const key = name.toLowerCase();
-    if (key in headers && ["host", "origin", "authorization", "content-length", "content-type"].includes(key)) throw new Error("Said twice");
-    headers[key] = value;
-  }
-  const length = headers["content-length"] ?? "0";
-  if (headers["transfer-encoding"] !== undefined || !/^\d{1,6}$/.test(length) || Number(length) > MAX_BODY) throw new Error("Body refused");
-  const start = end + 4;
-  if (bytes.length < start + Number(length)) return null;
-  return { method, path, headers, body: textOf(bytes.slice(start, start + Number(length))) };
-}
-
 // One request for each connection, and then it's closed.
 function serve(transport, handle, connections) {
-  let bytes = "", asked = false, gone = null, beat = null;
+  let bytes = "", asked = false, over = false, gone = null, beat = null;
   const slow = setTimeout(() => connection.close(), SLOW_MS);
   const connection = wire(transport, {
     got(more) {
@@ -148,6 +126,7 @@ function serve(transport, handle, connections) {
       });
     },
     ended() {
+      over = true;
       clearTimeout(slow);
       clearInterval(beat);
       connections.delete(connection);
@@ -165,9 +144,12 @@ function serve(transport, handle, connections) {
       .map(([name, value]) => `${name}: ${value}`), "", ""].join("\r\n") + sent);
     if (!stream) return connection.finish();
     // A line for each message, and an empty one now and then.
-    beat = setInterval(() => connection.send("\n"), BEAT_MS);
     connection.send("\n");
-    gone = stream(line => connection.send(bytesOf(line + "\n")), () => connection.finish());
+    const stop = stream(line => connection.send(bytesOf(line + "\n")), () => connection.finish());
+    // It may have gone while this was said.
+    if (over) return stop();
+    gone = stop;
+    beat = setInterval(() => connection.send("\n"), BEAT_MS);
     return undefined;
   }
 }
@@ -268,7 +250,7 @@ function settle() {
 
 export const SkinkPhone = {
   get on() {
-    return !!paths().testRoot && Services.prefs.getBoolPref(PREFS + "enabled", false) && !!text("site") && !!text("address");
+    return Services.env.get("SKINK_TEST_PHONE") === "1" && !!paths().testRoot && Services.prefs.getBoolPref(PREFS + "enabled", false) && !!text("site") && !!text("address");
   },
 
   /** For an agent that's about to start: the socket it shares itself on, in a

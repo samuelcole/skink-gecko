@@ -22,6 +22,8 @@ const TRIES = 5; // wrong codes before it has to be shown again
 const MAX_NONCES = 64;
 const MAX_PHONES = 8;
 const MAX_BODY = 64 * 1024;
+const MAX_HEAD = 16 * 1024;
+const MAX_WAITING = 8 * 1024 * 1024; // said to a phone that hasn't begun to listen
 // No letters or digits that look alike. 32 of them, so that a byte's low five bits choose evenly.
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CURVE = { name: "ECDSA", namedCurve: "P-256" };
@@ -31,6 +33,37 @@ function fromBase64(text, length) {
   if (typeof text !== "string" || !/^[\w-]{1,200}$/.test(text) || text.length % 4 === 1) return null;
   const bytes = Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
   return bytes.length === length ? bytes : null;
+}
+
+function bytesFrom(text) {
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
+export const textOf = bytes => new TextDecoder("utf-8", { fatal: true }).decode(bytesFrom(bytes));
+
+// The request in `bytes`, null while there's more to come. Throws at anything
+// that two readers could read in two ways.
+export function readRequest(bytes) {
+  const end = bytes.indexOf("\r\n\r\n");
+  if (end > MAX_HEAD || (end < 0 && bytes.length > MAX_HEAD)) throw new Error("Too long");
+  if (end < 0) return null;
+  const [first, ...lines] = bytes.slice(0, end).split("\r\n");
+  const [, method, path] = /^([A-Z]{1,10}) (\/[!-~]{0,500}) HTTP\/1\.[01]$/.exec(first) ?? [];
+  if (!method) throw new Error("Not a request");
+  const headers = Object.create(null);
+  for (const line of lines) {
+    const [, name, value] = /^([!#$%&'*+.^_`|~\w-]+):[ \t]*([\t -~\x80-\xff]*)$/.exec(line) ?? [];
+    if (!name) throw new Error("Not a header");
+    const key = name.toLowerCase();
+    if (key in headers && ["host", "origin", "authorization", "content-length", "content-type"].includes(key)) throw new Error("Said twice");
+    headers[key] = value.trim();
+  }
+  const length = headers["content-length"] ?? "0";
+  if (headers["transfer-encoding"] !== undefined || !/^\d{1,6}$/.test(length) || Number(length) > MAX_BODY) throw new Error("Body refused");
+  const start = end + 4;
+  if (bytes.length < start + Number(length)) return null;
+  return { method, path, headers, body: textOf(bytes.slice(start, start + Number(length))) };
 }
 
 // What a phone signs. The page builds the same bytes.
@@ -100,7 +133,10 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
     const phone = { id: base64(random(16)), key, since: now(),
       name: name.replace(/[\p{C}\p{Z}]+/gu, " ").trim().slice(0, 40) || "Phone" };
     // In before it's saved, so that a removal meanwhile counts for both.
-    paired = [...paired, phone];
+    // The same key again is the same phone.
+    const before = paired.filter(one => one.key === key);
+    for (const [token, visit] of visits) if (before.includes(visit.phone)) leave(token);
+    paired = [...paired.filter(one => !before.includes(one)), phone];
     try {
       await store(paired);
     } catch (error) {
@@ -122,13 +158,20 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
     // One visit for each phone: a new one ends the last.
     for (const [token, visit] of visits) if (visit.phone === phone) leave(token);
     const token = base64(random(32));
-    const visit = { phone, until: now() + VISIT_MS, waiting: [], deliver: null, end: null };
+    const visit = { phone, until: now() + VISIT_MS, waiting: [], size: 0, deliver: null, end: null };
     visits.set(token, visit);
     visit.link = { send() {}, close() {} };
-    visit.link = enter({ id: phone.id, name: phone.name }, line => {
-      if (visit.deliver) visit.deliver(line);
-      else if (visit.waiting.push(line) > 1000) leave(token);
-    }, () => leave(token));
+    try {
+      visit.link = enter({ id: phone.id, name: phone.name }, line => {
+        if (visit.deliver) return visit.deliver(line);
+        visit.size += line.length;
+        if (visit.waiting.push(line) > 1000 || visit.size > MAX_WAITING) leave(token);
+        return undefined;
+      }, () => leave(token));
+    } catch {
+      leave(token); // the agent went away meanwhile
+      return refused();
+    }
     return reply(200, { token, minutes: VISIT_MS / 60000 });
   }
 

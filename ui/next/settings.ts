@@ -155,7 +155,8 @@ export class Settings {
   }
 
   addPhone(): Promise<void> {
-    return this.#phones(this.#host.addPhone(), "Skink couldn’t get ready for a phone. Try again later.");
+    const added = this.#host.addPhone().then(phones => (this.#state.open ? phones : this.#host.cancelPhone()));
+    return this.#phones(added, "Skink couldn’t get ready for a phone. Try again later.");
   }
 
   cancelPhone(): Promise<void> {
@@ -163,7 +164,7 @@ export class Settings {
   }
 
   removePhone(id: string): Promise<void> {
-    return this.#phones(this.#host.removePhone(id), "Skink couldn’t save that. The phone can’t connect until you restart Skink.");
+    return this.#phones(this.#host.removePhone(id), "Skink couldn’t save that. The phone is shut out now, but could connect again after you restart Skink.");
   }
 
   async signOut(account: SignedInAccount): Promise<void> {

@@ -195,3 +195,17 @@ test("when a phone was added is said in plain words", () => {
   assert.equal(phoneLine({ ...PHONE, here: false }, new Date(2026, 11, 29)), "Added December 25.");
   assert.equal(phoneLine({ ...PHONE, here: false }, new Date(2027, 0, 2)), "Added December 25, 2026.");
 });
+
+test("a code that comes after the page is closed stops counting", async () => {
+  let give = (_: Phones) => {};
+  const { settings, seen } = setup({ addPhone: () => new Promise(done => (give = done)) });
+  seen.phones = { ready: true, phones: [], code: null };
+  settings.open();
+  await settings.refresh();
+  const adding = settings.addPhone();
+  settings.close();
+  seen.phones = { ...seen.phones, code: { size: 1, path: "", until: 9 } };
+  give(seen.phones);
+  await adding;
+  assert.equal(seen.phones.code, null);
+});
