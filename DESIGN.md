@@ -347,6 +347,8 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 
 **When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 
+**When an answer stops early,** what was written stays, and the chat says why. One that ran out of room says "This answer was cut short." with Go on by the message box, which sends those words. When an online AI's service says no, the line by the box names the AI: "Otari didn't accept your key." with Sign in again, or "Otari turned this down." with Choose another AI. The service's own words never show.
+
 **Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
 
 **The picture while Skink opens** is the only illustration, and it shows only while Skink is really loading. It's never held on screen for effect.
