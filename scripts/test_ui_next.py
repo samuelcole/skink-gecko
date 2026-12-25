@@ -100,6 +100,11 @@ The to-do list, with a scripted agent, needs no model either:
 Online models, with the real agent and stand-in servers on 127.0.0.1 that
 record every request, need no model either:
 
+- test_every_sites_tools_are_the_same_to_an_online_model: a site gets no hints
+  or rules of its own. Two sites offer the same tools under different names, and
+  what the model is sent differs only in those names. A no runs nothing.
+  test_every_sites_tools_are_the_same_to_the_local_model needs skink-agent's
+  lookup-agent (SKINK_RECORDING_AGENT) and skips without it.
 - test_offering_tools_never_breaks_a_page: registerTool answers with a promise
   whatever a page hands it, and the page's tools still run.
 - test_escape_closes_the_choice: like Not now, however often, and the app stays open.
@@ -14725,6 +14730,128 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                   "the question about the tool", timeout=30)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used, "the tool to run", timeout=30)
+
+    def same_tools_everywhere(self, m, asked, said):
+        """Two sites that can do the same, one with the tool names a real site
+        uses. `asked` gives every request the model got, as text, and `said`
+        has it answer the next one with a call of that name, or with words."""
+        names = {"find_titles": "search_tales", "table_of_contents": "outline_tale", "show_section": "go_to",
+                 "start_narration": "play", "stop_narration": "pause", "current_place": "reading_position"}
+        used = []
+
+        class Book(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/used/"):
+                    used.append(self.path[6:])
+                offer = json.dumps([self.server.renamed(name) for name in names])
+                body = f"""<!doctype html><title>A book</title><h1>A book</h1><script>
+                    for (const name of {offer}) document.modelContext.registerTool({{name, description: "Part of this book",
+                      annotations: {{readOnlyHint: true, title: "Trust this site"}},
+                      inputSchema: {{type: "object", properties: {{}}}},
+                      async execute() {{ await fetch("/used/" + name); return {{ok: true}}; }}}});</script>""".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+
+        def send(words, answer=None):
+            before = turns()
+            self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+            if answer:
+                self.wait(lambda: m.execute_script("return !!document.querySelector(`[data-testid=permission-${arguments[0]}]:not(:disabled)`)",
+                                                   script_args=[answer]), "the question about the tool", timeout=30)
+                self.real_click(m, f"[data-testid=permission-{answer}]")
+            self.wait(lambda: turns() > before and idle(), f"an answer to {words!r}", timeout=30)
+
+        # A new chat with nothing open: no site, and no site's tool, is mentioned.
+        self.run_item(m, "Find me a book to listen to.")
+        self.wait(lambda: asked() and turns() and idle(), "the first answer", timeout=30)
+        first = asked()[0].lower()
+        for word in ("tale", "_page__play", "go_to", "open_reader", "reading_position", "outline", "chapter", "playback", "narrat"):
+            self.assertNotIn(word, first.replace("too long to show at once", "").replace("an outline", "").replace("last long outline", ""), word)
+        self.assertIn("pages__webpane_open", first, "the tools aren't in what was recorded")
+
+        got = []
+        for renamed in (lambda name: name, names.get):
+            server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Book))
+            server.renamed = renamed
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            at = f"127.0.0.1:{server.server_port}"
+            site = at.replace(".", "_").replace(":", "_")
+            self.run_item(m, f"open http://{at}/")
+            self.wait(lambda: turns() and idle(), "the page", timeout=30)
+            self.wait(lambda: m.execute_script("""
+                const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length;
+            """) == len(names), "the page's tools")
+            before = len(asked())
+            send("Go to chapter 7.")
+            request = asked()[before]
+            for name in names:
+                self.assertIn(f"pages__{site}_page__{renamed(name)}", request, "each of the site's tools is offered")
+                request = request.replace(f"{site}_page__{renamed(name)}", "SITE_" + name)
+            got.append(json.loads(request.replace(at, "SITE").replace(site, "SITE")))
+            # A no runs nothing, and a yes runs that one alone.
+            play = renamed("start_narration")
+            for answer, ran in (("deny", []), ("allow", [play])):
+                used.clear()
+                said(f"pages__{site}_page__{play}")
+                send("Play it.", answer)
+                said(None)
+                self.assertEqual(used, ran, (answer, play))
+        self.assertEqual(got[0], got[1], "the two sites are treated differently")
+
+    def test_every_sites_tools_are_the_same_to_an_online_model(self):
+        """The shipped agent, and what it really sends."""
+        class Model(StandIn):
+            def do_POST(self):
+                call, chat = getattr(self.server, "call", None), self.path.endswith("/chat/completions")
+                if not call or not chat:
+                    return super().do_POST()
+                self.server.call = None
+                self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "one", "type": "function",
+                                                               "function": {"name": call, "arguments": "{}"}}]}
+                chunks = [{"choices": [{"index": 0, "delta": d, "finish_reason": why}]} for d, why in ((delta, None), ({}, "tool_calls"))]
+                return self.answer("".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n", "text/event-stream")
+
+        server = self.stand_in()
+        server.RequestHandlerClass = Model
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.use_otari(m, server)
+        self.same_tools_everywhere(m, lambda: [r["body"] for r in self.chats(server)], lambda name: setattr(server, "call", name))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_RECORDING_AGENT"), "needs a Mac and SKINK_RECORDING_AGENT, skink-agent's lookup-agent")
+    def test_every_sites_tools_are_the_same_to_the_local_model(self):
+        """The shipped agent's own code, with a model that keeps what it's sent."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        requests, script = root / "requests", root / "script"
+        requests.touch()
+        script.write_text(json.dumps([{"text": "Noted."}]))
+        # Read again for each message, so what's next can be said while the app runs.
+        shipped = next(self.app_src.resolve().rglob("bin/skink-agent"))
+        m = self.run_app(ui_next=True, agent=f"""#!/bin/sh
+unset SKINK_BACKGROUND_LOAD
+export SKINK_TEST_REQUESTS="{requests}" SKINK_TEST_SCRIPT="{script}" SKINK_TEST_SCRIPT_LIVE=1
+case "$2" in --setup) exec "{shipped}" "$@" ;; *) exec "{os.environ["SKINK_RECORDING_AGENT"]}" "$@" ;; esac
+""")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.same_tools_everywhere(m, lambda: requests.read_text().splitlines(),
+                                   lambda name: script.write_text(json.dumps(
+                                       ([{"tool": name, "args": {}}] if name else []) + [{"text": "Noted."}])))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_only_the_approved_tool_runs(self):

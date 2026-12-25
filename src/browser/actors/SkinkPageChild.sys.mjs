@@ -300,6 +300,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
         const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef }));
         if (!read) return null;
+        if (data?.peek) return { outline: read.outline, stopped: read.stopped };
         // Never used again: a ref from an older read finds nothing, not something else.
         this.#nextRef += read.refs.size;
         this.#outlined = new Map([...read.refs].map(([ref, { el }]) => [ref, el]));

@@ -2,9 +2,9 @@ import { defineMessages, useIntl } from '../../i18n';
 
 const i18n = defineMessages({
   title: { id: 'tryThese.title', defaultMessage: 'Try these' },
-  tale: {
-    id: 'tryThese.tale',
-    defaultMessage: 'Open tale.fyi and find me something good to read tonight.',
+  book: {
+    id: 'tryThese.book',
+    defaultMessage: 'Find a well-reviewed book to read this weekend.',
   },
   recipe: {
     id: 'tryThese.recipe',
@@ -16,7 +16,7 @@ const i18n = defineMessages({
   },
 });
 
-const PROMPTS = [i18n.tale, i18n.recipe, i18n.news];
+const PROMPTS = [i18n.book, i18n.recipe, i18n.news];
 
 interface TryTheseProps {
   onPick: (prompt: string) => void;
