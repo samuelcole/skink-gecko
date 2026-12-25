@@ -733,7 +733,7 @@ export function connect(window) {
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
     if (kept?.parts[args.part - 1]) return { text: partReply(kept, args.part) };
-    const page = await askPage(shown.global, "Skink:Outline", {}, signal);
+    const page = await askPage(shown.global, "Skink:Outline", { short: !online }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
     if (now?.global !== shown.global || Services.io.createExposableURI(now.uri).spec !== url) {

@@ -476,7 +476,9 @@ test("an online AI sees the buttons of a long page in one look", () => {
     return outlineReply({ url: "https://boats.example/", title: "Boat trips", outline, stopped: "", parts: parts.length > 1 ? parts : null });
   };
   assert.equal((look(MAX_ONLINE_BYTES).match(/- button /g) ?? []).length, 180);
-  assert.equal((look().match(/- button /g) ?? []).length, 0, "the small AI still gets the list of parts first");
+  // The small AI gets as many as fit, and is told that there are more.
+  assert.ok((look().match(/- button /g) ?? []).length > 120);
+  assert.match(look(), /There are more further down/);
   const huge = Array.from({ length: 3000 }, (_, i) => day(i)).flat().join("\n");
   assert.ok(outlineParts(huge, MAX_ONLINE_BYTES).every(part => new TextEncoder().encode(part.text).length <= MAX_ONLINE_BYTES));
 });
@@ -507,23 +509,97 @@ test("the list of parts never has a ref: a small AI pressed the one it saw", () 
   assert.doesNotMatch(index, /\[ref=|starts - (row|cell)$/m);
 });
 
-test("a page with too much to use at once still comes as a list of parts", () => {
+test("on a page with too much to use at once, what fits is there, and where the rest starts", () => {
   const outline = rows(600, (i, n) => [`  - link "Somewhere to go, number ${i}" -> https://a.example/${i} [ref=e${n}]`]);
-  assert.equal(shortOutline(outline), "");
-  const reply = outlineReply({ url: "https://a.example/", title: "Lamps", outline, parts: outlineParts(outline) });
+  const parts = outlineParts(outline), reply = outlineReply({ url: "https://a.example/", title: "Lamps", outline, parts });
   assert.ok(small(reply) <= 12_000);
-  assert.doesNotMatch(reply, /number 3"/);
+  assert.match(reply, /number 99" \[ref=e1000\]\n/);
+  const last = Math.max(...[...reply.slice(reply.indexOf("Its links")).matchAll(/number (\d+)"/g)].map(found => +found[1]));
+  const from = +reply.match(/\[There are more further down, not listed here\. They start in part (\d+)\.\]/)[1];
+  assert.ok(parts[from - 1].text.includes(`number ${last + 1}"`), `${last} ${from}`);
+});
+
+test("a very long page of many parts still shows what can be used", () => {
+  const outline = rows(300, (i, n) => [`  - heading "Section ${i} ${"about it ".repeat(10)}" [level=2] [ref=e${n}]`, `  - button "Open ${i}" [ref=e${n + 1}]`,
+    ...Array.from({ length: 30 }, () => `  - text "${"words ".repeat(33)}"`)]);
+  const parts = outlineParts(outline);
+  assert.ok(parts.length > 100, String(parts.length));
+  for (const stopped of ["", "time"]) {
+    const reply = outlineReply({ url: "https://a.example/" + "é".repeat(2000), title: "ü".repeat(900), outline, parts, stopped });
+    assert.ok(small(reply) <= 12_000, String(small(reply)));
+    assert.match(reply, /- button "Open 9" \[ref=e101\]/);
+    assert.match(reply, /There are more further down/);
+    assert.match(reply, new RegExp(`Part ${parts.length}: `));
+  }
 });
 
 test("a link repeated to the same place shows once, and one to another place each time", () => {
-  assert.equal(shortOutline(['- link "Reader" -> https://a.example/17 [ref=e1]', '- link "Play" -> https://a.example/1 [ref=e2]',
-    '- link "Reader" -> https://a.example/17 [ref=e3]', '- link "Play" -> https://a.example/2 [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]'].join("\n")),
-  ['- link "Reader" [ref=e1]', '- link "Play" [ref=e2]', '- link "Play" [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]'].join("\n"));
+  assert.deepEqual(shortOutline(['- link "Reader" -> https://a.example/17 [ref=e1]', '- link "Play" -> https://a.example/1 [ref=e2]',
+    '- link "Reader" -> https://a.example/17 [ref=e3]', '- link "Play" -> https://a.example/2 [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]'].join("\n")).lines,
+  ['- link "Reader" [ref=e1] [2 of these, all to the same address]', '- link "Play" [ref=e2]', '- link "Play" [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]']);
 });
 
 test("the short outline keeps states, a control with no name, and a linked title once", () => {
-  assert.equal(shortOutline(['- document "x"', '  - heading "Alder" [level=2] [ref=e1]', '    - link "Alder" -> https://a.example/a [ref=e2]',
+  assert.deepEqual(shortOutline(['- document "x"', '  - heading "Alder" [level=2] [ref=e1]', '    - link "Alder" -> https://a.example/a [ref=e2]',
     '  - checkbox "Brass" [checked=false] [ref=e3]', '  - button [ref=e4]', '  - text "a [ref=e9]"', '  - image "A lamp" [ref=e5]',
-    '  - link "Say \\"hi\\" [ref=e7]" -> https://a.example/b [ref=e6]'].join("\n")),
-  ['- link "Alder" [ref=e2]', '- checkbox "Brass" [checked=false] [ref=e3]', "- button [ref=e4]", '- link "Say \\"hi\\" [ref=e7]" [ref=e6]'].join("\n"));
+    '  - link "Say \\"hi\\" [ref=e7]" -> https://a.example/b [ref=e6]'].join("\n")).lines,
+  ['- link "Alder" [ref=e2]', '- checkbox "Brass" [checked=false] [ref=e3]', "- button [ref=e4]", '- link "Say \\"hi\\" [ref=e7]" [ref=e6]']);
+});
+
+test("a heading stays above what's under it, unless it is the link itself", () => {
+  assert.deepEqual(shortOutline(['- link "Reader" -> https://a.example/17 [ref=e1]', '- heading "Reader" [level=2] [ref=e2]',
+    '- link "Reader" -> https://a.example/17 [ref=e3]', '- button "Add" [ref=e4]', '- heading "Lamps" [level=2] [ref=e5]', '- button "Lamps" [ref=e6]'].join("\n")).lines,
+  ['- link "Reader" [ref=e1] [2 of these, all to the same address]', '- heading "Reader"', '- button "Add" [ref=e4]', '- heading "Lamps"', '- button "Lamps" [ref=e6]']);
+});
+
+/** A small page: a string is text, {press} a button, {go, to} a link, {title} a heading, and a list something around the rest. */
+function smallPage(node, parentElement = null) {
+  if (typeof node === "string") return { text: node };
+  const el = { parentElement, node, href: node.to };
+  const kids = Array.isArray(node) ? node : node.kids ?? [node.press ?? node.go ?? node.title];
+  el.matches = what => what === "body,html" ? !!node.body : !!node.to && what.startsWith("a[href]");
+  el.kids = kids.map(kid => smallPage(kid, el));
+  el.all = () => el.kids.filter(kid => kid.text === undefined).flatMap(kid => [kid, ...kid.all()]);
+  Object.defineProperty(el, "textContent", { get: () => el.kids.map(kid => kid.text ?? kid.textContent).join("") });
+  Object.defineProperty(el, "innerText", { get: () => el.kids.map(kid => kid.text ?? kid.innerText).join("\n") });
+  el.contains = other => other === el || el.all().includes(other);
+  el.querySelectorAll = what => el.all().filter(one => what.startsWith("h1") ? one.node.title : one.node.press !== undefined || one.node.to);
+  // 4: `other` follows it.
+  el.compareDocumentPosition = other => {
+    let top = el;
+    while (top.parentElement) top = top.parentElement;
+    return top.all().indexOf(other) > top.all().indexOf(el) ? 4 : 2;
+  };
+  return el;
+}
+const told = (kids, options) => {
+  const used = smallPage({ body: true, kids }).all().filter(el => el.node.press !== undefined || el.node.to);
+  const refs = new Map(used.map((el, i) => [`e${i + 1}`, { el, role: el.node.to ? "link" : "button", name: el.node.press ?? el.node.go }]));
+  return besides(refs, { values: new Set(["secret-code"]), all: new Set(["secret-code"]), around: new Set() }, options);
+};
+
+test("controls of one name are told apart by their own row, card or item", () => {
+  assert.deepEqual(told([["Owls", { press: "Play" }], ["Fog", { press: "Play" }], { press: "Older" }]), { e1: "Owls", e2: "Fog" });
+  // A link's row, with the chapter's own link in it; the reader's needs nothing.
+  assert.deepEqual(told([1, 2].map(n => [[{ go: "Play", to: `/${n}.mp3` }, `0${n}`], [{ go: `Chapter ${n}`, to: `/${n}` }], [{ go: "Orla", to: "/orla" }]])),
+    { e1: "01 Chapter 1 Orla", e4: "02 Chapter 2 Orla" });
+  // Buttons with nothing written on them need it most.
+  assert.deepEqual(told([["Owls", { press: "" }], ["Fog", { press: "" }]]), { e1: "Owls", e2: "Fog" });
+  // Under a heading of their own, or alike in every word: nothing to add.
+  assert.deepEqual(told([[{ title: "Owls" }, { press: "Play" }], [{ title: "Fog" }, { press: "Play" }]]), {});
+  assert.deepEqual(told([["Owls", { press: "Play" }], ["Owls", { press: "Play" }]]), {});
+  assert.deepEqual(told([{ press: "Play" }, { press: "Play" }]), {});
+  // What a private field holds stays out.
+  assert.deepEqual(told([["Mine: secret-code", { press: "Copy" }], ["Fog", { press: "Copy" }]]), { e1: "Mine: [private]", e2: "Fog" });
+});
+
+test("telling controls apart never takes long", () => {
+  const row = (n, ...more) => [`Item ${n}`, { press: "Add" }, ...more];
+  assert.deepEqual(told([row(1, "words ".repeat(600)), row(2)]), { e2: "Item 2" });
+  assert.deepEqual(told([row(1, ...Array.from({ length: 40 }, (_, i) => ({ press: `More ${i}` }))), row(2)]).e1, undefined);
+  assert.deepEqual(told(Array.from({ length: 101 }, (_, n) => row(n))), {});
+  let clock = 0;
+  assert.deepEqual(told([row(1), row(2)], { until: 5, now: () => 10 }), {});
+  told(Array.from({ length: 90 }, (_, n) => row(n)), { until: 5, now: () => ++clock });
+  assert.equal(clock, 6);
 });

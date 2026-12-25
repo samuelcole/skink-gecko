@@ -6276,7 +6276,7 @@ class UINext(unittest.TestCase):
         short = re.sub(r" \[ref=e\d+\]", "", rows["text"].split("without the page's text:\n")[1]).split("\n")
         for line in ('- link "Play" beside "03 Chapter 3 Orla Finch"', '- button "Add to queue" beside "Fog"', '- button "Save a seat" beside "Weaving Monday"'):
             self.assertIn(line, short)
-        self.assertEqual(short.count('- link "Orla Finch"'), 1, short)
+        self.assertEqual([line for line in short if "Orla Finch" in line and "Play" not in line], ['- link "Orla Finch" [7 of these, all to the same address]'])
         self.assertEqual(short[-4:], ['- heading "Alder lamp"', '- button "Add to basket"', '- heading "Birch lamp"', '- button "Add to basket"'])
         self.assertNotIn("nobody has to read", "\n".join(short))
 
