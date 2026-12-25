@@ -3975,8 +3975,12 @@ class UINext(unittest.TestCase):
         no row changes height. With text at 200% they may take more lines."""
         def measure(m, where, zoom):
             problems = []
+            # While rows ease to new places, copies are drawn and the rows
+            # themselves are unseen (ui/next/travel.ts, rowsTravel).
+            settled = lambda: self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-rows-travelling')"), "the rows to settle")
             count = len(self.rows(m))
             for n in range(count):
+                settled()
                 m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
                 before = m.execute_script("""
                     const row = document.querySelectorAll("[data-testid=item]")[arguments[0]];
@@ -3986,42 +3990,45 @@ class UINext(unittest.TestCase):
                     window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
                     return h.height;
                 """, script_args=[n])
-                got = m.execute_script("""
-                    const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
-                    const words = el => { const g = document.createRange(); g.selectNodeContents(el); return [...g.getClientRects()].filter(b => b.width); };
-                    const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-                    const seen = el => el && getComputedStyle(el).visibility === "visible";
-                    const note = row.querySelector("[data-testid=item-status]"), dot = row.querySelector(".skink-item-mark > span");
-                    const others = [["name", ...words(row.querySelector("[data-testid=item-open]"))],
-                        ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
-                        ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
-                    const bad = [], lines = new Set(), names = [];
-                    const first = others[0][1], circle = others[1][1];
-                    if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
-                    for (const button of row.querySelectorAll(".skink-item-actions button")) {
-                        const boxes = words(button), label = button.innerText;
-                        names.push(label);
-                        if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) {
-                            // This has failed now and then, just after the text size changes. Say
-                            // what hid the button at that moment: it can be back on the next look.
-                            const hidden = [];
-                            for (let el = button; el; el = el.parentElement) {
-                                const style = getComputedStyle(el);
-                                if (style.opacity !== "1" || style.visibility !== "visible" || style.display === "none") hidden.push([el.className || el.localName, style.opacity, style.visibility, style.display]);
+                while True:
+                    settled()
+                    got = m.execute_script("""
+                        const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
+                        const words = el => { const g = document.createRange(); g.selectNodeContents(el); return [...g.getClientRects()].filter(b => b.width); };
+                        const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+                        const seen = el => el && getComputedStyle(el).visibility === "visible";
+                        const note = row.querySelector("[data-testid=item-status]"), dot = row.querySelector(".skink-item-mark > span");
+                        const others = [["name", ...words(row.querySelector("[data-testid=item-open]"))],
+                            ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
+                            ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
+                        const bad = [], lines = new Set(), names = [];
+                        const first = others[0][1], circle = others[1][1];
+                        if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
+                        for (const button of row.querySelectorAll(".skink-item-actions button")) {
+                            const boxes = words(button), label = button.innerText;
+                            names.push(label);
+                            if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) {
+                                // Say what hid it: it can be back on the next look.
+                                const hidden = [];
+                                for (let el = button; el; el = el.parentElement) {
+                                    const style = getComputedStyle(el);
+                                    if (style.opacity !== "1" || style.visibility !== "visible" || style.display === "none") hidden.push([el.className || el.localName, style.opacity, style.visibility, style.display]);
+                                }
+                                bad.push([label, "not shown", {pointed: row.matches(":hover"), hidden, text: getComputedStyle(row.querySelector("[data-testid=item-open]")).fontSize}]);
                             }
-                            bad.push([label, "not shown", {pointed: row.matches(":hover"), hidden, text: getComputedStyle(row.querySelector("[data-testid=item-open]")).fontSize}]);
+                            if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
+                            for (const b of boxes) {
+                                lines.add(Math.round(b.top));
+                                if (b.left < r.left || b.right > r.right || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) bad.push([label, "leaves its row", b.left - r.left, r.right - b.right, r.bottom - b.bottom]);
+                                for (const [what, ...rects] of others) if (rects.some(o => meet(b, o))) bad.push([label, "over its " + what]);
+                                const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                                if (!button.contains(top)) bad.push([label, "can't be pressed", top?.className]);
+                            }
                         }
-                        if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
-                        for (const b of boxes) {
-                            lines.add(Math.round(b.top));
-                            if (b.left < r.left || b.right > r.right || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) bad.push([label, "leaves its row", b.left - r.left, r.right - b.right, r.bottom - b.bottom]);
-                            for (const [what, ...rects] of others) if (rects.some(o => meet(b, o))) bad.push([label, "over its " + what]);
-                            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-                            if (!button.contains(top)) bad.push([label, "can't be pressed", top?.className]);
-                        }
-                    }
-                    return {bad, lines: lines.size, names, height: r.height, status: note?.textContent ?? ""};
-                """, script_args=[n])
+                        return {moving: !!document.querySelector(".skink-rows-travelling"), bad, lines: lines.size, names, height: r.height, status: note?.textContent ?? ""};
+                    """, script_args=[n])
+                    if not got["moving"]:
+                        break
                 if zoom == 1 and got["lines"] != 1:
                     got["bad"].append(f"{got['lines']} lines")
                 if abs(got["height"] - before) > 0.5:
