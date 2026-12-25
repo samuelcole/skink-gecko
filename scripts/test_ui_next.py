@@ -10754,7 +10754,8 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
         """Items wait for an answer, and the model changes twice. Each
-        runs, in order, on the one that was chosen when it was sent. They all
+        runs, in order, on the one that was chosen when it was sent, except
+        that nothing more goes online once this computer's is chosen. They all
         share one memory: the online one gets what the local one was told."""
         server = self.stand_in()
         m = self.start_waiting(server)
@@ -10774,19 +10775,87 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.facts(), ["Name a lake. CALL []", *(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
                                    "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
-        self.assertEqual(len(self.chats(server)), 2)
-        self.assertIn("Name a flower", self.chats(server)[1]["body"])
-        for wood in ("birch", "maple", "oak"):
-            self.assertIn(wood, self.chats(server)[1]["body"])
-        self.assertNotIn("pine", self.chats(server)[1]["body"], "that was sent later")
+        self.assertEqual(len(self.chats(server)), 1, "the flower was still waiting when this computer was chosen")
         self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
         self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
-        self.wait(lambda: len(self.chats(server)) == 3, "the next one to go online")
+        self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
+        for wood in ("birch", "maple", "oak"):
+            self.assertIn(wood, self.chats(server)[1]["body"])
         self.wait(lambda: len(self.facts()) == 7, "that one to be remembered too")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_nothing_goes_online_once_this_computer_is_chosen(self):
+        """On Otari, someone chooses the AI on this computer, and writes while
+        it's still being downloaded: in a new task and in an old one. Both
+        wait. Cancelled, neither goes to Otari by itself, and the reply is
+        back in its box. Once the download is done, what waits runs here."""
+        content, go = b"not a model" * 40000, threading.Event()
+        self.addCleanup(go.set)
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                with contextlib.suppress(OSError):  # cancelled
+                    self.wfile.write(content[:len(content) // 2])
+                    self.wfile.flush()
+                    go.wait(120)
+                    self.wfile.write(content[len(content) // 2:])
+
+        download = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=download.serve_forever, daemon=True).start()
+        self.addCleanup(download.shutdown)
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.agent.model": ""},
+                         extra_env={"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{download.server_port}/model",
+                                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.use_otari(m, server)
+        self.run_item(m, "Name a flower. CALL []")
+        self.wait(lambda: len(self.chats(server)) == 1 and self.rows(m)[0]["status"] == "Ready" or self.rows(m)[0]["open"] and
+                  m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the first answer")
+        status = lambda name: next((row["status"] or "" for row in self.rows(m) if row["name"] == name), "")
+        waits = "Downloading 50%. Starts when done."
+
+        def switch_and_write(new):
+            self.real_click(m, "[data-testid=model-change]")
+            self.choose(m, "local")
+            self.wait(lambda: "Downloading 50%" in self.model_line(m), "the download")
+            self.open_task(m, "Name a flower. CALL []")
+            m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+            self.real_type(m, "[data-testid=composer-input]", "A private reply. CALL []" + Keys.ENTER)
+            self.wait(lambda: self.boxes(m)[1] == "", "the reply to leave its box")
+            self.add_item(m, new)
+            self.wait(lambda: status(new) == waits and status("Name a flower. CALL []") == waits, "both to wait")
+            time.sleep(1)
+            self.assertEqual(len(self.chats(server)), 1, "nothing more goes to Otari")
+
+        switch_and_write("A private task. CALL []")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari to be the one in use again")
+        self.wait(lambda: self.boxes(m)[1] == "A private reply. CALL []", "the reply to be back in its box")
+        self.wait(lambda: "Not started" in status("A private task. CALL []"), "the task to say it wasn't started")
+        time.sleep(2)
+        self.assertEqual(len(self.chats(server)), 1, "nor by itself once it's cancelled")
+        self.screenshot(m, f"{self._testMethodName}-cancelled")
+
+        switch_and_write("Another private task. CALL []")
+        go.set()
+        self.wait(lambda: "On this" in self.model_line(m), "the AI on this computer", 30)
+        self.wait(lambda: sum("private" in json.dumps(turn["user"]) for turn in self.typed_turns()) == 2, "both to run here", 60)
+        self.assertEqual(len(self.chats(server)), 1)
+        self.assertIsNone(self.question(m))
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_an_item_whose_model_is_gone_stays(self):

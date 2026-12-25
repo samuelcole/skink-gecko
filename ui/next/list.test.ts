@@ -910,7 +910,7 @@ test("why setting up an AI failed goes once another is being set up, and nothing
   answers[1]!(false);
   await settle();
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "The download broke off.", i2: NO_MODEL });
-  list.settingUp();
+  list.settingUp("local");
   assert.deepEqual(list.getSnapshot().runErrors, { i1: NO_MODEL, i2: NO_MODEL });
 });
 
@@ -1734,4 +1734,138 @@ test("deleting a task while another search is out doesn't lose that search", asy
   await settle();
   const { found, foundFor } = list.getSnapshot();
   assert.deepEqual([names(found), foundFor], [["Pottery class"], "Pottery"]);
+});
+
+// What was sent to which AI, by the number of its choice.
+const sentTo = (sent: Message[]) => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.choice]);
+
+test("from the moment another AI is chosen, what's sent waits for that one", async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "old task", sessionId: "s9" }, { text: "three" }], "ready", [], () => answer.promise);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.settingUp("local");
+  // A new task, a reply in an old one, and a reply to the one Skink is on.
+  void list.run("i3");
+  void list.run("i2", "private");
+  list.sendNext("i1", "private too");
+  finish("One.");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  assert.deepEqual([...list.getSnapshot().modelWaiting].sort(), ["i1", "i2", "i3"], "each says what it waits for");
+  // As the shell does it once the choice is complete.
+  list.chose(1);
+  list.setModelState("ready");
+  answer.resolve(true);
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    finish("ok");
+  }
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["private too", 1], ["private", 1], ["three", 1]].sort());
+  assert.deepEqual(list.getSnapshot().modelWaiting, []);
+});
+
+test("choosing this computer's AI holds what was in the line for the one before", async () => {
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  list.settingUp("local");
+  finish("One.");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  list.chose(1);
+  list.setModelState("ready");
+  await settle();
+  finish("ok");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["more", 1], ["two", 1]]);
+});
+
+test("what was in the line for this computer's AI never goes to an online one chosen since", async () => {
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  list.settingUp("otari");
+  finish("ok");
+  for (let i = 0; i < 2; i++) {
+    await settle();
+    finish("ok");
+  }
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["more", 0], ["two", 0]], "they don't have to wait for it either");
+});
+
+test("a change of AI that comes to nothing sends nothing to the one before by itself", async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const { list, sent, finish, back } = withBox([{ text: "one" }, { text: "two" }, { text: "three" }], "ready", [], () => answer.promise);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  void list.run("i3");
+  list.settingUp("local");
+  const reply = list.run("i2", "private");
+  list.sendNext("i1", "private too");
+  await settle();
+  // Cancelled: the shell says so, and then the question is answered with a no.
+  list.stayed();
+  answer.resolve(false);
+  finish("One.");
+  await settle();
+  assert.equal(await reply, null, "its box keeps the words");
+  assert.deepEqual(back, [["i1", "private too", false]]);
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  const { modelWaiting, queued, next, runErrors } = list.getSnapshot();
+  assert.deepEqual([modelWaiting, queued, next], [[], [], {}]);
+  assert.deepEqual(Object.keys(runErrors).sort(), ["i2", "i3"], "each says it wasn't started");
+  // Sent again, it's for the AI that's still there.
+  void list.run("i2", "private");
+  await settle();
+  assert.deepEqual(sentTo(sent).at(-1), ["private", 0]);
+});
+
+test("a change of AI that failed still holds what's sent while the question is up", async () => {
+  const { list, sent } = withBox([{ text: "one" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  list.settingUp("otari");
+  void list.run("i1");
+  await settle();
+  // The question is back up with the reason, and then it's tried again.
+  list.settingUp("otari");
+  await settle();
+  assert.deepEqual(sentTo(sent), []);
+  list.chose(2);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 2]]);
+});
+
+test("a task still in the line when this computer's AI is chosen keeps the reply written to it", async () => {
+  const { list, sent, finish, back } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  list.sendNext("i2", "and this");
+  await settle();
+  list.settingUp("local");
+  finish("One.");
+  await settle();
+  assert.deepEqual([list.getSnapshot().modelWaiting, list.getSnapshot().next.i2?.text], [["i2"], "and this"]);
+  list.chose(1);
+  list.setModelState("ready");
+  await settle();
+  finish("Two.");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual([sentTo(sent), back], [[["one", 0], ["two", 1], ["and this", 1]], []]);
 });
