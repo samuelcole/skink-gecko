@@ -4076,7 +4076,7 @@ class UINext(unittest.TestCase):
                     window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
                     return h.height;
                 """, script_args=[n])
-                while True:
+                for _ in range(20):
                     settled()
                     got = m.execute_script("""
                         const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
@@ -4115,6 +4115,8 @@ class UINext(unittest.TestCase):
                     """, script_args=[n])
                     if not got["moving"]:
                         break
+                else:
+                    self.fail(f"{where}: row {n} was still moving after 20 looks")
                 if zoom == 1 and got["lines"] != 1:
                     got["bad"].append(f"{got['lines']} lines")
                 if abs(got["height"] - before) > 0.5:
