@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Settings, over the whole window</title><link rel="stylesheet" href="window.css">
 <style>
 /* Two options. settings.html#one is a single page with everything on it. #short says how things stand, and the two lists open from it: #short.memories, #short.sites.
-   States, for either: .editing, .forgotten, .empty, .failed. #short.unchecked has memories nobody has looked for passwords in, which an online AI isn’t given; #short.unchecked+local is the other wording for them. Then -dark. Narrow the window for a phone. Everything can be pressed. */
+   States, for either: .editing, .asking, .forgotten, .empty, .failed. #short.unchecked has memories nobody has looked for passwords in, which an online AI isn’t given; #short.unchecked+local is the other wording for them. Then -dark. Narrow the window for a phone. Everything can be pressed. */
 body{width:100vw;height:100vh}
 main{position:absolute;inset:0;overflow:auto;scrollbar-gutter:stable both-edges}.col{position:relative;width:580px;margin:0 auto;padding:88px 0 96px}
 header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:36px}h1{font:400 36px/44px var(--serif);letter-spacing:-.03em;color:var(--ink)}
@@ -18,6 +18,9 @@ textarea{display:block;width:calc(100% + 16px);resize:none;border:0;border-radiu
 @media (hover:none),(max-width:899px){.second .acts{opacity:1}}
 @media (max-width:899px){.lights{display:none}.col{width:auto;padding:64px 20px 72px}.back{top:12px;left:8px;height:44px}header{margin-bottom:28px}h1{font-size:32px;line-height:40px;white-space:nowrap}.pair{padding:8px 0}.finish,.pair .plain{height:44px}.finish{position:absolute;top:12px;right:8px;margin:0}
 .item{padding:10px 16px 0}.second{height:44px;align-items:center;justify-content:space-between}.second .acts{gap:0;margin-right:-12px}.second .acts button{height:44px;padding:0 12px}.find{font-size:16px}}
+/* Why it's to be forgotten, in place of the line. */
+.asking .second{height:36px;align-items:center}.asking .acts{opacity:1}.asking label{display:flex;flex:1;gap:8px;align-items:center;min-width:0}.why{box-sizing:border-box;flex:1;min-width:0;height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--type);box-shadow:0 0 0 1px var(--field-line);color:var(--ink);font:inherit}.why::placeholder{color:var(--quiet);opacity:1}
+@media (max-width:899px){.asking .second{flex-wrap:wrap;align-content:start;justify-content:end;height:92px;gap:0}.asking label{flex:0 0 100%;height:48px}.why{height:36px;font-size:16px}}
 /* The slider that Change opens in a site's row. */
 .tk{position:relative;height:26px;margin:4px 9px 0}.tk:before{content:"";position:absolute;left:0;right:0;top:12px;height:2px;border-radius:1px;background:var(--field)}.tk i{position:absolute;top:9px;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--field)}.tk .to{position:absolute;left:0;top:12px;height:2px;background:var(--ink)}.tk i.p{background:var(--ink)}
 .tk u{position:absolute;top:4px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 3px var(--mat)}
@@ -45,14 +48,15 @@ const memories = state === "empty" ? [] : [
 const sites = state === "empty" ? [] : [["fellside.example", "Do it for me"], ["oldriverpots.example", "Do it for me"], ["millbrook-council.example", "You drive"]].map(([text, from]) => ({ text, from }));
 const accounts = { Otari: "Signed in at api.otari.ai. If you sign out, Skink asks where its AI should run.", ChatGPT: "Signed in" };
 let using = "Otari";
-let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "forgotten", "unchecked"].includes(state) ? "memories" : "top", isDefault = false;
+let view = option === "short" && ["memories", "sites"].includes(state) ? state : option === "short" && ["editing", "asking", "forgotten", "unchecked"].includes(state) ? "memories" : "top", isDefault = false;
 if (state === "editing") memories[1].editing = true;
+if (state === "asking") memories[1].asking = true;
 if (state === "forgotten") memories[1].gone = true;
 if (state === "unchecked") for (const i of [1, 4]) memories[i].from = opened === "local" ? "Only used on this computer" : `${using} doesn’t use this`;
 if (state === "failed") using = "", accounts.Otari = "Signed out here, but its key still works. Turn it off on Otari’s own site.";
 const escape = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
-const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second"><span>${item.gone ? after : item.from}</span><div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;
-const MEMORY = `The same for every AI you use${state === "unchecked" && opened !== "local" ? `, except that ${using} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as forgotten, so that Skink knows not to bring it up.`, SITES = "How far Skink may go on a site. You can also change it on the site itself.";
+const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : item.asking ? " asking" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second">${item.asking ? '<label>Why forget this?<input class="why" placeholder="Just forget it"></label>' : `<span>${item.gone ? after : item.from}</span>`}<div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.asking ? '<button data-do="forget">Forget</button><button data-do="cancel">Cancel</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;
+const MEMORY = `The same for every AI you use${state === "unchecked" && opened !== "local" ? `, except that ${using} only gets what’s been checked for passwords` : ""}. You can edit any of it. Forgetting doesn’t erase anything: Skink keeps the memory, marked as forgotten, and knows that you asked.`, SITES = "How far Skink may go on a site. You can also change it on the site itself.";
 const memoryList = () => memories.length ? `<input class="find" placeholder="Find a memory" aria-label="Find a memory">${memories.map((m, i) => row("memories", m, i, ["Edit", "Forget"], "Marked as forgotten")).join("")}` : '<p class="about">Nothing yet. Tell Skink something in a task, and it’s kept here.</p>';
 const line=(name,step,i,acts,k)=>`<div class="item ${i===opened?"open":""} ${k==2?"usual":""}"><p>${name}</p><div class="second"><span>${step}</span><div class="acts"><button>${i===opened?"Close":"Change"}</button>${acts}</div></div>${i===opened?slide(NAMES.indexOf(step),k):""}</div>`;
 const siteList = () => line("Every site you haven’t set","Ask me first","usual","",2)+`<h2 style="margin-bottom:8px">Sites you’ve set</h2>`+(sites.length?sites.map((s,i)=>line(s.text,s.from,String(i),"<button>Remove</button>",3)).join(""):'<p class="about">None yet.</p>');
@@ -74,13 +78,14 @@ addEventListener("click", e => {
   if (["top", "memories", "sites"].includes(act)) { view = act; document.querySelector("main").scrollTop = 0; }
   if (act === "edit" && at.dataset.list === "memories") item.editing = true;
   if (act === "save") { item.text = at.querySelector("textarea").value.trim() || item.text; item.editing = false; }
-  if (act === "cancel") item.editing = false;
-  if (act === "remove") item.gone = true;
+  if (act === "cancel") item.editing = item.asking = false;
+  if (act === "remove") item[at.dataset.list === "memories" ? "asking" : "gone"] = true;
+  if (act === "forget") item.gone = true, item.asking = false;
   if (act === "undo") item.gone = false;
   if (act === "signout") { accounts[button.dataset.name] = "Not signed in"; if (using === button.dataset.name) location.href = "choice.html#choice" + (dark ? "-dark" : ""); }
   if (act === "choice") location.href = "choice.html#choice" + (dark ? "-dark" : "");
   if (act === "default") isDefault = true;
-  draw(); document.querySelector("textarea")?.focus();
+  draw(); document.querySelector("textarea, .why")?.focus();
 });
 addEventListener("input", e => { if (e.target.matches(".find")) for (const at of document.querySelectorAll('[data-list="memories"]')) at.hidden = !at.textContent.toLowerCase().includes(e.target.value.toLowerCase()); });
 draw();

@@ -118,8 +118,8 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
   return (
     <div className="skink-memories">
       <p>
-        The same for every AI you use{online ? `, except that ${online} only gets what’s been checked for passwords` : ""}. You can edit any of it. What you tell Skink to forget is kept, marked as
-        forgotten, so that Skink knows not to bring it up.
+        The same for every AI you use{online ? `, except that ${online} only gets what’s been checked for passwords` : ""}. You can edit any of it. Forgetting doesn’t
+        erase anything: Skink keeps the memory, marked as forgotten, and knows that you asked.
       </p>
       <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} onChange={event => memories.search(event.target.value)} />
       <p role="status" className="skink-memory-note">
