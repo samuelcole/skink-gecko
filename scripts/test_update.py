@@ -102,10 +102,10 @@ class Update(unittest.TestCase):
             **extra,
         })
 
-    def installed(self, source: Path) -> Path:
+    def installed(self, source: Path, name="Skink Gecko.app") -> Path:
         folder = self.root / "Applications"
         folder.mkdir()
-        return clone(source, folder / "Skink Gecko.app")
+        return clone(source, folder / name)
 
     def open_app(self, ui_next=False):
         m = self.run_app(ui_next)
@@ -169,8 +169,8 @@ class Update(unittest.TestCase):
         verdict = subprocess.run(["spctl", "--assess", "--type", "execute", str(app)], capture_output=True, text=True)
         self.assertEqual(verdict.returncode, 0, verdict.stderr)
 
-    def test_restart_to_update_installs_and_reopens_the_app(self):
-        app = self.installed(self.older)
+    def test_restart_to_update_installs_and_reopens_the_app(self, name="Skink Gecko.app"):
+        app = self.installed(self.older, name)
         self.publish(build_of(self.newer), self.newer)
         opened = self.root / "opened"
         opener = self.root / "open"
@@ -189,6 +189,12 @@ class Update(unittest.TestCase):
         self.wait(lambda: build_of_or_none(app) == build_of(self.newer), "the update to be installed", 60)
         self.wait(opened.exists, "the installer to reopen the app", 30)
         self.assertEqual(opened.read_text(), str(app))
+        self.assertTrue(intact(app), "the updated app's signature must be intact")
+        self.assertEqual([p.name for p in app.parent.iterdir()], [name], "the app keeps its own file name")
+
+    def test_an_app_called_skink_updates_and_keeps_its_name(self):
+        """New downloads hold Skink.app, but an update's zip still holds "Skink Gecko.app"."""
+        self.test_restart_to_update_installs_and_reopens_the_app("Skink.app")
 
     def test_a_refused_restart_leaves_a_later_quit_ordinary(self):
         app = self.installed(self.older)
