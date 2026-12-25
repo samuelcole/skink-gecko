@@ -36,7 +36,7 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 - an x86-64 PC running Windows 11. Run `skink-gecko-<version>+<N>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink** to the applications menu and `skink-gecko` to the path.
 
-To install on a Mac, download `Skink-Gecko.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink** to Applications. (Its file is still named `Skink Gecko.app`, which is how installed copies find an update.) It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. After that it [updates itself](#updates).
+To install on a Mac, download `Skink.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink** to Applications. (`Skink-Gecko.zip` is the same app for installed copies to update from. It holds `Skink Gecko.app`, the name they look for.) It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. After that it [updates itself](#updates).
 
 On Windows, running a newer installer updates the app in place. Removing it under **Settings → Apps → Installed apps** keeps your profile, chats, memory and models. To delete those too, remove the two folders named under [where data lives](#where-data-lives-on-windows-and-linux).
 
@@ -87,7 +87,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `DESIGN.md`, `mockups/` | How the new UI should look, and pictures of it to open in a browser. The app doesn't match all of it yet |
 | `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the same skink as Skink's site; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`, and `firefox.icns` where macOS doesn't read that), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page). The "Skink Gecko" wordmarks (`content/*-wordmark.svg`) and the About window's colors (`content/aboutDialog.css`) are edited by hand |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, the data folder name, and the name people see on a Mac |
-| `patches/finder-name.patch` | Lets Finder show **Skink** for the file `Skink Gecko.app` |
+| `patches/finder-name.patch` | Lets Finder show **Skink** for a file still called `Skink Gecko.app` |
 | `patches/windows-installer.patch` | The changes to Firefox's Windows installer: it sends Mozilla no install or uninstall ping, offers no uninstall survey or profile refresh, leaves out the desktop launcher that downloads Firefox, and names Skink as the publisher |
 | `mozconfig` | Build options: app name `skink`, bundle ID `io.github.samuelcole.skink-gecko`, no Firefox updater (Skink has [its own](#updates)), no crash reporter, and on Linux and Windows no debug symbols |
 | `.github/workflows/linux.yml` | Builds and packages the Linux app and its memory archive |
@@ -220,6 +220,18 @@ There's no way to pull back a published build: apps never go to a lower number, 
 ```sh
 scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
 ```
+
+### Rename an older app to Skink
+
+New downloads hold `Skink.app`. An app from before keeps the file name `Skink Gecko.app`, though the Dock, the menu bar and Finder call it Skink, and it goes on updating. There's no need to rename it.
+
+Don't rename it in Finder, or put a new download beside it: the browser profile belongs to the app's place and file name, so sites would ask you to sign in again and settings would start over. (Your tasks and memories stay either way, and the old profile isn't deleted.) To rename it and keep everything, quit Skink, open Terminal and paste this line:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/samuelcole/skink-gecko/main/scripts/rename-app.sh | bash
+```
+
+It says what it did. If anything isn't as expected, such as another app called `Skink.app` in Applications, it stops without changing anything. To go back to the old name, use the same line with `bash -s -- --undo` at the end instead of `bash`.
 
 ### Update or roll back local memory
 

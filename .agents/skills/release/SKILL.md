@@ -28,12 +28,12 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
 6. **Publish the files you tested.** Don't rerun `release.sh` with `--publish`: it builds and signs again, and what ships wouldn't be what was tested. Check that the sums still match step 3 and that `build-<N>` is still unused, then:
 
    ```sh
-   gh release create build-<N> <evidence>/Skink-Gecko.zip <evidence>/Skink-Memory.zip \
+   gh release create build-<N> <evidence>/Skink.zip <evidence>/Skink-Gecko.zip <evidence>/Skink-Memory.zip \
      --repo samuelcole/skink-gecko --prerelease --target <full release SHA> \
      --title "Skink <N>" --notes-file <evidence>/notes.md
    ```
 
-7. **Check what people get.** Download both zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` with `Skink-Memory.zip` beside the app. Confirm that the tag names the release commit, and read the notes on the release page.
+7. **Check what people get.** Download the three zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` on the app from `Skink.zip` (for new downloads) and from `Skink-Gecko.zip` (for updates), with `Skink-Memory.zip` beside them. The website links to `Skink.zip`. Confirm that the tag names the release commit, and read the notes on the release page.
 8. **Tell whoever is waiting.** Give the maintainer the link and the final team announcement. Send the final notes to the session that updates the website, but leave **Before you update** warnings off the website: they belong in the release notes and the team announcement. Tell sessions you asked to hold that they can go on. Comment on the SKK issues whose outcome needed a published build. A Linux package is a separate step: see the README.
 
 If a published build turns out to be bad, tell the maintainer at once. Deleting a release or publishing a replacement is their decision.

@@ -79,12 +79,15 @@ scripts/memory-archive.sh
 python3 scripts/check-macos.py "dist/Skink Gecko.app" dist/Skink-Memory.zip
 scripts/sign.sh
 
-# Check what a downloader gets: a fresh extraction of the zip, with the memory archive beside it.
+# Check what a downloader and an installed copy get: a fresh extraction of each zip, with the memory archive beside it.
 fresh="$SKINK_WORK_DIR/fresh"
 mkdir "$fresh"
+ditto -x -k dist/Skink.zip "$fresh"
 ditto -x -k dist/Skink-Gecko.zip "$fresh"
 cp dist/Skink-Memory.zip "$fresh/"
+scripts/check.sh "$fresh/Skink.app" --signed
 scripts/check.sh "$fresh/Skink Gecko.app" --signed
+diff -r "$fresh/Skink.app" "$fresh/Skink Gecko.app" || fail "the two zips hold different apps"
 
 if [ -z "$publish" ]; then
   echo "release.sh: build $SKINK_BUILD_NUMBER is signed and checked in dist/. Not published (no --publish)."
@@ -92,7 +95,7 @@ if [ -z "$publish" ]; then
 fi
 source firefox.txt
 tag="build-$SKINK_BUILD_NUMBER"
-gh release create "$tag" dist/Skink-Gecko.zip dist/Skink-Memory.zip --repo "$repo" --prerelease --target "$head" \
+gh release create "$tag" dist/Skink.zip dist/Skink-Gecko.zip dist/Skink-Memory.zip --repo "$repo" --prerelease --target "$head" \
   --title "Skink $SKINK_BUILD_NUMBER" \
   --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes at ${head}. Memory downloads separately when you turn it on."
 echo "release.sh: published $tag"
