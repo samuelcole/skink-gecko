@@ -113,6 +113,53 @@ export async function checkMovedSignIn(win, api) {
   if (REFUSED.includes(status)) throw signInRefused(api);
 }
 
+// The Otari models Skink takes when nobody chose one, the best first.
+const PREFERRED = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
+
+// The name to ask for, or null when none will do. Only a provider that Otari's
+// catalog marks as zero retention counts, and the name is pinned to it: with
+// the plain name, Otari may use another provider of the same model.
+export function pickZeroRetention(models, catalog) {
+  for (const id of PREFERRED) {
+    if (!models.some(m => m.id === id)) continue;
+    const entry = catalog.find(m => m?.id === id);
+    const zero = entry?.zero_data_retention_providers;
+    if (!Array.isArray(zero) || !Array.isArray(entry.providers)) continue;
+    const provider = zero.find(name => typeof name === "string" && /^[\w.-]{1,64}$/.test(name) && entry.providers.includes(name));
+    if (provider) return provider + ":" + id;
+  }
+  return null;
+}
+
+// A pinned name as people read it. The pin only says where a request goes.
+const readable = model => PREFERRED.find(id => model.endsWith(":" + id)) ?? model;
+
+// The model for someone who didn't choose one, or null when none of `models`
+// will do. Throws when the server doesn't say which providers keep data. The
+// sign-in goes along, so the answer counts the account's own provider keys,
+// and only to the server that has just listed `models` for it.
+export async function chooseZeroRetention(win, api, models) {
+  const { secret, key } = gatewayCredentials(api);
+  const controller = new win.AbortController();
+  const timer = win.setTimeout(() => controller.abort(), 15000);
+  try {
+    for (const id of PREFERRED.filter(wanted => models.some(m => m.id === wanted))) {
+      const response = await fetch(requestApi(api) + "/catalog/models?search=" + encodeURIComponent(id), {
+        headers: { Authorization: "Bearer " + key }, credentials: "omit",
+        redirect: "error", signal: controller.signal,
+      });
+      check(response.ok);
+      const { models: catalog } = await response.json();
+      check(Array.isArray(catalog) && savedGateways().get(api)?.secret === secret);
+      const model = pickZeroRetention([{ id }], catalog);
+      if (model) return model;
+    }
+    return null;
+  } finally {
+    win.clearTimeout(timer);
+  }
+}
+
 export async function gatewayModels(win, api) {
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
@@ -207,7 +254,7 @@ export function sameAccount(a, b) {
 export async function onlineRoute({ provider, destination, model }) {
   check(model === undefined ? provider === "ChatGPT" : typeof model === "string" && /^[!-~]{1,256}$/.test(model));
   if (provider === "Otari") {
-    return { provider, destination, account: gatewayIdentity(destination), model, name: model };
+    return { provider, destination, account: gatewayIdentity(destination), model, name: readable(model) };
   }
   check(provider === "ChatGPT");
   const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
