@@ -50,6 +50,8 @@ export interface MemoriesState {
 /** skink-memory counts characters as Python does, not as JavaScript does. */
 export const MEMORY_LIMIT = 4000;
 const characters = (text: string) => [...text].length;
+/** The most it looks for at once. */
+const QUERY_LIMIT = 1000;
 
 const CLOSED: Omit<MemoriesState, "count"> = { open: false, status: "reading", query: "", rows: [], more: false, adding: false, note: "" };
 
@@ -213,13 +215,28 @@ export class Memories {
   /** Null when the list can't be read. Newer memories may have the same words,
    * so it may not be on the first page. */
   async #listed({ id, content }: Memory): Promise<boolean | null> {
+    const found = await this.#find(content, one => one.id === id);
+    return found && found !== "none";
+  }
+
+  /** The newest memory with these words that is meant, or "none". */
+  async #find(words: string, meant: (memory: Memory) => boolean): Promise<Memory | "none" | null> {
+    const query = [...words].slice(0, QUERY_LIMIT).join("").trim();
     for (let after: string | null = null; ;) {
-      const page: MemoryPage | null = await this.#host.list(content, after);
+      const page: MemoryPage | null = await this.#host.list(query, after);
       if (!page) return null;
-      if (page.memories.some(one => one.id === id)) return true;
+      const found = page.memories.find(meant);
+      if (found) return found;
       after = page.memories.at(-1)?.id ?? null;
-      if (!page.more || after === null) return false;
+      if (!page.more || after === null) return "none";
     }
+  }
+
+  /** An edit can be saved though its answer never came. Then these words are in
+   * the list already, written there. */
+  async #written(words: string): Promise<Memory | undefined> {
+    const found = await this.#find(words, one => one.content === words && one.provenance?.chat_id === "settings").catch(() => null);
+    return found && found !== "none" ? found : undefined;
   }
 
   async more(): Promise<void> {
@@ -257,7 +274,8 @@ export class Memories {
     const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
     this.#change(key, saving);
     // undefined when it failed, null when the old one had changed or gone.
-    const memory = await this.#host.edit(row.memory.id, words).catch(() => undefined);
+    const answer = await this.#host.edit(row.memory.id, words).catch(() => undefined);
+    const memory = answer ?? (await this.#written(words)) ?? answer;
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
       if (memory !== undefined) return;

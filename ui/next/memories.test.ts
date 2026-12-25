@@ -268,6 +268,46 @@ test("words for a memory that changed elsewhere stay, and Cancel lets them go", 
   assert.deepEqual(words(), ["Memory 2", "Memory 3"]);
 });
 
+test("words that were saved though the answer was lost aren't called unsaved", async () => {
+  const written = (memory: Memory) => { memory.provenance = { ...memory.provenance!, chat_id: "settings" }; return memory; };
+  // Found at once, or, when the list can't be read just then, with the next try.
+  for (const down of [false, true]) {
+    let lost = true;
+    const { memories, host, words, key, state } = setup();
+    const { edit, list } = host;
+    host.edit = async (id, text) => {
+      const memory = await edit(id, text);
+      if (!lost) return memory;
+      written(memory!);
+      if (down) host.list = async () => { throw new Error("starting"); };
+      throw new Error("the service ended");
+    };
+    memories.open();
+    await settled();
+    memories.edit(key(1));
+    await memories.save(key(1), "Other words");
+    if (down) {
+      assert.equal(state().rows[1]!.note, "Skink couldn’t save this. Try again.");
+      host.list = list;
+      lost = false;
+      await memories.save(key(1), "Other words");
+    }
+    const row = state().rows.find(one => one.memory.content === "Other words")!;
+    assert.deepEqual([row.memory.id, row.draft, row.editing, row.note], ["new-1", null, false, ""]);
+    assert.equal(words().filter(one => one === "Other words").length, 1);
+  }
+});
+
+test("the same words that were said in a task aren't taken for the saved ones", async () => {
+  const { memories, state, key, seen } = setup({ edit: async () => { throw new Error("no answer"); } });
+  seen.all.push({ memory: said("6", "Other words"), shown: true });
+  memories.open();
+  await settled();
+  memories.edit(key(1));
+  await memories.save(key(1), "Other words");
+  assert.deepEqual([state().rows[1]!.memory.id, state().rows[1]!.note], ["2", "Skink couldn’t save this. Try again."]);
+});
+
 test("an answer that comes after the list closed brings nothing back", async () => {
   let answer = () => {};
   const wait = new Promise<void>(resolve => { answer = resolve; });
