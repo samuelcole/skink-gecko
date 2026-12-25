@@ -818,6 +818,14 @@ class StandIn(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
             return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
+        # `catalog` has each model's offerings, as (exact name, marked zero retention).
+        if issues and self.path.startswith("/v1/catalog/models/"):
+            if hold := getattr(server, "hold_catalog", None):
+                hold.wait(60)
+            offered = getattr(server, "catalog", {}).get(model := self.path.removeprefix("/v1/catalog/models/"))
+            if offered and self.headers.get("Authorization") == "Bearer " + issues:
+                return self.answer(json.dumps({"id": model, "offerings": [
+                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero} for name, zero in offered]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -10716,6 +10724,61 @@ class UINext(unittest.TestCase):
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
+    def test_a_model_release_5_picked_is_looked_at_again(self):
+        """Release 5 saved the model it picked with no word on who keeps data.
+        After the update Skink picks again, once, without holding up a message.
+        The task goes on as the same AI's: no question, and nothing lost."""
+        large, exact = "mistralai/mistral-large-4", "mistral:mistral-large-4"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        # As release 5 leaves it: the plain name, and nothing else.
+        m.execute_script('Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: arguments[1]}))', script_args=[server.api, large])
+        saved = lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway"))')
+        catalog = lambda: [r for r in server.requests if "/catalog/" in r["path"]]
+        models = lambda: [json.loads(r["body"])["model"] for r in self.chats(server)]
+
+        # A server that doesn't say: what's saved stays, and it's tried again.
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.wait(lambda: catalog(), "the catalog to be asked")
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual((saved()["model"], models()[-1]), (large, large))
+        shown = self.model_line(m)
+
+        # One that's slow to say: the message goes at once, with the saved model.
+        server.catalog, server.hold_catalog = {large: [("tokens:large", False), (exact, True)]}, threading.Event()
+        self.addCleanup(server.hold_catalog.set)
+        asked = len(catalog())
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "the catalog to be asked again")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual((saved()["model"], models()[-1]), (large, large))
+        server.hold_catalog.set()
+        self.wait(lambda: saved()["model"] == exact, "the new pick")
+
+        # The open task goes on from there, as the same AI's.
+        before = len(models())
+        self.real_type(m, "[data-testid=composer-input]", "Which did I say last?" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(models()) > before, "the next message", 30)
+        self.assertIsNone(self.question(m))
+        self.assertEqual(models()[-1], exact)
+        self.assertIn("walnut", self.chats(server)[-1]["body"])
+        self.assertEqual(self.model_line(m), shown, "the name people see stays")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer")
+
+        # Once is enough for this list.
+        asked = len(catalog())
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.ask_online(m, server, "I like oak.")
+        self.assertEqual((len(catalog()), models()[-1]), (asked, exact))
+
     def test_a_forget_wins_and_survives(self):
         """A message its AI couldn't be asked about waits, and is asked about
         again later. What was forgotten meanwhile stays forgotten, and a

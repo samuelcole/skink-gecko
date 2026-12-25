@@ -113,51 +113,63 @@ export async function checkMovedSignIn(win, api) {
   if (REFUSED.includes(status)) throw signInRefused(api);
 }
 
-// The Otari models Skink takes when nobody chose one, the best first.
+// The Otari models Skink takes when nobody chose one, the best first. A saved
+// pick is looked at again once for each version of this list: raise the number
+// with any change to the order.
 const PREFERRED = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
+const PICK_VERSION = 1;
 
-// The name to ask for, or null when none will do. Only a provider that Otari's
-// catalog marks as zero retention counts, and the name is pinned to it: with
-// the plain name, Otari may use another provider of the same model.
-export function pickZeroRetention(models, catalog) {
-  for (const id of PREFERRED) {
-    if (!models.some(m => m.id === id)) continue;
-    const entry = catalog.find(m => m?.id === id);
-    const zero = entry?.zero_data_retention_providers;
-    if (!Array.isArray(zero) || !Array.isArray(entry.providers)) continue;
-    const provider = zero.find(name => typeof name === "string" && /^[\w.-]{1,64}$/.test(name) && entry.providers.includes(name));
-    if (provider) return provider + ":" + id;
-  }
-  return null;
+// The name to ask for in a model's catalog entry, or null when none will do.
+// It's the exact name of one provider's offering, which Otari never swaps for
+// another; with the model's plain name, it may use any provider. Only an
+// offering marked as zero retention counts.
+export function pickOffering(entry) {
+  const offering = entry.offerings.find(o => o?.zero_data_retention === true && o.provider_filtered !== true &&
+    typeof o.provider === "string" && o.provider &&
+    typeof o.selector === "string" && /^[!-~]{1,256}$/.test(o.selector) && o.selector.startsWith(o.provider + ":"));
+  return offering?.selector ?? null;
 }
 
-// A pinned name as people read it. The pin only says where a request goes.
-const readable = model => PREFERRED.find(id => model.endsWith(":" + id)) ?? model;
-
-// The model for someone who didn't choose one, or null when none of `models`
-// will do. Throws when the server doesn't say which providers keep data. The
-// sign-in goes along, so the answer counts the account's own provider keys,
-// and only to the server that has just listed `models` for it.
+// {api, model, name, version} for someone who didn't choose a model, or null
+// when none of `models` will do. Throws when the server doesn't say which
+// providers keep data. The sign-in goes along, so the answer counts the
+// account's own provider keys, and only to the server that has just listed
+// `models` for it.
 export async function chooseZeroRetention(win, api, models) {
   const { secret, key } = gatewayCredentials(api);
   const controller = new win.AbortController();
   const timer = win.setTimeout(() => controller.abort(), 15000);
   try {
-    for (const id of PREFERRED.filter(wanted => models.some(m => m.id === wanted))) {
-      const response = await fetch(requestApi(api) + "/catalog/models?search=" + encodeURIComponent(id), {
+    for (const name of PREFERRED.filter(wanted => models.some(m => m.id === wanted))) {
+      const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
         headers: { Authorization: "Bearer " + key }, credentials: "omit",
         redirect: "error", signal: controller.signal,
       });
       check(response.ok);
-      const { models: catalog } = await response.json();
-      check(Array.isArray(catalog) && savedGateways().get(api)?.secret === secret);
-      const model = pickZeroRetention([{ id }], catalog);
-      if (model) return model;
+      const entry = await response.json();
+      check(entry?.id === name && Array.isArray(entry.offerings) && savedGateways().get(api)?.secret === secret);
+      const model = pickOffering(entry);
+      if (model && !model.includes(key)) return { api, model, name, version: PICK_VERSION };
     }
     return null;
   } finally {
     win.clearTimeout(timer);
   }
+}
+
+// The saved model is always one Skink picked: a model the person chooses is
+// kept with its task (saveChatRoute). So a pick from an older list, or from
+// before there was a check, is made again. Returns the new one, or null to
+// keep what's saved. It throws when it can't tell, and can be tried later.
+export async function pickAgain(win) {
+  const before = Services.prefs.getStringPref(GATEWAY_PREF);
+  const { api, version } = savedGateway();
+  if (version === PICK_VERSION) return null;
+  const pick = await chooseZeroRetention(win, api, await gatewayModels(win, api));
+  // Another AI or server may have been chosen meanwhile.
+  if (!pick || Services.prefs.getStringPref(GATEWAY_PREF) !== before) return null;
+  saveGateway(pick);
+  return pick;
 }
 
 export async function gatewayModels(win, api) {
@@ -187,8 +199,9 @@ export function savedGateway() {
   return JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF));
 }
 
-export function saveGateway({ api, model }) {
-  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model }));
+// `name` is the model's plain name, when `model` also names a provider.
+export function saveGateway({ api, model, name, version }) {
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version }));
 }
 
 export function confirmChatGPT(win) {
@@ -251,10 +264,11 @@ export function sameAccount(a, b) {
 }
 
 // Fills in who `provider` is signed in as now. Throws when nobody is.
-export async function onlineRoute({ provider, destination, model }) {
+export async function onlineRoute({ provider, destination, model, name = model }) {
   check(model === undefined ? provider === "ChatGPT" : typeof model === "string" && /^[!-~]{1,256}$/.test(model));
+  if (provider === "Otari") check(typeof name === "string" && /^[!-~]{1,256}$/.test(name));
   if (provider === "Otari") {
-    return { provider, destination, account: gatewayIdentity(destination), model, name: readable(model) };
+    return { provider, destination, account: gatewayIdentity(destination), model, name };
   }
   check(provider === "ChatGPT");
   const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");

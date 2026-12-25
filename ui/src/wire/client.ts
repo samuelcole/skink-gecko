@@ -442,6 +442,9 @@ export class SkinkWireClient {
     onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
       this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
     answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
+    /** Pushed when Skink took another model where nobody had chosen one, for
+     * the next message on (new UI only). */
+    onModelRenewed: (handler: () => void): Unsubscribe => this.on("modelRenewed", () => handler()),
     /** Pushed just before `open` is refused because another copy of Skink
      * is open (new UI only). */
     onAlreadyOpen: (handler: () => void): Unsubscribe =>

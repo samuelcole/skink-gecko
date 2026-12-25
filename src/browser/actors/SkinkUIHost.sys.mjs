@@ -42,7 +42,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
+  gatewayModels, onlineRoute, pickAgain, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
@@ -133,8 +133,8 @@ function asObject(value) {
 }
 
 // The old UI's saved server, in a route's terms.
-function asOtari({ api, model }) {
-  return { destination: api, model };
+function asOtari({ api, model, name }) {
+  return { destination: api, model, name };
 }
 
 // http(s), no userinfo: the one shape the pane (and a delivered link) may open.
@@ -1735,6 +1735,24 @@ export function connect(window) {
     return modelJob.download?.cancel();
   }
 
+  // Looks again at a model that Skink picked before the list it picks from
+  // changed. Nothing waits for it, and a reply that's under way keeps its
+  // model. When it can't tell, what's saved stays until the next start.
+  async function renewPick(liveProc, started) {
+    try {
+      const pick = await pickAgain(window);
+      if (!pick) return;
+      const route = await onlineRoute({ provider: "Otari", ...asOtari(pick) });
+      if (proc !== liveProc || defaultRoute !== started || !sameAccount(route, started)) return;
+      defaultRoute = route;
+      // Messages that wait were for Skink's pick too.
+      for (const [number, waiting] of routes) if (waiting === started) routes.set(number, route);
+      emit({ pane: "modelRenewed", args: [] });
+    } catch {
+      // Offline, or a server that doesn't say. Tried again at the next start.
+    }
+  }
+
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
     endQuestion(false); // it was about the one chosen before
@@ -2095,6 +2113,7 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;
       }
 

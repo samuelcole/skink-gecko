@@ -201,6 +201,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
+  useEffect(() => wire.providers.onModelRenewed(nameModel), []);
   useEffect(() => wire.app.onSetView(view => {
     if (view === "settings" && !choice.getSnapshot().asking) settings.open();
   }), [wire, choice, settings]);
