@@ -1296,8 +1296,26 @@ test("trying again after a restart still knows what the person typed", async () 
   assert.deepEqual(await restarted({ text: "from before" }, [{ typed: "My cat is Tom." }]), ["My cat is Tom.", true]);
   assert.deepEqual(await restarted(mine, ["not known"]), ["not known", false]);
   assert.deepEqual(await restarted(mine, [{ typed: "My cat is Tom." }, "not known"]), ["not known", false]);
-  // One with no words was a press.
+  // One with no words was a press, and so is what the Go on button says.
   assert.deepEqual(await restarted(mine, [""]), ["Go on", false]);
+  assert.deepEqual(await restarted(mine, [{ typed: "Go on" }]), ["Go on", false]);
+});
+
+test("a suggestion's words never go in the box, where sending them would make them the person's", async () => {
+  for (const opened of [true, false]) {
+    for (const [item, boxed] of [[{ text: "Skink's idea" }, []], [{ text: "Skink's idea", typed: true }, ["out", "in"]]] as const) {
+      const { list, history, refused } = fakeAgent([{ sessionId: "s9", status: "failed", ...item }]);
+      await list.start();
+      history.push("Skink's idea"); // tried a second time before the restart
+      if (opened) await list.show("i1");
+      const seen: string[] = [];
+      list.retaken = () => seen.push("out");
+      list.returned = () => seen.push("in");
+      refused.set("Skink's idea", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+      await list.again("i1");
+      assert.deepEqual(seen, boxed, `${opened} ${JSON.stringify(item)}`);
+    }
+  }
 });
 
 test("starting a task that never ran still knows what the person typed", async () => {
