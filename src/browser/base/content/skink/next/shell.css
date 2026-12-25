@@ -1667,6 +1667,11 @@
   white-space: nowrap;
 }
 
+/* With nothing to say it leaves no gap before the button. */
+.skink-task-status:has(> span:empty) {
+  margin-inline-end: -12px;
+}
+
 .skink-task-status[data-status="failed"] {
   height: auto;
   min-height: 24px;

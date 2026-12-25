@@ -14093,6 +14093,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                         return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight &&
                           [[left + 1, top + 2], [right - 1, top + 2], [left + 1, bottom - 2], [right - 1, bottom - 2]].every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
                     """, script_args=[button]), f"{button} is cut off at {width} px")
+                if button == "item-go-on":
+                    self.assertLess(abs(m.execute_script("""
+                        const left = selector => {
+                          const words = document.createRange();
+                          words.selectNodeContents(document.querySelector(`[data-testid=conversation] ${selector}`));
+                          return words.getBoundingClientRect().left;
+                        };
+                        return left("[data-testid=item-go-on]") - left("[data-testid=turn-text]");
+                    """)), 1.5, f"Go on isn't in line with the answer at {width} px")
 
         self.run_item(m, "What should I pack for a picnic?")
         self.wait(lambda: there("item-go-on"), "a way to go on", timeout=60)
