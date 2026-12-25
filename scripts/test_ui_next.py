@@ -11481,7 +11481,7 @@ class UINext(unittest.TestCase):
                 const words = document.createRange();
                 words.selectNodeContents(el);
                 const r = words.getBoundingClientRect();
-                return r.top >= box.top - 1 && r.bottom <= shownTo(el) + 4; // the room under its letters
+                return r.top >= box.top - 1 && r.bottom <= shownTo(el) + 1;
             });
             return {below, any, some, warned, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
                     first: range.getBoundingClientRect().bottom <= shownTo(first) + 1 && range.getBoundingClientRect().top >= first.closest(".skink-permission-scroll").getBoundingClientRect().top - 1};

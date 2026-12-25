@@ -1699,6 +1699,11 @@
   scrollbar-width: thin;
 }
 
+/* Room for a warning's two lines, however little there is. */
+.skink-permission-scroll:has(.skink-ask-warning) {
+  min-height: 3em;
+}
+
 .skink-permission-scroll > *,
 .skink-ask > * {
   flex: none;
