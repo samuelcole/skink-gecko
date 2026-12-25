@@ -307,6 +307,8 @@ The button never changes under your finger. If it means something else by the ti
 
 **Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
 
+**Sharing old tasks** has the same form. It comes when an online AI wants to look in completed tasks that a different AI did: "Share old tasks with ChatGPT?", then "A different AI did them. ChatGPT gets what’s written in the ones that fit." When Skink can't tell who did them, it says a different AI "may have done them". A yes is for that one answer. The step, "Looked in your completed tasks", is one line however often it looks.
+
 **How far Skink may go** is one choice for each site, on a line with three steps. It covers that site in every task.
 
 - **You drive:** "You click and type. Skink points things out, and never touches the page."

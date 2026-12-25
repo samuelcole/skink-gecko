@@ -28,7 +28,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { SHARE, ShareQuestion } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
@@ -330,7 +330,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
+function Turn({ turn, doing, waitingOn, onLink }: { turn: TurnView; doing?: string; waitingOn?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -342,7 +342,7 @@ function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink:
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} />}
+      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} asking={waitingOn} />}
     </li>
   );
 }
@@ -384,7 +384,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} />
         ))}
         {asking && (
           <li data-testid="turn">
@@ -408,7 +408,8 @@ function Transcript({
 interface PermissionToolCall {
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null } };
+  // Or who an earlier task would go to, when that's what's asked.
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean } } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -460,6 +461,7 @@ function PermissionPrompt({
   if (request?.requestId !== waiting.requestId) return null;
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const share = _meta?.skink?.share;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
 
@@ -476,6 +478,8 @@ function PermissionPrompt({
           <PageQuestion ask={ask} />
         ) : level ? (
           <LevelQuestion ask={level} />
+        ) : share ? (
+          <OldTasksQuestion {...share} />
         ) : (
           <>
             <p role="alert">
@@ -494,9 +498,9 @@ function PermissionPrompt({
         )}
       </QuestionScroll>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : "Allow once"} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : share ? SHARE : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
-          Deny
+          {share ? NOT_NOW : "Deny"}
         </button>
       </div>
     </div>

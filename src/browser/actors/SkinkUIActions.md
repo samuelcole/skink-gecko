@@ -144,6 +144,11 @@ removed or replaced Otari sign-in stops one that was using it. A
 agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
 answer counts only for that document.
 
+`session/request_permission` for `tasks__search` is the agent asking before an
+online model sees completed tasks done with another one. It gains
+`toolCall._meta.skink.share` (`{to, known}`): the provider this turn really uses,
+and whether all of those tasks are known to be another model's.
+
 **Online models.** Nothing goes to one without a yes. The host checks it; the
 window only shows the question, and never as a system dialog. There are two:
 

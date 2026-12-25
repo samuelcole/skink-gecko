@@ -16,7 +16,7 @@ const words = (provider: string) => ({
   what: "It gets what’s written and looked up here, the pages in this task, and things Skink remembers that seem related, even from other chats. Your sign-ins stay private.",
 });
 export const SHARE = "Share";
-const NOT_NOW = "Not now";
+export const NOT_NOW = "Not now";
 
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
   const { question, what } = words(asked.provider);
@@ -34,6 +34,19 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
           {NOT_NOW}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The agent's own question, before an online AI sees tasks done with another.
+ * `known`: all of those that fit are known to be another AI's. */
+export function OldTasksQuestion({ to, known }: { to: string; known: boolean }) {
+  return (
+    <div role="alert">
+      <p>Share old tasks with {to}?</p>
+      <p className="skink-share-what">
+        A different AI {known ? "did" : "may have done"} them. {to} gets what’s written in the ones that fit.
+      </p>
     </div>
   );
 }
