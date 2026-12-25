@@ -1321,7 +1321,15 @@ export function connect(window) {
           if (toolCall) {
             const page = pageTools.get(toolCall.title);
             askedFor.set(toolCall.title, page);
+            const known = toolCall._meta?.skink?.known === true;
             toolCall._meta = questionMeta(toolCall, page);
+            // The agent's own question, before an online model sees tasks that
+            // were done with another one. Who gets them is said here, by what
+            // the turn really uses.
+            if (toolCall.title === "tasks__search") {
+              const route = turn?.session === parsed.params.sessionId ? turn.route : null;
+              toolCall._meta.skink.share = { to: route ? route.provider : "this AI", known };
+            }
             const steps = toolCall._meta.skink.ask?.steps;
             if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
             text = JSON.stringify(parsed);
@@ -1411,7 +1419,7 @@ export function connect(window) {
         throw error;
       });
       if (attempt !== token) return null;
-      return { route, proc: await start({ api, model, key }) };
+      return { route, proc: await start({ api, model, key, account: route.account }) };
     }
     const service = await startChatGPT();
     try {
@@ -1551,7 +1559,7 @@ export function connect(window) {
           params.route = "local";
         } else if (route.provider === "Otari") {
           const { destination: api, model } = route;
-          params.route = { api, model, key: gatewayCredentials(api).key };
+          params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
         } else {
           if (!chatGPT.has(route.account)) {
             const service = await startChatGPT();

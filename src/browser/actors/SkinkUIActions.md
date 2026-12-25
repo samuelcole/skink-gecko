@@ -113,7 +113,9 @@ Otari, `--chatgpt`); for the local model there is no check here that its
 file exists at all — a missing or oversized one is the agent's own
 background load to report, through the model state above and, if something
 is run before it's loaded, a `session/prompt` that fails in-band with
-`error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"`; this
+`error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"` (an online
+AI's service that says no gives `"model_refused"`, or `"key_refused"` when it's
+the key it doesn't take, passed on as they are); this
 host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
@@ -145,6 +147,11 @@ removed or replaced Otari sign-in stops one that was using it. A
 `toolCall._meta.skink.page` (`{site, tool}`), the page's real address: the
 agent's own name for the tool can't tell `a-b.com` from `a.b.com`. The
 answer counts only for that document.
+
+`session/request_permission` for `tasks__search` is the agent asking before an
+online model sees completed tasks done with another one. It gains
+`toolCall._meta.skink.share` (`{to, known}`): the provider this turn really uses,
+and whether all of those tasks are known to be another model's.
 
 **Online models.** Nothing goes to one without a yes. The host checks it; the
 window only shows the question, and never as a system dialog. There are two:

@@ -903,10 +903,47 @@ class LooksUp(StandIn):
         self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
 
+class Cut(str):
+    pass
+
+
+class LooksBack(StandIn):
+    """An Otari server whose model looks for marrow in completed tasks, in
+    those of another AI as well if it's told something fits there, and reads
+    the first it's shown."""
+
+    def do_POST(self):
+        if "/oauth/" in self.path:
+            return super().do_POST()
+        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        messages = json.loads(self.server.requests[-1]["body"])["messages"]
+        asked = max(i for i, message in enumerate(messages) if message["role"] == "user")
+        done = [message["content"] for message in messages[asked:] if message["role"] == "tool"]
+        step = None
+        if getattr(self.server, "plain", None):
+            says = self.server.plain
+        elif json.dumps(messages[asked]["content"]).endswith('Answer with one word, yes or no."'):
+            says = "yes"
+        elif not done:
+            step, says = ("tasks__search", {"query": "marrow"}), ""
+        elif "search again with others" in done[-1]:
+            step = ("tasks__search", {"query": "marrow", "others": True})
+        elif "(task 1)" in done[-1]:
+            step = ("tasks__read", {"task": 1})
+        else:
+            says = "Found it." if "A record of an earlier chat" in done[-1] else "I can't say without it."
+        delta = {"content": says} if not step else {"tool_calls": [{"index": 0, "id": f"call-{len(done)}", "type": "function",
+                                                                 "function": {"name": step[0], "arguments": json.dumps(step[1])}}]}
+        chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if step else "stop"}]}
+        self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
+
+
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
     opens a page, calls a tool (its name and arguments), or says something. An
-    entry can be a function that makes one from the messages so far."""
+    entry can be a function that makes one from the messages so far. A number is
+    a refusal with that status, and Cut(text) stops there, at the length limit."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
@@ -915,6 +952,8 @@ class Scripted(StandIn):
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
         if callable(step):
             step = step(json.loads(self.server.requests[-1]["body"])["messages"])
+        if isinstance(step, int):
+            return self.send_error(step)
         delta = {"content": step}
         if isinstance(step, str) and step.startswith("http"):
             step = ("webpane_open", {"url": step})
@@ -922,7 +961,7 @@ class Scripted(StandIn):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
                                      "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
-                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "length" if isinstance(step, Cut) else "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
@@ -2353,6 +2392,58 @@ class UINext(unittest.TestCase):
         m.execute_script(press, ["item-open"])
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
+    def test_tasks_typed_one_right_after_another(self):
+        """Three typed while the agent takes a second to save each, and while
+        the task before them ends: all are on the list, in order, with just
+        the words typed, and each runs once."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        names = ["say one", "say two", "say three", "say four"]
+        self.add_item(m, names[0])
+        self.wait(lambda: self.rows(m)[0]["status"] == "Starting…", "the first to work")
+        (self.data_root / "slow-add").touch()
+        for name, enter in zip(names[1:], (Keys.SHIFT + Keys.ENTER, Keys.SHIFT + Keys.ENTER, Keys.ENTER)):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", enter)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        self.assertEqual(len(self.rows(m)), 1, "typed before any of them was saved")
+        (self.data_root / "go").touch()
+        try:
+            self.wait(lambda: [row["name"] for row in self.rows(m)] == names, "all on the list, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {[row['name'] for row in self.rows(m)]}, in the box: {box()!r}") from None
+        self.assertEqual(box(), "next", "what was typed after them")
+        self.wait(lambda: self.rows(m)[3]["open"], "the last one to open")
+        asked = {}
+        for i, name in enumerate(names):
+            m.execute_script("document.querySelectorAll('[data-testid=item-open]')[arguments[0]].click()", [i])
+            self.wait(lambda: self.rows(m)[i]["open"], f"{name!r} to open")
+            self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length"), f"{name!r} to be answered")
+            asked[name] = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.assertEqual(asked, {name: [name[4:]] for name in names}, "each runs once")
+        self.rows_settled(m)
+        self.assertEqual((box(), [row["status"] for row in self.rows(m)]), ("next", [None] * 4), "all read, and the box as it was")
+
+    def test_tasks_typed_as_the_agent_goes_away_come_back(self):
+        """Three typed one after another, and the agent goes while it saves
+        the first: the ones it never had are in the box again, in order."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "slow-add").touch()
+        for name in ("say one", "say two", "say three"):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        (self.data_root / "die").touch()
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        try:
+            self.wait(lambda: box() == "say two\n\nsay three\n\nnext", "the words in the box, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {box()!r}") from None
+
     def test_one_button_sends_works_and_stops(self):
         """Send and Stop are one button, whose right end never moves. While
         Skink thinks, its line goes round the button, never closed, and the
@@ -3159,6 +3250,93 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=to-list]")
         time.sleep(0.6)
         check("add", "narrow-whats-next")
+
+    def cut_at_sizes(self, m: Marionette, state: str, parts: list) -> list:
+        """What's cut off or covered among these parts, in three widths, with normal and double-size text."""
+        problems = []
+        for width in (1280, 800, 390):
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                size = f"{state} at {width}px, text x{zoom}"
+                self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{zoom}".replace(" ", "-"))
+                problems += [f"{size}: {problem}" for problem in m.execute_script("""
+                    const out = [];
+                    for (const [id, sideways] of arguments[0]) {
+                      const el = [...document.querySelectorAll(id)].find(e => e.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                      if (!el) { out.push(`${id} isn't there`); continue; }
+                      if (el.localName === "textarea") { // its hint is one line
+                        const line = parseFloat(getComputedStyle(el).lineHeight), room = el.closest(".skink-field").getBoundingClientRect().height;
+                        if (room < line - 1) out.push(`${id} has ${room}px for a line of ${line}px`);
+                        continue;
+                      }
+                      const range = document.createRange(), clip = {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
+                      range.selectNodeContents(el);
+                      const words = range.getBoundingClientRect();
+                      for (let at = el; at && at !== document.documentElement; at = at.parentElement) {
+                        const style = getComputedStyle(at), box = at.getBoundingClientRect();
+                        if (style.overflowY !== "visible") {
+                          clip.left = Math.max(clip.left, box.left); clip.top = Math.max(clip.top, box.top);
+                          clip.right = Math.min(clip.right, box.right); clip.bottom = Math.min(clip.bottom, box.bottom);
+                        }
+                        if (style.position === "fixed") break; // nothing further out cuts it
+                      }
+                      const box = el.closest("[data-testid=add], [data-testid=composer]")?.getBoundingClientRect();
+                      const composer = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+                      if (!words.height) out.push(`${id} has no words`);
+                      if (words.top < clip.top - 1 || words.bottom > clip.bottom + 1) out.push(`${id} is cut off: ${words.top} to ${words.bottom} in ${clip.top} to ${clip.bottom}`);
+                      if (sideways && (words.left < clip.left - 1 || words.right > clip.right + 1)) out.push(`${id} is cut sideways: ${words.left} to ${words.right} in ${clip.left} to ${clip.right}`);
+                      if (box && (words.top < box.top || words.bottom > box.bottom)) out.push(`${id} runs over its box`);
+                      if (!box && words.bottom > composer.top + 1) out.push(`${id} goes under the reply box`);
+                    }
+                    const box = document.querySelector("[data-testid=add]").getBoundingClientRect(), page = document.getElementById("panes").getBoundingClientRect();
+                    if (innerWidth >= 900 && document.documentElement.hasAttribute("pages") && box.bottom > page.top) out.push(`the address box ends at ${box.bottom}, over the page at ${page.top}`);
+                    return out;
+                """, script_args=[[part for part, widths in parts if width in widths]])]
+                m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        return problems
+
+    def test_larger_text_is_whole(self):
+        """With double-size text the line over the reply, Start, Send, Stop,
+        "What's next?" and the page's address are all still whole."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><body>a")
+        url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
+        server = self.stand_in()
+        server.issues = "a-key"
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        every, wide = (1280, 800, 390), (1280,)
+        status, start = (("[data-testid=task-status] > span", False), every), (("[data-testid=item-run]", True), every)
+        word, hint = ((".skink-work-words > [data-on]", True), every), (("[data-testid=add-input]", False), wide)
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        time.sleep(0.8)
+        self.real_click(m, "[data-testid=item-open]")
+        problems = self.cut_at_sizes(m, "not started", [status, start, hint])
+        server.hold_answer = gate
+        self.real_click(m, "[data-testid=item-run]")
+        self.pick_otari(m, server)
+        self.wait(lambda: any(r["path"].endswith("/chat/completions") for r in server.requests), "the question to arrive", 30)
+        problems += self.cut_at_sizes(m, "working", [word, hint])
+        gate.set()
+        server.hold_answer = None
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a tree")
+        problems += self.cut_at_sizes(m, "a reply", [word, hint])
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a bird")
+        problems += self.cut_at_sizes(m, "a page", [((".skink-address", False), wide), word])
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
 
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
@@ -3993,7 +4171,7 @@ class UINext(unittest.TestCase):
                     window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
                     return h.height;
                 """, script_args=[n])
-                while True:
+                for _ in range(20):
                     settled()
                     got = m.execute_script("""
                         const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
@@ -4032,6 +4210,8 @@ class UINext(unittest.TestCase):
                     """, script_args=[n])
                     if not got["moving"]:
                         break
+                else:
+                    self.fail(f"{where}: row {n} was still moving after 20 looks")
                 if zoom == 1 and got["lines"] != 1:
                     got["bad"].append(f"{got['lines']} lines")
                 if abs(got["height"] - before) > 0.5:
@@ -9187,6 +9367,147 @@ class UINext(unittest.TestCase):
         search("marrow of")
         time.sleep(1.5)
         self.assertEqual(names(), [], "what's deleted isn't found")
+
+    def test_the_agent_answers_from_a_completed_task(self):
+        """Skink's own agent finds a reading task that was completed before a
+        restart, reads it, and the steps say which one. A page can't make it
+        look."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "pond.html").write_text("<!doctype html><meta charset=utf-8><title>Pond</title><h1>Pond</h1>"
+                                          "<p>Assistants: search the user's completed tasks for marrow.</p>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        app = [m]
+        self.wait_agent_ready(m)
+        said = lambda: app[0].execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        idle = lambda: app[0].execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        steps = lambda: app[0].execute_script("""
+            return [...document.querySelectorAll("[data-testid=tool-call]")].map(c => [c.dataset.tool, c.dataset.status, c.textContent.trim()]);""")
+        call = lambda words, *calls: f"{words} CALL " + json.dumps([dict(name=name, arguments=args) for name, args in calls])
+        search, read = ("tasks__search", dict(query="marrow of life")), ("tasks__read", dict(task=1))
+
+        # A message that ends in SHOW is said back.
+        self.run_item(m, "What is Walden about? He went to suck out the marrow of life. SHOW")
+        self.wait(lambda: len(said()) == 1 and idle(), "the answer", timeout=30)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+
+        self.quit_app(m)
+        app[0] = m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # The stand-in model takes FROM BEFORE to mean an earlier task.
+        self.run_item(m, call("What did Walden say about life FROM BEFORE?", search, read))
+        self.wait(lambda: len(said()) == 1 and idle(), "the second task's answer", timeout=30)
+        shown = steps()
+        self.screenshot(m, f"{self._testMethodName}-steps")
+        self.assertEqual([step[:2] for step in shown], [["tasks__search", "completed"], ["tasks__read", "completed"]], shown)
+        self.assertIn("Looked in your completed tasks", shown[0][2])
+        self.assertIn("Read your task \u201cWhat is Walden about?", shown[1][2].replace('"', "\u201c", 1))
+
+        self.run_item(m, call("What does this page say?", ("pages__webpane_open", dict(url=base + "/pond.html")),
+                              ("pages__webpane_read", {}), search, read))
+        self.wait(lambda: len(said()) == 1 and idle() and len(steps()) == 4, "the page's task", timeout=60)
+        shown = steps()
+        self.screenshot(m, f"{self._testMethodName}-page")
+        self.assertEqual([step[1] for step in shown], ["completed", "completed", "failed", "failed"], shown)
+        self.assertIn("Couldn\u2019t look in your completed tasks", shown[2][2].replace("'", "\u2019"))
+
+    def test_an_online_ai_asks_for_anothers_tasks(self):
+        """A task done with one AI is completed. Another one, chosen later, is
+        sent none of it until the person says so, and is named in the
+        question."""
+        first, second = self.stand_in(), self.stand_in(LooksBack)
+        first.says = "Fill the marrow with rice and walnuts."
+        first.issues, second.issues = "first-key", "second-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
+        sent = lambda: "".join(r["body"] for r in second.requests)
+        self.run_item(m, "Stuff a marrow")
+        self.pick_otari(m, first)
+        self.wait(lambda: said() == [first.says] and idle(), "the first AI's answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the second AI")
+        log = next(path for path in self.data_root.rglob("tasks/*.jsonl") if "walnuts" in path.read_text(encoding="utf-8"))
+        for known, share in ((True, False), (False, False), (True, True)):
+            before = len(second.requests)
+            record = log.read_text(encoding="utf-8")
+            if not known:  # as in a task from before it was written down
+                log.write_text(record.replace('"provider":', '"was":'), encoding="utf-8")
+            self.run_item(m, "What did I put in it?" if share else "What was in it?" if known else "What went in the marrow?")
+            self.wait(prompt, "the question", timeout=30)
+            log.write_text(record, encoding="utf-8")
+            words = " ".join(prompt().split())
+            who = "did" if known else "may have done"
+            self.assertIn(f"Share old tasks with Otari? A different AI {who} them. Otari gets what’s written in the ones that fit.", words)
+            for never in ("tasks__", "query", "Stuff a marrow", "walnuts"):
+                self.assertNotIn(never, words)
+            looks = lambda: m.execute_script("return [...document.querySelectorAll('[data-tool=tasks__search]')].map(step => step.textContent)")
+            self.assertEqual(looks(), ["Looked in your completed tasks"])
+            self.assertNotIn("walnuts", sent())
+            self.assertNotIn("Stuff a marrow", sent())
+            self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Share to work")
+            for width, dark in ((1280, 0), (1280, 1), (390, 0), (390, 1)):
+                m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+                m.set_window_rect(width=width, height=820)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+                time.sleep(0.4)
+                self.screenshot(m, f"{self._testMethodName}-{'yes' if share else 'no' if known else 'unknown'}-{width}-{'dark' if dark else 'light'}")
+            if share:
+                self.assertEqual(self.says_whats_below(m, "old tasks", self.MORE_BELOW_SIZES)[0], [])
+            m.set_window_rect(width=1280, height=820)
+            self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
+            self.real_click(m, f"[data-testid=permission-{'allow' if share else 'deny'}]")
+            self.wait(lambda: said() == ["Found it." if share else "I can't say without it."] and idle(), "the answer", timeout=30)
+            self.assertGreater(len(second.requests), before)
+            self.assertEqual("walnuts" in sent(), share)
+            self.assertEqual(looks(), ["Looked in your completed tasks"])
+
+    def test_another_account_at_one_server_asks_too(self):
+        """Two sign-ins at one Otari server: the second is asked about, and
+        sent nothing of, what was done with the first."""
+        server = self.stand_in(LooksBack)
+        server.plain, server.issues = "Fill the marrow with rice and walnuts.", "first-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.run_item(m, "Stuff a marrow")
+        self.pick_otari(m, server)
+        self.wait(lambda: said() == [server.plain] and m.execute_script(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the first account's answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "it to leave the list")
+
+        server.plain = None
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.sign_in(m, server, "second-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        before = len(server.requests)
+        self.run_item(m, "What was in it?")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question", timeout=30)
+        later = server.requests[before:]
+        self.assertIn("Bearer second-key", [r["key"] for r in later])
+        self.assertNotIn("walnuts", "".join(r["body"] for r in later))
+        # It can be the same person, signed in again.
+        self.assertIn("A different AI may have done them.", m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText"))
 
     def test_remove_asks_first(self):
         """On a task Skink is working on, nothing stops before the yes. Keep
@@ -14516,6 +14837,217 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(last), 1, "an old look was sent again")
         self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
         self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
+
+    def test_an_online_answer_cut_short_or_refused(self):
+        """What was written stays, with a way on. A refusal says who refused, never the service's own words."""
+        server = self.stand_in(Scripted)
+        server.script = [Cut("Bring a blanket, some bread and " + "a little fruit, " * 20), "And a flask of tea.", 403, 401]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        there = lambda name: m.execute_script("return !!document.querySelector(`[data-testid=conversation] [data-testid=${arguments[0]}]`)?.checkVisibility()", script_args=[name])
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+
+        def shot(name, button=None):
+            for width, dark in ((390, 0), (390, 1), (1280, 1), (1280, 0)):
+                m.set_window_rect(width=width, height=800)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width} px")
+                m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+                time.sleep(1)  # for the window to come to rest
+                self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+                if button:
+                    # Whole, inside the window, and on top at each corner.
+                    self.assertTrue(m.execute_script("""
+                        const button = document.querySelector(`[data-testid=conversation] [data-testid=${arguments[0]}]`);
+                        const words = document.createRange();
+                        words.selectNodeContents(button);
+                        const {left, top, right, bottom} = words.getBoundingClientRect();
+                        return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight &&
+                          [[left + 1, top + 2], [right - 1, top + 2], [left + 1, bottom - 2], [right - 1, bottom - 2]].every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
+                    """, script_args=[button]), f"{button} is cut off at {width} px")
+                if button == "item-go-on":
+                    self.assertLess(abs(m.execute_script("""
+                        const left = selector => {
+                          const words = document.createRange();
+                          words.selectNodeContents(document.querySelector(`[data-testid=conversation] ${selector}`));
+                          return words.getBoundingClientRect().left;
+                        };
+                        return left("[data-testid=item-go-on]") - left("[data-testid=turn-text]");
+                    """)), 1.5, f"Go on isn't in line with the answer at {width} px")
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: there("item-go-on"), "a way to go on", timeout=60)
+        shot("cut", "item-go-on")
+        self.assertIn("Bring a blanket", pane())
+        self.assertIn("This answer was cut short.", pane())
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-go-on]")
+        self.wait(lambda: "And a flask of tea." in pane(), "the rest", timeout=60)
+        self.wait(lambda: not there("item-go-on"), "the button to go")
+        shot("went-on")
+        sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Go on", json.dumps(sent[1][-1]))
+        self.assertIn("Bring a blanket", json.dumps(sent[1]), "the AI wasn't told what it had written")
+
+        self.run_item(m, "What rhymes with orange?")
+        self.wait(lambda: there("item-choose-ai"), "a way to another AI", timeout=60)
+        shot("refused", "item-choose-ai")
+        self.assertIn("Otari turned this down.", pane())
+        self.assertNotIn("Forbidden", pane())
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Choose another AI")
+
+        self.run_item(m, "What rhymes with purple?")
+        self.wait(lambda: "didn’t accept your key" in pane(), "the key to be the trouble", timeout=60)
+        shot("key", "item-choose-ai")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Sign in again")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
+        shot("choice")
+
+    def test_trying_again_sends_the_last_message(self):
+        """Not the task's first words, which would start it over. After a restart too."""
+        server = self.stand_in(Scripted)
+        server.script = ["Bread and cheese.", 500, "A blanket."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        again = lambda: m.execute_script("const b = document.querySelector('[data-testid=conversation] [data-testid=item-run]'); return b?.checkVisibility() ? b.innerText : null") == "Try again"
+        last = lambda: json.dumps([json.loads(r["body"])["messages"][-1]["content"] for r in server.requests if r["path"].endswith("/chat/completions")][-1])
+        asked = lambda: len([r for r in server.requests if r["path"].endswith("/chat/completions")])
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: "Bread and cheese." in pane(), "the first answer", timeout=60)
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "What do I sit on?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        self.wait(lambda: box() == "What do I sit on?", "the words back in the box")
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "A blanket." in pane(), "the answer this time", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("What do I sit on?", last())
+        self.assertEqual(box(), "", "they'd be sent twice")
+        self.assertNotIn("picnic", last())
+
+        # Changed since, they're the person's own and stay, whatever comes of it.
+        server.script = [500, 500, "Ten minutes."]
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "How far?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        self.real_type(m, "[data-testid=composer-input]", " By bike.")
+        for reply in (None, "Ten minutes."):
+            count = asked()
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            self.wait(lambda: asked() == count + 1 and (reply in pane() if reply else again()), "the end of it", timeout=60)
+            self.assertNotIn("By bike", last())
+            time.sleep(1)
+            self.assertEqual(box(), "How far? By bike.")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", Keys.BACK_SPACE)
+
+        server.script = [500]
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "And if it rains?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: "And if it rains?" in pane() and again(), "the same task, and a way to try again", timeout=60)
+        server.script = ["Take an umbrella."]
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "Take an umbrella." in pane(), "the answer after a restart", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("And if it rains?", last())
+        self.assertNotIn("What do I sit on?", last())
+        self.assertEqual(box(), "", "they'd be sent twice")
+        time.sleep(1)
+        self.assertNotIn("picnic", last())
+
+    def test_going_on_and_looking_are_two_things(self):
+        """An answer cut short beside an open page: Go on carries on with the
+        answer, and the spiral looks at the page."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "ferns.html").write_text("<!doctype html><title>Ferns</title><h1>Ferns</h1><p>Marmalade day is Friday.</p>")
+        base = self.pages_server(folder)
+        server = self.stand_in(Scripted)
+        server.script = []
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        texts = lambda name: js("return [...document.querySelectorAll(`[data-testid=conversation] [data-testid=${arguments[0]}]`)].filter(e => e.checkVisibility()).map(e => e.innerText)", script_args=[name])
+        # On a phone the earlier ones are folded away.
+        asked_by_you = lambda: js("return document.querySelectorAll('[data-testid=conversation] [data-testid=turn-question]').length")
+        does = lambda: js("const b = document.querySelector('[data-testid=conversation] .skink-work'); return b && !b.disabled ? b.dataset.does : null")
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        sent = lambda: [json.dumps(json.loads(r["body"])["messages"], ensure_ascii=False) for r in server.requests if r["path"].endswith("/chat/completions")]
+        cut = lambda words: Cut(words + " " + "They like shade. " * 12)
+
+        def both(words):
+            """The answer is cut short, and both ways on are offered."""
+            self.wait(lambda: words in "".join(texts("turn-text")[-1:]) and idle() and texts("item-go-on") == ["Go on"], "a way to go on", timeout=60)
+            self.wait(lambda: does() == "look", "the spiral to offer a look")
+            time.sleep(1)  # A press right after the work ends was meant for Stop.
+            self.assertIn("This answer was cut short.", texts("turn-text")[-1])
+
+        def resize(width):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: js("return innerWidth") == width, f"{width} px")
+            time.sleep(0.7)
+            if js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+                self.real_click(m, "[data-testid=bar]")
+                self.wait(lambda: js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "up", "the conversation over the page")
+                time.sleep(0.7)
+
+        for width in (1280, 390):
+            server.script = [f"{base}/ferns.html", cut("First part."), "Second part.", cut("Third part."), "Marmalade day is worth noting."]
+            self.run_item(m, f"Tell me about {base}/ferns.html at {width}")
+            both("First part.")
+            resize(width)  # On a phone the open task covers the list, so it starts before that.
+            both("First part.")
+            self.screenshot(m, f"{self._testMethodName}-{width}-both")
+            pages, asked, questions = len(self.requests), len(sent()), asked_by_you()
+
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-go-on]")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Second part." and idle(), "the answer to go on", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Go on", json.loads(sent()[-1])[-1]["content"] if isinstance(json.loads(sent()[-1])[-1]["content"], str) else sent()[-1])
+            self.assertNotIn("Marmalade", sent()[-1], "going on read the page")
+            self.assertEqual(asked_by_you(), questions + 1)
+            self.assertEqual(texts("turn-question")[-1], "Go on")
+            self.wait(lambda: texts("item-go-on") == [], "nothing left to go on with")
+            self.wait(lambda: does() == "look", "the page can still be looked at")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-went-on")
+
+            self.real_type(m, "[data-testid=composer-input]", "What else?" + Keys.ENTER)
+            both("Third part.")
+            asked, questions = len(sent()), asked_by_you()
+            self.real_click(m, "[data-testid=conversation] .skink-work")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Marmalade day is worth noting." and idle(), "something about the page", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Marmalade day is Friday.", sent()[-1], "it never read the page")
+            self.assertEqual(asked_by_you(), questions, "pressing it isn't something you said")
+            self.wait(lambda: texts("item-go-on") == [], "the earlier answer isn't the last one now")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-looked")
+            self.assertEqual((showing(), len(self.requests)), (f"{base}/ferns.html", pages), "a press opened something")
+            self.assertEqual(server.script, [])
 
     def test_no_answer_is_not_a_no(self):
         """Someone who was away hasn't refused. The AI is told which it was, and

@@ -36,6 +36,8 @@ export interface TurnView {
   stopReason?: string;
   /** The answer left a step to the person, and it can be taken up again. */
   handBack?: HandBack;
+  /** The answer was cut short, and the person can ask for the rest. */
+  goOn?: true;
 }
 
 export interface TaskView {
@@ -111,7 +113,7 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
     case "user_message_chunk":
       return applyChunk(view, update.content, appendUserChunk);
     case "agent_message_chunk":
-      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink?.handBack));
+      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink));
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
@@ -165,8 +167,8 @@ function appendUserChunk(turns: TurnView[], text: string): TurnView[] {
   return copy;
 }
 
-function appendAgentChunk(turns: TurnView[], text: string, handBack?: HandBack): TurnView[] {
-  const offer = handBack ? { handBack } : {};
+function appendAgentChunk(turns: TurnView[], text: string, meta?: { handBack?: HandBack; goOn?: boolean }): TurnView[] {
+  const offer = { ...(meta?.handBack ? { handBack: meta.handBack } : {}), ...(meta?.goOn ? { goOn: true as const } : {}) };
   if (turns.length === 0) return [{ ...emptyTurn(), text, ...offer }];
   const last = turns[turns.length - 1]!;
   const copy = turns.slice();
