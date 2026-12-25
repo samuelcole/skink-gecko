@@ -1760,7 +1760,7 @@ export function connect(window) {
       page = await window.skinkPaneHost.open(url, { window: true });
       // A sign-in page is never where a task was, so it isn't kept as that.
       window.skinkPaneHost.hold(page);
-      job.progress("Sign in to Otari beside this");
+      job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
     // The sign-in for this server, or one from before Otari's API moved here.
