@@ -292,6 +292,15 @@ test("the names the AI is given can be sent back as they are", () => {
   assert.ok(choice(odd, "C\u00f4te d'Ivoire", nothingPrivate).list, "a plain apostrophe is the same name");
 });
 
+test("a yes to an arrow or a choice ends when the list becomes a card's", () => {
+  const month = { ...plain, role: "combobox", name: "Expiry month" };
+  for (const step of [{ do: "press", key: "ArrowDown" }, { do: "choose", option: "05" }]) {
+    assert.equal(refusal(step, month, true), "");
+    assert.ok(!same({ ...month, option: "05", list: "1", secret: true }, { ...month, option: "05", list: "1" }, step), "it isn't what was agreed to");
+    assert.equal(refusal(step, { ...month, secret: true }, true), "private");
+  }
+});
+
 test("two entries that would look the same in the question are the same name", () => {
   const start = "x".repeat(130);
   assert.equal(choice(live(listOf(["None"], [start + " a"], [start + " b"])), start + " a", nothingPrivate).reason, "same_name");
