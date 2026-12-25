@@ -6243,6 +6243,144 @@ class UINext(unittest.TestCase):
         self.assertEqual(data["reason"], "not_sent")
         return data["message"]
 
+    PHONE_SITE, PHONE_ADDRESS = "https://site.example", "computer.example"
+
+    def phone_ask(self, port, path, body=None, token=None, raw=None, **headers):
+        """One request as a phone's page makes it, or exactly the bytes in
+        `raw`. Returns its status and what it said, or None if nothing
+        answers."""
+        if raw is None:
+            said = json.dumps(body or {})
+            lines = {"Host": self.PHONE_ADDRESS, "Origin": self.PHONE_SITE, "Content-Type": "application/json",
+                     "Content-Length": len(said.encode()), **({"Authorization": "Bearer " + token} if token else {}), **headers}
+            raw = f"POST {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in lines.items() if v is not None) + "\r\n" + said
+        try:
+            link = socket.create_connection(("127.0.0.1", port), timeout=10)
+        except ConnectionRefusedError:
+            return None
+        with link:
+            link.sendall(raw.encode())
+            answer = b""
+            while more := link.recv(65536):
+                answer += more
+        head, _, said = answer.partition(b"\r\n\r\n")
+        return int(head.split()[1]), json.loads(said or b"{}")
+
+    def phone_visit(self, m, port, phone, key):
+        """Comes in with the phone's key. Returns open()'s answer."""
+        nonce = self.phone_ask(port, "/nonce")[1]["nonce"]
+        signature = m.execute_async_script("""
+            const [key, words, done] = arguments;
+            (async () => {
+              const mine = await crypto.subtle.importKey("jwk", key, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+              const signed = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, mine, new TextEncoder().encode(words));
+              done(ChromeUtils.base64URLEncode(signed, { pad: false }));
+            })().catch(error => done("failed: " + error));""",
+            ["\n".join(["skink door 1", self.PHONE_SITE, self.PHONE_ADDRESS, phone, nonce])] and
+            [key, "\n".join(["skink door 1", self.PHONE_SITE, self.PHONE_ADDRESS, phone, nonce])])
+        return self.phone_ask(port, "/open", dict(phone=phone, nonce=nonce, signature=signature))
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_paired_phone(self):
+        """No port is open until a phone is being added, and none after the
+        last one is removed. A paired phone reads the list and writes to a
+        task; nobody else gets anything, whatever they send."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={
+            "skink.phone.enabled": True, "skink.phone.site": self.PHONE_SITE,
+            "skink.phone.address": self.PHONE_ADDRESS, "skink.phone.port": port})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        self.run_item(m, "Water the fern")
+        self.wait(idle, "the first answer", timeout=30)
+        self.assertIsNone(self.phone_ask(port, "/nonce"), "a port was open before a phone was added")
+
+        self.open_settings(m)
+        shown = lambda what: m.execute_script("return !!document.querySelector(`[data-testid=${arguments[0]}]`)", [what])
+        self.wait(lambda: shown("phone-add"), "Add a phone")
+        self.real_click(m, "[data-testid=phone-add]")
+        self.wait(lambda: shown("phone-code"), "the picture")
+        self.screenshot(m, self._testMethodName + "-code")
+        listening = subprocess.run(["lsof", "-nP", "-a", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True).stdout
+        self.assertEqual([line for line in listening.splitlines() if line.startswith("n")], [f"n127.0.0.1:{port}"])
+
+        # Closing the page ends the code, and the port with it.
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(lambda: self.phone_ask(port, "/nonce") is None, "the port to close with the page")
+        self.open_settings(m)
+        self.wait(lambda: shown("phone-add"), "Add a phone again")
+        self.real_click(m, "[data-testid=phone-add]")
+        self.wait(lambda: shown("phone-code"), "another picture")
+
+        # Everyone else is refused, in the same words.
+        no = (403, {"error": "refused"})
+        for path, headers in (("/nonce", {"Origin": "https://other.example"}), ("/nonce", {"Origin": None}),
+                              ("/nonce", {"Host": f"127.0.0.1:{port}"}), ("/say", {}), ("/pair", {}), ("/open", {}), ("/", {}),
+                              ("/say", {"Authorization": "Bearer " + "x" * 43}), ("/nonce", {"Content-Type": "text/plain"})):
+            self.assertEqual(self.phone_ask(port, path, **headers), no, (path, headers))
+        first = f"POST /nonce HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nContent-Type: application/json\r\n"
+        for odd in ("nonsense\r\n\r\n", first + "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+                    first + "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}", first + "Origin: https://other.example\r\n\r\n",
+                    first + "Content-Length: 999999\r\n\r\n", first + " folded: x\r\n\r\n", "POST /nonce HTTP/1.1\r\n" + "x: y\r\n" * 4000 + "\r\n"):
+            self.assertEqual(self.phone_ask(port, "", raw=odd), (400, {"error": "refused"}), odd[:80])
+
+        # The code is in the picture. This reads it from where the picture is made.
+        link = m.execute_script("return ChromeUtils.importESModule('resource:///actors/SkinkPhone.sys.mjs').SkinkPhone.address()")
+        self.assertTrue(link.startswith(f"{self.PHONE_SITE}/phone#{self.PHONE_ADDRESS}/"), link)
+        code = link.rsplit("/", 1)[1]
+        key, public = m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            (async () => {
+              const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+              done([await crypto.subtle.exportKey("jwk", pair.privateKey),
+                ChromeUtils.base64URLEncode(await crypto.subtle.exportKey("raw", pair.publicKey), { pad: false })]);
+            })().catch(error => done([String(error), ""]));""")
+        self.assertEqual(self.phone_ask(port, "/pair", dict(code="AAAA-AAAA", key=public, name="x")), no)
+        status, paired = self.phone_ask(port, "/pair", dict(code=code, key=public, name="Test phone"))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.phone_ask(port, "/pair", dict(code=code, key=public, name="x")), no, "a code worked twice")
+        self.wait(lambda: "Test phone" in m.execute_script("return document.querySelector('[data-testid=settings-phones]').textContent"), "the phone in Settings")
+        self.assertFalse(shown("phone-code"), "a used code is still on show")
+
+        status, visit = self.phone_visit(m, port, paired["phone"], key)
+        self.assertEqual(status, 200)
+        token = visit["token"]
+        self.wait(lambda: "Connected now" in m.execute_script("return document.querySelector('[data-testid=settings-phones]').textContent"), "that it's connected")
+        self.screenshot(m, self._testMethodName + "-paired")
+        lines = self.enterContext(socket.create_connection(("127.0.0.1", port), timeout=30))
+        lines.sendall(f"GET /lines HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nAuthorization: Bearer {token}\r\n\r\n".encode())
+        heard = self.enterContext(lines.makefile("r", encoding="utf-8"))
+        serial = iter(range(1, 1000))
+
+        def call(method, **params):
+            mine = f"phone-{next(serial)}"
+            self.assertEqual(self.phone_ask(port, "/say", dict(jsonrpc="2.0", id=mine, method=method, params=params), token)[0], 202)
+            for line in heard:
+                if line.startswith("{") and (reply := json.loads(line)).get("id") == mine:
+                    return reply
+            self.fail("the phone was shut out")
+
+        (item,) = call("skink/items")["result"]["items"]
+        self.assertEqual(item["text"], "Water the fern")
+        loaded = call("session/load", sessionId=item["sessionId"])
+        self.assertIn("result", loaded)
+        self.assertNotIn(str(self.root), json.dumps(loaded), "a phone was told where Skink keeps its files")
+        self.assertIn("error", call("skink/items", action="remove", id=item["identifier"]))
+        self.real_click(m, "[data-testid=settings-done]")
+        self.assertIn("result", call("session/prompt", sessionId=item["sessionId"], prompt=[dict(type="text", text="From my phone")]))
+        self.wait(lambda: m.execute_script("return document.body?.textContent.includes('From my phone') ?? document.documentElement.textContent.includes('From my phone')") and idle(), "the words to show here", timeout=30)
+
+        # Out at once, and with it the port.
+        self.open_settings(m)
+        self.wait(lambda: shown("settings-phone"), "the phone's Remove")
+        self.real_click(m, "[data-testid=settings-phone] button")
+        self.assertEqual(heard.read(), "\n" * 0 if False else "", "something was still said to it")
+        self.wait(lambda: self.phone_ask(port, "/nonce") is None, "the port to close with the last phone")
+        self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.phone.paired')"), "[]")
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_words_from_another_client(self):
         """What's typed in another client of the agent goes the way of a message

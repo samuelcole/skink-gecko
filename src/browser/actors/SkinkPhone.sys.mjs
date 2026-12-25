@@ -232,6 +232,7 @@ let door = null;
 let server = null;
 let watch = null;
 let shown = null; // the picture of the code on show: { size, path, until }
+let address = ""; // what the picture says
 const connections = new Set();
 const told = new Set();
 const tell = () => told.forEach(listener => listener());
@@ -326,7 +327,8 @@ export const SkinkPhone = {
     }
     const { qrcode } = ChromeUtils.importESModule("moz-src:///third_party/js/qrcode/qrcode.mjs", { global: "current" });
     const picture = qrcode(0, "M");
-    picture.addData(`${text("site")}/phone#${text("address")}/${code}`);
+    address = `${text("site")}/phone#${text("address")}/${code}`;
+    picture.addData(address);
     picture.make();
     const size = picture.getModuleCount();
     let path = "";
@@ -349,6 +351,9 @@ export const SkinkPhone = {
     await done;
     return this.state();
   },
+
+  /** What the picture on show says, for checks. */
+  address: () => (door?.codeOn() ? address : ""),
 
   /** Calls `listener` when a phone was added or has come. Returns how to stop that. */
   watch(listener) {
