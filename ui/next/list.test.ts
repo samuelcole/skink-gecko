@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
-import { itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
+import { NO_MODEL, itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -890,6 +890,23 @@ test("with no model, starting tasks asks once, and they run in order once there 
   void list.run("i1", "more");
   await settle();
   assert.equal(answers.length, 1, "it isn't asked again");
+});
+
+test("why setting up an AI failed goes once another is being set up, and nothing else does", async () => {
+  const { list, answers } = withoutModel([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  answers[0]!("The download broke off.");
+  await settle();
+  void list.run("i2");
+  await settle();
+  answers[1]!(false);
+  await settle();
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "The download broke off.", i2: NO_MODEL });
+  list.settingUp();
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: NO_MODEL, i2: NO_MODEL });
 });
 
 test("a task started while the model loads is held, and asked about, if there turns out to be none", async () => {
