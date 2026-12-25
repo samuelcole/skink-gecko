@@ -1,0 +1,106 @@
+// The local service between the agent and ChatGPT, with Firefox's own parts
+// stood in for. The agent has more than one request open at a time: it asks
+// about remembering one message while the next is being answered.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+let handler;
+class HttpServer {
+  identity = { primaryPort: 4100 };
+  registerPathHandler(_path, handle) { handler = handle; }
+  start() {}
+  stop() {}
+}
+globalThis.ChromeUtils = {
+  importESModule: () => ({ HttpServer, setTimeout, clearTimeout }),
+  base64URLEncode: bytes => Buffer.from(bytes).toString("base64url"),
+};
+globalThis.Ci = {};
+globalThis.Cc = {
+  "@mozilla.org/binaryinputstream;1": { createInstance: () => ({
+    setInputStream(stream) { this.bytes = stream; },
+    available() { return this.bytes.length; },
+    readByteArray() { return [...this.bytes]; },
+  }) },
+  "@mozilla.org/binaryoutputstream;1": { createInstance: () => ({
+    setOutputStream(stream) { this.out = stream; },
+    writeByteArray(bytes) {
+      if (this.out.gone) throw new Error("The agent closed it");
+      this.out.push(Buffer.from(bytes).toString());
+    },
+  }) },
+};
+const { serveResponses } = await import("./services/responses.js");
+
+/** ChatGPT answers each request only when the test says so. */
+function service() {
+  const sent = [];
+  const made = serveResponses({ id: "one", model: "usual" }, async (body, signal) => {
+    const one = { signal, over: false };
+    const upstream = new ReadableStream({
+      start(controller) {
+        one.say = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        signal.addEventListener("abort", () => controller.error(signal.reason));
+      },
+      cancel() { one.over = true; },
+    });
+    sent.push(one);
+    return new Response(upstream);
+  });
+  const ask = () => {
+    const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + made.gateway.key };
+    const out = [], answer = { status: 200, out };
+    answer.finished = new Promise(finish => handler(
+      { method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
+        bodyInputStream: new TextEncoder().encode(JSON.stringify({ messages: [{ role: "user", content: "hi" }] })) },
+      { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out }));
+    return answer;
+  };
+  return { made, sent, ask };
+}
+const aborted = sent => sent.map(({ signal }) => signal.aborted);
+const done = one => {
+  one.say({ type: "response.output_text.delta", delta: "An orchid." });
+  one.say({ type: "response.completed", response: { output: [] } });
+};
+
+test("a second request leaves the answer before it alone", async () => {
+  const { sent, ask } = service();
+  const answer = ask(), judging = ask();
+  assert.deepEqual(aborted(sent), [false, false]);
+  for (const [one, reply] of [[sent[1], judging], [sent[0], answer]]) {
+    done(one);
+    await reply.finished;
+    assert.match(reply.out.join(""), /An orchid\..*\[DONE\]/s);
+    assert.doesNotMatch(reply.out.join(""), /unavailable/);
+  }
+});
+
+test("Stop, which closes the agent's side of one, ends only that one", async () => {
+  const { sent, ask } = service();
+  const answer = ask(), judging = ask();
+  answer.out.gone = true;
+  sent[0].say({ type: "response.output_text.delta", delta: "An" });
+  await answer.finished;
+  assert.deepEqual([sent[0].over, sent[1].over, ...aborted(sent)], [true, false, false, false]);
+  done(sent[1]);
+  await judging.finished;
+  assert.match(judging.out.join(""), /\[DONE\]/);
+});
+
+for (const how of ["cancel", "close"])
+  test(`${how}() ends every request, and no finished one`, async () => {
+    const { made, sent, ask } = service();
+    const before = ask();
+    done(sent[0]);
+    await before.finished;
+    const open = [ask(), ask(), ask()];
+    made[how]();
+    assert.deepEqual(aborted(sent), [false, true, true, true]);
+    await Promise.all(open.map(({ finished }) => finished));
+    // close() is for good: signed out, another account, or the agent stopped.
+    const after = ask();
+    assert.equal(after.status, how === "close" ? 403 : 200);
+    assert.equal(sent.length, how === "close" ? 4 : 5);
+  });

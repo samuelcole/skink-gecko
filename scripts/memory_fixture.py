@@ -12,7 +12,18 @@ memories = json.loads(store.read_text()) if store.exists() else []
 map_store = store.with_name("fixture-maps.json")
 maps = {} if Path(__file__).with_name("maps").exists() else None
 MAP_TOOLS = ("map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete")
-for line in sys.stdin:
+later = []  # what came while an AI was being asked
+
+
+def lines():
+    while True:
+        line = later.pop(0) if later else sys.stdin.readline()
+        if not line:
+            return
+        yield line
+
+
+for line in lines():
     message = json.loads(line)
     if "id" not in message:
         continue
@@ -46,7 +57,8 @@ for line in sys.stdin:
                 print(json.dumps({"jsonrpc": "2.0", "id": "sample", "method": "sampling/createMessage",
                                   "params": {"messages": [{"role": "user", "content": prompt}],
                                              "maxTokens": 32}}), flush=True)
-                answer = json.loads(next(sys.stdin))
+                while (answer := json.loads(sys.stdin.readline())).get("id") != "sample":
+                    later.append(json.dumps(answer))
                 assert "marigold" in answer["result"]["content"]["text"].lower()
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
             memories.append({"content": params["arguments"]["content"], "provenance": provenance})

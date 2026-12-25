@@ -65,7 +65,11 @@ export function serveResponses(account, send) {
   const {HttpServer} = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
   const server = new HttpServer();
   const key = randomBytes(32).toString("base64url");
-  let active, closed = false;
+  // One a request, while it's open. The agent can have several: it may ask about
+  // remembering one message while the next is being answered.
+  const open = new Set();
+  const end = () => { for (const controller of open) controller.abort(); };
+  let closed = false;
   const path = "/" + account.id;
   server.registerPathHandler(path + "/chat/completions", (req, res) => {
     if (closed || req.method !== "POST" || req.hasHeader("Origin") ||
@@ -78,8 +82,7 @@ export function serveResponses(account, send) {
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
     const controller = new AbortController();
-    active?.abort();
-    active = controller;
+    open.add(controller);
     res.processAsync();
     res.setHeader("Content-Type", "text/event-stream", false);
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
@@ -89,7 +92,7 @@ export function serveResponses(account, send) {
     send(input(payload, account.model), signal).then(response => stream(response, write))
       .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
       .finally(() => {
-        if (active === controller) active = null;
+        open.delete(controller);
         res.finish();
       }).catch(() => {});
   });
@@ -103,10 +106,10 @@ export function serveResponses(account, send) {
   return {
     port, label: account.label, modelName: account.modelName,
     gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
-    cancel() { active?.abort(); },
+    cancel: end,
     close() {
       closed = true;
-      active?.abort();
+      end();
       server.stop(() => {});
     },
   };

@@ -12668,6 +12668,86 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(self.chats(server)), 1)
         self.assertIn("Name a flower", self.chats(server)[0]["body"])
 
+    def chatgpt_while_memory_starts(self):
+        """Signed in to a stand-in ChatGPT, with one task done and memory still
+        starting. Once it has started, it asks ChatGPT about that task. ChatGPT
+        answers that, and a message with "hold", only when the check says so."""
+        m = self.run_app(ui_next=True, memory="slow stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        next(self.data_root.rglob("python3.12")).with_name("sample").touch()
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            window.held = [];
+            ChatGPT.fetch = (url, options) => {
+                const words = String(url).endsWith("/responses") ? JSON.stringify(JSON.parse(options.body).input.at(-1)) : "";
+                if (!/hold|marigold/.test(words)) return real(url, options);
+                const one = {words, aborted: false, closed: false};
+                const body = new ReadableStream({
+                    start(controller) {
+                        one.say = (...events) => { for (const event of events) controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify(event) + "\\n\\n")); };
+                        options.signal.addEventListener("abort", () => { one.aborted = true; controller.error(new Error("Stopped")); });
+                    },
+                    cancel() { one.closed = true; },
+                });
+                held.push(one);
+                return Promise.resolve(new Response(body));
+            };
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.add_item(m, "I like birch spoons.")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: any("An orchid." in chats.read_text() for chats in self.data_root.rglob("chats.json")), "the first task to be done", timeout=30)
+        self.run_item(m, "Name a flower, and hold on.")
+        self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
+        self.assertEqual(self.held(m, "marigold"), [], "memory is still starting")
+        self.wait(lambda: self.held(m, "marigold"), "memory to ask about the first task", timeout=60)
+        return m
+
+    def held(self, m, words) -> list:
+        """What the stand-in ChatGPT keeps open that has these words."""
+        return m.execute_script("return held.filter(one => one.words.includes(arguments[0])).map(({aborted, closed}) => ({aborted, closed}))", script_args=[words])
+
+    def let_chatgpt_say(self, m, words, text, ends=True) -> None:
+        m.execute_script("""
+            held.findLast(one => one.words.includes(arguments[0])).say({type: "response.output_text.delta", delta: arguments[1]},
+                ...arguments[2] ? [{type: "response.completed", response: {output: []}}] : []);
+        """, script_args=[words, text, ends])
+
+    CONVERSATION = "return document.getElementById('conversation-root').innerText"
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_remembering_leaves_a_chatgpt_answer_alone(self):
+        """Skink asks ChatGPT what to remember of one message while it answers
+        the next. Neither ends the other, Stop ends only the answer, and signing
+        out ends what's left."""
+        m = self.chatgpt_while_memory_starts()
+        time.sleep(1)
+        there = {"aborted": False, "closed": False}
+        self.assertEqual((self.held(m, "hold on"), self.held(m, "marigold")), ([there], [there]))
+        self.let_chatgpt_say(m, "hold on", "An orchid.")
+        self.wait(lambda: "An orchid." in m.execute_script(self.CONVERSATION), "the answer")
+        self.assertNotIn("Try again", m.execute_script(self.CONVERSATION))
+
+        # It waits for memory for eight seconds at most.
+        self.run_item(m, "Name a tree, and hold it.")
+        self.wait(lambda: self.held(m, "hold it"), "ChatGPT to get the next message", timeout=30)
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
+        self.wait(lambda: "Try again" in m.execute_script(self.CONVERSATION), "it to stop")
+        for _ in range(3):  # what it still says goes nowhere
+            self.let_chatgpt_say(m, "hold it", "An oak.", ends=False)
+            time.sleep(0.3)
+            if self.held(m, "hold it")[0]["closed"]:
+                break
+        self.assertEqual((self.held(m, "hold it")[0]["closed"], self.held(m, "marigold")), (True, [there]))
+
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: self.held(m, "marigold")[0]["aborted"], "signing out to end it", timeout=30)
+
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
