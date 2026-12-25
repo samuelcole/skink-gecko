@@ -897,10 +897,15 @@ class LooksUp(StandIn):
         self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
 
+class Cut(str):
+    pass
+
+
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
     opens a page, calls a tool (its name and arguments), or says something. An
-    entry can be a function that makes one from the messages so far."""
+    entry can be a function that makes one from the messages so far. A number is
+    a refusal with that status, and Cut(text) stops there, at the length limit."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
@@ -909,6 +914,8 @@ class Scripted(StandIn):
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
         if callable(step):
             step = step(json.loads(self.server.requests[-1]["body"])["messages"])
+        if isinstance(step, int):
+            return self.send_error(step)
         delta = {"content": step}
         if isinstance(step, str) and step.startswith("http"):
             step = ("webpane_open", {"url": step})
@@ -916,7 +923,7 @@ class Scripted(StandIn):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
                                      "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
-                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "length" if isinstance(step, Cut) else "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
@@ -13736,6 +13743,48 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(last), 1, "an old look was sent again")
         self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
         self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
+
+    def test_an_online_answer_cut_short_or_refused(self):
+        """What was written stays, with a way on. A refusal says who refused, never the service's own words."""
+        server = self.stand_in(Scripted)
+        server.script = [Cut("Bring a blanket, some bread and " + "a little fruit, " * 20), "And a flask of tea.", 403, 401]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        there = lambda name: m.execute_script("return !!document.querySelector(`[data-testid=${arguments[0]}]`)?.checkVisibility()", script_args=[name])
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? document.body?.innerText ?? document.documentElement.innerText")
+        shot = lambda name: self.screenshot(m, f"{self._testMethodName}-{name}")
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: there("item-go-on"), "a way to go on", timeout=60)
+        shot("cut")
+        self.assertIn("Bring a blanket", pane())
+        self.assertIn("This answer was cut short.", pane())
+        self.real_click(m, "[data-testid=item-go-on]")
+        self.wait(lambda: "And a flask of tea." in pane(), "the rest", timeout=60)
+        self.wait(lambda: not there("item-go-on"), "the button to go")
+        shot("went-on")
+        sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Go on", json.dumps(sent[1][-1]))
+        self.assertIn("Bring a blanket", json.dumps(sent[1]), "the AI wasn't told what it had written")
+
+        self.run_item(m, "What rhymes with orange?")
+        self.wait(lambda: there("item-choose-ai"), "a way to another AI", timeout=60)
+        shot("refused")
+        self.assertIn("Otari turned this down.", pane())
+        self.assertNotIn("Forbidden", pane())
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=item-choose-ai]').innerText"), "Choose another AI")
+
+        self.run_item(m, "What rhymes with purple?")
+        self.wait(lambda: "didn’t accept your key" in pane(), "the key to be the trouble", timeout=60)
+        shot("key")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=item-choose-ai]').innerText"), "Sign in again")
+        self.real_click(m, "[data-testid=item-choose-ai]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
+        shot("choice")
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
