@@ -827,7 +827,7 @@ export function connect(window) {
     const history = browser?.browsingContext?.sessionHistory;
     const { index, here, reason } = backTo(pane?.opened, history);
     if (reason) return none(reason);
-    const { fromId, ref, facts } = pane.opened;
+    const { fromId, key, facts } = pane.opened;
     if (!here) {
       const busy = inUse(session);
       if (busy) return busy;
@@ -845,7 +845,7 @@ export function connect(window) {
     const look = await outlinePage(session, args, signal, online);
     if (look.isError) return look;
     const list = webDocument(browser);
-    const items = list && await askPage(list.global, "Skink:AroundPressed", { ref, facts }, signal);
+    const items = list && await askPage(list.global, "Skink:AroundPressed", { key, facts }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (!items) return none("gone");
     return items.length > 1 ? { ...look, structuredContent: { ...look.structuredContent, items } } : none("nolist");
@@ -889,12 +889,17 @@ export function connect(window) {
     const history = pane.browser.browsingContext?.sessionHistory;
     const fromId = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
     const fromTitle = pageTitle(pane.browser), fromUri = shown.uri;
-    const row = await askPage(shown.global, "Skink:RowOf", actions[0].ref, signal);
+    const key = Services.uuid.generateUUID().toString();
+    const row = await askPage(shown.global, "Skink:RowOf", { ref: actions[0].ref, key }, signal);
+    // Stopped, or taken by the person, while that was asked.
+    if (signal.aborted || (turn?.session === session && turn.stopping)) return { text: "Stopped", isError: true };
+    const takenSince = inUse(session, origin);
+    if (takenSince) return takenSince;
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
     pane.pressed = { at: Date.now(), loading };
     // A page that opens at once can take the answer with it.
     if (done ? done.ok === true : !signal.aborted) {
-      const list = row && fromId !== undefined ? { fromId, toId: fromId, ref: actions[0].ref, title: fromTitle, uri: fromUri, facts: pressFacts(expect), ...row } : null;
+      const list = row && fromId !== undefined ? { fromId, toId: fromId, key, title: fromTitle, uri: fromUri, facts: pressFacts(expect), ...row } : null;
       pane.lastPress = { at: Date.now(), fromId, list };
       pane.opened = listFrom(pane.opened, list, history);
       settleLastPress(pane); // it may have come already

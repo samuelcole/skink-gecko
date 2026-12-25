@@ -10203,7 +10203,7 @@ class UINext(unittest.TestCase):
         send("MOVE ON please. CALL []")
         answer()
         self.wait(lambda: at() == "/noise.wav", "the recording")
-        says("the last one in the list", "/orders")
+        says("That was the last one in the list.", "/orders")
 
         # The person went on to another page by themselves: nothing goes back.
         press("View", 0)

@@ -41,7 +41,7 @@ export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
-  // What steps pressed in this document, by ref, to find it and the items
+  // What steps pressed in this document, by the window's key, to find it and the items
   // around it later. Weak, so that none is kept once the page lets go of it.
   #inLists = new Map();
 
@@ -322,19 +322,19 @@ export class SkinkPageChild extends JSWindowActorChild {
       // Before a press: which item of a list it's in, or null. Asked first,
       // since a page that opens takes the answer to the press with it.
       case "Skink:RowOf": {
-        const el = this.#outlined.get(data);
+        const el = this.#outlined.get(data.ref);
         if (!el?.isConnected) return null;
         const { privateFields, rowOf } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
         const row = rowOf(el, privateFields(doc));
-        if (row) this.#inLists.set(data, new WeakRef(el));
+        if (row) this.#inLists.set(data.key, new WeakRef(el));
         return row;
       }
-      // The items around what was pressed as `ref`. `facts` is what was kept of
+      // The items around what was pressed as `key`. `facts` is what was kept of
       // it, to find it again if the page was loaded anew. Null if it's gone.
       case "Skink:AroundPressed": {
         const { PRESSED, matchPressed, privateFields, rowItems } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const { ref: pressed, facts } = data;
-        let el = this.#inLists.get(pressed)?.deref();
+        const { key, facts } = data;
+        let el = this.#inLists.get(key)?.deref();
         if (!el?.isConnected) {
           const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
           const all = [...doc.querySelectorAll(PRESSED)].filter(one => !facts.goes || one.href === facts.goes).slice(0, 500);
