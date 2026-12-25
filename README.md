@@ -85,7 +85,7 @@ The launcher selects a Skink by its private service directory (`SKINK_AGENT_SERV
 | `src/` | Skink's own files, at the paths they take in Firefox's tree |
 | `ui/` | Skink's own UI code. `ui/src/` holds Skink's files for the React renderer and the agent services, an overlay on goose's own `src/` for now: a file here is used in preference to a same-named one there, so new work goes here rather than in the pinned goose checkout. `ui/next/` is the new UI, which opens unless the `skink.ui.next` pref is `false`: its own Vite build (`ui/vite.config.ts`, with its own `package.json` and lockfile) that takes nothing from goose |
 | `DESIGN.md`, `mockups/` | How the new UI should look, and pictures of it to open in a browser. The app doesn't match all of it yet |
-| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the same skink as Skink's site; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`, and `firefox.icns` where macOS doesn't read that), the icon of files that open in Skink Gecko (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page). The "Skink Gecko" wordmarks (`content/*-wordmark.svg`) and the About window's colors (`content/aboutDialog.css`) are edited by hand |
+| `branding/` | Skink's names, icon and default prefs, laid over Firefox's unofficial branding. The icon is `branding/icon.svg`, the same skink as Skink's site; `scripts/make-icon.sh` (needs Xcode) rebuilds from it the app icon (`Assets.car`, and `firefox.icns` where macOS doesn't read that), the icon of files that open in Skink (`document.icns`), the window icons (`default*.png`) and the logo Firefox's own windows and pages show (`content/about-logo*`, in the About window and on the private-browsing page). The "Skink" wordmarks (`content/*-wordmark.svg`) and the About window's colors (`content/aboutDialog.css`) are edited by hand |
 | `patches/skink.patch` | The changes to Firefox's own files: registering Skink's page actor and files, opening Skink's window at startup, the data folder name, and the name people see on a Mac |
 | `patches/finder-name.patch` | Lets Finder show **Skink** for a file still called `Skink Gecko.app` |
 | `patches/windows-installer.patch` | The changes to Firefox's Windows installer: it sends Mozilla no install or uninstall ping, offers no uninstall survey or profile refresh, leaves out the desktop launcher that downloads Firefox, and names Skink as the publisher |
@@ -232,6 +232,8 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/samuelcole/skink-gec
 ```
 
 It says what it did. If anything isn't as expected, such as another app called `Skink.app` in Applications, it stops without changing anything. To go back to the old name, use the same line with `--undo` added at the end.
+
+`scripts/test-rename-app.sh` checks the script on made-up folders. It never looks at the real app or its data.
 
 ### Update or roll back local memory
 
