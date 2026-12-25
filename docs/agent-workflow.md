@@ -188,6 +188,7 @@ Gecko's own pitfalls are in `AGENTS.md`. These are about the process, and each h
 - **Agent presets aren't always available right away.** A running session picks up new or changed `skink-*` presets on its own schedule, and loses them on a branch without them. A restart loads them. If you can't wait, run a built-in agent at the preset's model with the role brief, and record the deviation.
 - **Write test data from what the running app reports, not from another source's names.** Log the real values (labels, titles, paths, tool names) from the packaged app before writing a fixture for them.
 - **Read a model check's actual prompts before trusting its results.** A prompt built from a missing value reads `undefined`, and the model's "wrong" answer may be the right one.
+- **Check a non-default base for divergence from `origin/main` before opening a PR.** Told to base a branch on a local rehearsal branch rather than `origin/main`, one session found it 225 commits ahead with its own versions of every file the ticket touched. `gh pr create --base main` would have shown all 225 as part of the diff, and a cherry-pick onto `origin/main` wasn't safe either, since `origin/main` lacked the already-rehearsed changes to those same files. Run `git log origin/main..<base>` and a `--stat` diff on the files you'll touch before trusting any base but `origin/main`; if it's diverged, ask the maintainer how the PR should land rather than guessing.
 
 ## Leave it better than you found it
 
