@@ -307,7 +307,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:ActTargets": {
         const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
-        return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
+        return this.#withAccessibility(() => targets(doc, data.refs.map(ref => this.#outlined.get(ref)), data.options));
       }
       case "Skink:ActStep": {
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
