@@ -210,6 +210,51 @@ test("with no other, it's asked about, also when the others gave no answer", asy
     url.endsWith(GLM) ? new Response("", { status: 503 }) : original(url, init))(globalThis.fetch) as typeof fetch;
   await assert.rejects(pickAgain(globalThis), /./, "tried again for a better one");
   assert.equal(mayKeep(route), true);
+  // A yes doesn't end the search for one that's marked.
+  useModelAnyway(route);
+  assert.equal(mayKeep(route), false);
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false)], [GLM]: [offering("nebius:zai-org/GLM-5.3", true)] });
+  assert.equal((await pickAgain(globalThis)).model, "nebius:zai-org/GLM-5.3");
+});
+
+test("once all have answered, a yes is kept and nothing is asked again", async () => {
+  const route = await onlineRoute({ provider: "Otari", destination: API, model: "mistral:mistral-large-4", name: LARGE });
+  saved = PINNED;
+  const asked = server({ [LARGE]: [offering("mistral:mistral-large-4", false)] });
+  await pickAgain(globalThis);
+  useModelAnyway(route);
+  const before = asked.length;
+  assert.equal(await pickAgain(globalThis), null);
+  assert.equal(asked.length, before);
+  assert.equal(mayKeep(route), false);
+});
+
+test("a mark that comes back ends the warning", async () => {
+  const route = await onlineRoute({ provider: "Otari", destination: API, model: "mistral:mistral-large-4", name: LARGE });
+  saved = PINNED;
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false)] });
+  await pickAgain(globalThis);
+  assert.equal(mayKeep(route), true);
+  server({ [LARGE]: large });
+  await pickAgain(globalThis);
+  assert.equal(mayKeep(route), false);
+});
+
+test("it's only noted as checked if the server said something of that model", async () => {
+  saved = JSON.stringify({ api: API, model: LARGE });
+  server({ [FIRST]: [offering("a:first", true)] }); // not in the list any more
+  await pickAgain(globalThis);
+  assert.deepEqual([JSON.parse(saved).unmarked, JSON.parse(saved).checked], [true, undefined]);
+  assert.equal((await pickModel(globalThis, API, true)).checked, undefined);
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false)] });
+  assert.equal((await pickModel(globalThis, API, true)).checked, true);
+});
+
+test("a waiting message that moves to an unmarked pick is asked about, and other routes stay", async () => {
+  const before = await onlineRoute({ provider: "Otari", destination: API, model: "older/model" });
+  saved = JSON.stringify({ api: API, model: LARGE, unmarked: true });
+  assert.equal(mayKeep(before), false);
+  assert.equal(mayKeep(await newestPick(before)), true);
 });
 
 test("no answer changes nothing, and is never taken for a check", async () => {

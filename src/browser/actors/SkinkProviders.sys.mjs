@@ -234,7 +234,7 @@ export async function pickModel(win, api, anyway) {
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
     throw told(CANT_CHECK);
   });
-  if (!pick && anyway) return { api, model: plain, version: PICK_VERSION, checked: true, unmarked: true, anyway: true };
+  if (!pick && anyway) return { api, model: plain, version: PICK_VERSION, checked: PREFERRED.includes(plain) || undefined, unmarked: true, anyway: true };
   if (!pick) throw Object.assign(told(MAY_STORE), { unmarked: true });
   return pick;
 }
@@ -249,30 +249,33 @@ export async function pickAgain(win) {
   const before = Services.prefs.getStringPref(GATEWAY_PREF);
   const old = savedGateway();
   const { api, version } = old;
-  // One the person has said yes to isn't looked at again with this list.
+  // One the person has said yes to isn't looked at again with this list, once
+  // every model on it has had an answer.
   if (!promised(api) || (old.anyway && version === PICK_VERSION)) return null;
   // Another AI or server may be chosen meanwhile.
   const moved = () => Services.prefs.getStringPref(GATEWAY_PREF) !== before;
-  const unmarked = { ...old, unmarked: true, checked: true, version: old.anyway ? PICK_VERSION : undefined };
   const models = await gatewayModels(win, api);
   const name = old.name ?? old.model;
   let gone = !models.some(m => m.id === name);
+  let { checked } = old;
   if (!gone) {
     const entry = await catalogEntry(win, api, name);
+    if (entry) checked = true;
     if (version === PICK_VERSION) check(entry);
     gone = !!entry && !pickOffering(entry, old.name && old.model);
-    if (version === PICK_VERSION && !gone) return null;
+    if (version === PICK_VERSION && !gone && !old.unmarked) return null;
   }
   let pick;
   try {
     pick = await chooseZeroRetention(win, api, models, name);
   } catch (error) {
-    if (gone && !moved()) saveGateway(unmarked);
+    // Without a version, a yes to this one doesn't end the search.
+    if (gone && !moved()) saveGateway({ ...old, checked, unmarked: true, version: undefined });
     throw error;
   }
   if (moved()) return null;
   if (!pick) {
-    saveGateway(unmarked);
+    saveGateway({ ...old, checked, unmarked: true, version: PICK_VERSION });
     return null;
   }
   saveGateway(pick);
@@ -330,7 +333,7 @@ export function mayKeep(route) {
 }
 
 export function useModelAnyway(route) {
-  if (mayKeep(route)) saveGateway({ ...savedGateway(), anyway: true, version: PICK_VERSION });
+  if (mayKeep(route)) saveGateway({ ...savedGateway(), anyway: true });
 }
 
 export function confirmChatGPT(win) {
