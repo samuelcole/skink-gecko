@@ -35,9 +35,11 @@
 #       compile). No --hold: nothing needs to park here without a command.
 #   scripts/slot.sh sync
 #       The same, with no command: leave the tree synced and print its path.
-#   scripts/slot.sh status
+#   scripts/slot.sh status [--size]
 #       List the slots, which worktree each was last synced from, whether
 #       it's busy, the tools and model places running, and who is waiting.
+#       --size adds how big each slot is. Measuring reads every file name in
+#       a 22 GB tree, about 4 s of CPU a slot, so ask only when you need it.
 #
 # Waiting jobs are served in the order they asked. A model waiter's message
 # names the current holders and repeats every 60 seconds with the time
@@ -429,13 +431,13 @@ place_holders() {
 }
 
 status() {
-  local i slot owner state size kind ticket pid start asked
+  local sizes=${1:-} i slot owner state size kind ticket pid start asked
   for i in $(seq 1 "$count"); do
     slot="$root/slot-$i"
     [ -d "$slot" ] || { echo "slot-$i: unused"; continue; }
     owner=$(cat "$slot/owner" 2>/dev/null || echo "-")
     if is_free "$slot"; then state=free; else state=busy; fi
-    { size=$(du -sh "$slot" 2>/dev/null | cut -f1); echo "slot-$i: $state, $size, last synced from $owner"; } &
+    { size=; [ -z "$sizes" ] || size=" $(du -sh "$slot" 2>/dev/null | cut -f1),"; echo "slot-$i: $state,$size last synced from $owner"; } &
   done
   wait
   while IFS= read -r slot; do
@@ -505,9 +507,14 @@ case "$cmd" in
     claim agent "$@"
     ;;
   sync) claim build ;;
-  status) status ;;
+  status)
+    case "$*" in
+      ""|--size) status "$@" ;;
+      *) echo "usage: scripts/slot.sh status [--size]" >&2; exit 2 ;;
+    esac
+    ;;
   *)
-    echo "usage: scripts/slot.sh run|tool|model|agent [--] <command...> | model --hold | sync | status" >&2
+    echo "usage: scripts/slot.sh run|tool|model|agent [--] <command...> | model --hold | sync | status [--size]" >&2
     exit 2
     ;;
 esac
