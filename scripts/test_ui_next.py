@@ -14440,6 +14440,50 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_trying_again_sends_the_last_message(self):
+        """Not the task's first words, which would start it over. After a restart too."""
+        server = self.stand_in(Scripted)
+        server.script = ["Bread and cheese.", 500, "A blanket.", 500]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        again = lambda: m.execute_script("const b = document.querySelector('[data-testid=conversation] [data-testid=item-run]'); return b?.checkVisibility() ? b.innerText : null") == "Try again"
+        last = lambda: json.dumps([json.loads(r["body"])["messages"][-1]["content"] for r in server.requests if r["path"].endswith("/chat/completions")][-1])
+        asked = lambda: len([r for r in server.requests if r["path"].endswith("/chat/completions")])
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: "Bread and cheese." in pane(), "the first answer", timeout=60)
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "What do I sit on?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "A blanket." in pane(), "the answer this time", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("What do I sit on?", last())
+        self.assertNotIn("picnic", last())
+
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "And if it rains?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: "And if it rains?" in pane() and again(), "the same task, and a way to try again", timeout=60)
+        server.script = ["Take an umbrella."]
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "Take an umbrella." in pane(), "the answer after a restart", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("And if it rains?", last())
+        self.assertNotIn("picnic", last())
+
     def test_going_on_and_looking_are_two_things(self):
         """An answer cut short beside an open page: Go on carries on with the
         answer, and the spiral looks at the page."""
