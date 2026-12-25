@@ -50,7 +50,8 @@ export interface ListState {
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
-type FollowUp = string | typeof HAND_BACK;
+const LOOK = Symbol("look");
+type FollowUp = string | typeof HAND_BACK | typeof LOOK;
 
 export interface ModelWaitingEntry {
   id: string;
@@ -673,6 +674,11 @@ export class TaskList {
     return this.run(id, HAND_BACK);
   }
 
+  /** Has Skink say something about the page that's open, and only read it. */
+  look(id: string): Promise<Sent> {
+    return this.run(id, LOOK);
+  }
+
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
   chose(choice: number): void {
@@ -781,8 +787,9 @@ export class TaskList {
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
       const handBack = followUp === HAND_BACK;
+      const look = followUp === LOOK;
       // The words are for the model: the conversation doesn't show them.
-      const text = handBack ? "Handed back the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      const text = handBack ? "Handed back the page" : look ? "Looked at the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -792,10 +799,10 @@ export class TaskList {
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
       prompted = !this.#client.closed;
-      this.#words = handBack ? null : text;
-      const typed = !handBack && (followUp !== undefined || this.#typed.get(id) === text);
+      this.#words = handBack || look ? null : text;
+      const typed = !handBack && !look && (followUp !== undefined || this.#typed.get(id) === text);
       try {
-        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}) })) ?? {};
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.

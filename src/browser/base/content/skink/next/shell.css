@@ -266,11 +266,11 @@
   width: calc(var(--spiral) + 2 * var(--inset) + 42px);
 }
 
-.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]) {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="look"], [data-does="stop"]) {
   background: color-mix(in srgb, var(--ink) 13%, var(--reply));
 }
 
-.skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]):hover {
+.skink-pane-root .skink-work:is([data-does="back"], [data-does="look"], [data-does="stop"]):hover {
   background: color-mix(in srgb, var(--ink) 20%, var(--reply));
 }
 

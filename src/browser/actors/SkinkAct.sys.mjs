@@ -233,7 +233,8 @@ export function same(now, expect) {
 
 /** Why a step may not run on a target that is what it was, or "". */
 export function refusal(step, now, approved) {
-  const types = step.do === "type" || (step.do === "press" && ["Space", "Backspace", "Delete"].includes(step.key));
+  // An arrow moves a list, such as the month a card runs out.
+  const types = step.do === "type" || (step.do === "press" && (["Space", "Backspace", "Delete"].includes(step.key) || step.key.startsWith("Arrow")));
   // A field the site doesn't mark as one for cards can still ask for a card.
   if (types && (now.secret || cardNumber(step.text ?? ""))) return "private";
   if (approved === true) return "";
