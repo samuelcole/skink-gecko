@@ -38,6 +38,24 @@ test("nothing is typed into a private field, whoever said yes", () => {
   assert.equal(refusal({ do: "press", key: "Tab" }, secret, false), "");
 });
 
+test("an arrow moves a list only until it's a card's", () => {
+  const month = { ...plain, role: "combobox", name: "Expiry month" }, down = { do: "press", key: "ArrowDown" };
+  assert.equal(refusal(down, month, true), "");
+  // It became one while the question was up: that isn't what they said yes to, and a yes wouldn't do.
+  assert.ok(!same({ ...month, secret: true }, month));
+  assert.equal(refusal(down, { ...month, secret: true }, true), "private");
+});
+
+test("a click doesn't choose in a card's list that's drawn open", () => {
+  // The middle of one is an entry. A closed list only opens.
+  const open = { ...plain, role: "listbox", name: "Expiry month" };
+  for (const yes of [true, false]) {
+    assert.equal(refusal({ do: "click" }, { ...open, secret: true }, yes), "private");
+    assert.equal(refusal({ do: "click" }, open, yes), "", "any other list");
+    assert.equal(refusal({ do: "click" }, { ...open, role: "combobox", secret: true }, yes), "", "a closed one");
+  }
+});
+
 test("a malformed step does nothing", () => {
   for (const step of [null, {}, { do: "submit" }, { do: "type" }, { do: "press", key: "F5" }, { do: "press", key: "constructor" }]) assert.ok(!validStep(step), JSON.stringify(step));
   assert.ok(validStep({ do: "press", key: "Enter" }));

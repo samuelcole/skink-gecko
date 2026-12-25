@@ -296,8 +296,9 @@ export function same(now, expect, step) {
 
 /** Why a step may not run on a target that is what it was, or "". */
 export function refusal(step, now, approved) {
-  // Arrows change what's chosen in a list, a date or a number.
-  const changes = step.do === "type" || step.do === "choose" ||
+  // An arrow moves a list, such as the month a card runs out, and a click in one
+  // that's drawn open chooses what's under it.
+  const changes = step.do === "type" || step.do === "choose" || (step.do === "click" && now.role === "listbox") ||
     (step.do === "press" && (["Space", "Backspace", "Delete"].includes(step.key) || step.key.startsWith("Arrow")));
   // A field the site doesn't mark as one for cards can still ask for a card.
   if (changes && (now.secret || cardNumber(step.text ?? step.option ?? ""))) return "private";

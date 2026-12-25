@@ -78,7 +78,10 @@ the one memory service, and the host turns memory on before the agent starts. Th
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
 as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
-page back by pressing a button, so that the agent goes on with what it left. Who
+page back by pressing a button, so that the agent goes on with what it left.
+`look` (passed on as `_meta.skinkLook`) is the same button with nothing left to go
+on with: the host reads the page itself and sends its text in place of the
+prompt's, for the model alone, and the agent only says something about it. Who
 has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
 or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
