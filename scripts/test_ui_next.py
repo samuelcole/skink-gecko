@@ -3210,7 +3210,8 @@ class UINext(unittest.TestCase):
     def test_the_bar_has_room_for_larger_text(self):
         """The site has a line of its own in the bar under a page, however
         large the text is: over your words when it's away, and over the reply
-        when it's open."""
+        when it's open. The words on its buttons are whole, and nothing is
+        under them."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "a.html").write_text("<!doctype html><title>a</title>a")
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -3245,6 +3246,30 @@ class UINext(unittest.TestCase):
                 problems.append(f"{where}, text x{zoom}: out of the bar: {now}")
             if under and (under[0] < now["site"][1] - 1 or under[1] - under[0] < now["needs"] - 1):
                 problems.append(f"{where}, text x{zoom}: the lines run into each other: {now}")
+            cut = m.execute_script("""
+                const words = el => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    return range.getBoundingClientRect();
+                };
+                const box = document.querySelector("[data-testid=conversation]"), wrong = [];
+                const buttons = [...box.querySelectorAll("button:not(.skink-bar-open)")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}) && el.getBoundingClientRect().height);
+                const around = [...box.querySelectorAll(".skink-bar-site, .skink-bar-note, textarea")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                for (const button of buttons) {
+                    const word = button.matches(".skink-work") ? button.querySelector("[data-on]") : button, r = button.getBoundingClientRect();
+                    if (word?.textContent.trim()) {
+                        const w = words(word);
+                        if (w.left < r.left || w.right > r.right || w.top < r.top - 1 || w.bottom > r.bottom + 1 || r.left < 0 || r.right > innerWidth) wrong.push(`${word.textContent} is cut`);
+                    }
+                    for (const other of [...buttons, ...around]) {
+                        const o = other.getBoundingClientRect();
+                        if (other != button && o.width && o.left < r.right - 1 && o.right > r.left + 1 && o.top < r.bottom - 1 && o.bottom > r.top + 1) wrong.push(`${button.dataset.testid} is over ${other.dataset.testid || other.className}`);
+                    }
+                }
+                return wrong;
+            """)
+            if cut:
+                problems.append(f"{where}, text x{zoom}: {cut}")
         for zoom in (1, 1.5, 2):
             check("away", zoom, 48)
         m.execute_script("window.browsingContext.textZoom = 1")
@@ -3253,11 +3278,27 @@ class UINext(unittest.TestCase):
         for zoom in (1, 1.5, 2):
             check("open", zoom, 56)
         m.execute_script("window.browsingContext.textZoom = 1")
-        self.real_type(m, "[data-testid=composer-input]", "Which gate is open")
+        self.real_type(m, "[data-testid=composer-input]", "say Which gate is open")
         self.real_click(m, "[data-testid=put-away]")
         self.wait(lambda: bar() == "away", "the page again")
         for zoom in (1, 1.5, 2):
             check("away with a draft", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the bar to open again")
+        for zoom in (1, 1.5, 2):
+            check("open with a draft", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        (self.data_root / "go").unlink()  # Skink works until it's back
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-does=stop]')"), "Stop")
+        for zoom in (1, 1.5, 2):
+            check("open while Skink works", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "the page while Skink works")
+        for zoom in (1, 1.5, 2):
+            check("away while Skink works", zoom, 48)
         m.execute_script("window.browsingContext.textZoom = 1")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 

@@ -263,7 +263,8 @@
 }
 
 .skink-pane-root .skink-work:is([data-does="send"], [data-does="stop"]) {
-  width: calc(var(--spiral) + 2 * var(--inset) + 42px);
+  /* 42px for the word, and more with larger text. */
+  width: calc(var(--spiral) + 2 * var(--inset) + 8px + 34em / 13);
 }
 
 .skink-pane-root .skink-work:is([data-does="back"], [data-does="stop"]) {
@@ -2570,7 +2571,7 @@
     }
 
     & .skink-work:is([data-does="send"], [data-does="stop"]) {
-      width: calc(var(--spiral) + 2 * var(--inset) + 48px);
+      width: calc(var(--spiral) + 2 * var(--inset) + 8px + 40em / 15);
     }
 
     & .skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
@@ -2703,7 +2704,7 @@
       }
 
       & [data-testid="composer"]:has([data-does="send"], [data-does="stop"]) {
-        --button: 108px;
+        --button: calc(68px + 40em / 13);
       }
 
       & [data-testid="composer"] .skink-field {
@@ -2716,7 +2717,7 @@
       }
 
       & [data-testid="composer"] .skink-field {
-        margin-inline-end: 116px;
+        margin-inline-end: calc(76px + 40em / 17);
       }
 
       & .skink-under-reply {
@@ -2764,6 +2765,13 @@
       }
     }
   }
+}
+
+/* Worked out once, in the bar's own text size, for all that ends before it. */
+@property --button {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 60px;
 }
 
 .skink-bar-site,
