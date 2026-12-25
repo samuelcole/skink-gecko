@@ -2415,6 +2415,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length"), f"{name!r} to be answered")
             asked[name] = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
         self.assertEqual(asked, {name: [name[4:]] for name in names}, "each runs once")
+        self.rows_settled(m)
+        self.assertEqual((box(), [row["status"] for row in self.rows(m)]), ("next", [None] * 4), "all read, and the box as it was")
 
     def test_tasks_typed_as_the_agent_goes_away_come_back(self):
         """Three typed one after another, and the agent goes while it saves
