@@ -92,10 +92,10 @@ interface Agent {
 
 function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
   return new ModelChoice({
-    async choose(place, onProgress, address, number) {
+    async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
       try {
-        const result = await wire.providers.chooseProvider(place, address, number);
+        const result = await wire.providers.chooseProvider(place, address, number, anyway);
         const error = (result as { error?: unknown } | null)?.error;
         if (typeof error === "string") throw new Error(error);
         return result === true;
@@ -104,6 +104,7 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): Mo
       }
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
+    unsure: address => wire.providers.unsureServer(address),
     ready,
   });
 }

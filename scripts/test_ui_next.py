@@ -5634,6 +5634,7 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
         self.sign_in(m, server, "first-key")
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
         # Not wait_agent_ready: it still says "unavailable" until this is under way.
         self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
         self.assertEqual(self.said(m)["text"], "")
@@ -10742,7 +10743,8 @@ class UINext(unittest.TestCase):
         models = lambda: [json.loads(r["body"])["model"] for r in self.chats(server)]
 
         # A server that doesn't say: what's saved stays, and it's tried again.
-        m = self.restart(m)
+        otari_own = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.restart(m, otari_own)
         self.wait_agent_ready(m)
         self.wait(lambda: catalog(), "the catalog to be asked")
         self.ask_online(m, server, "I like cedar.")
@@ -10753,7 +10755,7 @@ class UINext(unittest.TestCase):
         server.catalog, server.hold_catalog = {large: [("tokens:large", False), (exact, True)]}, threading.Event()
         self.addCleanup(server.hold_catalog.set)
         asked = len(catalog())
-        m = self.restart(m)
+        m = self.restart(m, otari_own)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: len(catalog()) > asked, "the catalog to be asked again")
@@ -10774,10 +10776,81 @@ class UINext(unittest.TestCase):
 
         # Once is enough for this list.
         asked = len(catalog())
-        m = self.restart(m)
+        m = self.restart(m, otari_own)
         self.wait_agent_ready(m)
         self.ask_online(m, server, "I like oak.")
         self.assertEqual((len(catalog()), models()[-1]), (asked, exact))
+
+    def test_otari_only_with_an_ai_that_keeps_nothing(self):
+        """On Otari's own servers Skink takes only an AI that's marked as not
+        keeping what it's sent, and says so when there's none or it can't tell."""
+        large = "mistralai/mistral-large-4"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        js = m.execute_script
+        gateway = lambda: js('return Services.prefs.getStringPref("skink.agent.gateway", "")')
+        error = lambda: js("return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''")
+        self.real_click(m, "[data-testid=model-change]")
+        for catalog, says in (({}, "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment."),
+                              ({large: [("mistral:mistral-large-4", False)]}, "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send.")):
+            server.catalog = catalog
+            self.pick_otari(m, server)
+            self.wait(lambda: error() == says, says, 30)
+            self.assertEqual(gateway(), "")
+            self.screenshot(m, f"{self._testMethodName}-{'none' if catalog else 'unknown'}")
+        server.catalog = {large: [("other:large", False), ("mistral:mistral-large-4", True)]}
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
+        self.assertIn(large, self.model_line(m))
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"mistral:mistral-large-4"})
+
+    def test_another_otari_server_is_asked_about_once(self):
+        """Skink can't tell what someone else's Otari server keeps. It asks
+        before anything goes there, once, and then uses it with no check."""
+        server = self.stand_in()
+        server.issues, origin = "first-key", server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        js = m.execute_script
+        has = lambda name: js("return !!document.querySelector(`[data-testid=${arguments[0]}]`)", script_args=[name])
+        focused = lambda: js("return document.activeElement?.dataset.testid")
+        prefs = lambda: js('return ["skink.agent.gateway", "skink.agent.model", "skink.otari.useAnyway"].map(p => Services.prefs.getStringPref(p, ""))')
+        before, seen = prefs(), len(server.requests)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.wait(lambda: has("choice-server"), "the address")
+        js("document.querySelector('[data-testid=choice-server]').select()")
+        self.real_type(m, "[data-testid=choice-server]", server.api)
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-unsure") and focused() == "choice-anyway", "the question")
+        self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
+                         f"Skink can’t tell whether the AI at {origin} keeps what you send. Use it anyway?")
+        self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
+        for width in (1280, 390):
+            self.look(m, width, 800)
+            self.screenshot(m, f"{self._testMethodName}-question-{width}")
+        self.press_soon(m, "[data-testid=choice-not-anyway]")
+        self.wait(lambda: focused() == "choice-server", "the address again")
+        self.assertEqual((prefs(), len(server.requests)), (before, seen), "a no saves nothing and sends nothing")
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-anyway"), "the question again")
+        self.press_soon(m, "[data-testid=choice-anyway]")
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
+        self.ask_online(m, server, "I like cedar.")
+        self.use_local(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-unsure") or self.model_line(m).startswith("Otari"), "Otari again")
+        self.assertFalse(has("choice-unsure"), "asked twice")
+        self.assertFalse([r["path"] for r in server.requests if "/catalog/" in r["path"]], "nothing is checked there")
 
     def test_a_forget_wins_and_survives(self):
         """A message its AI couldn't be asked about waits, and is asked about
@@ -11743,6 +11816,15 @@ class UINext(unittest.TestCase):
         m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
         self.real_type(m, "[data-testid=choice-server]", server.api)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
+
+    def use_it_anyway(self, m):
+        """A stand-in isn't one of Otari's own servers, so Skink asks the first time."""
+        self.wait(lambda: m.execute_script("""
+            const choice = document.querySelector("[data-testid=choice]");
+            return !choice?.open || !!choice.querySelector("[data-testid=choice-unsure], [data-testid=choice-error]");"""), "the question, or the sign-in")
+        if m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=choice-anyway]')"):
+            self.press_soon(m, "[data-testid=choice-anyway]")
 
     def press_soon(self, m, selector):
         """Doesn't wait for what the click does. The button that
@@ -12908,7 +12990,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("EU accounts: use https://eu.api.otari.ai", js("return document.querySelector('.skink-choice-server').innerText"))
         self.assertEqual(there.log, [], "nothing before it's chosen")
         connects()
-        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "old-key")], "no new sign-in")
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/" + path, "old-key") for path in ("models", "catalog/models/mistralai/mistral-large-4")], "no new sign-in")
+        self.assertEqual(js('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model'), "mistral:mistral-large-4")
 
         # Refused when it's chosen.
         m = again()

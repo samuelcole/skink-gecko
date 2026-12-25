@@ -38,6 +38,9 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
 
   // Otari's server address, once Otari is picked.
   const [server, setServer] = useState<string | null>(null);
+  // The server it's asking about, in place of the address.
+  const [unsure, setUnsure] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement | null>(null);
 
   async function pick(place: Place) {
     if (place !== "otari") return choice.choose(place);
@@ -48,6 +51,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
   // A failed sign-in comes back to the address that was typed.
   useEffect(() => {
     if (!state.asking && !state.working) setServer(null);
+    if (!state.asking) setUnsure(null);
   }, [state.asking, state.working]);
 
   useEffect(() => {
@@ -72,17 +76,37 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       }}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
-      {server !== null && (
+      {server !== null && unsure !== null && (
+        <div role="group" aria-labelledby="skink-choice-unsure" data-testid="choice-unsure" className="skink-choice-server">
+          {/* The old window has the same words (SkinkProviders.sys.mjs). */}
+          <p id="skink-choice-unsure" role="alert">
+            Skink can’t tell whether the AI at {unsure} keeps what you send. Use it anyway?
+          </p>
+          <div>
+            <button type="button" autoFocus data-testid="choice-anyway" className="skink-main" onClick={() => void choice.choose("otari", server.trim(), true)}>
+              Use it
+            </button>
+            <button type="button" data-testid="choice-not-anyway" className="skink-plain" onClick={() => {
+              setUnsure(null);
+              // This button goes, and the keyboard with it.
+              requestAnimationFrame(() => field.current?.focus());
+            }}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+      {server !== null && unsure === null && (
         <form
           className="skink-choice-server"
           onSubmit={event => {
             event.preventDefault();
-            if (server.trim()) void choice.choose("otari", server.trim());
+            if (server.trim()) void choice.connect(server.trim()).then(setUnsure);
           }}
         >
           <label>
             Otari server
-            <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
+            <input ref={field} data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
           </label>
           <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
           <small>Skink opens its sign-in page beside this list.</small>
@@ -129,7 +153,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           {state.error}
         </p>
       )}
-      <div className="skink-choice-later">
+      {unsure === null && <div className="skink-choice-later">
         <button
           type="button"
           data-testid="choice-cancel"
@@ -141,7 +165,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
         >
           Not now
         </button>
-      </div>
+      </div>}
     </dialog>
   );
 }

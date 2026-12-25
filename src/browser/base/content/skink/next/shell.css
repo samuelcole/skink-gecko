@@ -2116,6 +2116,13 @@
   font-weight: 500;
 }
 
+#skink-choice-unsure {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .skink-choice-server label {
   display: block;
   font-size: 14px;

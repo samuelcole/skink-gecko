@@ -4,21 +4,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 // The little of Firefox that the module needs here.
-const API = "https://otari.example/api/v1", KEY = "made-up-key";
-let secret = "saved", saved = "";
+const API = "https://eu.api.otari.ai/api/v1", OWN = "https://otari.example", KEY = "made-up-key";
+let api = API, secret = "saved", saved = "", anyway = "[]";
 Object.assign(globalThis, {
   Services: { appinfo: { OS: "Darwin" }, prefs: {
-    getStringPref: (name: string) => name === "skink.agent.gateway" ? saved : JSON.stringify([[API, { secret }]]),
-    setStringPref: (_: string, value: string) => { saved = value; },
+    getStringPref: (name: string) => name === "skink.agent.gateway" ? saved : name === "skink.otari.useAnyway" ? anyway
+      : name === "skink.goose.dataRoot" ? "" : JSON.stringify([[API, { secret }], [OWN + "/api/v1", { secret }]]),
+    setStringPref: (name: string, value: string) => { if (name === "skink.otari.useAnyway") anyway = value; else saved = value; },
   } },
   Ci: {}, Cc: {
-    "@mozilla.org/security/sdr;1": { getService: () => ({ decryptString: () => JSON.stringify({ api: API, key: KEY }) }) },
+    "@mozilla.org/security/sdr;1": { getService: () => ({ decryptString: () => JSON.stringify({ api, key: KEY }) }) },
     "@mozilla.org/security/hash;1": { createInstance: () => ({ init() {}, update() {}, finish: () => "account" }) },
   },
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, onlineRoute, pickAgain, pickOffering, sameAccount } = await import(module);
+const { chooseZeroRetention, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
@@ -133,4 +134,32 @@ test("with its provider or not, it's the same AI with the same name", async () =
   assert.ok(sameAccount(before, after));
   assert.equal(after.model, "mistral:mistral-large-4");
   assert.equal(after.name, before.name);
+});
+
+test("on Otari's own servers, Skink says so when it can't pick", async () => {
+  server({ [FIRST]: [offering("a:first", true)], [LARGE]: [offering("mistral:mistral-large-4", false)] });
+  await assert.rejects(pickModel(globalThis, API), { message: "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send." });
+  server({ [LARGE]: [] });
+  globalThis.fetch = (original => async (url: string, init: RequestInit) =>
+    url.includes("/catalog/") ? new Response("", { status: 503 }) : original(url, init))(globalThis.fetch) as typeof fetch;
+  await assert.rejects(pickModel(globalThis, API), { message: "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment." });
+});
+
+test("another server is asked about once, and then used with no check", async () => {
+  for (const own of ["https://api.otari.ai", "https://eu.api.otari.ai"]) assert.equal(unsureServer(own), null);
+  assert.equal(unsureServer(OWN), OWN);
+  assert.equal(unsureServer("https://api.otari.ai.example"), "https://api.otari.ai.example");
+  assert.equal(unsureServer("http://api.otari.ai"), "http://api.otari.ai");
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string) => { calls.push(url); return Response.json({ data: listed(FIRST) }); }) as typeof fetch;
+  api = OWN + "/api/v1";
+  await assert.rejects(pickModel(globalThis, api));
+  assert.deepEqual(calls, [], "nothing goes there before a yes");
+  useServerAnyway(OWN);
+  assert.equal(unsureServer(OWN), null);
+  assert.deepEqual(await pickModel(globalThis, api), { api, model: FIRST });
+  saved = JSON.stringify({ api, model: FIRST });
+  assert.equal(await pickAgain(globalThis), null);
+  assert.deepEqual(calls, [OWN + "/api/v1/models"]);
+  api = API;
 });

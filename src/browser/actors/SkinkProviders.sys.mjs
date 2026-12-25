@@ -60,6 +60,9 @@ export function gatewayCredentials(api) {
   return { secret, key: saved.key };
 }
 
+// The new window has the same words (ui/next/ChoiceScreen.tsx).
+const unsureWords = server => "Skink can’t tell whether the AI at " + server + " keeps what you send. Use it anyway?";
+
 export async function chooseGateway(win) {
   const apis = [...savedGateways().keys()];
   check(apis.length);
@@ -70,9 +73,13 @@ export async function chooseGateway(win) {
   if (!Services.prompt.confirm(win, "Use Otari?",
     "Skink will send messages, tool definitions and page content the agent reads to " +
     api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
-  const models = await gatewayModels(win, api);
-  const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
-  return { api, model: model.id };
+  const { origin } = new URL(requestApi(api));
+  const server = unsureServer(origin);
+  if (server) {
+    if (!Services.prompt.confirm(win, "Use Otari?", unsureWords(server))) return null;
+    useServerAnyway(origin);
+  }
+  return pickModel(win, api);
 }
 
 // Otari's own API moved, and a key saved before that may not work where it is
@@ -157,6 +164,56 @@ export async function chooseZeroRetention(win, api, models) {
   }
 }
 
+// Skink's word on who keeps data covers Otari's own two servers. Someone who
+// uses another one is asked once whether to, and nothing is checked there.
+const OTARI = ["https://api.otari.ai", "https://eu.api.otari.ai"];
+const ANYWAY_PREF = "skink.otari.useAnyway";
+const NONE_FOUND = "Skink couldn’t find an AI on Otari that’s marked as not keeping what you send.";
+const CANT_CHECK = "Skink couldn’t check whether Otari’s AIs keep what you send. Try again in a moment.";
+
+function promised(api) {
+  const { origin } = new URL(requestApi(api));
+  // A check can name a stand-in, with a test data root only.
+  return OTARI.includes(origin) || (!!Services.prefs.getStringPref("skink.goose.dataRoot", "") &&
+    Services.env.get("SKINK_TEST_OTARI").split(" ").includes(origin));
+}
+
+function anyway() {
+  try {
+    const origins = JSON.parse(Services.prefs.getStringPref(ANYWAY_PREF, "[]"));
+    return Array.isArray(origins) ? origins : [];
+  } catch {
+    return [];
+  }
+}
+
+// The server's address if the person has yet to say that Skink may use it,
+// or null. `origin` is what they typed, before its API's path.
+export function unsureServer(origin) {
+  const api = origin + "/api/v1";
+  const { origin: server } = new URL(requestApi(api));
+  return promised(api) || anyway().includes(server) ? null : server;
+}
+
+export function useServerAnyway(origin) {
+  const server = unsureServer(origin);
+  if (server) Services.prefs.setStringPref(ANYWAY_PREF, JSON.stringify([...anyway(), server]));
+}
+
+// What saveGateway keeps for someone who chose Otari but no model. It throws
+// what the person is told when Skink can't pick one.
+export async function pickModel(win, api) {
+  check(!unsureServer(new URL(requestApi(api)).origin));
+  const models = await gatewayModels(win, api);
+  if (!promised(api)) return { api, model: (models.find(m => m.id === PREFERRED[0]) || models[0]).id };
+  const told = message => Object.assign(new Error(message), { name: "SkinkNoModel" });
+  const pick = await chooseZeroRetention(win, api, models).catch(() => {
+    throw told(CANT_CHECK);
+  });
+  if (!pick) throw told(NONE_FOUND);
+  return pick;
+}
+
 // The saved model is always one Skink picked: a model the person chooses is
 // kept with its task (saveChatRoute). So a pick from an older list, or from
 // before there was a check, is made again. Returns the new one, or null to
@@ -164,7 +221,7 @@ export async function chooseZeroRetention(win, api, models) {
 export async function pickAgain(win) {
   const before = Services.prefs.getStringPref(GATEWAY_PREF);
   const { api, version } = savedGateway();
-  if (version === PICK_VERSION) return null;
+  if (version === PICK_VERSION || !promised(api)) return null;
   const pick = await chooseZeroRetention(win, api, await gatewayModels(win, api));
   // Another AI or server may have been chosen meanwhile.
   if (!pick || Services.prefs.getStringPref(GATEWAY_PREF) !== before) return null;

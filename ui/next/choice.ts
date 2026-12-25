@@ -22,8 +22,10 @@ export interface SignIn {
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean>;
   cancel(place: Place): void;
+  /** Otari's server, if the person has to say first that Skink may use it. */
+  unsure?(address: string): Promise<string | null>;
   /** There's a model to use from here on: the choice with this number. */
   ready?(number: number): void;
 }
@@ -110,8 +112,18 @@ export class ModelChoice {
     this.#set({ asking: true });
   }
 
-  /** `address` is Otari's server. */
-  async choose(place: Place, address?: string): Promise<void> {
+  /** Connects to an Otari server, unless it's one to ask about first. Then
+   * it returns that server, and nothing has gone there. */
+  async connect(address: string): Promise<string | null> {
+    const attempt = this.#attempt;
+    const server = (await this.#host.unsure?.(address).catch(() => null)) ?? null;
+    if (attempt !== this.#attempt) return null; // closed meanwhile
+    if (!server) void this.choose("otari", address);
+    return server;
+  }
+
+  /** `address` is Otari's server. `anyway` is a yes to one asked about. */
+  async choose(place: Place, address?: string, anyway?: true): Promise<void> {
     if (this.#state.working) return;
     const attempt = ++this.#attempt;
     this.#at = null;
@@ -124,7 +136,7 @@ export class ModelChoice {
     try {
       ready = await this.#host.choose(place, progress => {
         if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
-      }, address, attempt);
+      }, address, attempt, anyway);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
     }

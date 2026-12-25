@@ -405,8 +405,12 @@ export class SkinkWireClient {
 
   readonly providers = {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
-    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number): Promise<ChooseProviderResult> =>
-      this.request("chooseProvider", provider, accountOrServer, number),
+    /** `anyway`: a yes to using an Otari server that `unsureServer` named. */
+    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number, anyway?: true): Promise<ChooseProviderResult> =>
+      this.request("chooseProvider", provider, accountOrServer, number, anyway),
+    /** The server at this address if Skink can't tell what it keeps and has
+     * yet to ask, or null (new UI only). */
+    unsureServer: (address: string): Promise<string | null> => this.request("unsureServer", address),
     /** Reloads the window into setup, so a success may never be answered. */
     resetProvider: (): Promise<unknown> => this.request("resetProvider"),
     chatGPTAccounts: (): Promise<unknown[]> => this.request("chatGPTAccounts"),

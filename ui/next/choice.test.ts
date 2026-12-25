@@ -178,3 +178,19 @@ test("signing in again waits for what's already under way", async () => {
   calls[0].end.resolve(true);
   await chosen;
 });
+
+test("a server to ask about first gets nothing until the yes", async () => {
+  const chosen: unknown[] = [];
+  const choice = new ModelChoice({
+    choose: async (place, _progress, address, _number, anyway) => { chosen.push([place, address, anyway]); return true; },
+    cancel() {},
+    unsure: async address => address.includes("otari.example") ? "https://otari.example" : null,
+  });
+  choice.change();
+  assert.equal(await choice.connect("otari.example"), "https://otari.example");
+  assert.deepEqual([chosen, choice.getSnapshot().asking], [[], true]);
+  await choice.choose("otari", "otari.example", true);
+  assert.deepEqual(chosen, [["otari", "otari.example", true]]);
+  assert.equal(await choice.connect("https://api.otari.ai"), null);
+  assert.deepEqual(chosen[1], ["otari", "https://api.otari.ai", undefined]);
+});
