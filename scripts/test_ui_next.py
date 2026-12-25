@@ -6309,6 +6309,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_press_that_opens_a_sound_is_waited_for(self):
         """A link to a sound file on another site, slow to come. Looked at too
         soon, the page seems unchanged, and between the two sites there's no
