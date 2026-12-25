@@ -27,6 +27,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
+  const history: string[] = []; // what else was asked in a conversation that's loaded
   let failures: object[] = [];
   let slowReads = false; // the list is answered later than changes to it
   const refused = new Map<string, object>(); // prompts the agent gets, and fails
@@ -58,6 +59,10 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       if (method === "session/new") return { sessionId: `s${++sessions}` };
       say(params.sessionId, "user_message_chunk", "earlier question");
       say(params.sessionId, "agent_message_chunk", "earlier answer");
+      for (const words of history) {
+        say(params.sessionId, "user_message_chunk", words);
+        say(params.sessionId, "agent_message_chunk", "Something went wrong.");
+      }
       task(params.sessionId, "idle");
       return {};
     }
@@ -125,7 +130,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   };
   const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
   return {
-    list, items, suggestions, sent, finish, refused, say,
+    list, items, suggestions, sent, finish, refused, history,
     die: () => closed(),
     readSlowly: () => { slowReads = true; },
     failNext(...errors: object[]) {
@@ -718,15 +723,41 @@ test("trying again sends what didn't work, once, and not the task's first words"
   assert.deepEqual(box, [], "a press isn't in any box");
 });
 
+test("a reply that's tried again leaves its box at once, and comes back if it's stopped", async () => {
+  const { list, refused, prompts, finish } = fakeAgent([{ text: "one" }, { text: "two" }]);
+  await list.start();
+  const box: unknown[] = [];
+  list.retaken = (id, text) => box.push(["out", id, text]);
+  list.returned = (id, text) => box.push(["back", id, text]);
+  refused.set("and then?", { code: -32603, message: "No.", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i2", "and then?"), false);
+  refused.clear();
+  const first = list.run("i1");
+  await settle();
+  // It has to wait for the other task, and Return in that box would send it too.
+  const waits = list.again("i2");
+  assert.deepEqual(box.splice(0), [["out", "i2", "and then?"]]);
+  assert.equal(await list.again("i2"), null);
+  assert.deepEqual(box, [], "a second press does nothing");
+  list.stop("i2");
+  assert.equal(await waits, null);
+  assert.deepEqual(box.splice(0), [["back", "i2", "and then?"]]);
+  const again = list.again("i2");
+  finish("an answer");
+  await first;
+  await settle();
+  finish("another");
+  assert.equal(await again, true);
+  assert.deepEqual(box, [["out", "i2", "and then?"]]);
+  assert.deepEqual(prompts(), ["and then?", "one", "and then?"]);
+});
+
 test("trying again after a restart sends the conversation's last message", async () => {
-  const restarted = async (...asked: string[]) => {
-    const { list, sent, prompts, finish, say } = fakeAgent([{ text: "first, edited", sessionId: "s9", status: "failed" }]);
+  const restarted = async (asked: string[], opened = true) => {
+    const { list, sent, prompts, finish, history } = fakeAgent([{ text: "first, edited", sessionId: "s9", status: "failed" }]);
     await list.start();
-    await list.show("i1");
-    for (const words of asked) {
-      say("s9", "user_message_chunk", words);
-      say("s9", "agent_message_chunk", "Something went wrong.");
-    }
+    history.push(...asked);
+    if (opened) await list.show("i1");
     const out: string[] = [];
     list.retaken = (_id, text) => out.push(text);
     const again = list.again("i1");
@@ -738,9 +769,11 @@ test("trying again after a restart sends the conversation's last message", async
     return prompts();
   };
   // With one message, that's the task's own text, which may have changed.
-  assert.deepEqual(await restarted(), ["first, edited"]);
-  assert.deepEqual(await restarted("and then?"), ["and then?"]);
-  assert.deepEqual(await restarted("and then?", "and after that?"), ["and after that?"]);
+  assert.deepEqual(await restarted([]), ["first, edited"]);
+  assert.deepEqual(await restarted(["and then?"]), ["and then?"]);
+  assert.deepEqual(await restarted(["and then?", "and after that?"]), ["and after that?"]);
+  // From its row, with the conversation not loaded yet.
+  assert.deepEqual(await restarted(["and then?"], false), ["and then?"]);
 });
 
 test("an item waiting for the model isn't marked, but one whose run failed is", async () => {

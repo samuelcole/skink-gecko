@@ -14443,7 +14443,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""
         server = self.stand_in(Scripted)
-        server.script = ["Bread and cheese.", 500, "A blanket.", 500]
+        server.script = ["Bread and cheese.", 500, "A blanket."]
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, "chat-key")
         self.choose_in_old_ui(m, server)
@@ -14469,6 +14469,23 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(box(), "", "they'd be sent twice")
         self.assertNotIn("picnic", last())
 
+        # Changed since, they're the person's own and stay, whatever comes of it.
+        server.script = [500, 500, "Ten minutes."]
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "How far?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        self.real_type(m, "[data-testid=composer-input]", " By bike.")
+        for reply in (None, "Ten minutes."):
+            count = asked()
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            self.wait(lambda: asked() == count + 1 and (reply in pane() if reply else again()), "the end of it", timeout=60)
+            self.assertNotIn("By bike", last())
+            time.sleep(1)
+            self.assertEqual(box(), "How far? By bike.")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", Keys.BACK_SPACE)
+
+        server.script = [500]
         time.sleep(1)
         self.real_type(m, "[data-testid=composer-input]", "And if it rains?" + Keys.ENTER)
         self.wait(again, "a way to try again", timeout=60)

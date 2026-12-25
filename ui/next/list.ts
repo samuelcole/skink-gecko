@@ -689,14 +689,7 @@ export class TaskList {
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
   run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
-    if (
-      this.#state.running === id ||
-      this.#state.queued.includes(id) ||
-      this.#state.modelWaiting.includes(id) ||
-      this.#next.has(id)
-    ) {
-      return Promise.resolve(null);
-    }
+    if (this.#going(id)) return Promise.resolve(null);
     const item = this.#item(id);
     if (item?.state === "archived") this.#kept.set(id, item);
     if (!this.#modelReady) {
@@ -707,6 +700,12 @@ export class TaskList {
       });
     }
     return this.#enqueue(id, followUp, choice);
+  }
+
+  /** Under way, or waiting to be. */
+  #going(id: string): boolean {
+    const { running, queued, modelWaiting } = this.#state;
+    return running === id || queued.includes(id) || modelWaiting.includes(id) || this.#next.has(id);
   }
 
   /** Gives the page back to Skink, which goes on with what it left: see
@@ -722,8 +721,18 @@ export class TaskList {
 
   /** Runs what didn't work once more: the last thing sent, or the item's own
    * text if that's all there was. */
-  again(id: string): Promise<Sent> {
-    return this.run(id, this.#item(id)?.sessionId ? AGAIN : undefined);
+  async again(id: string): Promise<Sent> {
+    if (this.#going(id)) return null;
+    const session = this.#item(id)?.sessionId;
+    const failed = this.#unanswered.get(id);
+    const turns = this.#stores.get(session ?? "")?.getSnapshot().turns ?? [];
+    const words = failed ?? (turns.length > 1 ? turns.at(-1)!.question : "");
+    // Out of the box as it's pressed: it may have to wait for its turn.
+    const boxed = typeof words === "string" && words !== GO_ON ? words : "";
+    if (boxed) this.retaken?.(id, boxed);
+    const sent = await this.run(id, session ? AGAIN : undefined);
+    if (boxed && !sent) this.returned?.(id, boxed, true);
+    return sent;
   }
 
   /** Has Skink say something about the page that's open, and only read it. */
@@ -839,16 +848,9 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
-    let again = "";
-    const retake = (words: string) => {
-      if (words === GO_ON) return; // pressed, so no box has it
-      again = words;
-      this.retaken?.(id, words);
-    };
-    if (followUp === AGAIN && this.#unanswered.has(id)) {
-      followUp = this.#unanswered.get(id);
-      if (typeof followUp === "string") retake(followUp);
-    }
+    let unopened = ""; // the words, if `again` couldn't know them yet
+    if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
+    const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
     this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
@@ -872,7 +874,8 @@ export class TaskList {
         // is the task's own text, which may have been edited since.
         // One with no words was a press, to look or hand back.
         const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
-        if (turns.length > 1) retake((text = turns.at(-1)!.question || GO_ON));
+        if (turns.length > 1) text = turns.at(-1)!.question || GO_ON;
+        if (turns.length > 1 && !known && text !== GO_ON) this.retaken?.(id, (unopened = text));
       }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
@@ -904,7 +907,7 @@ export class TaskList {
     this.#words = null;
     this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     const sent = prompted ? ran : null;
-    if (again && !sent) this.returned?.(id, again, true);
+    if (unopened && !sent) this.returned?.(id, unopened, true);
     return sent;
   }
 
