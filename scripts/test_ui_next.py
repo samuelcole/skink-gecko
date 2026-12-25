@@ -12826,6 +12826,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 const menu = d.getElementById("placesContext");
                 menu.addEventListener("popupshown", () => {
                   const shown = [...menu.children].filter(i => !i.hidden && i.id.startsWith("placesContext_open") && i.localName != "menuseparator").map(i => i.id);
+                  if ([...menu.children].find(i => !i.hidden && i.localName != "script")?.localName == "menuseparator") shown.push("a line above everything");
                   menu.addEventListener("popuphidden", () => done(shown), {once: true});
                   menu.hidePopup();
                 }, {once: true});
@@ -12836,6 +12837,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         click = """const at = tree.getCoordsForCellItem(tree.currentIndex, tree.columns[0], "text"), box = tree.body.getBoundingClientRect();
             const press = (button, clickCount) => { for (const type of ["mousedown", "mouseup"]) w.synthesizeMouseEvent(type, box.left + at.x + 4, box.top + at.y + 4, {button, clickCount}); };"""
         command = "tree.controller.doCommand(args[0]);"
+        # Before the Library has ever been open. Firefox would show a PDF itself. This one doesn't exist, so nothing starts.
+        opens("a downloaded PDF", None, """const file = Services.dirsvc.get("TmpD", Ci.nsIFile);
+            file.append("skink-no-such-file.pdf");
+            ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs").DownloadUIHelper.loadFileIn(file);""")
         show("History", garden)
         other = {garden: pond, pond: garden}
         page = garden
@@ -12857,15 +12862,31 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             problems.append(f"a page offers {seen}")
         opens("where a download came from", shed, "w.openURL(args[0]);", shed)
 
+        opens("an address with a password in it", garden, "w.openURL(args[0]);", garden.replace("://", "://someone:secret@"))
+
+        # Only looked at: it would look for other browsers' data on this Mac.
+        if m.execute_script(library + "return [...d.querySelectorAll('#maintenanceButtonPopup > :not([hidden])')].at(-1).id") != "fileExport":
+            problems.append("Import and Backup still ends with importing from another browser")
+        pdf_app = m.execute_script("""return Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService).getFromTypeAndExtension("", "pdf").defaultDescription""")
+        self.assertTrue(pdf_app, "the Mac says which app opens a PDF")
+        # Stand-ins for files, which only say what would happen to them.
+        ours, others, pdf, unknown = m.execute_script("""
+            const { isThisApp } = ChromeUtils.importESModule("resource:///actors/SkinkMenus.sys.mjs");
+            const { DownloadUIHelper } = ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs");
+            const done = leafName => {
+              let did = null;
+              DownloadUIHelper.loadFileIn({leafName, launch: () => { did = "open"; }, reveal: () => { did = "show in Finder"; }});
+              return did;
+            };
+            return [["Skink Gecko", "Skink Gecko.app"].map(isThisApp), ["Preview", "Firefox", ""].map(isThisApp), done("map.pdf"), done("map")];""")
+        self.assertEqual((ours, others), ([True, True], [False] * 3))
+        self.assertEqual((pdf, unknown), ("show in Finder" if pdf_app.startswith("Skink Gecko") else "open", "show in Finder"))
+
         # Several at once: nothing Skink's window does, so it isn't offered.
         select(garden, pond)
         if seen := offers("two pages"):
             problems.append(f"two pages offer {seen}")
         opens("two pages at once", None, "w.PlacesUIUtils.openMultipleLinksInTabs(tree.selectedNodes, new w.MouseEvent('click', {button: 1}), tree);")
-        # Firefox would show a PDF itself. This one doesn't exist, so nothing starts.
-        opens("a downloaded PDF", None, """const file = Services.dirsvc.get("TmpD", Ci.nsIFile);
-            file.append("skink-no-such-file.pdf");
-            ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs").DownloadUIHelper.loadFileIn(file);""")
         show("BookmarksMenu", "Outdoors")
         select("Outdoors")
         if seen := offers("a folder"):

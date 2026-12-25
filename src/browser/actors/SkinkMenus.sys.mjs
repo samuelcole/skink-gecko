@@ -70,6 +70,8 @@ const HIDDEN_ITEMS = [
   "placesContext_openBookmarkLinks:tabs",
   "placesContext_openContainer:tabs",
   "placesContext_openLinks:tabs",
+  // Its Import and Backup menu: Firefox's settings, in a window of their own.
+  "browserImport",
 ];
 
 const isOff = command =>
@@ -89,7 +91,12 @@ function hideItems(document) {
       item.hidden = true;
     }
   }
-  // Nothing above it, for a folder or several pages.
+  // Lines with nothing left on one side: the end of Import and Backup, and the
+  // top of the right-click menu for a folder or several pages.
+  const last = document.getElementById("browserImport")?.previousElementSibling;
+  if (last?.localName == "menuseparator") {
+    last.hidden = true;
+  }
   const line = document.getElementById("placesContext_openSeparator");
   if (line) {
     const above = [...line.parentNode.children];
@@ -102,12 +109,14 @@ function hideItems(document) {
 }
 
 function openInSkink(uri) {
-  const { protocol } = new URL(uri);
-  if (protocol != "http:" && protocol != "https:") {
+  const url = new URL(uri);
+  if (url.protocol != "http:" && url.protocol != "https:") {
     return;
   }
+  // A name and password in an old address would be on show.
+  url.username = url.password = "";
   const links = lazy.skinkLinks(lazy.openSkinkWindow());
-  links.pending.push(uri);
+  links.pending.push(url.href);
   links.ready?.();
 }
 
@@ -134,15 +143,46 @@ function onCommand(event) {
 function openLibraryInSkink(window) {
   window.openTrustedLinkIn = openInSkink;
   window.openURL = url => openInSkink(url.spec ?? url);
-  // A middle click on a folder. These two are shared, but only the Library
-  // gets this far without a tabbed window.
+}
+
+// Whether the Mac's name for an app, with or without ".app", is this one's. The
+// app's name in its own settings is still Firefox.
+export function isThisApp(name) {
+  const bundle = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.parent.parent;
+  const plain = app => app.replace(/\.app$/, "");
+  return plain(name) == plain(bundle.leafName);
+}
+
+// A PDF or another downloaded file that Firefox would show itself goes to the
+// Mac's own app for it. If that's Skink, it would come back as a Firefox
+// window, so Finder shows where it is.
+function openFile(file) {
+  const dot = file.leafName.lastIndexOf(".");
+  let app = "";
+  try {
+    app = Cc["@mozilla.org/mime;1"]
+      .getService(Ci.nsIMIMEService)
+      .getFromTypeAndExtension("", file.leafName.slice(dot + 1)).defaultDescription;
+  } catch {
+    // Not a kind of file the Mac knows.
+  }
+  if (dot < 1 || !app || isThisApp(app)) {
+    file.reveal();
+  } else {
+    file.launch();
+  }
+}
+
+// Firefox's own ways to open a file, or several pages at once, need a tabbed
+// window and open one. They're shared by every window, so this is from the start.
+function closeSharedWays() {
   lazy.PlacesUIUtils.openMultipleLinksInTabs = () => {};
-  // A PDF or another file Firefox would show itself goes to the Mac's own app.
-  lazy.DownloadUIHelper.loadFileIn = file => file.launch();
+  lazy.DownloadUIHelper.loadFileIn = openFile;
 }
 
 export function skinkMenus(window) {
   const { document } = window;
+  closeSharedWays();
   // Also turns off the keyboard shortcuts.
   for (const command of document.querySelectorAll("#mainCommandSet > command")) {
     if (isOff(command)) {
