@@ -151,7 +151,8 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
         "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Allow-Private-Network": "true" });
       return allowed;
     }
-    const visit = visits.get(/^Bearer ([\w-]{43})$/.exec(headers.authorization ?? "")?.[1]);
+    const token = /^Bearer ([\w-]{43})$/.exec(headers.authorization ?? "")?.[1];
+    const visit = visits.get(token);
     if (method === "GET" && path === "/lines") {
       if (!visit || visit.deliver) return refused();
       return { ...reply(200), stream(deliver, end) {

@@ -65,6 +65,7 @@ the old UI doesn't have:
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
+| `settings.phone` | `what`, `id` | `{ready, phones: {id, name, since, here}[], code}`, or `null` when phones can't be used | Without `what` it only reads. `"add"` shows a new code (`code` is its picture: `{size, path, until}`) and opens the port, on this computer only. `"cancel"` ends the code. `"remove"` shuts out the phone `id` at once. The port closes when no code is on show and no phone is paired. Off outside checks. |
 
 `config` is computed by `computeSkinkConfig()`, the function
 `SkinkUIParent`'s `"config"` case below also calls. The shell has no memory
@@ -387,6 +388,7 @@ is `{channel, type, text}`.
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over. New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
+| `phone` | `[]` | A phone was added, removed or has come: read `settings.phone` again. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |

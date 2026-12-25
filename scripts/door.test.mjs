@@ -143,3 +143,28 @@ test("nothing else gets an answer that says anything", async () => {
     ["/say", { headers: { ...bearer(token).headers, "content-type": "text/plain" } }]]) no(await it.ask(path, {}, more));
   assert.deepEqual(it.said, []);
 });
+
+test("a visit is over when its connection breaks", async () => {
+  const it = setUp(), phone = await join(it);
+  const { token } = (await enter(it, phone)).body;
+  const { stream } = await it.ask("/lines", undefined, { method: "GET", body: "", ...bearer(token) });
+  const gone = stream(() => {}, () => {});
+  assert.equal(it.door.phones()[0].here, true);
+  gone();
+  assert.deepEqual([it.closed, it.door.phones()[0].here], [1, false]);
+  no(await it.ask("/say", {}, bearer(token)));
+  assert.equal((await enter(it, phone)).status, 200);
+});
+
+test("someone could come in only by a code that counts, or as a paired phone", async () => {
+  const it = setUp();
+  assert.equal(it.door.needed(), false);
+  it.door.newCode();
+  assert.deepEqual([it.door.needed(), it.door.codeOn()], [true, true]);
+  it.time += 5 * 60 * 1000;
+  assert.deepEqual([it.door.needed(), it.door.codeOn()], [false, false]);
+  const phone = await join(it);
+  assert.deepEqual([it.door.needed(), it.door.codeOn()], [true, false]);
+  await it.door.remove(phone.id);
+  assert.equal(it.door.needed(), false);
+});
