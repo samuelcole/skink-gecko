@@ -28,6 +28,6 @@ rm dist/notarize.zip
 xcrun stapler staple "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "dist/Skink-Gecko.zip"
 named=$(mktemp -d "$PWD/dist/named.XXXXXX")
+trap 'rm -rf "$named"' EXIT
 cp -cR "$app" "$named/Skink.app"
 ditto -c -k --sequesterRsrc --keepParent "$named/Skink.app" "dist/Skink.zip"
-rm -rf "$named"

@@ -33,21 +33,38 @@ sleep 1; run --undo; check "undo" "$?" 0; rm -rf "$D"/before-rename-*
 check "undo puts everything back" "$(state)" "$before"
 
 fresh; rm -rf "$A/Skink Gecko.app"; refuses "no app" "There is no Skink Gecko.app"
+fresh; run; refuses "already renamed" "already called Skink.app"
 fresh; app "$A/Skink.app" com.example.electron; refuses "another Skink.app" "already a Skink.app"
 fresh; ln -s /nowhere "$A/Skink.app"; refuses "a dangling Skink.app link" "already a Skink.app"
 fresh; plutil -replace CFBundleIdentifier -string com.example "$A/Skink Gecko.app/Contents/Info.plist"; refuses "another app by the old name" "another app"
 fresh; mkdir "$A/Skink Gecko.app/.skink-update.app"; refuses "an unfinished update" "didn't finish"
 fresh; rm "$D/installs.ini"; refuses "no installs.ini" "installs.ini"
 fresh; sed -i '' "s/$G/2222222222222222/" "$D/installs.ini"; refuses "an unknown path in installs.ini" "doesn't name"
+fresh; sed -i '' "s/$G/$S/" "$D/installs.ini"; sed -i '' "s|Default=Profiles/abc|Default=Profiles/z|" "$D/profiles.ini"; refuses "half done, but with two profiles" "isn't in"
 fresh; printf '\n[%s]\nDefault=Profiles/new\n' $S >> "$D/installs.ini"; refuses "Skink.app was used already" "already been used"
-fresh; rm "$D/Profiles/abc.default-default/prefs.js"; refuses "no such profile" "isn't there"
-fresh; sed -i '' 's|Default=Profiles/abc.default-default|Default=Profiles/x|' "$D/installs.ini"; refuses "the two files disagree" "isn't there"
+fresh; rm "$D/Profiles/abc.default-default/prefs.js"; refuses "no such profile" "isn't in"
+fresh; sed -i '' 's|Default=Profiles/abc.default-default|Default=Profiles/x|' "$D/installs.ini"; refuses "the two files disagree" "isn't in"
 fresh; chmod a-w "$D/profiles.ini"; refuses "a file that can't be changed" "profiles.ini"
 fresh; chmod a-w "$A"; refuses "a folder that can't be changed" "can't change"; chmod u+w "$A"
 fresh; (exec -a "$A/Skink Gecko.app/Contents/MacOS/skink" sleep 30) & pid=$!; sleep 0.5
 refuses "Skink is open" "Skink is open"; kill $pid; wait $pid 2>/dev/null
 fresh; (exec -a "/bin/sh -c x skink-update 1 $A/Skink Gecko.app /staged" sleep 30) & pid=$!; sleep 0.5
 refuses "an update is being installed" "finishing an update"; kill $pid; wait $pid 2>/dev/null
+# Stopped by a power cut: after the app's new name, after the first file, or after both. Running it again, or undoing it, finishes.
+for stage in 1 2 3; do for way in "" --undo; do
+  fresh; before=$(state); run; done_state=$(rm -rf "$D"/before-rename-*; state)
+  fresh; mv "$A/Skink Gecko.app" "$A/Skink.app"
+  [ $stage -lt 2 ] || sed -i '' "s/$G/$S/" "$D/installs.ini"; [ $stage -lt 3 ] || sed -i '' "s/$G/$S/" "$D/profiles.ini"
+  [ "$stage$way" != 3 ] || continue # nothing left to do
+  run $way; check "cut off at step $stage, then '$way': works" "$?" 0; rm -rf "$D"/before-rename-*
+  if [ -z "$way" ]; then check "cut off at step $stage: finishes" "$(state)" "$done_state"; else check "cut off at step $stage: undoes" "$(state)" "$before"; fi
+done; done
+# Stopped with Control-C, or its window closed, at each step: a stand-in for sed or mv sends the signal.
+for tool in mv sed; do for signal in INT TERM HUP; do
+  fresh; before=$(state); mkdir -p "$tmp/bin"; printf '#!/bin/bash\n/usr/bin/env PATH=/usr/bin:/bin %s "$@"\nkill -%s $PPID; sleep 0.2\n' $tool $signal > "$tmp/bin/$tool"; chmod +x "$tmp/bin/$tool"
+  PATH="$tmp/bin:$PATH" run; check "$signal during $tool: says so" "$?" 1; rm -rf "$tmp/bin" "$D"/before-rename-*
+  check "$signal during $tool: puts everything back" "$(state)" "$before"
+done; done
 # Fails halfway: the second file can't be replaced, so the first and the app go back.
 fresh; before=$(state); mkdir "$D/profiles.ini.skink-new"; run; check "a failure halfway: says so" "$?" 1
 rmdir "$D/profiles.ini.skink-new" 2>/dev/null; rm -rf "$D"/before-rename-*; check "a failure halfway: puts everything back" "$(state)" "$before"

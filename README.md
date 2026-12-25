@@ -228,10 +228,10 @@ New downloads hold `Skink.app`. An app from before keeps the file name `Skink Ge
 Don't rename it in Finder, or put a new download beside it: the browser profile belongs to the app's place and file name, so sites would ask you to sign in again and settings would start over. (Your tasks and memories stay either way, and the old profile isn't deleted.) To rename it and keep everything, quit Skink, open Terminal and paste this line:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/samuelcole/skink-gecko/main/scripts/rename-app.sh | bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/samuelcole/skink-gecko/main/scripts/rename-app.sh -o "$f" && bash "$f"
 ```
 
-It says what it did. If anything isn't as expected, such as another app called `Skink.app` in Applications, it stops without changing anything. To go back to the old name, use the same line with `bash -s -- --undo` at the end instead of `bash`.
+It says what it did. If anything isn't as expected, such as another app called `Skink.app` in Applications, it stops without changing anything. To go back to the old name, use the same line with `--undo` added at the end.
 
 ### Update or roll back local memory
 
