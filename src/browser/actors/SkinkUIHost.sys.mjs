@@ -848,7 +848,8 @@ export function connect(window) {
 
   // Refuses to move or change the session's page once the person has used it,
   // or a pop-up from it, since the message being answered. It's theirs until
-  // they write again or say yes to a question (sendToAgent() moves turn.at).
+  // they write again, or say yes to a question they left the page alone for
+  // (sendToAgent() moves turn.at).
   // `site`: whose tool it was, for the agent to name.
   function inUse(session, site) {
     const use = SkinkAgent.uses.get(session);
@@ -1283,7 +1284,12 @@ export function connect(window) {
             return;
           }
           if (parsed.method !== undefined) {
-            if (parsed.id != null) pendingAgentRequests.set(parsed.id, parsed);
+            if (parsed.id != null) {
+              const { method, params } = parsed;
+              // Sent again, it's still the question from before.
+              const at = pendingAgentRequests.get(parsed.id)?.at ?? Date.now();
+              pendingAgentRequests.set(parsed.id, { method, params, at });
+            }
           } else if (turn?.sent && parsed.id === turn.id) {
             if (parsed.error?.data?.reason === "other_provider") {
               void continueHere(turn, procRef);
@@ -1662,7 +1668,10 @@ export function connect(window) {
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&
           turn?.session === asked.params?.sessionId) {
-        turn.at = Date.now(); // a yes hands the page back
+        // A yes hands the page back, unless they've clicked or typed there since
+        // the question came: they may have done it themselves. inUse() then
+        // leaves the step to them. Scrolling is only looking.
+        if (!(SkinkAgent.uses.get(turn.session)?.pressed >= asked.at)) turn.at = Date.now();
         tellHolder();
       }
       const reply = { jsonrpc: "2.0", id: msg.id };
