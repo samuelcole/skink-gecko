@@ -11169,7 +11169,7 @@ class UINext(unittest.TestCase):
         server.catalog = {large: [("other:large", False), ("mistral:mistral-large-4", True)]}
         self.pick_otari(m, server)
         self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
-        self.assertIn(large, self.model_line(m))
+        self.assertIn(large, js("return document.querySelector('[data-testid=model-change]').title"))
         self.ask_online(m, server, "I like cedar.")
         self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"mistral:mistral-large-4"})
 
@@ -11232,7 +11232,8 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=share-no]")
         self.wait(lambda: js("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of AI")
         self.assertEqual(len(self.chats(server)), before)
-        self.assertTrue(js("return [...document.querySelectorAll('textarea')].some(t => t.value === 'I like cedar.')"), "the words are kept")
+        self.assertTrue(js("""return [...document.querySelectorAll("[data-testid=item]")].some(item =>
+            item.innerText.includes("I like cedar.") && item.innerText.includes("Not sent. Choose another AI, then send it again."))"""), "the words are kept")
         self.press_soon(m, "[data-testid=choice-cancel]")
         self.run_item(m, "I like walnut.")
         self.wait(lambda: self.question(m), "the question again")
