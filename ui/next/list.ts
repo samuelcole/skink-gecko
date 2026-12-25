@@ -107,7 +107,8 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
-const NO_MODEL = "Not started. Skink's AI isn't set up.";
+/** A task that was sent, and then nobody chose an AI. */
+export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
@@ -151,6 +152,8 @@ export class TaskList {
   #modelMissing = false;
   #askForModel: (() => Promise<boolean | string>) | undefined;
   #asking = false;
+  // What a task says that was left because setting one up failed.
+  #setUpFailed = new Map<string, string>();
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -177,7 +180,6 @@ export class TaskList {
   // Completed items that something waits to run, found or not: the agent's list
   // doesn't have them until it does.
   #kept = new Map<string, Item>();
-  #typed: Map<string, string>;
   // The conversation the browser asks about, and its item's own status.
   #asks: { sessionId: string; status: Item["status"] } | null = null;
   /** What an item's last turn was sent, if it failed or was stopped. */
@@ -203,12 +205,9 @@ export class TaskList {
   #stopTask: Unsubscribe;
 
   /** `askForModel` resolves true once there's a model to use, or to what
-   * went wrong, if anything did. `typed` is the text of items typed in this
-   * window, which outlives each agent's list. `choice` is the number of the
-   * model this agent started with. The agent's own doesn't say who
-   * wrote an item, so any other text counts as not typed. */
-  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, typed = new Map<string, string>(), choice = 0) {
-    this.#typed = typed;
+   * went wrong, if anything did. `choice` is the number of the
+   * model this agent started with. */
+  constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, choice = 0) {
     this.#choice = choice;
     this.#askForModel = askForModel;
     this.#client = client;
@@ -303,13 +302,26 @@ export class TaskList {
     const waiting = this.#modelWaitingEntries;
     this.#modelWaitingEntries = [];
     const runErrors = { ...this.#state.runErrors };
-    for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
+    for (const { id } of waiting) {
+      runErrors[id] = ready || NO_MODEL;
+      if (ready) this.#setUpFailed.set(id, ready);
+    }
     this.#set({ modelWaiting: [], runErrors });
     for (const entry of waiting) {
       this.#kept.delete(entry.id);
       this.takeBack(entry.id);
       entry.resolve(null);
     }
+  }
+
+  /** One is being set up, so why the last try failed is old news. */
+  settingUp(): void {
+    const runErrors = { ...this.#state.runErrors };
+    const old = [...this.#setUpFailed].filter(([id, reason]) => runErrors[id] === reason);
+    this.#setUpFailed.clear();
+    if (!old.length) return;
+    for (const [id] of old) runErrors[id] = NO_MODEL;
+    this.#set({ runErrors });
   }
 
   #startWaiting(): void {
@@ -535,8 +547,7 @@ export class TaskList {
     const added = await this.#try(async () => {
       const clean = this.#clean(text);
       if (!clean) return;
-      id = (await this.#client.addItem({ text: clean })).identifier;
-      this.#typed.set(id, clean);
+      id = (await this.#client.addItem({ text: clean, typed: true })).identifier;
     });
     if (added && (await this.#listed(id))) {
       page?.(id);
@@ -599,8 +610,6 @@ export class TaskList {
       const before = this.#item(id)?.text;
       if (!clean || clean === before) return;
       await this.#update(id, { text: clean });
-      // An edit can keep some of the words that were there.
-      if (before !== undefined && this.#typed.get(id) === before) this.#typed.set(id, clean);
     });
   }
 
@@ -641,10 +650,7 @@ export class TaskList {
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
       });
-      if (removed) {
-        this.#typed.delete(id);
-        this.#kept.delete(id);
-      }
+      if (removed) this.#kept.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
         this.#stores.delete(session);
@@ -726,7 +732,9 @@ export class TaskList {
     const session = this.#item(id)?.sessionId;
     const failed = this.#unanswered.get(id);
     const turns = this.#stores.get(session ?? "")?.getSnapshot().turns ?? [];
-    const words = failed ?? (turns.length > 1 ? turns.at(-1)!.question : "");
+    // Only the person's own words: sent from the box, any others would count as theirs.
+    const last = turns.length > 1 ? turns.at(-1)! : undefined;
+    const words = failed ?? (last?.typed ? last.question : "");
     // Out of the box as it's pressed: it may have to wait for its turn.
     const boxed = typeof words === "string" && words !== GO_ON ? words : "";
     if (boxed) this.retaken?.(id, boxed);
@@ -859,6 +867,9 @@ export class TaskList {
       const item = this.#item(id);
       const handBack = followUp === HAND_BACK;
       const look = followUp === LOOK;
+      // The agent keeps whether the person typed the task's own words, over a
+      // restart too. Any it says nothing about count as not typed.
+      let typed = typeof followUp === "string" || (!handBack && !look && !!item?.text && item.typed === true);
       // The words are for the model: the conversation doesn't show them.
       let text = handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
       if (!item || !text) return;
@@ -874,12 +885,15 @@ export class TaskList {
         // is the task's own text, which may have been edited since.
         // One with no words was a press, to look or hand back.
         const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
-        if (turns.length > 1) text = turns.at(-1)!.question || GO_ON;
-        if (turns.length > 1 && !known && text !== GO_ON) this.retaken?.(id, (unopened = text));
+        if (turns.length > 1) {
+          const last = turns.at(-1)!;
+          text = last.question || GO_ON;
+          typed = text !== GO_ON && last.typed === true;
+        }
+        if (turns.length > 1 && !known && typed) this.retaken?.(id, (unopened = text));
       }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
-      const typed = typeof followUp === "string" || (!handBack && !look && this.#typed.get(id) === text);
       try {
         const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;

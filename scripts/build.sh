@@ -84,6 +84,15 @@ if [ -n "$faster" ] && [ -f "$ff/obj-skink/config.status" ]; then
 else
   mach build -j "$jobs"
 fi
+# A tree that built the app under another display name still has that name's helper
+# programs beside the new ones, and mach would package both.
+if [[ $(uname) == Darwin ]]; then
+  for plist in "$ff"/obj-skink/dist/{bin,"Skink Gecko.app/Contents/MacOS","skink/Skink Gecko.app/Contents/MacOS"}/*-helper.app/Contents/Info.plist; do
+    [ -f "$plist" ] || continue
+    program=$(plutil -extract CFBundleExecutable raw "$plist")
+    find "$(dirname "$plist")/MacOS" -type f ! -name "$program" -print -delete
+  done
+fi
 mach package
 rm -rf dist && mkdir dist
 if [[ $(uname) == Linux ]]; then

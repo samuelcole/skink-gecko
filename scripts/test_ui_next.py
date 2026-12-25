@@ -159,6 +159,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
   searches go to Otari once it's signed in for web search, not before.
 - test_a_second_chat_remembers_the_first: what's typed in one
   item's chat is recalled in another's. A stand-in memory service (Mac only).
+- test_trying_again_after_a_restart_is_remembered: what was typed before a quit
+  is remembered once it's sent again. A stand-in memory service (Mac only).
 - test_each_item_goes_to_the_model_it_was_sent_to,
   test_an_item_whose_model_is_gone_stays: the model changes while items wait.
 - test_nothing_waits_while_memory_starts, test_memory_starts_on_a_second_try: a
@@ -3337,6 +3339,164 @@ class UINext(unittest.TestCase):
         problems += self.cut_at_sizes(m, "a page", [((".skink-address", False), wide), word])
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
+    def test_larger_text_keeps_its_place(self):
+        """Circles, dots and crosses stay beside the first line, buttons hold
+        their words, and the question about the AI leaves room for its answers,
+        with double-size text. Done in Settings is in line with the rest."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=suggestion]')"), "suggestions")
+        self.real_type(m, "[data-testid=add-input]", "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        problems = []
+
+        def at_sizes(state, script):
+            for width in (1280, 800, 390):
+                for zoom in (1, 2):
+                    self.look(m, width, 800)
+                    m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                    time.sleep(0.8)
+                    self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{zoom}")
+                    problems.extend(f"{state} at {width}px, text x{zoom}: {problem}" for problem in m.execute_script("""
+                        const out = [], middle = box => (box.top + box.bottom) / 2;
+                        const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range; };
+                        // The words of a button, as far from its top as from its bottom, and inside it.
+                        const holds = button => {
+                          const box = button.getBoundingClientRect(), text = words(button).getBoundingClientRect();
+                          if (text.top < box.top || text.bottom > box.bottom || Math.abs(middle(text) - middle(box)) > 1.5)
+                            out.push(`${button.dataset.testid ?? button.innerText}: words from ${text.top} to ${text.bottom}, button from ${box.top} to ${box.bottom}`);
+                        };
+                        const lined = (what, at, line) => { if (Math.abs(at - middle(line)) > 1.5) out.push(`${what} is at ${at}, and its line at ${middle(line)}`); };
+                    """ + script + " return out;"))
+            m.execute_script("window.browsingContext.textZoom = 1")
+            self.look(m, 1280, 800)
+
+        at_sizes("choice", """
+            const title = document.querySelector("#skink-choice-title").getBoundingClientRect().height;
+            if (title > innerHeight / 4) out.push(`the question takes ${title}px of ${innerHeight}`);
+        """)
+        self.real_click(m, "[data-testid=choice-otari]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+        at_sizes("address", "document.querySelectorAll('.skink-choice-server button').forEach(holds);")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the list")
+        at_sizes("list", """
+            for (const row of document.querySelectorAll("[data-testid=item]"))
+              lined("a task's circle", middle(row.querySelector("[data-testid=item-check]").getBoundingClientRect()), words(row.querySelector("[data-testid=item-open]")).getClientRects()[0]);
+            for (const row of document.querySelectorAll("[data-testid=suggestion]")) {
+              const line = words(row.querySelector("[data-testid=suggestion-accept]")).getClientRects()[0], circle = getComputedStyle(row, "::before");
+              lined("a suggestion's circle", row.getBoundingClientRect().top + parseFloat(circle.top) + parseFloat(circle.height) / 2, line);
+              lined("a suggestion's cross", middle(row.querySelector("svg").getBoundingClientRect()), line);
+            }
+        """)
+        self.open_settings(m)
+        at_sizes("settings", """
+            const [done, ...others] = [...document.querySelectorAll("[data-testid=settings] button")];
+            [done, ...others].forEach(holds);
+            for (const other of others) {
+              const ends = [done, other].map(button => button.getBoundingClientRect().right);
+              if (Math.abs(ends[0] - ends[1]) > 1) out.push(`Done ends at ${ends[0]}, and ${other.innerText} at ${ends[1]}`);
+            }
+        """)
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    def test_rows_ease_when_a_task_comes_or_goes(self):
+        """With a task open, starting another moves what's under it in the
+        list, and so does deleting one. Neither happens in one step."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "say Hello.")
+        still = lambda: self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "the rows to be there")
+        still()
+        m.execute_script("""
+            window.eased = 0;
+            new MutationObserver(changes => { for (const {addedNodes} of changes) for (const node of addedNodes) if (node.classList?.contains("skink-rows-travel")) window.eased++; })
+              .observe(document.querySelector(".skink-pane-root"), {childList: true});""")
+        self.run_item(m, "say Goodbye.")
+        self.assertGreater(m.execute_script("return window.eased"), 0, "a new task moved the rows in one step")
+        still()
+        self.assertEqual([row["name"] for row in self.rows(m)], ["say Hello.", "say Goodbye."])
+        self.wait(lambda: not self.rows(m)[1]["status"], "the second one to finish")
+        m.execute_script("window.eased = 0")
+        self.remove_item(m)
+        self.wait(lambda: [row["name"] for row in self.rows(m)] == ["say Goodbye."], "the first one to go")
+        self.assertGreater(m.execute_script("return window.eased"), 0, "a deleted task moved the rows in one step")
+        still()
+
+    def test_an_ai_chosen_later_is_said_on_the_task(self):
+        """A task left with no AI says that one is on its way once it's chosen,
+        wherever the task is read. And why a download failed is never cut."""
+        content = b"not a model" * 40000
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content[:len(content) // 2])
+                self.wfile.flush()
+                go.wait(120)
+                self.connection.shutdown(socket.SHUT_RDWR)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL,
+                         extra_env={"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{server.server_port}/model",
+                                                                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}},
+                         extra_prefs={"skink.agent.model": ""})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+
+        def whole(words):
+            for width in (1280, 800, 390):
+                self.look(m, width, 800)
+                self.wait(lambda: said() == words, f"{words!r} on the open task at {width}px, not {said()!r}")
+                self.screenshot(m, f"{self._testMethodName}-{words.split('.')[1 if words.startswith('Not') else 0].strip().replace(' ', '-')[:12]}-{width}")
+                problem = lambda: m.execute_script("""
+                    const el = document.querySelector("[data-testid=task-status]"), range = document.createRange();
+                    range.selectNodeContents(el);
+                    const box = id => document.querySelector(`[data-testid=conversation] ${id}`)?.getBoundingClientRect();
+                    const words = range.getBoundingClientRect(), start = box("[data-testid=item-run]"), said = box("[data-testid=transcript]"), reply = box("[data-testid=composer]");
+                    if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) return "cut";
+                    if (words.left < 0 || words.right > (start?.left ?? innerWidth) + 1) return `from ${words.left} to ${words.right}, with Start at ${start?.left}`;
+                    if (words.top < said.bottom - 1 || words.bottom > reply.top + 1) return `from ${words.top} to ${words.bottom}, between ${said.bottom} and ${reply.top}`;
+                    return "";""")
+                self.wait(lambda: problem() == "", f"{words!r} to be whole at {width}px, not {problem()}", 3)
+            self.look(m, 1280, 800)
+
+        self.add_item(m, "say Hello.")
+        self.choose(m, "cancel")
+        self.wait(lambda: status() == "Not started. Skink's AI isn't set up.", "a no to leave the task")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: status() == "Not started. Downloading 50%.", "the task to say an AI is on its way")
+        self.real_click(m, "[data-testid=item-open]")
+        whole("Not started. Downloading 50%.")
+        # Started, it waits for that same download, and hears how it ended.
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        whole("Downloading 50%. Starts when done.")
+        go.set()
+        whole("Skink couldn’t finish the download. Check your connection and free space, then start this again.")
+        # Chosen again from the corner, it's on its way again.
+        go.clear()
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        whole("Not started. Downloading 50%.")
+
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
         and none of them moves when the earlier messages come and go. They
@@ -3385,6 +3545,101 @@ class UINext(unittest.TestCase):
                 problems += [f"{size}: {b['says']!r} moved {side} from {a[side]:.1f} to {b[side]:.1f}"
                              for a, b in zip(before, after) for side in ("left", "right") if abs(a[side] - b[side]) > 1]
                 m.execute_script("window.browsingContext.textZoom = 1")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    def test_the_bar_has_room_for_larger_text(self):
+        """The site has a line of its own in the bar under a page, however
+        large the text is: over your words when it's away, and over the reply
+        when it's open. The words on its buttons are whole, and nothing is
+        under them."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title>a")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 390, 800)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar ?? null")
+        self.run_item(m, f"open {self.pages_server(folder)}/a.html")
+        self.wait(lambda: bar() == "away", "the page, with Skink put away")
+        lines = lambda: m.execute_script("""
+            const box = document.querySelector("[data-testid=composer]"), at = el => {
+                const words = document.createRange();
+                words.selectNodeContents(el);
+                return words.getBoundingClientRect();
+            };
+            const frame = box.getBoundingClientRect(), site = at(box.querySelector(".skink-bar-site")), note = box.querySelector(".skink-bar-note");
+            const up = document.querySelector("[data-testid=conversation]").dataset.bar === "up";
+            const below = up ? box.querySelector("textarea").getBoundingClientRect() : note.textContent ? at(note) : null;
+            return {height: Math.round(frame.height), site: [site.top - frame.top, site.bottom - frame.top], under: below && [below.top - frame.top, below.bottom - frame.top], needs: up ? parseFloat(getComputedStyle(box.querySelector("textarea")).lineHeight) : 0};
+        """)
+        problems = []
+        def check(where, zoom, height):
+            m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+            time.sleep(0.8)
+            self.screenshot(m, f"{self._testMethodName}-{where}-{zoom}".replace(" ", "-"))
+            now = lines()
+            if zoom == 1 and now["height"] != height:
+                problems.append(f"{where}: {now['height']} px high, not {height}")
+            under = now["under"]
+            if now["site"][0] < 0 or (under or now["site"])[1] > now["height"] + 1:
+                problems.append(f"{where}, text x{zoom}: out of the bar: {now}")
+            if under and (under[0] < now["site"][1] - 1 or under[1] - under[0] < now["needs"] - 1):
+                problems.append(f"{where}, text x{zoom}: the lines run into each other: {now}")
+            cut = m.execute_script("""
+                const words = el => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    return range.getBoundingClientRect();
+                };
+                const box = document.querySelector("[data-testid=conversation]"), wrong = [];
+                const buttons = [...box.querySelectorAll("button:not(.skink-bar-open)")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}) && el.getBoundingClientRect().height);
+                const around = [...box.querySelectorAll(".skink-bar-site, .skink-bar-note, textarea")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                for (const button of buttons) {
+                    const word = button.matches(".skink-work") ? button.querySelector("[data-on]") : button, r = button.getBoundingClientRect();
+                    if (word?.textContent.trim()) {
+                        const w = words(word);
+                        if (w.left < r.left || w.right > r.right || w.top < r.top - 1 || w.bottom > r.bottom + 1 || r.left < 0 || r.right > innerWidth) wrong.push(`${word.textContent} is cut`);
+                    }
+                    for (const other of [...buttons, ...around]) {
+                        const o = other.getBoundingClientRect();
+                        if (other != button && o.width && o.left < r.right - 1 && o.right > r.left + 1 && o.top < r.bottom - 1 && o.bottom > r.top + 1) wrong.push(`${button.dataset.testid} is over ${other.dataset.testid || other.className}`);
+                    }
+                }
+                return wrong;
+            """)
+            if cut:
+                problems.append(f"{where}, text x{zoom}: {cut}")
+        for zoom in (1, 1.5, 2):
+            check("away", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the bar to open")
+        for zoom in (1, 1.5, 2):
+            check("open", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_type(m, "[data-testid=composer-input]", "say Which gate is open")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "the page again")
+        for zoom in (1, 1.5, 2):
+            check("away with a draft", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the bar to open again")
+        for zoom in (1, 1.5, 2):
+            check("open with a draft", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        (self.data_root / "go").unlink()  # Skink works until it's back
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-does=stop]')"), "Stop")
+        for zoom in (1, 1.5, 2):
+            check("open while Skink works", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "the page while Skink works")
+        for zoom in (1, 1.5, 2):
+            check("away while Skink works", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
     def test_a_narrow_window(self):
@@ -6605,7 +6860,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
-        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertTrue(flat(shown).startswith(f"Typing this may send it. Skink wants to type this into “Message” under “Write to us” on {origin}:"), "the warning comes first, then where it goes")
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.assertEqual(more(), "More below")
         reach = js("""
@@ -6824,6 +7079,8 @@ class UINext(unittest.TestCase):
         press("permission-allow")
         gone("a yes")
         self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+        # Skink reads the page again after a press, and a ref from before that finds nothing.
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
 
         ask(0)
         self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
@@ -6913,7 +7170,7 @@ class UINext(unittest.TestCase):
                 self.real_type(m, "[data-testid=composer-input]", "Press the button." + call("webpane_act", actions=[step | ({"effect": effect} if effect else {})]) + Keys.ENTER)
                 self.wait(question, "the question", timeout=30)
                 try:
-                    self.assertEqual(question(), f"Skink wants to press “{name}” under “Plants” on {site}." + (f" {warning}" if warning else ""))
+                    self.assertEqual(question(), (f"{warning} " if warning else "") + f"Skink wants to press “{name}” under “Plants” on {site}.")
                     for width in (1280, 390):
                         m.set_window_rect(width=width, height=800)
                         self.wait(lambda: js("return innerWidth") == width, f"{width} px")
@@ -8499,8 +8756,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              // It says Send only when there are words to send, so only its end is still.
-              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
+              // What it says and does changes (Send, Stop, a look at the page), so only its end is still.
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=conversation] .skink-work'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
@@ -9991,6 +10248,79 @@ class UINext(unittest.TestCase):
         (root / "installed").write_text(digest)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_trying_again_after_a_restart_is_remembered(self):
+        """Quit while Skink works on a reply and two tasks wait. After the
+        restart all of them are sent once more, and what the person typed is
+        remembered. A task whose record doesn't say that they typed it isn't."""
+        free, asked = threading.Event(), []
+        self.addCleanup(free.set)
+
+        class Slow(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.path)
+                free.wait(60)
+                body = b"<!doctype html><title>Hives</title><h1>Hives</h1>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Slow))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+
+        def facts():
+            path = self.data_root / "service/native/memory/fixture-facts.json"
+            return path.read_text() if path.exists() else ""
+
+        def kept(words):
+            self.wait(lambda: words in facts(), f"{words!r} to be remembered", timeout=45)
+
+        # Each has its own CALL: the scripted model would follow one it recalls.
+        bees, bike, boat = (words + " CALL []" for words in (
+            "I keep bees behind the old barn.", "My bike is a green Peugeot.", "My boat is a red canoe."))
+        self.run_item(m, bees)
+        kept("I keep bees")
+        script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/hives"))])
+        self.real_type(m, "[data-testid=composer-input]", "My hives are painted blue. CALL " + script + Keys.ENTER)
+        self.wait(lambda: asked, "Skink to be at work on the reply")
+        self.add_item(m, bike)
+        self.add_item(m, boat)
+        self.quit_app(m)
+        for words in ("hives", "bike", "boat"):
+            self.assertNotIn(words, facts(), "too late to show anything")
+
+        # As a record from before the mark, or one a suggestion made, would be.
+        [path] = self.data_root.rglob("items/items.json")
+        saved = json.loads(path.read_text())
+        self.assertEqual([item["text"] for item in saved["items"]], [bees, bike, boat])
+        saved["items"][2].pop("typed", None)
+        path.write_text(json.dumps(saved))
+        free.set()
+
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(self.rows(m)) == 3, "the list")
+        for n in (3, 1, 2):
+            self.real_click(m, f"[data-testid=item]:nth-child({n}) [data-testid=item-run]")
+            self.wait(lambda: self.rows(m)[n - 1]["run"] is None and not m.execute_script(
+                "return !!document.querySelector('[data-testid=item-stop]')"), f"task {n} to be done", timeout=60)
+        kept("My hives are painted blue.")
+        kept("My bike is a green Peugeot.")
+        self.run_item(m, "My kite is an orange diamond. CALL []")
+        kept("My kite")
+        self.assertNotIn("boat", facts(), "nothing says that a person typed it")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_second_chat_remembers_the_first(self):
         """What you say in one item's chat is there in another's. The scripted
         model can't repeat a memory, so the agent's own rule shows that it
@@ -10295,7 +10625,11 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
 
         self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
-        self.wait(lambda: self.kept("walnut"), "what was typed next to be remembered", 240)
+        # In the memories themselves: the search index has the words a moment
+        # earlier, and a question asked then is answered without them.
+        self.wait(lambda: any("walnut" in path.read_text(encoding="utf-8")
+                              for path in self.data_root.rglob("memory/**/canonical.json")),
+                  "what was typed next to be remembered", 240)
         self.run_item(m, "Use your memory. What wood do I prefer for tables? Reply with the wood only.")
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
@@ -10738,6 +11072,7 @@ class UINext(unittest.TestCase):
         is_kept("My boat is red.")
         first.silent = True
         self.ask_online(m, first, "Forget the boat.")
+        time.sleep(2)  # the times are kept to the second, so this is later
         use(second)
         self.ask_online(m, second, "I sold it, and have a new boat.")
         is_kept("I sold it, and have a new boat.")
@@ -11670,7 +12005,7 @@ class UINext(unittest.TestCase):
         first.sign_in = "wait"
         self.real_click(m, "[data-testid=item-run]")
         self.pick_otari(m, first)
-        self.wait(lambda: "Sign in to Otari beside this" in status(), "the task to say what's happening")
+        self.wait(lambda: "Sign in to Otari. Starts when done." in status(), "the task to say what's happening")
         self.wait(lambda: any("/oauth/apps/authorize" in url for url in self.panes(m)), "the sign-in page")
         self.screenshot(m, f"{self._testMethodName}-signing-in")
         self.real_click(m, "[data-testid=item-stop]")
@@ -11805,7 +12140,7 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
-    def says_whats_below(self, m, where, sizes, zooms=(1, 2)):
+    def says_whats_below(self, m, where, sizes, zooms=(1, 2), warnings=0):
         """A question never hides some of what it says without a word: what's
         out of sight is measured against every box that cuts it off."""
         problems = []
@@ -11840,9 +12175,16 @@ class UINext(unittest.TestCase):
             const words = document.createRange();
             if (inner) words.selectNodeContents(inner);
             const empty = inner ? Math.round(inner.getBoundingClientRect().height - words.getBoundingClientRect().height) : 0;
-            const first = question.querySelector("p"), range = document.createRange();
+            const first = question.querySelector("p:not([data-testid])") ?? question.querySelector("p"), range = document.createRange();
             range.selectNodeContents(first);
-            return {below, any, some, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
+            // What it pays for, sends or deletes is never the line that's cut.
+            const box = scroll.getBoundingClientRect(), warned = [...question.querySelectorAll("[data-testid=page-question-warning]")].map(el => {
+                const words = document.createRange();
+                words.selectNodeContents(el);
+                const r = words.getBoundingClientRect();
+                return r.top >= box.top - 1 && r.bottom <= shownTo(el) + 1;
+            });
+            return {below, any, some, warned, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
                     first: range.getBoundingClientRect().bottom <= shownTo(first) + 1 && range.getBoundingClientRect().top >= first.closest(".skink-permission-scroll").getBoundingClientRect().top - 1};
         """)
         scroll = lambda to: m.execute_script("""
@@ -11866,6 +12208,11 @@ class UINext(unittest.TestCase):
                     problems.append(f"{size}: below is {top['below']!r}, and the note says {top['note']!r}")
                 if not top["some"]:
                     problems.append(f"{size}: none of the question is on show")
+                if len(top["warned"]) != warnings:
+                    problems.append(f"{size}: {len(top['warned'])} warnings, not {warnings}")
+                # Only the biggest is sure to have room in the smallest windows with the largest text.
+                elif not all(top["warned"] if zoom == 1 else top["warned"][:1]):
+                    problems.append(f"{size}: a warning isn't all on show: {top['warned']}")
                 if not top["reach"]:
                     problems.append(f"{size}: the keyboard can't scroll it")
                 if top["empty"] > 6:
@@ -11906,6 +12253,7 @@ class UINext(unittest.TestCase):
             "a long text": ({"kind": "actions", "steps": [write]}, True),
             "a list": ({"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 9)]}, True),
             "a payment": ({"kind": "actions", "steps": [press("Place order", effect="pays", why="You asked me to buy what's in the basket, and to have it sent to the library by Friday")]}, None),
+            "a payment beside a card": ({"kind": "actions", "steps": [{**press("Place order", effect="pays"), "browser": {"alwaysAsks": ["sensitive"]}}]}, None),
             "a step up": ({"kind": "level", "agent": {"why": "To fill in the booking form for the reading room, each Friday from now on"}}, None),
             "another tool": (None, None),
             "a short text": ({"kind": "actions", "steps": [{**write, "text": "Say \"hi\" to them"}]}, None),
@@ -11930,7 +12278,8 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
             self.assertEqual(m.execute_script("return !!document.querySelector('[data-testid=page-question], [data-testid=level-question]')"), bool(ask), where)
-            found, told = self.says_whats_below(m, where, self.MORE_BELOW_SIZES)
+            found, told = self.says_whats_below(m, where, (*self.MORE_BELOW_SIZES, (320, 480)) if "payment" in where else self.MORE_BELOW_SIZES,
+                                                warnings={"a payment": 1, "a payment beside a card": 2}.get(where, 0))
             problems += found
             if long:
                 self.assertIn(True, told, f"{where} has to be long enough to check this")
@@ -13096,6 +13445,185 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         else:
             problems.append("no window open: New Window didn't open Skink's")
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
+
+    @unittest.skipUnless(MAC, "only the Mac's menu bar opens the Library")
+    def test_the_library_opens_pages_in_skink(self):
+        """A page opened from the Library, from History, a bookmark or where a
+        download came from, opens in Skink, however it's opened. Nothing there
+        opens a plain Firefox window or offers one."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("garden", "pond", "shed"):
+            (folder / f"{name}.html").write_text(f"<title>The {name}</title><h1>The {name}</h1>")
+        site = self.pages_server(folder)
+        garden, pond, shed = (f"{site}/{name}.html" for name in ("garden", "pond", "shed"))
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.NO_DOWNLOADS | {"widget.macos.native-context-menus": False})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # A new profile's own bookmarks come first, and replace any before them.
+        self.wait(lambda: m.execute_async_script("""const done = arguments[arguments.length - 1];
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            PlacesUtils.promiseDBConnection().then(db => db.execute("SELECT count(*) FROM moz_bookmarks")).then(rows => done(rows[0].getResultByIndex(0) > 6), () => done(false));"""), "the first bookmarks", 60)
+        error = m.execute_async_script("""const done = arguments[arguments.length - 1], [garden, pond, shed] = arguments;
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            (async () => {
+              await PlacesUtils.history.insertMany([garden, pond].map(url => ({url, title: url, visits: [{}]})));
+              const { bookmarks } = PlacesUtils;
+              await bookmarks.insertTree({guid: bookmarks.menuGuid, children: [{type: bookmarks.TYPE_FOLDER, title: "Outdoors", children: [pond, shed].map(url => ({url, title: url}))}]});
+            })().then(() => done(), e => done(String(e)));""", script_args=[garden, pond, shed])
+        self.assertIsNone(error)
+        kinds = lambda: m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement?.getAttribute("windowtype") ?? "")""")
+        library = """const w = Services.wm.getMostRecentWindow("Places:Organizer"), d = w?.document, tree = w?.ContentTree?.view;"""
+        problems = []
+
+        def show(where, expect):
+            """Opens the Library there, with `expect` in its list."""
+            m.execute_script("Services.tm.dispatchToMainThread(() => Services.appShell.hiddenDOMWindow.PlacesCommandHook.showPlacesOrganizer(arguments[0]));".replace("arguments[0]", json.dumps(where)))
+            self.wait(lambda: m.execute_script(library + "return !!tree?.view && d.readyState == 'complete'"), "the Library")
+            if where == "BookmarksMenu":
+                m.execute_script(library + "tree.place = 'place:parent=' + w.PlacesUtils.bookmarks.menuGuid;")
+            if where == "History":
+                m.execute_script(library + "w.PlacesOrganizer.selectLeftPaneBuiltIn('History'); tree.load(w.PlacesUtils.history.getNewQuery(), w.PlacesUtils.history.getNewQueryOptions());")
+            self.wait(lambda: m.execute_script(library + "return [...Array(tree.view.rowCount).keys()].some(i => tree.view.nodeForTreeIndex(i).title == arguments[0])", script_args=[expect]), f"{expect} in the Library")
+
+        def select(*titles):
+            m.execute_script(library + """tree.view.selection.clearSelection(); tree.focus();
+                for (const i of Array(tree.view.rowCount).keys()) if (arguments[0].includes(tree.view.nodeForTreeIndex(i).uri) || arguments[0].includes(tree.view.nodeForTreeIndex(i).title)) {
+                    tree.view.selection.rangedSelect(i, i, true);
+                    tree.view.selection.currentIndex = i;
+                }
+                tree.ensureRowIsVisible(tree.currentIndex);""", script_args=[list(titles)])
+
+        def opens(how, page, script, *args):
+            """Runs one way to open `page`. None means it opens nothing at all."""
+            before = m.execute_script("return window.skinkPaneHost?.selected()?.currentURI.spec ?? null")
+            m.execute_script(library + "const args = arguments; Services.tm.dispatchToMainThread(() => {" + script + "});", script_args=list(args))
+            there = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI.spec ?? null")
+            deadline = time.monotonic() + (10 if page else 2)
+            while time.monotonic() < deadline and "navigator:browser" not in kinds() and not (page and there() == page):
+                time.sleep(0.1)
+            if there() != (page or before) or "navigator:browser" in kinds():
+                problems.append(f"{how}: Skink has {there()}, and the windows are {kinds()}")
+            m.execute_script("for (const w of [...Services.wm.getEnumerator('navigator:browser')]) w.close();")
+            self.wait(lambda: "navigator:browser" not in kinds(), "Firefox's window to close")
+
+        def offers(what):
+            """What the right-click menu shows there."""
+            return m.execute_async_script("const done = arguments[arguments.length - 1];" + library + """
+                const menu = d.getElementById("placesContext");
+                menu.addEventListener("popupshown", () => {
+                  const shown = [...menu.children].filter(i => !i.hidden && i.id.startsWith("placesContext_open") && i.localName != "menuseparator").map(i => i.id);
+                  if ([...menu.children].find(i => !i.hidden && i.localName != "script")?.localName == "menuseparator") shown.push("a line above everything");
+                  menu.addEventListener("popuphidden", () => done(shown), {once: true});
+                  menu.hidePopup();
+                }, {once: true});
+                const at = tree.getCoordsForCellItem(tree.currentIndex, tree.columns[0], "text"), box = tree.body.getBoundingClientRect();
+                w.synthesizeMouseEvent("contextmenu", box.left + at.x + 4, box.top + at.y + 4, {button: 2, clickCount: 1});
+            """)
+
+        click = """const at = tree.getCoordsForCellItem(tree.currentIndex, tree.columns[0], "text"), box = tree.body.getBoundingClientRect();
+            const press = (button, clickCount) => { for (const type of ["mousedown", "mouseup"]) w.synthesizeMouseEvent(type, box.left + at.x + 4, box.top + at.y + 4, {button, clickCount}); };"""
+        command = "tree.controller.doCommand(args[0]);"
+        # Before the Library has ever been open. Firefox would show a PDF itself. This one doesn't exist, so nothing starts.
+        opens("a downloaded PDF", None, """const file = Services.dirsvc.get("TmpD", Ci.nsIFile);
+            file.append("skink-no-such-file.pdf");
+            ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs").DownloadUIHelper.loadFileIn(file);""")
+        show("History", garden)
+        other = {garden: pond, pond: garden}
+        page = garden
+        for how, script, *args in (
+            ("a double-click", click + "press(0, 1); press(0, 2);"),
+            ("Return", "tree.dispatchEvent(new w.KeyboardEvent('keypress', {keyCode: w.KeyEvent.DOM_VK_RETURN, bubbles: true}));"),
+            ("a middle click", click + "press(1, 1);"),
+            ("Open", command, "placesCmd_open"),
+            ("Open in New Tab", command, "placesCmd_open:tab"),
+            ("Open in New Window", command, "placesCmd_open:window"),
+            ("Open in New Private Window", command, "placesCmd_open:privatewindow"),
+        ):
+            select(page)
+            opens(how, page, script, *args)
+            page = other[page]
+        select(garden)
+        seen = offers("a page")
+        if seen != ["placesContext_open"]:
+            problems.append(f"a page offers {seen}")
+        opens("where a download came from", shed, "w.openURL(args[0]);", shed)
+
+        opens("an address with a password in it", garden, "w.openURL(args[0]);", garden.replace("://", "://someone:secret@"))
+
+        # Only looked at: it would look for other browsers' data on this Mac.
+        if m.execute_script(library + "return [...d.querySelectorAll('#maintenanceButtonPopup > :not([hidden])')].at(-1).id") != "fileExport":
+            problems.append("Import and Backup still ends with importing from another browser")
+        pdf_app = m.execute_script("""return Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService).getFromTypeAndExtension("", "pdf").defaultDescription""")
+        self.assertTrue(pdf_app, "the Mac says which app opens a PDF")
+        # Stand-ins for files, which only say what would happen to them.
+        ours, others, pdf, unknown = m.execute_script("""
+            const { isThisApp } = ChromeUtils.importESModule("resource:///actors/SkinkMenus.sys.mjs");
+            const { DownloadUIHelper } = ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs");
+            const done = leafName => {
+              let did = null;
+              DownloadUIHelper.loadFileIn({leafName, launch: () => { did = "open"; }, reveal: () => { did = "show in Finder"; }});
+              return did;
+            };
+            const shown = Services.strings.createBundle("chrome://branding/locale/brand.properties").GetStringFromName("brandShortName");
+            const file = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.parent.parent.leafName;
+            return [[shown, `${shown}.app`, file, file.slice(0, -".app".length)].map(isThisApp), ["Preview", "Firefox", ""].map(isThisApp), done("map.pdf"), done("map")];""")
+        self.assertEqual((ours, others), ([True] * 4, [False] * 3))
+        self.assertEqual((pdf, unknown), ("show in Finder" if pdf_app.startswith("Skink") else "open", "show in Finder"))
+
+        # Several at once: nothing Skink's window does, so it isn't offered.
+        select(garden, pond)
+        if seen := offers("two pages"):
+            problems.append(f"two pages offer {seen}")
+        opens("two pages at once", None, "w.PlacesUIUtils.openMultipleLinksInTabs(tree.selectedNodes, new w.MouseEvent('click', {button: 1}), tree);")
+        show("BookmarksMenu", "Outdoors")
+        select("Outdoors")
+        if seen := offers("a folder"):
+            problems.append(f"a folder offers {seen}")
+        opens("a middle click on a folder", None, click + "press(1, 1);")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    @unittest.skipUnless(MAC, "the application menu is macOS only")
+    def test_the_app_is_called_skink(self):
+        """In the application menu, the window's title and the About window,
+        in light and dark: never by the file's name."""
+        m = self.run_app(ui_next=True)
+        words = m.execute_script("""
+            const menus = Services.appShell.hiddenDOMWindow.document;
+            return [document.title, ...["aboutName", "menu_mac_hide_app", "menu_FileQuitItem"].map(id => menus.getElementById(id).getAttribute("label"))];""")
+        self.assertIn("About Skink", words)
+        self.assertEqual([w for w in words if "Gecko" in w], [])
+        main = m.current_chrome_window_handle
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            m.execute_script("Services.appShell.hiddenDOMWindow.document.getElementById('aboutName').doCommand()")
+            self.wait(lambda: len(m.chrome_window_handles) == 2, "the About window")
+            m.switch_to_window(next(h for h in m.chrome_window_handles if h != main))
+            self.wait(lambda: m.execute_script("return document.readyState") == "complete", "the About window to load")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}")
+            title, text, marks = m.execute_async_script("""
+                const done = arguments[arguments.length - 1];
+                (async () => {
+                  const marks = [];
+                  for (const name of ["about-wordmark", "firefox-wordmark"]) {
+                    const svg = new DOMParser().parseFromString(await (await fetch(`chrome://branding/content/${name}.svg`)).text(), "image/svg+xml").documentElement;
+                    const word = svg.querySelector("text"), asked = Number(word.getAttribute("textLength"));
+                    word.removeAttribute("textLength");
+                    document.documentElement.append(document.importNode(svg, true));
+                    const drawn = document.documentElement.lastElementChild;
+                    marks.push([word.textContent, asked / drawn.querySelector("text").getComputedTextLength()]);
+                    drawn.remove();
+                  }
+                  return [document.title, document.documentElement.textContent, marks];
+                })().then(done, e => done(["", String(e), []]));""")
+            self.assertNotIn("Gecko", title + text)
+            # Drawn at about its own width, not squeezed or stretched to the old name's.
+            self.assertEqual([word for word, _ in marks], ["Skink", "Skink"], text)
+            for _, stretch in marks:
+                self.assertAlmostEqual(stretch, 1, delta=0.08)
+            m.execute_script("window.close()")
+            m.switch_to_window(main)
+            self.wait(lambda: len(m.chrome_window_handles) == 1, "the About window to close")
 
     @unittest.skipUnless(MAC, "the application menu is macOS only")
     def test_the_menu_opens_settings(self):

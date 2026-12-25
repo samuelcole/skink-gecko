@@ -220,6 +220,25 @@ test("a store with no subscriber at all still follows load()'s replay, matching 
   assert.deepEqual(reloaded.getSnapshot(), liveView, "a replay with no subscriber yet must still be folded in");
 });
 
+test("a message says that the person typed it only when the agent does", () => {
+  const { transport, deliver } = createFakeTransport();
+  const store = createTaskStore("s1", new AcpClient(transport));
+  store.subscribe(() => {});
+  const say = (sessionUpdate: string, text: string, _meta?: unknown) =>
+    deliver({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate, content: { type: "text", text }, ...(_meta ? { _meta } : {}) } } });
+  const typed = { skink: { typed: true } };
+  for (const meta of [typed, undefined, { skink: {} }]) {
+    say("user_message_chunk", "words", meta);
+    say("agent_message_chunk", "an answer", typed); // means nothing on an answer
+  }
+  // Two parts of one message: both have to be typed.
+  say("user_message_chunk", "mine", typed);
+  say("user_message_chunk", " and not mine");
+  assert.deepEqual(store.getSnapshot().turns.map(turn => turn.typed), [true, undefined, undefined, undefined]);
+  say("user_message_chunk", "dropped", { skink: { typed: "yes" } });
+  assert.equal(store.getSnapshot().turns.at(-1)!.question, "mine and not mine");
+});
+
 test("answering the real re-sent permission request clears waiting and completes the turn", () => {
   const phases = splitTranscript("deny.jsonl");
   const fake = createFakeTransport();

@@ -1361,7 +1361,7 @@ export function connect(window) {
       return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
     }
     if (method === "skink/items") {
-      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
+      const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     if (method === "skink/drafts") {
@@ -1672,7 +1672,7 @@ export function connect(window) {
       return;
     }
     if (!AGENT_METHODS.has(msg.method)) {
-      replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink Gecko" } });
+      replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink" } });
       return;
     }
     const params = rebuildParams(msg.method, msg.params);
@@ -1766,7 +1766,7 @@ export function connect(window) {
       page = await window.skinkPaneHost.open(url, { window: true });
       // A sign-in page is never where a task was, so it isn't kept as that.
       window.skinkPaneHost.hold(page);
-      job.progress("Sign in to Otari beside this");
+      job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
     // The sign-in for this server, or one from before Otari's API moved here.
