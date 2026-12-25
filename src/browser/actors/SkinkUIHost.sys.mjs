@@ -796,7 +796,11 @@ export function connect(window) {
 
   // Only looks: the agent asks before it decides anything, and again before each step.
   async function describeTargets(session, { refs }, signal) {
-    const shown = webDocument(panes.get(session)?.browser);
+    const browser = panes.get(session)?.browser;
+    if (browser && window.skinkPaneHost?.selected() !== browser) {
+      return { text: "The page is no longer shown.", isError: true };
+    }
+    const shown = webDocument(browser);
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
@@ -813,6 +817,7 @@ export function connect(window) {
     const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
+    if (pane?.browser && window.skinkPaneHost?.selected() !== pane.browser) return result(false, "stale");
     const shown = webDocument(pane?.browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
@@ -843,6 +848,9 @@ export function connect(window) {
     }
     const near = typeof args.near === "string" ? args.near.slice(0, MAX_PASSAGE) : undefined;
     const pane = panes.get(session);
+    if (pane?.browser && window.skinkPaneHost?.selected() !== pane.browser) {
+      return { text: "The page is no longer shown.", isError: true };
+    }
     const { global } = webDocument(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const busy = inUse(session);

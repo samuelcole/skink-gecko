@@ -6518,6 +6518,108 @@ class UINext(unittest.TestCase):
         self.assertEqual(value("#p"), "")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_wont_press_a_page_hidden_behind_another(self):
+        """A link opens a second page of the same site, with a same-named
+        button, and comes to the front. A press meant for the first page's
+        button, now hidden, must not happen there -- or on the page in
+        front either. SKK-662."""
+
+        class TwoPages(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/b":
+                    body = ("<!doctype html><title>B</title><h1>B</h1>"
+                             "<button onclick='n.value++'>Press</button><output id=n></output>")
+                else:
+                    body = ("<!doctype html><title>A</title><h1>A</h1>"
+                             "<button onclick='n.value++'>Press</button><output id=n></output>"
+                             "<a href='/b' target=_blank>Open the other tab</a>")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), TwoPages))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+
+        def ask(words, *calls):
+            before, text = len(said()), words + " CALL " + json.dumps(calls)
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: asks() or (len(said()) > before and idle()), "the turn to end or ask", timeout=30)
+
+        def answer(yes):
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        def tab_for(url):
+            return m.execute_script("return window.skinkPaneHost.list().find(p => p.url === arguments[0])?.tab ?? null", [url])
+
+        def outline_of(tab):
+            return m.execute_async_script("""
+                const [tab, done] = arguments;
+                window.skinkPaneHost.find(tab).browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done(String(e)));
+            """, [tab])["outline"]
+
+        def ref_for(outline, name):
+            found = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(found, outline)
+            return found[1]
+
+        def value_in(tab, selector):
+            return m.execute_async_script("""
+                const [tab, selector, done] = arguments;
+                window.skinkPaneHost.find(tab).browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript("return document.querySelector(arguments[0]).value", [selector], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [tab, selector])
+
+        def act_call(ref, do="click"):
+            return dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                ref=ref, do=do, why="To carry on", happens="It goes on", effect="none")]))
+
+        ask("Open it.", dict(name="pages__webpane_open", arguments=dict(url=origin + "/a")))
+        tab_a = tab_for(origin + "/a")
+        self.assertTrue(tab_a)
+        outline_a = outline_of(tab_a)
+        press_ref_a = ref_for(outline_a, "Press")
+        link_ref = ref_for(outline_a, "Open the other tab")
+
+        # The link opens a second page of the same site, which comes to the front.
+        ask("Open the other tab.", act_call(link_ref))
+        if asks():
+            answer(True)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == origin + "/b",
+                  "the new tab to come to the front")
+        tab_b = tab_for(origin + "/b")
+        self.assertTrue(tab_b)
+        self.screenshot(m, f"{self._testMethodName}-b-in-front")
+
+        # A press using the ref from the now-hidden first page must not land
+        # anywhere: not on the page it names (hidden), and not on the one in
+        # front either, which only happens to share its button's name.
+        before_a, before_b = value_in(tab_a, "#n"), value_in(tab_b, "#n")
+        ask("Press it.", act_call(press_ref_a))
+        if asks():
+            self.screenshot(m, f"{self._testMethodName}-asks-for-hidden-page")
+            answer(True)
+        self.assertEqual(value_in(tab_a, "#n"), before_a, "the hidden page was pressed anyway")
+        self.assertEqual(value_in(tab_b, "#n"), before_b, "a ref for the hidden page must not act on the page in front either")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_leaves_a_cards_lists_alone(self):
         """An arrow key moves a list, after a yes. The month a card runs out is
         the person's to choose: nobody is asked, and the page itself refuses,
