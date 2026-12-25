@@ -1869,3 +1869,17 @@ test("a task still in the line when this computer's AI is chosen keeps the reply
   await settle();
   assert.deepEqual([sentTo(sent), back], [[["one", 0], ["two", 1], ["and this", 1]], []]);
 });
+
+test("a task that waits for the first AI to load goes on waiting when a change of AI is cancelled", async () => {
+  const { list, sent } = withBox([{ text: "one" }, { text: "two" }], "loading", [], async () => false);
+  await list.start();
+  void list.run("i1");
+  list.settingUp("otari");
+  void list.run("i2");
+  list.stayed();
+  await settle();
+  assert.deepEqual([list.getSnapshot().modelWaiting, Object.keys(list.getSnapshot().runErrors)], [["i1"], ["i2"]]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+});

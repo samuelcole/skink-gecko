@@ -304,14 +304,16 @@ export class TaskList {
       this.setModelState("ready");
       return;
     }
-    const waiting = this.#modelWaitingEntries;
-    this.#modelWaitingEntries = [];
+    // With one still loading, what was sent to that goes on waiting for it.
+    const left = (entry: ModelWaitingEntry) => this.#modelMissing || entry.choice === NEXT_AI;
+    const waiting = this.#modelWaitingEntries.filter(left);
+    this.#modelWaitingEntries = this.#modelWaitingEntries.filter(entry => !left(entry));
     const runErrors = { ...this.#state.runErrors };
     for (const { id } of waiting) {
       runErrors[id] = ready || NO_MODEL;
       if (ready) this.#setUpFailed.set(id, ready);
     }
-    this.#set({ modelWaiting: [], runErrors });
+    this.#set({ modelWaiting: this.#modelWaitingEntries.map(entry => entry.id), runErrors });
     for (const entry of waiting) {
       this.#kept.delete(entry.id);
       this.takeBack(entry.id);
