@@ -37,6 +37,67 @@ function letGoOfAccessibility() {
 // gone by then, but it's the process that is cleaned up.
 const cleanUp = utils => () => utils.pokeGC();
 
+// Where this page's own search would lead for these words, or null. Nothing is
+// typed or sent, and the page isn't told: the address is put together here from
+// the form, as the browser does when the form is sent.
+//
+// Only a form that is marked as a search in the page's own code counts, so no
+// words are compared and it works in any language. The mark is the page's claim,
+// so there are limits: the form asks for an address (GET) on the same site, has
+// one box to write in, and asks nothing about the person. A form that sends
+// something (POST), and a box with no form, take clicking and typing, which has
+// its own rules.
+//
+// Hidden fields and boxes already ticked are the page's own, and searches need
+// them ("in all books"), so they go along as they would from the browser. They
+// go only to the site they came from, and nothing of the chat is in them.
+const LONGEST_SEARCH = 2000;
+export function searchAddress(doc, words) {
+  const here = new URL(doc.documentURI);
+  const base = host => {
+    try {
+      return Services.eTLD.getBaseDomainFromHost(host);
+    } catch {
+      return null; // an IP address, or a name with no dot
+    }
+  };
+  const near = url => url.origin === here.origin || (url.protocol === "https:" && base(url.hostname) !== null && base(url.hostname) === base(here.hostname));
+  const writes = el => el.localName === "textarea" || (el.localName === "input" && el.mozIsTextField(false));
+  const found = new Map();
+  for (const box of doc.querySelectorAll("form input")) {
+    const { form } = box;
+    if (!form || !box.name || !["text", "search"].includes(box.type) || box.disabled || box.readOnly || form.method !== "get") continue;
+    if (!(box.type === "search" || box.role === "searchbox" || box.closest("search, [role=search]") || box.enterKeyHint === "search")) continue;
+    const fields = [...form.elements].filter(el => !el.matches(":disabled"));
+    if (fields.some(el => el !== box && (writes(el) || ["password", "file"].includes(el.type)))) continue;
+    // Firefox's own reading of autocomplete: a name, an address, a card.
+    if (!["", "on", "off"].includes(box.getAutocompleteInfo?.()?.fieldName ?? "")) continue;
+    const to = URL.parse(form.action);
+    if (!to || !near(to) || to.username || to.password) continue;
+    const sent = [];
+    const button = fields.find(el => ["submit", "image"].includes(el.type));
+    if (button?.hasAttribute("formaction") || button?.hasAttribute("formmethod")) continue;
+    for (const el of fields) {
+      if (el === box) sent.push([el.name, words]);
+      else if (!el.name) continue;
+      else if (el.localName === "select") sent.push(...[...el.selectedOptions].filter(o => !o.disabled).map(o => [el.name, o.value]));
+      else if (["checkbox", "radio"].includes(el.type) ? el.checked : el.type === "submit" ? el === button : el.localName === "input" && !["button", "reset", "image"].includes(el.type)) sent.push([el.name, el.value]);
+    }
+    const charset = form.acceptCharset.split(/[\s,]+/)[0] || doc.characterSet;
+    let query;
+    try {
+      query = sent.map(pair => pair.map(text => Services.textToSubURI.ConvertAndEscape(charset, text)).join("=")).join("&");
+    } catch {
+      continue; // an encoding that can't hold the words
+    }
+    to.search = query;
+    to.hash = "";
+    if (to.href.length <= LONGEST_SEARCH) found.set(`${to.origin}${to.pathname} ${box.name}`, to.href);
+  }
+  // The same search twice (one for phones) is one. Two searches: a guess could be wrong.
+  return found.size === 1 ? [...found.values()][0] : null;
+}
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
@@ -289,6 +350,14 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voice(data);
       case "Skink:ResponseStatus":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+      case "Skink:SearchAddress": {
+        // A page can put its search in a moment after it has loaded.
+        for (let i = 0; ; i++) {
+          const address = searchAddress(doc, data.words);
+          if (address || i === 4) return address;
+          await new Promise(done => this.contentWindow.setTimeout(done, 250));
+        }
+      }
       // Whether there's a page here, once some of it has been drawn.
       case "Skink:Painted":
         return this.#painted();
