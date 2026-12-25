@@ -14395,14 +14395,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
         self.follow(call, session)
         self.assertEqual(server.requests, [])
+        still = lambda: [one["_meta"]["status"] for one in call("session/list")["result"]["sessions"] if one["sessionId"] == session] == ["idle"]
+
+        def goes(words):
+            """It's sent, the AI gets it, and the task is ready for more."""
+            self.assertIn("result", types(session, words))
+            self.wait(lambda: had(words) and still(), f"the answer to “{words}”", 30)
 
         # With the yes from here, they go like any message.
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
         self.answer_question(m, True, "with Otari?")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
-        self.assertIn("result", types(session, "From the kitchen"))
-        self.assertTrue(had("From the kitchen"))
+        goes("From the kitchen")
 
         # Signed in as someone else since, so that yes is no longer for this.
         self.sign_in(m, server, "second-key")
@@ -14416,8 +14421,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         reply = self.say(m, session, "Go ahead")
         self.answer_question(m, True)
         self.assertIn("result", reply())
-        self.assertIn("result", types(session, "From the hall"))
-        self.assertTrue(had("From the hall"))
+        goes("From the hall")
         self.assertEqual(server.requests[-1]["key"], "Bearer second-key")
 
         # While an answer is on its way, another message isn't taken.
@@ -14428,8 +14432,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(self.why_unsent(types(session, "Too soon")), "Skink is still working on something else.")
         server.hold_answer.set()
         self.assertIn("result", reply())
-        self.assertIn("result", types(session, "From the garden"))
-        self.assertTrue(had("From the garden"))
+        goes("From the garden")
         for words in ("Must stay private", "Too soon"):
             self.assertFalse(had(words), words)
 
