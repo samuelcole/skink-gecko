@@ -525,11 +525,12 @@ export function connect(window) {
     if (!url) return;
     addresses.get(session).opened = true;
     try {
-      const { browser: page } = ensurePane(session);
+      const pane = ensurePane(session), { browser: page } = pane;
       // A public name may lead here by now, whoever gave it.
       const { localAddresses } = SkinkAgent;
       localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
       startLoad(page, url.href);
+      pane.broughtBack = Date.now();
       // Refused, it leaves no empty page behind.
       SkinkAgent._loaded(page).then(() => localAddresses.refused(page) && takeAway(session, page)).catch(() => {});
     } catch {
@@ -834,6 +835,17 @@ export function connect(window) {
     return { ok: true, whole: found.whole, url: found.url };
   }
 
+  // The page from before a restart may still be on its way. Firefox can drop a
+  // page opened just as that one arrives, so a click then waits for it, up to
+  // two seconds after it was asked for.
+  async function settled(pane, signal) {
+    const { localAddresses } = SkinkAgent;
+    while (pane?.browser?.isConnected && !signal.aborted && Date.now() - pane.broughtBack < 2000 &&
+           !webDocument(pane.browser) && !localAddresses.refused(pane.browser)) {
+      await new Promise(resolve => window.setTimeout(resolve, 50));
+    }
+  }
+
   // Goes back to a passage: on the page that's open if it's the same one, else
   // on that page, opened in the task's own pane. A later click in the task, or
   // leaving it, cancels one that's still loading.
@@ -843,6 +855,10 @@ export function connect(window) {
     passageClicks.set(session, controller);
     const { signal } = controller;
     try {
+      const clicked = Date.now();
+      await settled(panes.get(session), signal);
+      // They clicked another passage, left the task or went somewhere else.
+      if (signal.aborted || SkinkAgent.uses.get(session)?.at > clicked) return { ok: false, reason: "stale" };
       let page = webDocument(panes.get(session)?.browser);
       // Compared without "?" and "#", which aren't kept with a passage.
       const here = page && (url ? page.uri.prePath + page.uri.filePath === url.origin + url.pathname

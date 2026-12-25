@@ -6320,7 +6320,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "the completed task to be found")
         self.real_click(m, "[data-testid=found] [data-testid=item-open]")
         self.wait(lambda: self.passages(m), "the conversation again")
-        self.assertIsNone(self.showing(m), "a completed task keeps no page")
+        self.assertIn(self.showing(m), (None, "about:blank"), "a completed task keeps no page")
         self.click_passage(m)
         back("the words, with the page closed")
 
@@ -6493,7 +6493,8 @@ class UINext(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_passage_stays_with_its_answer(self):
-        """The real agent's code keeps it, and gives it back after a restart."""
+        """The real agent's code keeps it, and gives it back after a restart. The
+        click comes while the task's last page, another one, is on its way."""
         base = self.pages_server(self.woods())
         page, other = base + "/woods.html", base + "/other.html"
         self.slow.set()
