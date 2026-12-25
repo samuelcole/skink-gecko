@@ -126,7 +126,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
             <input ref={field} data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
           </label>
           <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
-          <small>Skink opens its sign-in page beside this list.</small>
+          <small>Skink opens its sign-in page in this window.</small>
           <div>
             <button type="submit" data-testid="choice-connect" className="skink-main">
               Connect

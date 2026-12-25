@@ -28,6 +28,8 @@ export interface ChoiceHost {
   unsure?(address: string): Promise<string | null>;
   /** There's a model to use from here on: the choice with this number. */
   ready?(number: number): void;
+  /** There won't be another model after all. */
+  stayed?(): void;
 }
 
 export interface ChoiceState {
@@ -76,6 +78,7 @@ export class ModelChoice {
   }
 
   #settle(ready: boolean): void {
+    if (!ready) this.#host.stayed?.();
     const answer = this.#answer;
     this.#answer = null;
     answer?.resolve(ready);

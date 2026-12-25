@@ -9,6 +9,7 @@ import { ModelChoice, offeredServer, type Place } from "./choice.ts";
 function setup() {
   const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
   const cancelled: Place[] = [];
+  const over: string[] = [];
   const choice = new ModelChoice({
     choose(place, progress) {
       const end = Promise.withResolvers<boolean>();
@@ -16,8 +17,10 @@ function setup() {
       return end.promise;
     },
     cancel: place => void cancelled.push(place),
+    ready: () => void over.push("ready"),
+    stayed: () => void over.push("stayed"),
   });
-  return { choice, calls, cancelled };
+  return { choice, calls, cancelled, over };
 }
 
 test("tasks started before there's a model share one question and its answer", async () => {
@@ -232,4 +235,26 @@ test("a question about a server takes the place of an earlier error", async () =
   assert.equal(choice.getSnapshot().error, "Could not connect.");
   assert.equal(await choice.connect("otari.example"), "Use it anyway?");
   assert.equal(choice.getSnapshot().error, null);
+});
+
+test("it's told when there won't be another AI after all, and not while the question is up", async () => {
+  const { choice, calls, over } = setup();
+  choice.change();
+  void choice.choose("local");
+  choice.cancel();
+  assert.deepEqual(over.splice(0), ["stayed"], "cancelled");
+  const failed = choice.choose("otari");
+  calls[1]!.end.reject(new Error("Couldn't sign in."));
+  await failed;
+  assert.deepEqual(over.splice(0), [], "it can be tried again");
+  choice.cancel();
+  assert.deepEqual(over.splice(0), ["stayed"], "Not now");
+  const download = choice.choose("local");
+  calls[2]!.end.reject(new Error("The download stopped."));
+  await download;
+  assert.deepEqual(over.splice(0), ["stayed"], "a download that broke off");
+  const chosen = choice.choose("local");
+  calls[3]!.end.resolve(true);
+  await chosen;
+  assert.deepEqual(over, ["ready"]);
 });

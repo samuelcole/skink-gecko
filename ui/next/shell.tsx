@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { itemOf, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
+import { itemOf, NO_MODEL, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { putBack, together, useUnsent } from "./unsent.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
@@ -90,7 +90,7 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
     async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
@@ -106,6 +106,7 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): Mo
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
     unsure: address => wire.providers.unsureServer(address),
     ready,
+    stayed,
   });
 }
 
@@ -121,6 +122,19 @@ function waitingNote({ asking, working, progress }: ChoiceState): string {
   return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
 }
 const WaitingNote = createContext("");
+/** What a task says that was sent before there was an AI, and then left: an AI
+ * can be on its way since, or here. It still has to be started. */
+function notStartedNote({ working, progress }: ChoiceState, model: string): string {
+  if (working) return `Not started. ${progress ?? STARTING[working]}.`;
+  return model ? "Not started." : NO_MODEL;
+}
+const NotStartedNote = createContext(NO_MODEL);
+
+/** Whether a task's status can count up a download. Every percent would be
+ * read aloud. */
+function countsUp(id: string, state: ListState, notStarted: string): boolean {
+  return state.modelWaiting.includes(id) || (state.runErrors[id] === NO_MODEL && notStarted !== NO_MODEL);
+}
 /** Asks which AI to use, or for the sign-in to one again. */
 const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
@@ -149,9 +163,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued, next, modelWaiting } = list.getSnapshot();
+      const { running, queued, next, modelWaiting } = list.getSnapshot(), { asking, working } = choice.getSnapshot();
       // A reply to a task that waits for the model goes to the new one with it.
-      return running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
+      // Nor does it go in the middle of a change of AI, which what waits belongs to.
+      return asking || working !== null || running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {
@@ -185,7 +200,11 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setTries(0);
       setBoots(count => count + 1);
     }
-  }));
+  }, () => (listRef.current ?? closedRef.current)?.stayed()));
+  useEffect(() => choice.subscribe(() => {
+    const { working } = choice.getSnapshot();
+    if (working) listRef.current?.settingUp(working);
+  }), [choice]);
   const [settings] = useState(() => new Settings({
     accounts: () => wire.page.accounts(),
     signOut: ({ provider, id }) => wire.page.signOut(provider, id),
@@ -256,6 +275,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);
         setMissing(model.reason === "model_missing");
+        const { working } = choice.getSnapshot();
+        if (working) list.settingUp(working);
         nameModel();
         // A download or sign-in that tasks asked for shows on them, so it
         // stops with the last of them.
@@ -1019,7 +1040,7 @@ function completedNote({ finished_at, match }: Item): string {
 }
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
+function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
@@ -1028,7 +1049,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
-  if (state.runErrors[id]) return state.runErrors[id];
+  if (state.runErrors[id]) return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
   if (item.state === "done") return "Completed";
   if (item.state === "archived") return completedNote(item);
   if (item.status === "failed") return "This didn't work.";
@@ -1199,7 +1220,8 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
   const view = useTaskView(state.running === id ? list.conversation(id) : null);
-  const status = rowStatus(item, state, useContext(WaitingNote), view);
+  const notStarted = useContext(NotStartedNote);
+  const status = rowStatus(item, state, useContext(WaitingNote), notStarted, view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -1371,8 +1393,7 @@ function Row({
             </div>
           )}
           <div className="skink-item-second">
-            {/* A download's every percent would be read aloud. */}
-            <div aria-live={found || state.modelWaiting.includes(id) ? "off" : "polite"}>
+            <div aria-live={found || countsUp(id, state, notStarted) ? "off" : "polite"}>
               {status && (
                 <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                   {status}
@@ -1503,6 +1524,7 @@ function Conversation({
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
   const waiting = useContext(WaitingNote);
+  const notStarted = useContext(NotStartedNote);
   const queued = state.queued.includes(id);
   const waitsForModel = state.modelWaiting.includes(id);
   const trouble = useContext(Trouble);
@@ -1516,7 +1538,7 @@ function Conversation({
   };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, view) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1694,7 +1716,7 @@ function Conversation({
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
           }} onLink={openLink} />
           <div className="skink-item-head">
-            <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
+            <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={countsUp(id, state, notStarted) ? "off" : "polite"}>
               {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
@@ -1904,12 +1926,16 @@ function ListScreen({
   const place = `${conversationShown} ${nothingOpen}`;
   const [offered, setOverList] = useOffered(state.suggestions);
   const offers = offered.map(({ identifier }) => identifier).join();
-  const offersRef = useRef<Map<string, RowSnap> | null>(null);
+  // Null until the list has been read: what it starts with doesn't move.
+  const tasks = state.items?.map(({ identifier }) => identifier).join() ?? null;
+  const hadTasksRef = useRef(false);
+  const rowsRef = useRef<Map<string, RowSnap> | null>(null);
   useLayoutEffect(() => {
     const rows = document.querySelector<HTMLElement>(".skink-rows");
-    if (rows && offersRef.current) rowsTravel(rows, offersRef.current);
-    offersRef.current = null;
-  }, [offers]);
+    if (rows && rowsRef.current) rowsTravel(rows, rowsRef.current);
+    rowsRef.current = null;
+    hadTasksRef.current = tasks !== null;
+  }, [offers, tasks]);
   useEffect(() => setOverList(false), [place]); // it has moved from under the pointer
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", conversationShown);
@@ -2098,9 +2124,9 @@ function ListScreen({
           // own: the list is the narrow column it always was.
         }
         <div className="skink-rows" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>
-          <BeforeChange when={offers} before={() => {
+          <BeforeChange when={`${offers} ${tasks}`} before={() => {
             const rows = document.querySelector<HTMLElement>(".skink-rows");
-            offersRef.current = rows && snapshotRows(rows);
+            rowsRef.current = rows && hadTasksRef.current ? snapshotRows(rows) : null;
           }} />
           <ul data-testid="list">
             {state.items?.map(row)}
@@ -2366,6 +2392,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
+      <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
             agent={agent}
@@ -2387,6 +2414,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             model={model}
           />
         </Trouble>
+      </NotStartedNote>
       </WaitingNote>
       </ChooseAI>
       <SettingsScreen
