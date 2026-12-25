@@ -1369,7 +1369,7 @@ export function connect(window) {
         ...(params.reply === true ? { skinkReply: true } : {}) } };
     }
     if (method === "skink/items") {
-      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
+      const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     if (method === "skink/drafts") {

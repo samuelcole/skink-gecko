@@ -31,11 +31,15 @@ export interface ToolCallView {
 
 export interface TurnView {
   question: string;
+  /** The person typed the question. Absent if that isn't known. */
+  typed?: true;
   text: string;
   toolCalls: ToolCallView[];
   stopReason?: string;
   /** The answer left a step to the person, and it can be taken up again. */
   handBack?: HandBack;
+  /** The answer was cut short, and the person can ask for the rest. */
+  goOn?: true;
 }
 
 export interface TaskView {
@@ -109,9 +113,9 @@ function withLastTurnStopReason(turns: TurnView[], stopReason: string): TurnView
 function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
   switch (update.sessionUpdate) {
     case "user_message_chunk":
-      return applyChunk(view, update.content, appendUserChunk);
+      return applyChunk(view, update.content, (turns, text) => appendUserChunk(turns, text, update._meta?.skink?.typed === true));
     case "agent_message_chunk":
-      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink?.handBack));
+      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink));
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
@@ -157,16 +161,18 @@ function turnIsOpenForQuestion(turn: TurnView): boolean {
   return turn.text.length === 0 && turn.toolCalls.length === 0 && turn.stopReason === undefined;
 }
 
-function appendUserChunk(turns: TurnView[], text: string): TurnView[] {
+function appendUserChunk(turns: TurnView[], text: string, typed: boolean): TurnView[] {
   const last = turns[turns.length - 1];
-  if (!last || !turnIsOpenForQuestion(last)) return [...turns, { ...emptyTurn(), question: text }];
+  if (!last || !turnIsOpenForQuestion(last)) return [...turns, { ...emptyTurn(), question: text, ...(typed ? { typed } : {}) }];
   const copy = turns.slice();
-  copy[copy.length - 1] = { ...last, question: last.question + text };
+  const { typed: before, ...rest } = last;
+  // All of it was typed, or it counts as not typed.
+  copy[copy.length - 1] = { ...rest, question: last.question + text, ...(before && typed ? { typed } : {}) };
   return copy;
 }
 
-function appendAgentChunk(turns: TurnView[], text: string, handBack?: HandBack): TurnView[] {
-  const offer = handBack ? { handBack } : {};
+function appendAgentChunk(turns: TurnView[], text: string, meta?: { handBack?: HandBack; goOn?: boolean }): TurnView[] {
+  const offer = { ...(meta?.handBack ? { handBack: meta.handBack } : {}), ...(meta?.goOn ? { goOn: true as const } : {}) };
   if (turns.length === 0) return [{ ...emptyTurn(), text, ...offer }];
   const last = turns[turns.length - 1]!;
   const copy = turns.slice();

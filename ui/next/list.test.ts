@@ -27,14 +27,16 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   const sent: Message[] = [];
   let turn: { id: number; sessionId: string } | null = null;
   let sessions = 0;
+  // What else was asked in a conversation that's loaded, and if it's known, that it was typed.
+  const history: (string | { typed: string })[] = [];
   let failures: object[] = [];
   let slowReads = false; // the list is answered later than changes to it
   const refused = new Map<string, object>(); // prompts the agent gets, and fails
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
   const task = (sessionId: string, status: string) =>
     out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
-  const say = (sessionId: string, sessionUpdate: string, text: string) =>
-    out({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } });
+  const say = (sessionId: string, sessionUpdate: string, text: string, typed = false) =>
+    out({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text }, ...(typed ? { _meta: { skink: { typed } } } : {}) } } });
 
   function answer({ id, method, params }: Message): object | undefined {
     if (method === "session/cancel") {
@@ -58,6 +60,11 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
       if (method === "session/new") return { sessionId: `s${++sessions}` };
       say(params.sessionId, "user_message_chunk", "earlier question");
       say(params.sessionId, "agent_message_chunk", "earlier answer");
+      for (const words of history) {
+        const typed = typeof words !== "string";
+        say(params.sessionId, "user_message_chunk", typed ? words.typed : words, typed);
+        say(params.sessionId, "agent_message_chunk", "Something went wrong.");
+      }
       task(params.sessionId, "idle");
       return {};
     }
@@ -73,7 +80,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     }
     if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
     if (params.action === "add") {
-      const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text } as Item;
+      const item = { identifier: `i${++count}`, created_at: "", updated_at: "", state: "open", text: params.text, ...(params.typed ? { typed: true } : {}) } as Item;
       items.push(item);
       return { item };
     }
@@ -123,9 +130,9 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     },
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, undefined, choice);
+  const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, choice);
   return {
-    list, items, suggestions, sent, finish, refused,
+    list, items, suggestions, sent, finish, refused, history,
     die: () => closed(),
     readSlowly: () => { slowReads = true; },
     failNext(...errors: object[]) {
@@ -663,6 +670,124 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
   assert.deepEqual(list.getSnapshot().runErrors, {});
 });
 
+test("a service that said no is named, and marked as not worth trying again", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const refuse = async (reason: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason } });
+    assert.equal(await list.run("i1"), null);
+    const { runErrors, refusals } = list.getSnapshot();
+    return [runErrors.i1, refusals.i1];
+  };
+  assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
+  list.ai = "Otari";
+  assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
+  assert.equal((await refuse("constructor"))[1], undefined);
+  // Another AI may take it.
+  await refuse("model_refused");
+  list.chose(1);
+  assert.deepEqual([list.getSnapshot().runErrors, list.getSnapshot().refusals], [{}, {}]);
+  await refuse("key_refused");
+  list.stop("i1");
+  assert.deepEqual([list.getSnapshot().runErrors, list.getSnapshot().refusals], [{}, {}]);
+});
+
+test("trying again sends what didn't work, once, and not the task's first words", async () => {
+  const { list, refused, prompts, finish } = fakeAgent([{ text: "first" }]);
+  await list.start();
+  const first = list.run("i1");
+  await settle();
+  finish("an answer");
+  await first;
+  const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
+  refused.set("and then?", no);
+  const box: unknown[] = [];
+  list.retaken = (id, text) => box.push(["out", id, text]);
+  list.returned = (id, text, shown) => box.push(["back", id, text, shown]);
+  await list.run("i1", "and then?");
+  list.chose(1);
+  // It's in the box too, so it leaves that, and comes back if it fails again.
+  assert.equal(await list.again("i1"), false);
+  assert.deepEqual(box.splice(0), [["out", "i1", "and then?"], ["back", "i1", "and then?", true]]);
+  refused.clear();
+  const again = list.again("i1");
+  await settle();
+  assert.deepEqual(prompts(), ["first", "and then?", "and then?", "and then?"]);
+  finish("another");
+  await again;
+  assert.deepEqual(box.splice(0), [["out", "i1", "and then?"]]);
+  // Pressed twice, it goes once. Stopped, it can go again.
+  const pressed = [list.goOn("i1"), list.goOn("i1"), list.look("i1")];
+  await settle();
+  list.stop("i1");
+  assert.deepEqual((await Promise.all(pressed)).slice(1), [null, null]);
+  assert.deepEqual(prompts().slice(4), ["Go on"]);
+  const more = list.again("i1");
+  await settle();
+  finish("more");
+  await more;
+  assert.deepEqual(prompts().slice(4), ["Go on", "Go on"]);
+  assert.deepEqual(box, [], "a press isn't in any box");
+});
+
+test("a reply that's tried again leaves its box at once, and comes back if it's stopped", async () => {
+  const { list, refused, prompts, finish } = fakeAgent([{ text: "one" }, { text: "two" }]);
+  await list.start();
+  const box: unknown[] = [];
+  list.retaken = (id, text) => box.push(["out", id, text]);
+  list.returned = (id, text) => box.push(["back", id, text]);
+  refused.set("and then?", { code: -32603, message: "No.", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i2", "and then?"), false);
+  refused.clear();
+  const first = list.run("i1");
+  await settle();
+  // It has to wait for the other task, and Return in that box would send it too.
+  const waits = list.again("i2");
+  assert.deepEqual(box.splice(0), [["out", "i2", "and then?"]]);
+  assert.equal(await list.again("i2"), null);
+  assert.deepEqual(box, [], "a second press does nothing");
+  list.stop("i2");
+  assert.equal(await waits, null);
+  assert.deepEqual(box.splice(0), [["back", "i2", "and then?"]]);
+  const again = list.again("i2");
+  finish("an answer");
+  await first;
+  await settle();
+  finish("another");
+  assert.equal(await again, true);
+  assert.deepEqual(box, [["out", "i2", "and then?"]]);
+  assert.deepEqual(prompts(), ["and then?", "one", "and then?"]);
+});
+
+test("trying again after a restart sends the conversation's last message", async () => {
+  const restarted = async (words: string[], opened = true, typed = true) => {
+    const asked = words.map(text => (typed ? { typed: text } : text));
+    const { list, sent, prompts, finish, history } = fakeAgent([{ text: "first, edited", sessionId: "s9", status: "failed" }]);
+    await list.start();
+    history.push(...asked);
+    if (opened) await list.show("i1");
+    const out: string[] = [];
+    list.retaken = (_id, text) => out.push(text);
+    const again = list.again("i1");
+    await settle();
+    finish("an answer");
+    await again;
+    // With nothing to say who typed it, what's in the box stays.
+    assert.deepEqual(out, typed ? words.slice(-1) : [], "it leaves the box");
+    assert.equal(sent.find(m => m.method === "session/prompt")!.params.typed, typed && !!words.length);
+    return prompts();
+  };
+  // With one message, that's the task's own text, which may have changed.
+  assert.deepEqual(await restarted([]), ["first, edited"]);
+  assert.deepEqual(await restarted(["and then?"]), ["and then?"]);
+  assert.deepEqual(await restarted(["and then?"], true, false), ["and then?"]);
+  assert.deepEqual(await restarted(["and then?", "and after that?"]), ["and after that?"]);
+  // From its row, with the conversation not loaded yet.
+  assert.deepEqual(await restarted(["and then?"], false), ["and then?"]);
+});
+
 test("an item waiting for the model isn't marked, but one whose run failed is", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }], "loading");
   await list.start();
@@ -1161,7 +1286,65 @@ test("an address on its own adds a task and its page, and gives Skink nothing to
   assert.deepEqual([asked, methods(), list.getSnapshot().modelWaiting], [0, [], []], "no question, no chat");
 });
 
-test("only words typed in this window count as typed", async () => {
+test("trying again after a restart still knows what the person typed", async () => {
+  const restarted = async (item: Partial<Item>, asked: (string | { typed: string })[]) => {
+    const { list, sent, finish, history } = fakeAgent([{ sessionId: "s9", status: "failed", ...item }]);
+    await list.start();
+    history.push(...asked);
+    const again = list.again("i1");
+    await settle();
+    finish("an answer");
+    await again;
+    const { prompt, typed } = sent.find(m => m.method === "session/prompt")!.params;
+    return [prompt[0].text, typed];
+  };
+  const mine = { text: "My bike is green.", typed: true };
+  assert.deepEqual(await restarted(mine, []), ["My bike is green.", true]);
+  assert.deepEqual(await restarted({ text: "from before" }, []), ["from before", false], "nothing says who wrote it");
+  assert.deepEqual(await restarted({ ...mine, typed: "yes" as never }, []), ["My bike is green.", false]);
+  // A later message goes by its own mark, never by the task's.
+  assert.deepEqual(await restarted({ text: "from before" }, [{ typed: "My cat is Tom." }]), ["My cat is Tom.", true]);
+  assert.deepEqual(await restarted(mine, ["not known"]), ["not known", false]);
+  assert.deepEqual(await restarted(mine, [{ typed: "My cat is Tom." }, "not known"]), ["not known", false]);
+  // One with no words was a press, and so is what the Go on button says.
+  assert.deepEqual(await restarted(mine, [""]), ["Go on", false]);
+  assert.deepEqual(await restarted(mine, [{ typed: "Go on" }]), ["Go on", false]);
+});
+
+test("a suggestion's words never go in the box, where sending them would make them the person's", async () => {
+  for (const opened of [true, false]) {
+    // The task may have been edited since: what counts is who typed what was sent.
+    for (const [item, words, boxed] of [
+      [{ text: "Skink's idea" }, "Skink's idea", []], [{ text: "My bike is green." }, "Skink's idea", []], [{ text: "My bike is green.", typed: true }, "Skink's idea", []],
+      [{ text: "Read this" }, { typed: "Read this" }, ["out", "in"]], [{ text: "Skink's idea" }, { typed: "My cat is Tom." }, ["out", "in"]],
+    ] as const) {
+      const { list, history, refused } = fakeAgent([{ sessionId: "s9", status: "failed", ...item }]);
+      await list.start();
+      history.push(words); // tried a second time before the restart
+      if (opened) await list.show("i1");
+      const seen: string[] = [];
+      list.retaken = () => seen.push("out");
+      list.returned = () => seen.push("in");
+      refused.set(typeof words === "string" ? words : words.typed, { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+      await list.again("i1");
+      assert.deepEqual(seen, boxed, `${opened} ${JSON.stringify([item, words])}`);
+    }
+  }
+});
+
+test("starting a task that never ran still knows what the person typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "My bike is green.", typed: true }, { url: "https://example.org/", typed: true }]);
+  await list.start();
+  for (const id of ["i1", "i2"]) {
+    void list.run(id);
+    await settle();
+    finish("ok");
+    await settle();
+  }
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.typed), [true, false], "an address on its own isn't their words");
+});
+
+test("only words the person typed count as typed", async () => {
   const { list, sent, finish } = fakeAgent([{ text: "from before" }, { url: "https://example.org/" }], "ready", ["Skink's idea"]);
   const typed = () => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.typed]);
   const run = async (id: string, reply?: string) => {
@@ -1193,6 +1376,8 @@ test("only words typed in this window count as typed", async () => {
     ["https://example.org/", false], ["https://example.org/ please", false],
     ["typed here", true], ["typed again", true], ["Skink's idea", false],
   ]);
+  // The agent keeps it with the task, and hears it only for the one typed.
+  assert.deepEqual(sent.filter(m => "typed" in m.params && m.method === "skink/items").map(m => m.params), [{ action: "add", text: "typed here", typed: true }]);
 });
 
 test("what's sent belongs to the model chosen then, however long it waits", async () => {

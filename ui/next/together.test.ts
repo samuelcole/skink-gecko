@@ -19,6 +19,7 @@ function agent(texts: string[]) {
   const turns = new Map<string, number>(); // chat -> the id of its prompt
   const prompts: Message["params"][] = [];
   const cancelled: string[] = [];
+  const slow = { stops: false }; // true: a stopped turn ends only with end()
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -49,7 +50,7 @@ function agent(texts: string[]) {
     }
     if (method === "session/cancel") {
       cancelled.push(params.sessionId);
-      if (turns.has(params.sessionId)) end(params.sessionId, "cancelled");
+      if (turns.has(params.sessionId) && !slow.stops) end(params.sessionId, "cancelled");
       return undefined;
     }
     if (method === "skink/suggestions") return { suggestions: [] };
@@ -87,7 +88,7 @@ function agent(texts: string[]) {
   const list = new TaskList(new AcpClient(transport), "/work", "ready");
   // Set from what the agent says at `initialize`.
   list.severalTasks = true;
-  return { list, items, turns, prompts, cancelled, loads, tell, end, words: () => prompts.map(params => params.prompt[0].text) };
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, words: () => prompts.map(params => params.prompt[0].text) };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
@@ -142,6 +143,27 @@ test("Stop ends one task and leaves the other at work", async () => {
   await settle();
   assert.deepEqual(cancelled, [one]);
   assert.deepEqual([...turns.keys()], [two]);
+});
+
+test("a task that is still stopping keeps no other from starting or finishing", async () => {
+  const { list, words, turns, slow, end } = agent(["a", "b", "c"]);
+  await list.start();
+  slow.stops = true;
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.stop("i1");
+  void list.run("i3");
+  await settle();
+  assert.deepEqual(words(), ["a", "b", "c"]);
+  end("s2");
+  await settle();
+  // Its answer is there to be seen, as after any other turn.
+  assert.deepEqual(list.getSnapshot().unseen, ["i2"]);
+  end("s1", "cancelled");
+  await settle();
+  assert.deepEqual([...turns.keys()], ["s3"]);
+  assert.deepEqual(list.getSnapshot().unseen, ["i2"]);
 });
 
 test("deleting a task doesn't wait for another one", async () => {
