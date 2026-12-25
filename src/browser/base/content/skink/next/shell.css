@@ -1422,6 +1422,10 @@
 .skink-transcript {
   flex: 1;
   min-height: 0;
+  /* Room for the keyboard's ring round a button in it, which would be cut off
+     at the sides. The words stay in line with everything else. */
+  margin-inline: -4px;
+  padding-inline: 4px;
   overflow-y: auto;
   scrollbar-width: thin;
   /* The scrollbar's room is always held. Otherwise it appears when the words
@@ -1908,6 +1912,10 @@
 
 :root[open]:not([beside]) :is(.skink-transcript, .skink-permission, .skink-item-head) {
   padding-inline: 24px;
+}
+
+:root[open]:not([beside]) .skink-transcript {
+  margin-inline: 0;
 }
 
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {

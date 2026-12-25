@@ -6284,14 +6284,17 @@ class UINext(unittest.TestCase):
         def look(name):
             seen = m.execute_script("""
                 const b = document.querySelector("[data-testid=quote]"), r = b.getBoundingClientRect();
+                const log = b.closest("[data-testid=transcript]"), box = log.getBoundingClientRect(), gutter = log.offsetWidth - log.clientWidth;
                 const text = document.createRange(); text.selectNodeContents(b);
                 const t = text.getBoundingClientRect();
                 return {height: r.height, inside: t.left >= r.left - 1 && t.right <= r.right + 1 && t.bottom <= r.bottom + 1,
-                        onScreen: r.left >= 0 && r.right <= innerWidth, sideways: document.scrollingElement?.scrollWidth > innerWidth + 1};
+                        onScreen: r.left >= 0 && r.right <= innerWidth,
+                        // The keyboard's ring goes 4px outside the button, and the conversation cuts off what's outside it.
+                        ring: r.left - 4 >= box.left && r.right + 4 <= box.left + box.width - gutter, sideways: document.scrollingElement?.scrollWidth > innerWidth + 1};
             """)
             self.screenshot(m, f"{self._testMethodName}-{name}")
             self.assertGreaterEqual(seen["height"], 44, name)
-            self.assertEqual((seen["inside"], seen["onScreen"], seen["sideways"]), (True, True, False), name)
+            self.assertEqual((seen["inside"], seen["onScreen"], seen["ring"], seen["sideways"]), (True, True, True, False), name)
 
         for dark in (0, 1):
             m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
@@ -6310,8 +6313,12 @@ class UINext(unittest.TestCase):
 
         # Completed, its page is closed. Opened again, the passage opens it.
         self.real_click(m, "[data-testid=item-check]")
-        self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=conversation]')"), "the list")
-        self.real_click(m, "[data-testid=item-open]")
+        # The page closes once the task has left the list. The pointer, or the keyboard, would keep it there.
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "the task to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "deliberately")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "the completed task to be found")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
         self.wait(lambda: self.passages(m), "the conversation again")
         self.assertIsNone(self.showing(m), "a completed task keeps no page")
         self.click_passage(m)
