@@ -1687,16 +1687,33 @@
   color: var(--ink);
 }
 
-/* If it still has to scroll, a line at the bottom says there's more. The
-   first layer moves with the words and covers the line at the end. */
+/* If it still has to scroll, a note under it says there's more. A long text
+   or a list of steps in it gives up its own room first, down to three lines,
+   so what's asked stays in view. */
 .skink-permission-scroll {
   flex: 1;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  background:
-    linear-gradient(var(--mat), var(--mat)) bottom / 100% 2px no-repeat local,
-    linear-gradient(var(--quiet), var(--quiet)) bottom / 100% 1px no-repeat scroll;
+}
+
+.skink-permission-scroll > *,
+.skink-ask > * {
+  flex: none;
+}
+
+.skink-permission-scroll > .skink-ask {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* QuestionScroll.tsx sets its least height. */
+.skink-ask > [data-scrolls] {
+  flex: 0 1 auto;
 }
 
 .skink-permission p {
@@ -1730,7 +1747,7 @@
   white-space: pre-wrap;
 }
 
-.skink-ask .skink-ask-says:not([data-guess]) {
+.skink-ask .skink-ask-says {
   color: var(--quiet);
   font-size: 12px;
   line-height: 17px;
@@ -1784,10 +1801,6 @@
   text-align: end;
 }
 
-.skink-ask-steps .skink-ask-says {
-  margin: 0;
-}
-
 .skink-ask-steps small {
   display: block;
   color: var(--quiet);
@@ -1795,6 +1808,7 @@
 }
 
 .skink-permission .skink-ask-more {
+  flex: none;
   padding-block-start: 4px;
   border-block-start: 1px solid var(--line);
   color: var(--quiet);
@@ -2509,7 +2523,7 @@
       padding-block: 7px 18px;
     }
 
-    & .skink-ask .skink-ask-says:not([data-guess]),
+    & .skink-ask .skink-ask-says,
     & .skink-ask-steps small {
       font-size: 13px;
       line-height: 19px;
@@ -2579,6 +2593,15 @@
       }
 
       & button:disabled {
+        visibility: hidden;
+      }
+
+      /* As wide with either of its words, so nothing in the row moves. */
+      & [data-widest]::after {
+        content: attr(data-widest);
+        display: block;
+        height: 0;
+        overflow: hidden;
         visibility: hidden;
       }
 
@@ -2655,7 +2678,9 @@
 
       & .skink-permission {
         flex: 0 1 auto;
-        min-height: 120px;
+        /* 120px, and more with larger text, as far as the panel has room
+           under its own buttons. */
+        min-height: min(8em, 55vh - 84px);
         max-height: none;
         margin-block-end: 12px;
       }
