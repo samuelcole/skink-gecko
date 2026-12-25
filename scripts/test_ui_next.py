@@ -15760,6 +15760,44 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: [t for t in texts("turn-text") if t.strip()] == shown, "the same conversation after a restart", timeout=60)
         self.assertEqual(len(texts("turn-question")), 2, "and still nothing you didn't say")
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_look_is_about_what_you_selected(self):
+        """The words here are past what's sent of a long page, so the model gets them
+        only as the selection. The scripted model never answers a message that has
+        them, until Stop. The page's words aren't kept, selected or not."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "long.html").write_text("<!doctype html><title>long</title>" + "<p>Marmalade day is Friday. </p>" * 1500 + "<p id=end>Quince: WAIT FOR STOP</p>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        does = lambda: m.execute_script("const b = document.querySelector('.skink-work'); return b.disabled ? 'nothing' : b.dataset.does")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        texts = lambda: [t for t in m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(e => e.innerText)") if t.strip()]
+        tab = lambda: m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        def select(what):
+            self.ui_in_pane(m, tab(), "const s = getSelection(); s.removeAllRanges(); if (arguments[0]) s.selectAllChildren(document.querySelector(arguments[0])); return s.toString();", what)
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/long.html"))]))
+        self.wait(lambda: status() == "idle" and does() == "look", "the page, and the press", timeout=30)
+        for selected in (None, "#end", None):
+            with self.subTest(selected=selected):
+                time.sleep(0.7)  # A press right after the work ends was meant for Stop.
+                select(selected)
+                before = len(texts())
+                self.real_click(m, ".skink-work")
+                if selected:
+                    self.wait(lambda: does() == "stop", "the look", timeout=30)
+                    time.sleep(3)
+                    self.assertEqual((does(), len(texts())), ("stop", before), "the model never got what was selected")
+                    self.real_click(m, ".skink-work")
+                    self.wait(lambda: status() == "cancelled" and does() == "look", "it to stop", timeout=30)
+                else:
+                    self.wait(lambda: status() == "idle" and len(texts()) == before + 1, "something about the page", timeout=30)
+        kept = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.data_root.rglob("*") if p.suffix in (".jsonl", ".json"))
+        self.assertIn("looked", kept)
+        self.assertNotIn("Marmalade", kept)
+        self.assertNotIn("Quince", kept)
+
     def test_the_page_can_be_handed_back_after_you_stop_going_on(self):
         """You take the page, type "keep going", and press Stop before Skink has
         worked out what that means. What it left is kept: the spiral still hands
