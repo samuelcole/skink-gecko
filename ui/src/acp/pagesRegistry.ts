@@ -288,7 +288,7 @@ function stableHash(value: string): string {
 }
 
 // Provider tool names allow only [A-Za-z0-9_-] and are length-limited, so the
-// namespace (e.g. "tale.fyi page") and the tool's name are folded into that
+// namespace (e.g. "shop.example page") and the tool's name are folded into that
 // alphabet as `namespace__tool`. When that is too long (long hosts such as
 // preview deployments), the namespace is shortened rather than the tool's
 // name, and a hash of the full pair keeps the result unique.
