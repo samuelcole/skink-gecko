@@ -6322,7 +6322,9 @@ class UINext(unittest.TestCase):
         }
         (folder / "form.html").write_text("<!doctype html><meta charset=utf-8><title>Form</title><h1>Form</h1>"
             + "".join(f"<p><label for={i}>{name}</label> <select id={i} {more}>{inside}</select>" for name, (i, more, inside) in lists.items())
-            + "<script>var told = []; for (const s of document.querySelectorAll('select')) for (const t of ['input', 'change']) s.addEventListener(t, e => told.push(s.id + ' ' + t + ' ' + s.selectedIndex));</script>")
+            + "<p id=host></p><iframe title=Frame srcdoc='<label>Town <select id=town><option>Oslo<option>Lima</select></label>'></iframe>"
+            + "<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label>Colour <select id=colour><option>Red<option>Blue</select></label>';"
+            + "var told = []; for (const s of document.querySelectorAll('select')) for (const t of ['input', 'change']) s.addEventListener(t, e => told.push(s.id + ' ' + t + ' ' + s.selectedIndex));</script>")
         base = self.pages_server(folder)
         m = self.run_app(ui_next=True, scripted_model=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -6411,6 +6413,19 @@ class UINext(unittest.TestCase):
                 expect = page("Skink:ActTargets", dict(refs=[mine], options=[step.get("option")]))["targets"][0]
                 done = page("Skink:ActStep", dict(step=dict(step, ref=mine), expect=expect, approved=True))
                 self.assertEqual((done.get("ok"), chosen(name)), (False, before), (name, step, done))
+
+        with self.subTest("a list inside a component"):
+            colour = lambda: in_page("return document.getElementById('host').shadowRoot.getElementById('colour').value")
+            ask_to("Colour", do="choose", option="Blue")
+            self.assertTrue(asks(), said())
+            allow()
+            self.assertEqual(colour(), "Blue", said())
+
+        with self.subTest("a list inside a frame has nothing to choose it by"):
+            town = lambda: in_page("return document.querySelector('iframe').contentDocument.getElementById('town').value")
+            line = next(line for line in page("Skink:Outline", {})["outline"].splitlines() if '"Town"' in line)
+            self.assertNotIn("[ref=", line)
+            self.assertEqual(town(), "Oslo")
 
         with self.subTest("a click in any other open list chooses, after a yes"):
             before = chosen("Size")
