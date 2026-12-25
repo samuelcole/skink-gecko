@@ -9040,6 +9040,7 @@ class UINext(unittest.TestCase):
                 self.assertNotIn(never, words)
             self.assertNotIn("walnuts", sent())
             self.assertNotIn("Stuff a marrow", sent())
+            self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Share to work")
             for width, dark in ((1280, 0), (1280, 1), (390, 0), (390, 1)):
                 m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
                 m.set_window_rect(width=width, height=820)
@@ -9048,9 +9049,7 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{'yes' if share else 'no' if known else 'unknown'}-{width}-{'dark' if dark else 'light'}")
             m.set_window_rect(width=1280, height=820)
             self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
-            button = "permission-allow" if share else "permission-deny"
-            self.wait(lambda: m.execute_script(f"return !document.querySelector('[data-testid={button}]').disabled"), "the answer to work")
-            self.real_click(m, f"[data-testid={button}]")
+            self.real_click(m, f"[data-testid=permission-{'allow' if share else 'deny'}]")
             self.wait(lambda: said() == ["Found it." if share else "I can't say without it."] and idle(), "the answer", timeout=30)
             self.assertGreater(len(second.requests), before)
             self.assertEqual("walnuts" in sent(), share)
@@ -9079,7 +9078,6 @@ class UINext(unittest.TestCase):
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        self.answer_question(m, True, "Use Otari?")
         self.wait_agent_ready(m)
         before = len(server.requests)
         self.run_item(m, "What was in it?")
@@ -9087,6 +9085,8 @@ class UINext(unittest.TestCase):
         later = server.requests[before:]
         self.assertIn("Bearer second-key", [r["key"] for r in later])
         self.assertNotIn("walnuts", "".join(r["body"] for r in later))
+        # It can be the same person, signed in again.
+        self.assertIn("A different AI may have done them.", m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText"))
 
     def test_remove_asks_first(self):
         """On a task Skink is working on, nothing stops before the yes. Keep
