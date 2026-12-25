@@ -5,7 +5,7 @@
  * words, so they hold in any language. They began as goose's
  * (ui/src/webPaneAct.ts). */
 
-import { cardNumber, conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+import { PRESSED, cardNumber, clean, conceal, cut, plain, privateFields, readNode, rowAround, secretField, wordsOf } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
@@ -58,11 +58,6 @@ export function alwaysAsks(el, key) {
   return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
 }
 
-// Without marks that nobody sees, or that turn the words around them, and
-// without the letters icon fonts draw their pictures with.
-const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
-// Cut where it has to be, and it shows.
-const cut = (text, most) => text.length > most ? text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
 function headingAbove(el, hidden) {
@@ -96,19 +91,8 @@ function seen(el, name, hidden) {
   return !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short;
 }
 
-const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
 // Cheap enough to ask of every button on a page, which innerText isn't.
 const called = el => (el.ariaLabel || el.textContent || el.value || "").replace(/\s+/g, " ").trim().toLowerCase();
-
-/** The words in the largest part of the page around it that holds none of `others`. */
-function rowOf(el, others, hidden) {
-  let row = null;
-  for (let place = el.parentElement; place && !place.matches("body,html") && !others.some(other => place.contains(other)); place = place.parentElement) row = place;
-  if (!row) return "";
-  let words = row.innerText ?? "";
-  for (const button of row.querySelectorAll(PRESSED)) if (!button.matches("a[href],[role=link]") || button === el) words = words.replace(button.innerText || "\0", " ");
-  return cut(clean(conceal(words, hidden, hidden.around.has(row) ? hidden.all : undefined)), 80);
-}
 
 /**
  * How many things to press go by this one's name, which of them it is, and the
@@ -123,7 +107,7 @@ export function alikeAs(el, hidden) {
     if (one === el || (called(one) === own && inView(one))) all.push(one);
   }
   if (all.length < 2) return alone;
-  const words = of => rowOf(of, all.filter(one => one !== of), hidden);
+  const words = of => wordsOf(rowAround(of, all.filter(one => one !== of)), of, hidden);
   // With so many, looking through every row would hold the page up. Its place
   // among them is always true.
   const near = all.length > 100 ? "" : words(el);

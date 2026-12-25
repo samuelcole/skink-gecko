@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -201,7 +201,7 @@ test("a whole reply fits what the agent keeps, with the longest address and titl
   const url = "https://a.example/" + "x".repeat(50000), title = "本".repeat(5000);
   const long = Array.from({ length: 3000 }, (_, i) => `- text "本の題名 ${i}"`).join("\n");
   const parts = outlineParts(long);
-  for (const reply of [outlineReply({ url, title, outline: parts[0].text, stopped: "time" }), outlineReply({ url, title, parts, stopped: "time" }),
+  for (const reply of [outlineReply({ url, title, outline: parts[0].text, stopped: "time" }), outlineReply({ url, title, outline: long, parts, stopped: "time" }),
     partReply({ url, parts, stopped: "time" }, parts.length)]) {
     assert.ok(size(reply) < 12288, String(size(reply)));
     assert.ok(reply.includes("incomplete"), "the note must survive");
@@ -479,4 +479,51 @@ test("an online AI sees the buttons of a long page in one look", () => {
   assert.equal((look().match(/- button /g) ?? []).length, 0, "the small AI still gets the list of parts first");
   const huge = Array.from({ length: 3000 }, (_, i) => day(i)).flat().join("\n");
   assert.ok(outlineParts(huge, MAX_ONLINE_BYTES).every(part => new TextEncoder().encode(part.text).length <= MAX_ONLINE_BYTES));
+});
+
+// A page of rows, each with a control called the same, as Firefox outlines it.
+const rows = (count, each) => ['- document "Lamps"', '  - heading "Lamps" [level=1] [ref=e1]',
+  ...Array.from({ length: count }, (_, i) => each(i, 10 * (i + 1))).flat()].join("\n");
+const small = text => new TextEncoder().encode(text).length;
+
+test("a small AI sees the buttons of a long page in one look, each with the words that tell it apart", () => {
+  const outline = rows(23, (i, n) => [`  - row [ref=e${n}]`, `    - cell [ref=e${n + 1}]`,
+    `      - link "Play" -> https://audio.example/${"long/".repeat(60)}${i}.mp3 [ref=e${n + 2}]`, `      - text "${"words ".repeat(40)}"`]);
+  const beside = Object.fromEntries(Array.from({ length: 23 }, (_, i) => [`e${10 * (i + 1) + 2}`, `0${i} Chapter ${i}`]));
+  const parts = outlineParts(outline);
+  assert.ok(parts.length > 1);
+  const reply = outlineReply({ url: "https://a.example/", title: "Lamps", outline, parts, beside });
+  assert.ok(small(reply) <= 12_000);
+  assert.match(reply, /The outline is too long to show at once/);
+  assert.ok(reply.includes('- link "Play" beside "03 Chapter 3" [ref=e42]'), reply);
+  assert.doesNotMatch(reply.slice(reply.indexOf("Its links")), /words words|audio\.example|- (row|cell)/);
+  // The online AI has the whole outline already.
+  assert.doesNotMatch(outlineReply({ url: "https://a.example/", title: "Lamps", outline, parts, beside, online: true }), /Chapter 3/);
+});
+
+test("the list of parts never has a ref: a small AI pressed the one it saw", () => {
+  const outline = rows(60, (i, n) => [`  - row [ref=e${n}]`, `    - cell [ref=e${n + 1}]`, `      - text "${i} ${"words ".repeat(30)}"`]);
+  const index = outlineIndex(outlineParts(outline));
+  assert.doesNotMatch(index, /\[ref=|starts - (row|cell)$/m);
+});
+
+test("a page with too much to use at once still comes as a list of parts", () => {
+  const outline = rows(600, (i, n) => [`  - link "Somewhere to go, number ${i}" -> https://a.example/${i} [ref=e${n}]`]);
+  assert.equal(shortOutline(outline), "");
+  const reply = outlineReply({ url: "https://a.example/", title: "Lamps", outline, parts: outlineParts(outline) });
+  assert.ok(small(reply) <= 12_000);
+  assert.doesNotMatch(reply, /number 3"/);
+});
+
+test("a link repeated to the same place shows once, and one to another place each time", () => {
+  assert.equal(shortOutline(['- link "Reader" -> https://a.example/17 [ref=e1]', '- link "Play" -> https://a.example/1 [ref=e2]',
+    '- link "Reader" -> https://a.example/17 [ref=e3]', '- link "Play" -> https://a.example/2 [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]'].join("\n")),
+  ['- link "Reader" [ref=e1]', '- link "Play" [ref=e2]', '- link "Play" [ref=e4]', '- link "Top" [ref=e5]', '- link "Top" [ref=e6]'].join("\n"));
+});
+
+test("the short outline keeps states, a control with no name, and a linked title once", () => {
+  assert.equal(shortOutline(['- document "x"', '  - heading "Alder" [level=2] [ref=e1]', '    - link "Alder" -> https://a.example/a [ref=e2]',
+    '  - checkbox "Brass" [checked=false] [ref=e3]', '  - button [ref=e4]', '  - text "a [ref=e9]"', '  - image "A lamp" [ref=e5]',
+    '  - link "Say \\"hi\\" [ref=e7]" -> https://a.example/b [ref=e6]'].join("\n")),
+  ['- link "Alder" [ref=e2]', '- checkbox "Brass" [checked=false] [ref=e3]', "- button [ref=e4]", '- link "Say \\"hi\\" [ref=e7]" [ref=e6]'].join("\n"));
 });
