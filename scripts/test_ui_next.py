@@ -825,7 +825,7 @@ class StandIn(BaseHTTPRequestHandler):
             offered = getattr(server, "catalog", {}).get(model := self.path.removeprefix("/v1/catalog/models/"))
             if offered and self.headers.get("Authorization") == "Bearer " + issues:
                 return self.answer(json.dumps({"id": model, "offerings": [
-                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero} for name, zero in offered]}))
+                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero, "provider_filtered": False} for name, zero in offered]}))
         return self.send_error(404)
 
     def do_POST(self):

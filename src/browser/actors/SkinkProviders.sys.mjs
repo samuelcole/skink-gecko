@@ -132,18 +132,20 @@ const EXACT = { "amazon/ergo-1.0": "bedrock:us.amazon.ergo-1.0" };
 // The name to ask for in a model's catalog entry, or null when none will do.
 // It's the exact name of one provider's offering, which Otari never swaps for
 // another; with the model's plain name, it may use any provider. Only an
-// offering marked as zero retention counts.
+// offering marked as zero retention counts, and nothing unclear does.
 export function pickOffering(entry) {
   const exact = EXACT[entry.id];
-  const offering = entry.offerings.find(o => o?.zero_data_retention === true && o.provider_filtered !== true && (!exact || o.selector === exact) &&
+  const marked = o => o?.zero_data_retention === true && o.provider_filtered === false;
+  const offering = entry.offerings.find(o => marked(o) && (!exact || o.selector === exact) &&
+    entry.offerings.every(other => other?.selector !== o.selector || marked(other)) &&
     typeof o.provider === "string" && o.provider &&
     typeof o.selector === "string" && /^[!-~]{1,256}$/.test(o.selector) && o.selector.startsWith(o.provider + ":"));
   return offering?.selector ?? null;
 }
 
 // {api, model, name, version} for someone who didn't choose a model, or null
-// when none of `models` will do. Throws when the server doesn't say which
-// providers keep data. The sign-in goes along, so the answer counts the
+// when none of `models` will do. Throws when none is found and the server
+// didn't say for one of them who keeps data. The sign-in goes along, so the answer counts the
 // account's own provider keys, and only to the server that has just listed
 // `models` for it.
 // `saved` is a model from before there was a check, looked at last.
@@ -154,17 +156,28 @@ export async function chooseZeroRetention(win, api, models, saved) {
   try {
     const wanted = PREFERRED.filter(id => models.some(m => m.id === id));
     if (/^[\w.-]+\/[\w.:-]+$/.test(saved) && !wanted.includes(saved) && !saved.split("/").includes("..")) wanted.push(saved);
+    let unknown = false;
     for (const name of wanted) {
-      const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
-        headers: { Authorization: "Bearer " + key }, credentials: "omit",
-        redirect: "error", signal: controller.signal,
-      });
-      check(response.ok);
-      const entry = await response.json();
-      check(entry?.id === name && Array.isArray(entry.offerings) && savedGateways().get(api)?.secret === secret);
+      let entry = null;
+      try {
+        const response = await fetch(requestApi(api) + "/catalog/models/" + name, {
+          headers: { Authorization: "Bearer " + key }, credentials: "omit",
+          redirect: "error", signal: controller.signal,
+        });
+        if (response.ok) entry = await response.json();
+      } catch {
+        // No answer about this one.
+      }
+      check(savedGateways().get(api)?.secret === secret);
+      if (entry?.id !== name || !Array.isArray(entry.offerings)) {
+        unknown = true;
+        continue;
+      }
       const model = pickOffering(entry);
-      if (model && !model.includes(key)) return { api, model, name, version: PICK_VERSION };
+      // Without a version, the next start looks at the better one again.
+      if (model && !model.includes(key)) return { api, model, name, version: unknown ? undefined : PICK_VERSION };
     }
+    check(!unknown);
     return null;
   } finally {
     win.clearTimeout(timer);
@@ -246,6 +259,13 @@ export async function pickAgain(win) {
   }
   saveGateway(pick);
   return pick;
+}
+
+// The same server's newest pick, for a message whose route is an earlier one.
+// Only for routes that Skink picked: one chosen by hand stays as it is.
+export async function newestPick(route) {
+  const { api, model, name } = route.provider === "Otari" ? savedGateway() : {};
+  return onlineRoute(api === route.destination && route.provider === "Otari" ? { provider: "Otari", destination: api, model, name } : route);
 }
 
 export async function gatewayModels(win, api) {

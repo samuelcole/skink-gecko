@@ -19,11 +19,11 @@ Object.assign(globalThis, {
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, mayKeep, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
+const { chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
-const offering = (selector: string, zero: unknown, more = {}) => ({ selector, provider: selector.split(":")[0], zero_data_retention: zero, ...more });
+const offering = (selector: string, zero: unknown, more = {}) => ({ selector, provider: selector.split(":")[0], zero_data_retention: zero, provider_filtered: false, ...more });
 type Offering = ReturnType<typeof offering>;
 
 type Asked = { url: string; init: RequestInit };
@@ -68,8 +68,31 @@ test("Ergo is only taken where it stays in the US, and only if that's marked", (
 test("anything unclear counts as keeping data", () => {
   for (const zero of [undefined, null, "true", 1, []]) assert.equal(pickOffering({ offerings: [offering("mistral:x", zero)] }), null);
   const odd = [null, 3, { zero_data_retention: true }, { ...offering("mistral:x", true), selector: LARGE },
-    { ...offering("mistral:x", true), provider: "other" }, offering("mistral:has space", true)];
+    { ...offering("mistral:x", true), provider: "other" }, offering("mistral:has space", true),
+    ...[undefined, null, "true", 1].map(provider_filtered => offering("mistral:x", true, { provider_filtered }))];
   for (const one of odd) assert.equal(pickOffering({ offerings: [one] }), null, JSON.stringify(one));
+});
+
+test("one name that's marked both ways counts as keeping data", () => {
+  const twice = [offering("a:x", true), offering("a:x", false)];
+  assert.equal(pickOffering({ offerings: twice }), null);
+  assert.equal(pickOffering({ offerings: [...twice, offering("b:x", true)] }), "b:x");
+});
+
+test("a model that gives no answer doesn't hide the next, and is looked at again later", async () => {
+  server({ [GLM]: [offering("nebius:zai-org/GLM-5.3", true)] }); // nothing for the first
+  const pick = await choose(LARGE, GLM);
+  assert.deepEqual([pick.model, pick.version], ["nebius:zai-org/GLM-5.3", undefined]);
+  server({ [GLM]: [offering("nebius:zai-org/GLM-5.3", false)] });
+  await assert.rejects(choose(LARGE, GLM), /./, "not known to be none");
+});
+
+test("a task sent before a new pick goes to the new one, at the same server only", async () => {
+  const before = await onlineRoute({ provider: "Otari", destination: API, model: LARGE });
+  saved = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1 });
+  assert.equal((await newestPick(before)).model, "mistral:mistral-large-4");
+  saved = JSON.stringify({ api: "https://otari.example/api/v1", model: "other" });
+  assert.equal((await newestPick(before)).model, LARGE);
 });
 
 test("the first on the list is never taken just because it's there", async () => {

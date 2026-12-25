@@ -42,7 +42,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  MAY_STORE, mayKeep, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
+  MAY_STORE, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
@@ -1452,16 +1452,19 @@ export function connect(window) {
     const record = chatRoute(session);
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
-      // since, or while a question below is open: this goes nowhere else.
-      const route = chosen;
+      // since, or while a question below is open: this goes to no other
+      // server or account.
+      let route = chosen;
       // It's tied to the account it was chosen with, which can be signed out
       // of while this waits.
       if (route.provider !== "Local") {
-        const now = await onlineRoute(route);
+        const now = await newestPick(route);
         current();
         if (!sameAccount(now, route)) {
           throw new Told("Not sent. " + route.provider + " is signed in to a different account now. Choose " + route.provider + " again to use it.");
         }
+        // Skink may have picked another model at this server since.
+        route = now;
       }
       // The yes this agent started with may have been replaced since.
       if (mayKeep(route)) {
