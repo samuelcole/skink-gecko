@@ -168,6 +168,7 @@ export class TaskList {
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
   #refreshes = 0;
+  #reading: Promise<void> = Promise.resolve(); // the latest of them
   // Undo or Reopen is on its way to the agent, so they can't leave the list.
   #reopening = new Set<string>();
   #query = "";
@@ -425,7 +426,11 @@ export class TaskList {
 
   /** `keepError` when a change has just failed: its message says more than
    * this read failing too. */
-  async #refresh(keepError: boolean): Promise<void> {
+  #refresh(keepError: boolean): Promise<void> {
+    return (this.#reading = this.#read(keepError));
+  }
+
+  async #read(keepError: boolean): Promise<void> {
     const turn = ++this.#refreshes;
     try {
       const items = await this.#client.listItems();
@@ -481,6 +486,16 @@ export class TaskList {
     return clean;
   }
 
+  /** Whether a new item is on the list, once the last read of it is in: what
+   * another task does can start one that overtakes the item's own. */
+  async #listed(id: string): Promise<boolean> {
+    for (let read; !this.#item(id) && read !== this.#reading; ) {
+      read = this.#reading;
+      await read;
+    }
+    return !!this.#item(id);
+  }
+
   /** Adds an item and has Skink start on it, and goes to its conversation
    * unless `stay`. True once it's on the list. */
   /** `page`: the text is only a page's address, so there's nothing for Skink
@@ -497,7 +512,7 @@ export class TaskList {
       id = (await this.#client.addItem({ text: clean })).identifier;
       this.#typed.set(id, clean);
     });
-    if (added && this.#item(id)) {
+    if (added && (await this.#listed(id))) {
       page?.(id);
       if (!stay) void this.show(id);
       if (!page) void this.run(id);
@@ -541,7 +556,7 @@ export class TaskList {
     });
     this.#accepting.delete(id);
     void this.#refreshSuggestions();
-    if (added && this.#item(item)) {
+    if (added && (await this.#listed(item))) {
       void this.show(item);
       void this.run(item);
     }

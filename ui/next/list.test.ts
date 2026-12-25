@@ -194,6 +194,43 @@ test("items run one at a time, in order, each in its own chat", async () => {
   assert.equal(list.conversation("i1")!.getSnapshot().turns[0]!.text, "done one");
 });
 
+test("tasks added faster than they're saved are all on the list, in order, and each runs once", async () => {
+  const { list, items, finish, prompts } = fakeAgent();
+  await list.start();
+  const asked = [list.ask("a", true), list.ask("b", true), list.ask("c")];
+  assert.deepEqual(await Promise.all(asked), [true, true, true]);
+  await settle();
+  assert.deepEqual(items.map(item => item.text), ["a", "b", "c"]);
+  assert.equal(list.getSnapshot().open, "i3");
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2", "i3"]]);
+  for (let n = 0; n < 3; n++) {
+    finish("done");
+    await settle();
+  }
+  assert.deepEqual(prompts(), ["a", "b", "c"]);
+});
+
+for (const kind of ["typed", "suggested"]) {
+  test(`a ${kind} task opens and starts, though the list is read again meanwhile`, async () => {
+    const { list, items, prompts, finish } = fakeAgent([], "ready", ["b"]);
+    await list.start();
+    await settle();
+    const asked = kind === "typed" ? list.ask("b") : list.accept("g1");
+    // What another task does reads the list too, and overtakes the new one's read.
+    for (let n = 0; n < 40; n++) {
+      await null;
+      if (items.length === 1) void list.refresh();
+    }
+    assert.equal(await asked, true);
+    await settle();
+    assert.deepEqual(prompts(), ["b"]);
+    assert.equal(list.getSnapshot().open, "i1");
+    finish("done");
+    await settle();
+    assert.deepEqual(prompts(), ["b"]);
+  });
+}
+
 test("a follow-up to an older chat loads it first, so its page tools are bound again", async () => {
   const { list, finish, methods } = fakeAgent([{ text: "first" }, { text: "second" }]);
   await list.start();

@@ -775,13 +775,15 @@ function Composer({
       onNext(text);
       return;
     }
-    if (sending) return;
+    // The next new task can follow while one is still being saved.
+    if (sending && !onStay) return;
     setSending(true);
-    if (at !== undefined) setSent({ text: draft, at });
+    const mine = at !== undefined ? { text: draft, at } : null;
+    if (mine) setSent(mine);
     setDraft("");
     const taken = await send(text);
     setSending(false);
-    setSent(null);
+    setSent(current => (current === mine ? null : current));
     if (taken === null) setDraft(current => putBack(text, current));
     // The conversation shows it already, so it gives way to anything newer.
     else if (!taken) setDraft(current => (current === "" ? text : current));
@@ -923,7 +925,7 @@ function Composer({
         </span>
       )}
       {!onStop && (
-        <button type="submit" data-testid={`${testId}-send`} className="skink-main" disabled={disabled || busy || sending || draft.trim() === ""}>
+        <button type="submit" data-testid={`${testId}-send`} className="skink-main" disabled={disabled || busy || (sending && !onStay) || draft.trim() === ""}>
           {action}
         </button>
       )}
