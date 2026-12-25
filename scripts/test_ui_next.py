@@ -903,6 +903,10 @@ class LooksUp(StandIn):
         self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
 
+class Cut(str):
+    pass
+
+
 class LooksBack(StandIn):
     """An Otari server whose model looks for marrow in completed tasks, in
     those of another AI as well if it's told something fits there, and reads
@@ -938,7 +942,8 @@ class LooksBack(StandIn):
 class Scripted(StandIn):
     """An Otari server whose model does what `script` says, one entry a request:
     opens a page, calls a tool (its name and arguments), or says something. An
-    entry can be a function that makes one from the messages so far."""
+    entry can be a function that makes one from the messages so far. A number is
+    a refusal with that status, and Cut(text) stops there, at the length limit."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
@@ -947,6 +952,8 @@ class Scripted(StandIn):
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
         if callable(step):
             step = step(json.loads(self.server.requests[-1]["body"])["messages"])
+        if isinstance(step, int):
+            return self.send_error(step)
         delta = {"content": step}
         if isinstance(step, str) and step.startswith("http"):
             step = ("webpane_open", {"url": step})
@@ -954,7 +961,7 @@ class Scripted(StandIn):
             delta = {"tool_calls": [{"index": 0, "id": f"call-{len(self.server.script)}", "type": "function",
                                      "function": {"name": "pages__" + step[0], "arguments": json.dumps(step[1])}}]}
         chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
-                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "length" if isinstance(step, Cut) else "tool_calls" if "tool_calls" in delta else "stop"}]}
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
@@ -2384,6 +2391,58 @@ class UINext(unittest.TestCase):
         m.execute_script(press, ["item-open"])
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
+    def test_tasks_typed_one_right_after_another(self):
+        """Three typed while the agent takes a second to save each, and while
+        the task before them ends: all are on the list, in order, with just
+        the words typed, and each runs once."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        names = ["say one", "say two", "say three", "say four"]
+        self.add_item(m, names[0])
+        self.wait(lambda: self.rows(m)[0]["status"] == "Starting…", "the first to work")
+        (self.data_root / "slow-add").touch()
+        for name, enter in zip(names[1:], (Keys.SHIFT + Keys.ENTER, Keys.SHIFT + Keys.ENTER, Keys.ENTER)):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", enter)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        self.assertEqual(len(self.rows(m)), 1, "typed before any of them was saved")
+        (self.data_root / "go").touch()
+        try:
+            self.wait(lambda: [row["name"] for row in self.rows(m)] == names, "all on the list, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {[row['name'] for row in self.rows(m)]}, in the box: {box()!r}") from None
+        self.assertEqual(box(), "next", "what was typed after them")
+        self.wait(lambda: self.rows(m)[3]["open"], "the last one to open")
+        asked = {}
+        for i, name in enumerate(names):
+            m.execute_script("document.querySelectorAll('[data-testid=item-open]')[arguments[0]].click()", [i])
+            self.wait(lambda: self.rows(m)[i]["open"], f"{name!r} to open")
+            self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length"), f"{name!r} to be answered")
+            asked[name] = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        self.assertEqual(asked, {name: [name[4:]] for name in names}, "each runs once")
+        self.rows_settled(m)
+        self.assertEqual((box(), [row["status"] for row in self.rows(m)]), ("next", [None] * 4), "all read, and the box as it was")
+
+    def test_tasks_typed_as_the_agent_goes_away_come_back(self):
+        """Three typed one after another, and the agent goes while it saves
+        the first: the ones it never had are in the box again, in order."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "slow-add").touch()
+        for name in ("say one", "say two", "say three"):
+            self.real_type(m, "[data-testid=add-input]", name)
+            self.real_type(m, "[data-testid=add-input]", Keys.SHIFT + Keys.ENTER)
+        self.real_type(m, "[data-testid=add-input]", "next")
+        (self.data_root / "die").touch()
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=add-input]').value")
+        try:
+            self.wait(lambda: box() == "say two\n\nsay three\n\nnext", "the words in the box, in order")
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {box()!r}") from None
+
     def test_one_button_sends_works_and_stops(self):
         """Send and Stop are one button, whose right end never moves. While
         Skink thinks, its line goes round the button, never closed, and the
@@ -3190,6 +3249,93 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=to-list]")
         time.sleep(0.6)
         check("add", "narrow-whats-next")
+
+    def cut_at_sizes(self, m: Marionette, state: str, parts: list) -> list:
+        """What's cut off or covered among these parts, in three widths, with normal and double-size text."""
+        problems = []
+        for width in (1280, 800, 390):
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                size = f"{state} at {width}px, text x{zoom}"
+                self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{zoom}".replace(" ", "-"))
+                problems += [f"{size}: {problem}" for problem in m.execute_script("""
+                    const out = [];
+                    for (const [id, sideways] of arguments[0]) {
+                      const el = [...document.querySelectorAll(id)].find(e => e.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                      if (!el) { out.push(`${id} isn't there`); continue; }
+                      if (el.localName === "textarea") { // its hint is one line
+                        const line = parseFloat(getComputedStyle(el).lineHeight), room = el.closest(".skink-field").getBoundingClientRect().height;
+                        if (room < line - 1) out.push(`${id} has ${room}px for a line of ${line}px`);
+                        continue;
+                      }
+                      const range = document.createRange(), clip = {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
+                      range.selectNodeContents(el);
+                      const words = range.getBoundingClientRect();
+                      for (let at = el; at && at !== document.documentElement; at = at.parentElement) {
+                        const style = getComputedStyle(at), box = at.getBoundingClientRect();
+                        if (style.overflowY !== "visible") {
+                          clip.left = Math.max(clip.left, box.left); clip.top = Math.max(clip.top, box.top);
+                          clip.right = Math.min(clip.right, box.right); clip.bottom = Math.min(clip.bottom, box.bottom);
+                        }
+                        if (style.position === "fixed") break; // nothing further out cuts it
+                      }
+                      const box = el.closest("[data-testid=add], [data-testid=composer]")?.getBoundingClientRect();
+                      const composer = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+                      if (!words.height) out.push(`${id} has no words`);
+                      if (words.top < clip.top - 1 || words.bottom > clip.bottom + 1) out.push(`${id} is cut off: ${words.top} to ${words.bottom} in ${clip.top} to ${clip.bottom}`);
+                      if (sideways && (words.left < clip.left - 1 || words.right > clip.right + 1)) out.push(`${id} is cut sideways: ${words.left} to ${words.right} in ${clip.left} to ${clip.right}`);
+                      if (box && (words.top < box.top || words.bottom > box.bottom)) out.push(`${id} runs over its box`);
+                      if (!box && words.bottom > composer.top + 1) out.push(`${id} goes under the reply box`);
+                    }
+                    const box = document.querySelector("[data-testid=add]").getBoundingClientRect(), page = document.getElementById("panes").getBoundingClientRect();
+                    if (innerWidth >= 900 && document.documentElement.hasAttribute("pages") && box.bottom > page.top) out.push(`the address box ends at ${box.bottom}, over the page at ${page.top}`);
+                    return out;
+                """, script_args=[[part for part, widths in parts if width in widths]])]
+                m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        return problems
+
+    def test_larger_text_is_whole(self):
+        """With double-size text the line over the reply, Start, Send, Stop,
+        "What's next?" and the page's address are all still whole."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><body>a")
+        url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
+        server = self.stand_in()
+        server.issues = "a-key"
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        every, wide = (1280, 800, 390), (1280,)
+        status, start = (("[data-testid=task-status] > span", False), every), (("[data-testid=item-run]", True), every)
+        word, hint = ((".skink-work-words > [data-on]", True), every), (("[data-testid=add-input]", False), wide)
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        time.sleep(0.8)
+        self.real_click(m, "[data-testid=item-open]")
+        problems = self.cut_at_sizes(m, "not started", [status, start, hint])
+        server.hold_answer = gate
+        self.real_click(m, "[data-testid=item-run]")
+        self.pick_otari(m, server)
+        self.wait(lambda: any(r["path"].endswith("/chat/completions") for r in server.requests), "the question to arrive", 30)
+        problems += self.cut_at_sizes(m, "working", [word, hint])
+        gate.set()
+        server.hold_answer = None
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a tree")
+        problems += self.cut_at_sizes(m, "a reply", [word, hint])
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a bird")
+        problems += self.cut_at_sizes(m, "a page", [((".skink-address", False), wide), word])
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
 
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
@@ -4009,8 +4155,12 @@ class UINext(unittest.TestCase):
         no row changes height. With text at 200% they may take more lines."""
         def measure(m, where, zoom):
             problems = []
+            # While rows ease to new places, copies are drawn and the rows
+            # themselves are unseen (ui/next/travel.ts, rowsTravel).
+            settled = lambda: self.wait(lambda: not m.execute_script("return !!document.querySelector('.skink-rows-travelling')"), "the rows to settle")
             count = len(self.rows(m))
             for n in range(count):
+                settled()
                 m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
                 before = m.execute_script("""
                     const row = document.querySelectorAll("[data-testid=item]")[arguments[0]];
@@ -4020,33 +4170,47 @@ class UINext(unittest.TestCase):
                     window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
                     return h.height;
                 """, script_args=[n])
-                got = m.execute_script("""
-                    const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
-                    const words = el => { const g = document.createRange(); g.selectNodeContents(el); return [...g.getClientRects()].filter(b => b.width); };
-                    const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-                    const seen = el => el && getComputedStyle(el).visibility === "visible";
-                    const note = row.querySelector("[data-testid=item-status]"), dot = row.querySelector(".skink-item-mark > span");
-                    const others = [["name", ...words(row.querySelector("[data-testid=item-open]"))],
-                        ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
-                        ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
-                    const bad = [], lines = new Set(), names = [];
-                    const first = others[0][1], circle = others[1][1];
-                    if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
-                    for (const button of row.querySelectorAll(".skink-item-actions button")) {
-                        const boxes = words(button), label = button.innerText;
-                        names.push(label);
-                        if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) bad.push([label, "not shown"]);
-                        if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
-                        for (const b of boxes) {
-                            lines.add(Math.round(b.top));
-                            if (b.left < r.left || b.right > r.right || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) bad.push([label, "leaves its row", b.left - r.left, r.right - b.right, r.bottom - b.bottom]);
-                            for (const [what, ...rects] of others) if (rects.some(o => meet(b, o))) bad.push([label, "over its " + what]);
-                            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-                            if (!button.contains(top)) bad.push([label, "can't be pressed", top?.className]);
+                for _ in range(20):
+                    settled()
+                    got = m.execute_script("""
+                        const row = document.querySelectorAll("[data-testid=item]")[arguments[0]], r = row.getBoundingClientRect();
+                        const words = el => { const g = document.createRange(); g.selectNodeContents(el); return [...g.getClientRects()].filter(b => b.width); };
+                        const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+                        const seen = el => el && getComputedStyle(el).visibility === "visible";
+                        const note = row.querySelector("[data-testid=item-status]"), dot = row.querySelector(".skink-item-mark > span");
+                        const others = [["name", ...words(row.querySelector("[data-testid=item-open]"))],
+                            ["circle", row.querySelector("[data-testid=item-check]").getBoundingClientRect()],
+                            ["status", ...(seen(note) ? words(note) : [])], ["dot", ...(seen(dot) ? [dot.getBoundingClientRect()] : [])]];
+                        const bad = [], lines = new Set(), names = [];
+                        const first = others[0][1], circle = others[1][1];
+                        if (circle.top > first.bottom || circle.bottom < first.top) bad.push(["name", "not beside its circle"]);
+                        for (const button of row.querySelectorAll(".skink-item-actions button")) {
+                            const boxes = words(button), label = button.innerText;
+                            names.push(label);
+                            if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) {
+                                // Say what hid it: it can be back on the next look.
+                                const hidden = [];
+                                for (let el = button; el; el = el.parentElement) {
+                                    const style = getComputedStyle(el);
+                                    if (style.opacity !== "1" || style.visibility !== "visible" || style.display === "none") hidden.push([el.className || el.localName, style.opacity, style.visibility, style.display]);
+                                }
+                                bad.push([label, "not shown", {pointed: row.matches(":hover"), hidden, text: getComputedStyle(row.querySelector("[data-testid=item-open]")).fontSize}]);
+                            }
+                            if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
+                            for (const b of boxes) {
+                                lines.add(Math.round(b.top));
+                                if (b.left < r.left || b.right > r.right || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) bad.push([label, "leaves its row", b.left - r.left, r.right - b.right, r.bottom - b.bottom]);
+                                for (const [what, ...rects] of others) if (rects.some(o => meet(b, o))) bad.push([label, "over its " + what]);
+                                const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                                if (!button.contains(top)) bad.push([label, "can't be pressed", top?.className]);
+                            }
                         }
-                    }
-                    return {bad, lines: lines.size, names, height: r.height, status: note?.textContent ?? ""};
-                """, script_args=[n])
+                        return {moving: !!document.querySelector(".skink-rows-travelling"), bad, lines: lines.size, names, height: r.height, status: note?.textContent ?? ""};
+                    """, script_args=[n])
+                    if not got["moving"]:
+                        break
+                else:
+                    self.fail(f"{where}: row {n} was still moving after 20 looks")
                 if zoom == 1 and got["lines"] != 1:
                     got["bad"].append(f"{got['lines']} lines")
                 if abs(got["height"] - before) > 0.5:
@@ -14440,6 +14604,217 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(last), 1, "an old look was sent again")
         self.assertIn("Saved 299", last[0], "the newest look is the one that stays")
         self.assertEqual(json.dumps(sent[-1]).count("an earlier look at a page, left out"), 1)
+
+    def test_an_online_answer_cut_short_or_refused(self):
+        """What was written stays, with a way on. A refusal says who refused, never the service's own words."""
+        server = self.stand_in(Scripted)
+        server.script = [Cut("Bring a blanket, some bread and " + "a little fruit, " * 20), "And a flask of tea.", 403, 401]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        there = lambda name: m.execute_script("return !!document.querySelector(`[data-testid=conversation] [data-testid=${arguments[0]}]`)?.checkVisibility()", script_args=[name])
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+
+        def shot(name, button=None):
+            for width, dark in ((390, 0), (390, 1), (1280, 1), (1280, 0)):
+                m.set_window_rect(width=width, height=800)
+                self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width} px")
+                m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+                time.sleep(1)  # for the window to come to rest
+                self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+                if button:
+                    # Whole, inside the window, and on top at each corner.
+                    self.assertTrue(m.execute_script("""
+                        const button = document.querySelector(`[data-testid=conversation] [data-testid=${arguments[0]}]`);
+                        const words = document.createRange();
+                        words.selectNodeContents(button);
+                        const {left, top, right, bottom} = words.getBoundingClientRect();
+                        return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight &&
+                          [[left + 1, top + 2], [right - 1, top + 2], [left + 1, bottom - 2], [right - 1, bottom - 2]].every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
+                    """, script_args=[button]), f"{button} is cut off at {width} px")
+                if button == "item-go-on":
+                    self.assertLess(abs(m.execute_script("""
+                        const left = selector => {
+                          const words = document.createRange();
+                          words.selectNodeContents(document.querySelector(`[data-testid=conversation] ${selector}`));
+                          return words.getBoundingClientRect().left;
+                        };
+                        return left("[data-testid=item-go-on]") - left("[data-testid=turn-text]");
+                    """)), 1.5, f"Go on isn't in line with the answer at {width} px")
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: there("item-go-on"), "a way to go on", timeout=60)
+        shot("cut", "item-go-on")
+        self.assertIn("Bring a blanket", pane())
+        self.assertIn("This answer was cut short.", pane())
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-go-on]")
+        self.wait(lambda: "And a flask of tea." in pane(), "the rest", timeout=60)
+        self.wait(lambda: not there("item-go-on"), "the button to go")
+        shot("went-on")
+        sent = [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Go on", json.dumps(sent[1][-1]))
+        self.assertIn("Bring a blanket", json.dumps(sent[1]), "the AI wasn't told what it had written")
+
+        self.run_item(m, "What rhymes with orange?")
+        self.wait(lambda: there("item-choose-ai"), "a way to another AI", timeout=60)
+        shot("refused", "item-choose-ai")
+        self.assertIn("Otari turned this down.", pane())
+        self.assertNotIn("Forbidden", pane())
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Choose another AI")
+
+        self.run_item(m, "What rhymes with purple?")
+        self.wait(lambda: "didn’t accept your key" in pane(), "the key to be the trouble", timeout=60)
+        shot("key", "item-choose-ai")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Sign in again")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
+        shot("choice")
+
+    def test_trying_again_sends_the_last_message(self):
+        """Not the task's first words, which would start it over. After a restart too."""
+        server = self.stand_in(Scripted)
+        server.script = ["Bread and cheese.", 500, "A blanket."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        again = lambda: m.execute_script("const b = document.querySelector('[data-testid=conversation] [data-testid=item-run]'); return b?.checkVisibility() ? b.innerText : null") == "Try again"
+        last = lambda: json.dumps([json.loads(r["body"])["messages"][-1]["content"] for r in server.requests if r["path"].endswith("/chat/completions")][-1])
+        asked = lambda: len([r for r in server.requests if r["path"].endswith("/chat/completions")])
+        box = lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value")
+
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: "Bread and cheese." in pane(), "the first answer", timeout=60)
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "What do I sit on?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        self.wait(lambda: box() == "What do I sit on?", "the words back in the box")
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "A blanket." in pane(), "the answer this time", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("What do I sit on?", last())
+        self.assertEqual(box(), "", "they'd be sent twice")
+        self.assertNotIn("picnic", last())
+
+        # Changed since, they're the person's own and stay, whatever comes of it.
+        server.script = [500, 500, "Ten minutes."]
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "How far?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        self.real_type(m, "[data-testid=composer-input]", " By bike.")
+        for reply in (None, "Ten minutes."):
+            count = asked()
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            self.wait(lambda: asked() == count + 1 and (reply in pane() if reply else again()), "the end of it", timeout=60)
+            self.assertNotIn("By bike", last())
+            time.sleep(1)
+            self.assertEqual(box(), "How far? By bike.")
+        m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+        self.real_type(m, "[data-testid=composer-input]", Keys.BACK_SPACE)
+
+        server.script = [500]
+        time.sleep(1)
+        self.real_type(m, "[data-testid=composer-input]", "And if it rains?" + Keys.ENTER)
+        self.wait(again, "a way to try again", timeout=60)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: "And if it rains?" in pane() and again(), "the same task, and a way to try again", timeout=60)
+        server.script = ["Take an umbrella."]
+        count = asked()
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "Take an umbrella." in pane(), "the answer after a restart", timeout=60)
+        self.assertEqual(asked(), count + 1)
+        self.assertIn("And if it rains?", last())
+        self.assertNotIn("What do I sit on?", last())
+        self.assertEqual(box(), "", "they'd be sent twice")
+        time.sleep(1)
+        self.assertNotIn("picnic", last())
+
+    def test_going_on_and_looking_are_two_things(self):
+        """An answer cut short beside an open page: Go on carries on with the
+        answer, and the spiral looks at the page."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "ferns.html").write_text("<!doctype html><title>Ferns</title><h1>Ferns</h1><p>Marmalade day is Friday.</p>")
+        base = self.pages_server(folder)
+        server = self.stand_in(Scripted)
+        server.script = []
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        texts = lambda name: js("return [...document.querySelectorAll(`[data-testid=conversation] [data-testid=${arguments[0]}]`)].filter(e => e.checkVisibility()).map(e => e.innerText)", script_args=[name])
+        # On a phone the earlier ones are folded away.
+        asked_by_you = lambda: js("return document.querySelectorAll('[data-testid=conversation] [data-testid=turn-question]').length")
+        does = lambda: js("const b = document.querySelector('[data-testid=conversation] .skink-work'); return b && !b.disabled ? b.dataset.does : null")
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        showing = lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        sent = lambda: [json.dumps(json.loads(r["body"])["messages"], ensure_ascii=False) for r in server.requests if r["path"].endswith("/chat/completions")]
+        cut = lambda words: Cut(words + " " + "They like shade. " * 12)
+
+        def both(words):
+            """The answer is cut short, and both ways on are offered."""
+            self.wait(lambda: words in "".join(texts("turn-text")[-1:]) and idle() and texts("item-go-on") == ["Go on"], "a way to go on", timeout=60)
+            self.wait(lambda: does() == "look", "the spiral to offer a look")
+            time.sleep(1)  # A press right after the work ends was meant for Stop.
+            self.assertIn("This answer was cut short.", texts("turn-text")[-1])
+
+        def resize(width):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: js("return innerWidth") == width, f"{width} px")
+            time.sleep(0.7)
+            if js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+                self.real_click(m, "[data-testid=bar]")
+                self.wait(lambda: js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "up", "the conversation over the page")
+                time.sleep(0.7)
+
+        for width in (1280, 390):
+            server.script = [f"{base}/ferns.html", cut("First part."), "Second part.", cut("Third part."), "Marmalade day is worth noting."]
+            self.run_item(m, f"Tell me about {base}/ferns.html at {width}")
+            both("First part.")
+            resize(width)  # On a phone the open task covers the list, so it starts before that.
+            both("First part.")
+            self.screenshot(m, f"{self._testMethodName}-{width}-both")
+            pages, asked, questions = len(self.requests), len(sent()), asked_by_you()
+
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-go-on]")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Second part." and idle(), "the answer to go on", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Go on", json.loads(sent()[-1])[-1]["content"] if isinstance(json.loads(sent()[-1])[-1]["content"], str) else sent()[-1])
+            self.assertNotIn("Marmalade", sent()[-1], "going on read the page")
+            self.assertEqual(asked_by_you(), questions + 1)
+            self.assertEqual(texts("turn-question")[-1], "Go on")
+            self.wait(lambda: texts("item-go-on") == [], "nothing left to go on with")
+            self.wait(lambda: does() == "look", "the page can still be looked at")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-went-on")
+
+            self.real_type(m, "[data-testid=composer-input]", "What else?" + Keys.ENTER)
+            both("Third part.")
+            asked, questions = len(sent()), asked_by_you()
+            self.real_click(m, "[data-testid=conversation] .skink-work")
+            self.wait(lambda: "".join(texts("turn-text")[-1:]).strip() == "Marmalade day is worth noting." and idle(), "something about the page", timeout=60)
+            self.assertEqual(len(sent()), asked + 1)
+            self.assertIn("Marmalade day is Friday.", sent()[-1], "it never read the page")
+            self.assertEqual(asked_by_you(), questions, "pressing it isn't something you said")
+            self.wait(lambda: texts("item-go-on") == [], "the earlier answer isn't the last one now")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{width}-looked")
+            self.assertEqual((showing(), len(self.requests)), (f"{base}/ferns.html", pages), "a press opened something")
+            self.assertEqual(server.script, [])
 
     def test_no_answer_is_not_a_no(self):
         """Someone who was away hasn't refused. The AI is told which it was, and
