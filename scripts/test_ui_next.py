@@ -155,6 +155,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
+- test_a_yes_does_nothing_twice: what the person does on a page while a
+  question is up isn't done again, or written over, when they press Allow.
 - test_a_local_conversation_searches_where_otari_is_set_up: the local model's
   searches go to Otari once it's signed in for web search, not before.
 - test_a_second_chat_remembers_the_first: what's typed in one
@@ -6860,7 +6862,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
-        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertTrue(flat(shown).startswith(f"Typing this may send it. Skink wants to type this into “Message” under “Write to us” on {origin}:"), "the warning comes first, then where it goes")
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.assertEqual(more(), "More below")
         reach = js("""
@@ -7079,6 +7081,8 @@ class UINext(unittest.TestCase):
         press("permission-allow")
         gone("a yes")
         self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+        # Skink reads the page again after a press, and a ref from before that finds nothing.
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
 
         ask(0)
         self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
@@ -8754,8 +8758,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              // It says Send only when there are words to send, so only its end is still.
-              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
+              // What it says and does changes (Send, Stop, a look at the page), so only its end is still.
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=conversation] .skink-work'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
@@ -10754,7 +10758,8 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
         """Items wait for an answer, and the model changes twice. Each
-        runs, in order, on the one that was chosen when it was sent. They all
+        runs, in order, on the one that was chosen when it was sent, except
+        that nothing more goes online once this computer's is chosen. They all
         share one memory: the online one gets what the local one was told."""
         server = self.stand_in()
         m = self.start_waiting(server)
@@ -10774,38 +10779,118 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.facts(), ["Name a lake. CALL []", *(f"I like {wood}. CALL []" for wood in ("birch spoons", "maple bowls", "oak desks")),
                                    "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.wait(lambda: not any("Waiting" in (row["status"] or "") or "Working" in (row["status"] or "") for row in self.rows(m)), "the list to settle")
-        self.assertEqual(len(self.chats(server)), 2)
-        self.assertIn("Name a flower", self.chats(server)[1]["body"])
-        for wood in ("birch", "maple", "oak"):
-            self.assertIn(wood, self.chats(server)[1]["body"])
-        self.assertNotIn("pine", self.chats(server)[1]["body"], "that was sent later")
+        self.assertEqual(len(self.chats(server)), 1, "the flower was still waiting when this computer was chosen")
         self.assertEqual([row["name"] for row in self.rows(m)], names, "the list keeps its order")
         self.assertEqual(self.agents(), agents)
         self.assertIsNone(self.question(m))
 
         self.use_otari(m, server)
         self.run_item(m, "Name a tree. CALL []")
-        self.wait(lambda: len(self.chats(server)) == 3, "the next one to go online")
+        self.wait(lambda: len(self.chats(server)) == 2, "the next one to go online")
+        for wood in ("birch", "maple", "oak"):
+            self.assertIn(wood, self.chats(server)[1]["body"])
         self.wait(lambda: len(self.facts()) == 7, "that one to be remembered too")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
-    def test_an_item_whose_model_is_gone_stays(self):
-        """Sent to Otari, and signed out of before its turn: it isn't sent
-        anywhere, says so and keeps its words. The others go on."""
+    def test_nothing_goes_online_once_this_computer_is_chosen(self):
+        """On Otari, someone chooses the AI on this computer, and writes while
+        it's still being downloaded: in a new task and in an old one. Both
+        wait. Cancelled, neither goes to Otari by itself, and the reply is
+        back in its box. Once the download is done, what waits runs here."""
+        content, go = b"not a model" * 40000, threading.Event()
+        self.addCleanup(go.set)
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                with contextlib.suppress(OSError):  # cancelled
+                    self.wfile.write(content[:len(content) // 2])
+                    self.wfile.flush()
+                    go.wait(120)
+                    self.wfile.write(content[len(content) // 2:])
+
+        download = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=download.serve_forever, daemon=True).start()
+        self.addCleanup(download.shutdown)
         server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.agent.model": ""},
+                         extra_env={"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{download.server_port}/model",
+                                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.use_otari(m, server)
+        self.run_item(m, "Name a flower. CALL []")
+        self.wait(lambda: len(self.chats(server)) == 1 and self.rows(m)[0]["status"] == "Ready" or self.rows(m)[0]["open"] and
+                  m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the first answer")
+        status = lambda name: next((row["status"] or "" for row in self.rows(m) if row["name"] == name), "")
+        waits = "Downloading 50%. Starts when done."
+
+        def switch_and_write(new):
+            self.real_click(m, "[data-testid=model-change]")
+            self.choose(m, "local")
+            self.wait(lambda: "Downloading 50%" in self.model_line(m), "the download")
+            self.open_task(m, "Name a flower. CALL []")
+            m.execute_script("document.querySelector('[data-testid=composer-input]').select()")
+            self.real_type(m, "[data-testid=composer-input]", "A private reply. CALL []" + Keys.ENTER)
+            self.wait(lambda: self.boxes(m)[1] == "", "the reply to leave its box")
+            self.add_item(m, new)
+            self.wait(lambda: status(new) == waits and status("Name a flower. CALL []") == waits, "both to wait")
+            time.sleep(1)
+            self.assertEqual(len(self.chats(server)), 1, "nothing more goes to Otari")
+
+        switch_and_write("A private task. CALL []")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari to be the one in use again")
+        self.wait(lambda: self.boxes(m)[1] == "A private reply. CALL []", "the reply to be back in its box")
+        self.wait(lambda: "Not started" in status("A private task. CALL []"), "the task to say it wasn't started")
+        time.sleep(2)
+        self.assertEqual(len(self.chats(server)), 1, "nor by itself once it's cancelled")
+        self.screenshot(m, f"{self._testMethodName}-cancelled")
+
+        switch_and_write("Another private task. CALL []")
+        go.set()
+        self.wait(lambda: "On this" in self.model_line(m), "the AI on this computer", 30)
+        self.wait(lambda: sum("private" in json.dumps(turn["user"]) for turn in self.typed_turns()) == 2, "both to run here", 60)
+        self.assertEqual(len(self.chats(server)), 1)
+        self.assertIsNone(self.question(m))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_an_item_whose_model_is_gone_stays(self):
+        """Sent to one Otari server, and signed out of before its turn, with
+        another chosen since: it isn't sent anywhere, says so and keeps its
+        words. The others go on."""
+        server, second = self.stand_in(), self.stand_in()
         # Not held by Otari: signing out while it answers ends that at once.
         m = self.start_waiting(server, online=False)
         self.run_item(m, "I like birch spoons. CALL []")
         self.use_otari(m, server)
         self.run_item(m, "Name a flower. CALL []")
-        self.use_local(m)
+        second.issues = "second-key"
+        self.sign_in(m, second, "second-key")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        self.wait(lambda: m.execute_script("""
+            const {savedGateway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            return savedGateway().api === arguments[0] && !!document.querySelector("[data-testid=model-change]") &&
+              !document.querySelector("[data-testid=choice]")?.open;""", script_args=[second.api]), "the second server to be the one chosen")
         self.run_item(m, "I like pine shelves. CALL []")
-        m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
+        m.execute_script("""
+            const pref = "skink.otari.providers", left = JSON.parse(Services.prefs.getStringPref(pref)).filter(([api]) => api !== arguments[0]);
+            Services.prefs.setStringPref(pref, JSON.stringify(left));
+        """, script_args=[server.api])
         status = lambda: [row["status"] or "" for row in self.rows(m)]
         next(self.data_root.rglob("hold")).unlink()
         self.wait(lambda: status()[2] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
         self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
-        self.assertEqual(self.chats(server), [])
+        self.assertEqual((self.chats(server), len(self.chats(second))), ([], 1))
+        self.assertIn("pine", self.chats(second)[0]["body"])
         self.assertEqual([row["name"] for row in self.rows(m)],
                          ["Name a lake. CALL []", "I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.screenshot(m, f"{self._testMethodName}-not-sent")
@@ -12054,8 +12139,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
-        # The model changes while the question about sharing is open: that
-        # ends it, nothing goes to either server, and the words come back.
+        # What's sent while another server is being chosen waits for that one:
+        # nothing more goes to the one before, and nothing is asked about it.
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -12069,13 +12154,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: self.question(m), "the question about the first server")
-        second.hold_models.set()
-        self.wait(lambda: not working() and not self.question(m), "the choice to end, and the question with it")
-        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).value", script_args=[reply]) == "And a cat", "the words to come back")
+        self.wait(lambda: "Starts when done." in said(), "the reply to wait")
+        time.sleep(1)
+        self.assertIsNone(self.question(m))
         self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
-        self.press_soon(m, "[data-testid=composer-send]")
+        second.hold_models.set()
         self.wait(lambda: len(self.chats(second)) == 2, "it to go to the server that's chosen now, which has the conversation")
+        self.assertEqual(len(self.chats(first)), 1)
         self.assertIn("And a cat", self.chats(second)[1]["body"])
         self.assertIsNone(self.question(m))
         self.wait(lambda: said().count("Noted.") == 3, "the third answer")
@@ -14826,6 +14911,178 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(used, ["approved"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_yes_does_nothing_twice(self):
+        """A shop that counts its orders and stays as it is after each one."""
+        orders = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                # It changes by itself all the time, and its script clicks and types too.
+                body = b"""<!doctype html><title>Shop</title>
+                    <style>button, input { position: fixed; left: 20px; width: 200px; height: 40px; }</style>
+                    <button style="top: 20px" onclick="fetch('/order', {method: 'POST'})">Place order</button>
+                    <input style="top: 80px" type=checkbox aria-label="Gift wrap">
+                    <input style="top: 140px" aria-label="Note">
+                    <p id=clock style="margin-top: 3000px"></p>
+                    <script>let n = 0; setInterval(() => {
+                      clock.textContent = ++n;
+                      for (const type of ["pointerdown", "mousedown", "keydown", "wheel"]) clock.dispatchEvent(new Event(type, {bubbles: true}));
+                    }, 50);</script>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                orders.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        handed = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+
+        def in_page(code):
+            return m.execute_async_script("""
+                const [code, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(code, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [code])
+
+        state = lambda: in_page("const [box, note] = document.querySelectorAll('input'); return [box.checked, note.value];")
+
+        def act(*steps):
+            """The call a model would make after reading the page."""
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(r => done(r.outline), e => done(String(e)));
+            """)
+            actions = []
+            for name, more in steps:
+                ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+                self.assertTrue(ref, outline)
+                actions.append(dict(dict(ref=ref[1], do="click", why="To carry on", happens="It goes on", effect="none"), **more))
+            return dict(name="pages__webpane_act", arguments=dict(actions=actions))
+
+        def ask(words, call):
+            text = words + " CALL " + json.dumps([call])
+            self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER) if said() else self.run_item(m, text)
+
+        def question():
+            self.wait(asks, "a question that can be answered", timeout=30)
+
+        def end():
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.3)  # an order on its way to the server
+
+        def allow():
+            self.real_click(m, "[data-testid=permission-allow]")
+            end()
+
+        def on_page(code, *values):
+            """Something the person does there, as the window gets it."""
+            m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                const {left, top} = b.getBoundingClientRect();
+            """ + code, script_args=list(values))
+            time.sleep(0.3)  # the page's process reports it
+
+        press = lambda y: on_page("""
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, left + 30, top + arguments[0], {button: 0, clickCount: 1}, {});""", y)
+        key = lambda name, code: on_page("""
+            b.focus();
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+            const event = new KeyboardEvent("", {key: arguments[0], code: arguments[1]});
+            tip.keydown(event);
+            tip.keyup(event);""", name, code)
+        ORDER, WRAP = 40, 100
+
+        def left():
+            self.assertTrue(said()[-1].endswith("to you."), said())
+            self.assertTrue(handed(), "it can be handed back")
+
+        self.run_item(m, "Open the shop. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
+        self.wait(lambda: said() and idle(), "the shop", timeout=30)
+
+        # Looking around isn't doing it: scrolled and pointed at, with the page changing by itself, a yes is a yes.
+        ask("Order it.", act(("Place order", dict(effect="pays"))))
+        question()
+        on_page("""
+            window.windowUtils.sendWheelEvent(left + 300, top + 200, 0, 60, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+            window.synthesizeMouseEvent("mousemove", left + 30, top + 40, {button: 0}, {});""")
+        allow()
+        self.assertEqual(len(orders), 1, said())
+
+        # They order it themselves while the question is up, then allow it.
+        orders.clear()
+        ask("REDO: order it again.", act(("Place order", dict(effect="pays"))))
+        question()
+        press(ORDER)
+        self.assertEqual(len(orders), 1, "their own press")
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        allow()
+        self.assertEqual(len(orders), 1, "it was ordered twice")
+        self.screenshot(m, f"{self._testMethodName}-left")
+        left()
+
+        # Handed back, it asks again, once, and a yes is a yes.
+        time.sleep(0.6)  # the button takes no press this soon after it was Stop (PRESS_GUARD_MS)
+        self.real_click(m, "[data-testid=hand-back]")
+        question()
+        self.assertEqual(len(orders), 1, "it pressed before it asked")
+        allow()
+        self.assertEqual(len(orders), 2, said())
+        self.assertFalse(handed())
+
+        # The same with Return on the question, after scrolling away from what they did.
+        orders.clear()
+        ask("One more.", act(("Place order", dict(effect="pays"))))
+        question()
+        press(ORDER)
+        on_page("window.windowUtils.sendWheelEvent(left + 300, top + 200, 0, 60, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);")
+        m.execute_script("document.querySelector('[data-testid=permission-allow]').focus()")
+        m.execute_script("return document.activeElement").send_keys(Keys.ENTER)
+        end()
+        self.assertEqual(len(orders), 1, "it was ordered twice")
+        left()
+
+        # A list: nothing in it is done over what they did, with the mouse or the keyboard.
+        ask("Wrap it, with a note.", act(("Gift wrap", {}), ("Note", dict(do="type", text="from Skink"))))
+        question()
+        press(WRAP)
+        in_page("document.querySelectorAll('input')[1].focus()")
+        key("m", "KeyM")
+        self.assertEqual(state(), [True, "m"], "what they did")
+        allow()
+        self.assertEqual(state(), [True, "m"])
+        left()
+
+        # Typing alone counts, and a new message hands the page back.
+        ask("Add a note.", act(("Note", dict(do="type", text="from Skink"))))
+        question()
+        key("e", "KeyE")
+        allow()
+        self.assertEqual(state(), [True, "me"])
+        left()
+        ask("Go on, write it.", act(("Note", dict(do="type", text="from Skink"))))
+        question()
+        allow()
+        self.assertEqual(state(), [True, "from Skink"])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
         used, looked = [], threading.Event()
 
@@ -14921,9 +15178,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
         self.assertEqual((used, showing(), errors), (["/used/look"], base + "/", []))
 
-        # A yes hands it back, for the rest of the answer.
+        # Used while the question is up, a yes does nothing there: they may have done it themselves.
+        used.clear()
         done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
         allow(click_page)
+        self.wait(done, "the turn to end", timeout=30)
+        self.assertEqual((used, showing()), ([], base + "/"))
+
+        # Used before the question, a yes hands it back, for the rest of the answer.
+        looked.clear()
+        done = send("Look, buy it, then open the next one.", tool("look"), tool("buy"), opening("/next"))
+        allow()
+        use_while_looking()
+        allow()
         self.wait(done, "the turn to end", timeout=30)
         self.assertEqual((used, showing()), (["/used/look", "/used/buy"], base + "/next"))
 
