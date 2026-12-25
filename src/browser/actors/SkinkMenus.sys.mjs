@@ -8,6 +8,8 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  DownloadUIHelper: "resource://gre/modules/DownloadUIHelper.sys.mjs",
+  PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
   openSkinkWindow: "moz-src:///browser/components/BrowserContentHandler.sys.mjs",
   skinkLinks: "moz-src:///browser/components/BrowserContentHandler.sys.mjs",
 });
@@ -58,6 +60,16 @@ const HIDDEN_ITEMS = [
   "menu_HelpPopup_reportPhishingtoolmenu",
   "menu_HelpPopup_reportPhishingErrortoolmenu",
   "helpPolicySupport",
+  // The Library's right-click menu. Skink has one window, so Open is enough,
+  // and several pages at once have nowhere to go.
+  "placesContext_open:newtab",
+  "placesContext_open:newcontainertab",
+  "placesContext_open:newwindow",
+  "placesContext_open:newprivatewindow",
+  "placesContext_openBookmarkContainer:tabs",
+  "placesContext_openBookmarkLinks:tabs",
+  "placesContext_openContainer:tabs",
+  "placesContext_openLinks:tabs",
 ];
 
 const isOff = command =>
@@ -66,7 +78,7 @@ const isOff = command =>
 function hideItems(document) {
   for (const id of HIDDEN_ITEMS) {
     // Some ids are in the menu bar twice.
-    for (const item of document.querySelectorAll(`#${id}`)) {
+    for (const item of document.querySelectorAll(`[id="${id}"]`)) {
       item.hidden = true;
     }
   }
@@ -76,6 +88,12 @@ function hideItems(document) {
     if (isOff(document.getElementById(item.getAttribute("command")))) {
       item.hidden = true;
     }
+  }
+  // Nothing above it, for a folder or several pages.
+  const line = document.getElementById("placesContext_openSeparator");
+  if (line) {
+    const above = [...line.parentNode.children];
+    line.hidden = above.slice(0, above.indexOf(line)).every(item => item.hidden || item.localName == "script");
   }
   // A bookmark folder's Open All in Tabs.
   for (const item of document.querySelectorAll("#main-menubar .openintabs-menuitem")) {
@@ -111,6 +129,18 @@ function onCommand(event) {
   }
 }
 
+// Firefox opens a page from the Library with one of these, in a window of its
+// own when there's no tabbed one.
+function openLibraryInSkink(window) {
+  window.openTrustedLinkIn = openInSkink;
+  window.openURL = url => openInSkink(url.spec ?? url);
+  // A middle click on a folder. These two are shared, but only the Library
+  // gets this far without a tabbed window.
+  lazy.PlacesUIUtils.openMultipleLinksInTabs = () => {};
+  // A PDF or another file Firefox would show itself goes to the Mac's own app.
+  lazy.DownloadUIHelper.loadFileIn = file => file.launch();
+}
+
 export function skinkMenus(window) {
   const { document } = window;
   // Also turns off the keyboard shortcuts.
@@ -118,6 +148,9 @@ export function skinkMenus(window) {
     if (isOff(command)) {
       command.setAttribute("disabled", "true");
     }
+  }
+  if (document.documentElement.getAttribute("windowtype") == "Places:Organizer") {
+    openLibraryInSkink(window);
   }
   hideItems(document);
   // Firefox shows some items again as their menu opens. Its listeners are
