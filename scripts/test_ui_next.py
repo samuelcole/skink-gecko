@@ -6237,6 +6237,11 @@ class UINext(unittest.TestCase):
 
         return call, lambda session, text: call("session/prompt", sessionId=session, prompt=[dict(type="text", text=text)])
 
+    def follow(self, call, session):
+        """Opens a task in another client, which it does before it writes to it."""
+        (cwd,) = [one["cwd"] for one in call("session/list")["result"]["sessions"] if one["sessionId"] == session]
+        self.assertIn("result", call("session/load", sessionId=session, cwd=cwd, mcpServers=[]))
+
     def why_unsent(self, reply):
         self.assertIn("error", reply)
         data = reply["error"]["data"]
@@ -6405,8 +6410,7 @@ class UINext(unittest.TestCase):
         self.run_item(m, "Water the fern")
         self.wait(idle, "the first answer", timeout=30)
         (first,) = sessions()
-        load = lambda one: self.assertIn("result", call("session/load", sessionId=one, cwd=str(folder), mcpServers=[]))
-        load(first)
+        self.follow(call, first)
 
         # The open task shows it, and is ready for the next message after.
         self.assertIn("result", types(first, "From the kitchen"))
@@ -6419,7 +6423,7 @@ class UINext(unittest.TestCase):
         self.run_item(m, "Feed the cat")
         self.wait(lambda: shows("Feed the cat") and idle(), "the second task", timeout=30)
         (second,) = sessions() - {first}
-        load(second)
+        self.follow(call, second)
         self.assertEqual(self.why_unsent(types(first, "Not here")), "Not sent. Open this task on your computer first.")
 
         self.assertIn("result", types(second, "In the hall"))
@@ -6454,22 +6458,18 @@ class UINext(unittest.TestCase):
         call, types = self.other_client(address)
         self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
         ((task,),) = [[one["sessionId"] for one in call("session/list")["result"]["sessions"]]]
+        self.follow(call, task)
 
-        ended = []
         opens = [dict(name="pages__webpane_open", arguments=dict(url=f"{site}/{name}.html")) for name in ("slow", "after")]
         words = f"Look at {site}/slow.html and {site}/after.html CALL " + json.dumps(opens)
-        typing = threading.Thread(target=lambda: ended.append(types(task, words)), daemon=True)
-        typing.start()
-        self.wait(lambda: self.slow_requests or ended, "its page to be asked for", 30)
-        self.assertEqual(ended, [], "it ended without its page")
+        # The answer to it says that it was sent, not that Skink is done.
+        self.assertIn("result", types(task, words))
+        self.wait(lambda: self.slow_requests, "its page to be asked for", 30)
 
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: said("Look at") == 1, "the words to show here", 30)
         self.slow.set()
-        typing.join(60)
-        self.assertEqual(len(ended), 1, "it never ended")
-        self.assertIn("result", ended[0])
-        self.assertIn("/after.html", self.requests, "it lost its page when it was opened here")
+        self.wait(lambda: "/after.html" in self.requests, "its next page, which it loses if opening it here takes its page away", 60)
         self.wait(idle, "it to be ready for more", 30)
         self.assertEqual((said("Water the fern"), said("Look at")), (1, 1))
         self.assertIn("result", types(task, "And the ivy"))
@@ -6501,6 +6501,7 @@ class UINext(unittest.TestCase):
         tasks = {item["text"]: item["sessionId"] for item in call("skink/items")["result"]["items"]}
         (agent,) = (int(line.split()[0]) for line in self.agents())
         for n, name in enumerate(names):
+            self.follow(call, tasks[name])
             ended = []
             words = f"And pot {n}"
             at = [row["name"] for row in self.rows(m)].index(name)
@@ -14392,7 +14393,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         call, types = self.other_client(address)
         self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
-        self.assertIn("result", call("session/load", sessionId=session, cwd=str(folder), mcpServers=[]))
+        self.follow(call, session)
         self.assertEqual(server.requests, [])
 
         # With the yes from here, they go like any message.
