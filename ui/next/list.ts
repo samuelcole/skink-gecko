@@ -42,16 +42,26 @@ export interface ListState {
   /** A run's own failure, by item id, shown on that item, not the shared
    * banner above. Cleared by that item's next run, or by Stop. */
   runErrors: Record<string, string>;
+  /** Items whose AI service said no, by item id: sending the same again won't
+   * help, but another AI or signing in again may. */
+  refusals: Record<string, Refusal>;
   /** What was written that the browser asked about before it goes anywhere,
    * until that run is over. The agent didn't have it then, with `turns` in the
    * conversation; once there are more, the conversation shows it itself. */
   asking: { id: string; text: string; turns: number } | null;
 }
 
+/** What the service wouldn't take: the request, or the key it came with. */
+export type Refusal = "request" | "key";
+const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
+
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
 const LOOK = Symbol("look");
-type FollowUp = string | typeof HAND_BACK | typeof LOOK;
+const GO_ON = "Go on";
+/** Pressed to send the last thing again: see `#work`. */
+const AGAIN = Symbol("again");
+type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
 export interface ModelWaitingEntry {
   id: string;
@@ -101,8 +111,10 @@ const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown): string {
+function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
+    const refusal = REFUSALS.get(error.reason ?? "");
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
@@ -121,11 +133,13 @@ export type Sent = boolean | null;
 type Waiting = { text: string; closes: boolean; choice: number; before: object[]; answered?: boolean; held?: boolean };
 
 export class TaskList {
+  /** What people call the AI in use, such as "Otari". */
+  ai = "";
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
     items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-    runErrors: {}, asking: null,
+    runErrors: {}, refusals: {}, asking: null,
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
@@ -157,12 +171,17 @@ export class TaskList {
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
+  /** Told of a reply that's sent again. It's in its box as well, where a reply
+   * goes when it fails, and would be sent twice from there. */
+  retaken: ((id: string, text: string) => void) | null = null;
   // Completed items that something waits to run, found or not: the agent's list
   // doesn't have them until it does.
   #kept = new Map<string, Item>();
   #typed: Map<string, string>;
   // The conversation the browser asks about, and its item's own status.
   #asks: { sessionId: string; status: Item["status"] } | null = null;
+  /** What an item's last turn was sent, if it failed or was stopped. */
+  #unanswered = new Map<string, FollowUp>();
   #words: string | null = null; // of the turn under way, a task's own as well
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
@@ -357,16 +376,21 @@ export class TaskList {
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
     let error: string | null = null;
+    let refusal: Refusal | undefined;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, this.ai);
+      if (caught instanceof AcpError) refusal = REFUSALS.get(caught.reason ?? "");
     }
     if (error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
+      const refusals = { ...this.#state.refusals };
+      delete refusals[id];
       if (error === null) delete runErrors[id];
       else runErrors[id] = error;
-      this.#set({ runErrors });
+      if (refusal) refusals[id] = refusal;
+      this.#set({ runErrors, refusals });
     }
     await this.#refresh(false);
     return error === null;
@@ -377,7 +401,9 @@ export class TaskList {
     if (!(id in this.#state.runErrors)) return {};
     const runErrors = { ...this.#state.runErrors };
     delete runErrors[id];
-    return { runErrors };
+    const refusals = { ...this.#state.refusals };
+    delete refusals[id];
+    return { runErrors, refusals };
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -663,14 +689,7 @@ export class TaskList {
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
   run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
-    if (
-      this.#state.running === id ||
-      this.#state.queued.includes(id) ||
-      this.#state.modelWaiting.includes(id) ||
-      this.#next.has(id)
-    ) {
-      return Promise.resolve(null);
-    }
+    if (this.#going(id)) return Promise.resolve(null);
     const item = this.#item(id);
     if (item?.state === "archived") this.#kept.set(id, item);
     if (!this.#modelReady) {
@@ -683,10 +702,37 @@ export class TaskList {
     return this.#enqueue(id, followUp, choice);
   }
 
+  /** Under way, or waiting to be. */
+  #going(id: string): boolean {
+    const { running, queued, modelWaiting } = this.#state;
+    return running === id || queued.includes(id) || modelWaiting.includes(id) || this.#next.has(id);
+  }
+
   /** Gives the page back to Skink, which goes on with what it left: see
    * `TurnView.handBack`. */
   handBack(id: string): Promise<Sent> {
     return this.run(id, HAND_BACK);
+  }
+
+  /** Carries on with an answer that was cut short. */
+  goOn(id: string): Promise<Sent> {
+    return this.run(id, GO_ON);
+  }
+
+  /** Runs what didn't work once more: the last thing sent, or the item's own
+   * text if that's all there was. */
+  async again(id: string): Promise<Sent> {
+    if (this.#going(id)) return null;
+    const session = this.#item(id)?.sessionId;
+    const failed = this.#unanswered.get(id);
+    const turns = this.#stores.get(session ?? "")?.getSnapshot().turns ?? [];
+    const words = failed ?? (turns.length > 1 ? turns.at(-1)!.question : "");
+    // Out of the box as it's pressed: it may have to wait for its turn.
+    const boxed = typeof words === "string" && words !== GO_ON ? words : "";
+    if (boxed) this.retaken?.(id, boxed);
+    const sent = await this.run(id, session ? AGAIN : undefined);
+    if (boxed && !sent) this.returned?.(id, boxed, true);
+    return sent;
   }
 
   /** Has Skink say something about the page that's open, and only read it. */
@@ -698,6 +744,13 @@ export class TaskList {
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
+    // What the last one said no to is worth another try.
+    const refused = Object.keys(this.#state.refusals);
+    if (refused.length) {
+      const runErrors = { ...this.#state.runErrors };
+      for (const id of refused) delete runErrors[id];
+      this.#set({ runErrors, refusals: {} });
+    }
     if (!this.#modelMissing) return;
     for (const entry of this.#modelWaitingEntries) {
       entry.choice = choice;
@@ -795,6 +848,9 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    let unopened = ""; // the words, if `again` couldn't know them yet
+    if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
+    const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
     this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
@@ -804,7 +860,7 @@ export class TaskList {
       const handBack = followUp === HAND_BACK;
       const look = followUp === LOOK;
       // The words are for the model: the conversation doesn't show them.
-      const text = handBack ? "Handed back the page" : look ? "Looked at the page" : followUp === undefined ? (item?.text ?? item?.url) : this.#clean(followUp);
+      let text = handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -813,9 +869,17 @@ export class TaskList {
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
+      if (followUp === AGAIN) {
+        // After a restart the conversation says what was sent last. The first
+        // is the task's own text, which may have been edited since.
+        // One with no words was a press, to look or hand back.
+        const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
+        if (turns.length > 1) text = turns.at(-1)!.question || GO_ON;
+        if (turns.length > 1 && !known && text !== GO_ON) this.retaken?.(id, (unopened = text));
+      }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
-      const typed = !handBack && !look && (followUp !== undefined || this.#typed.get(id) === text);
+      const typed = typeof followUp === "string" || (!handBack && !look && this.#typed.get(id) === text);
       try {
         const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
@@ -828,6 +892,11 @@ export class TaskList {
         throw error;
       }
     });
+    // Words that never reached the agent go back in the box instead.
+    if (prompted || followUp === undefined || typeof followUp === "symbol" || followUp === GO_ON) {
+      if (followUp !== undefined && (!ran || this.#stopped)) this.#unanswered.set(id, followUp);
+      else this.#unanswered.delete(id);
+    }
     this.#kept.delete(id);
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
@@ -837,7 +906,9 @@ export class TaskList {
     const unseen = answered && !more;
     this.#words = null;
     this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-    return prompted ? ran : null;
+    const sent = prompted ? ran : null;
+    if (unopened && !sent) this.returned?.(id, unopened, true);
+    return sent;
   }
 
   async #newSession(id: string): Promise<string> {
