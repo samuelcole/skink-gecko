@@ -157,8 +157,11 @@ def use_scripted_agent(app):
     agent = resources(app) / "bin/skink-agent"
     agent.rename(agent.with_name("skink-agent-shipped"))
     shutil.copy2(os.environ["SKINK_SCRIPTED_AGENT"], agent.with_name("skink-agent-scripted"))
+    # What it says on its error output is kept for a test that puts a file there.
     agent.write_text("""#!/bin/sh
 unset SKINK_BACKGROUND_LOAD
+said="${3%/service/native}/agent-output"
+[ -f "$said" ] && { exec 2>>"$said"; echo "agent starts" >&2; }
 case "$2" in --setup) exec "$0-shipped" "$@" ;; *) exec "$0-scripted" "$@" ;; esac
 """)
     agent.chmod(0o755)

@@ -6248,6 +6248,7 @@ class UINext(unittest.TestCase):
         return data["message"]
 
     PHONE_SITE, PHONE_ADDRESS = "https://site.example", "computer.example"
+    PHONE_LOGIN = "me@login.example"  # who Tailscale says is asking
 
     def phone_ask(self, port, path, body=None, token=None, raw=None, **headers):
         """One request as a phone's page makes it, or exactly the bytes in
@@ -6256,6 +6257,7 @@ class UINext(unittest.TestCase):
         if raw is None:
             said = json.dumps(body or {})
             lines = {"Host": self.PHONE_ADDRESS, "Origin": self.PHONE_SITE, "Content-Type": "application/json",
+                     "Tailscale-User-Login": self.PHONE_LOGIN,
                      "Content-Length": len(said.encode()), **({"Authorization": "Bearer " + token} if token else {}), **headers}
             raw = f"POST {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in lines.items() if v is not None) + "\r\n" + said
         try:
@@ -6327,10 +6329,13 @@ class UINext(unittest.TestCase):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        m = self.run_app(ui_next=True, scripted_model=True, extra_env={"SKINK_TEST_PHONE": "1"}, extra_prefs={
+        starts = dict(ui_next=True, extra_env={"SKINK_TEST_PHONE": "1"})
+        m = self.run_app(**starts, scripted_model=True, files={"agent-output": ""}, extra_prefs={
+            "skink.phone.login": self.PHONE_LOGIN,
             "skink.phone.enabled": True, "skink.phone.site": self.PHONE_SITE,
             "skink.phone.address": self.PHONE_ADDRESS, "skink.phone.port": port})
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        first = self.proc
+        self.addCleanup(lambda: self.proc is first and first.poll() is None and self.screenshot(m, self._testMethodName))
         self.wait_agent_ready(m)
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         self.run_item(m, "Water the fern")
@@ -6357,13 +6362,14 @@ class UINext(unittest.TestCase):
         # Everyone else is refused, in the same words.
         no = (403, {"error": "refused"})
         for path, headers in (("/hello", {"Origin": "https://other.example"}), ("/hello", {"Origin": None}),
+                              ("/hello", {"Tailscale-User-Login": None}), ("/hello", {"Tailscale-User-Login": "other@login.example"}),
                               ("/hello", {"Host": f"127.0.0.1:{port}"}), ("/say", {}), ("/pair", {}), ("/open", {}), ("/", {}),
                               ("/say", {"Authorization": "Bearer " + "x" * 43}), ("/hello", {"Content-Type": "text/plain"})):
             self.assertEqual(self.phone_ask(port, path, **headers), no, (path, headers))
-        first = f"POST /hello HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nContent-Type: application/json\r\n"
-        for odd in ("nonsense\r\n\r\n", first + "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-                    first + "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}", first + "Origin: https://other.example\r\n\r\n",
-                    first + "Content-Length: 999999\r\n\r\n", first + " folded: x\r\n\r\n", "POST /hello HTTP/1.1\r\n" + "x: y\r\n" * 4000 + "\r\n"):
+        begins = f"POST /hello HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nContent-Type: application/json\r\n"
+        for odd in ("nonsense\r\n\r\n", begins + "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+                    begins + "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}", begins + "Origin: https://other.example\r\n\r\n",
+                    begins + "Content-Length: 999999\r\n\r\n", begins + " folded: x\r\n\r\n", "POST /hello HTTP/1.1\r\n" + "x: y\r\n" * 4000 + "\r\n"):
             self.assertEqual(self.phone_ask(port, "", raw=odd), (400, {"error": "refused"}), odd[:80])
 
         # The code is in the picture. This reads it from where the picture is made.
@@ -6388,7 +6394,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Connected now" in m.execute_script("return document.querySelector('[data-testid=settings-phones]').textContent"), "that it's connected")
         self.screenshot(m, self._testMethodName + "-paired")
         lines = self.enterContext(socket.create_connection(("127.0.0.1", port), timeout=30))
-        lines.sendall(f"GET /lines HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nAuthorization: Bearer {token}\r\n\r\n".encode())
+        lines.sendall(f"GET /lines HTTP/1.1\r\nHost: {self.PHONE_ADDRESS}\r\nOrigin: {self.PHONE_SITE}\r\nTailscale-User-Login: {self.PHONE_LOGIN}\r\nAuthorization: Bearer {token}\r\n\r\n".encode())
         heard = self.enterContext(lines.makefile("r", encoding="utf-8"))
         serial = iter(range(1, 1000))
 
@@ -6438,6 +6444,54 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "cancelled", "the phone's own work to stop", 30)
         self.slow.set()
         self.assertNotIn("/after.html", self.requests, "it went on")
+
+        # With a phone paired, the port is open while Skink and its agent run, and only then.
+        self.open_settings(m)
+        self.wait(lambda: shown("phone-add"), "Add a phone, once more")
+        self.real_click(m, "[data-testid=phone-add]")
+        self.wait(lambda: shown("phone-code"), "a new picture")
+        code2, print2 = m.execute_script("return ChromeUtils.importESModule('resource:///actors/SkinkPhone.sys.mjs').SkinkPhone.address()").rsplit("/", 2)[1:]
+        self.assertEqual(print2, print_, "the computer's key changed")
+        public = self.phone_keys(m, "key")
+        self.assertEqual(self.phone_first(m, port, print_, "/pair", dict(code=code2, key=public, name="Next phone"))[0], 200)
+        listens = lambda: (self.phone_ask(port, "/hello") or [None])[0]
+        self.assertEqual(listens(), 403)
+        private = json.loads(m.execute_script("return Services.prefs.getStringPref('skink.phone.key')"))["d"]
+        said = self.console_said(m)
+        self.quit_app(m)
+        self.assertIsNone(listens(), "the port is open with Skink closed")
+
+        again = self.run_app(**starts, again=True)
+        self.addCleanup(lambda: self.proc.poll() is None and self.screenshot(again, self._testMethodName))
+        self.wait_agent_ready(again)
+        self.wait(listens, "the port to open for the paired phone")
+        self.kill_agent()
+        self.wait(lambda: listens() is None, "the port to close with the agent")
+        time.sleep(6)  # it looks again every 5 seconds
+        self.assertIsNone(listens(), "the port opened again without an agent")
+
+        # Nothing that lets somebody in is written down, nor what was typed.
+        said += self.console_said(again)
+        self.quit_app(again)
+        said += (self.output / f"{self._testMethodName}.log").read_text(errors="replace")
+        agent = (self.data_root / "agent-output").read_text(errors="replace")
+        self.assertGreaterEqual(agent.count("agent starts"), 2, "the agent's own output wasn't kept")
+        for name, secret in dict(code=code, second_code=code2, token=token, computers_key=private, words="From my phone").items():
+            self.assertNotIn(secret, said + agent, name + " is in a log")
+            self.assertNotIn(secret.replace("-", ""), said + agent, name + " is in a log")
+        self.assertNotRegex(said + agent, r"(?<![0-9a-f])[0-9a-f]{52}(?![0-9a-f])", "the key to the agent's socket is in a log")
+
+    def console_said(self, m):
+        """All that the app wrote to its consoles, and proof that this sees
+        what the phone's own code writes there."""
+        said = m.execute_script("""
+            const { SkinkPhone } = ChromeUtils.importESModule("resource:///actors/SkinkPhone.sys.mjs");
+            Cu.getGlobalForObject(SkinkPhone).console.error("written by the test");
+            const kept = Cc["@mozilla.org/consoleAPI-storage;1"].getService(Ci.nsIConsoleAPIStorage).getEvents();
+            const words = one => { try { return `${one} ${one?.stack ?? ""} ${JSON.stringify(one)}`; } catch { return String(one); } };
+            return [...kept.flatMap(({ arguments: all }) => [...all].map(words)), ...Services.console.getMessageArray().map(String)].join("\\n");""")
+        self.assertIn("written by the test", said)
+        return said
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_words_from_another_client(self):
