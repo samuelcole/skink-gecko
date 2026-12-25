@@ -81,7 +81,9 @@ as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
 page back by pressing a button, so that the agent goes on with what it left.
 `look` (passed on as `_meta.skinkLook`) is the same button with nothing left to go
 on with: the host reads the page itself and sends its text in place of the
-prompt's, for the model alone, and the agent only says something about it. Who
+prompt's, for the model alone, and the agent only says something about it. What's
+selected on the page goes along as the text's last part, marked with
+`_meta.skinkSelection`, and the answer is about that. Who
 has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
 or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
