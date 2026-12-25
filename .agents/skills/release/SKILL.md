@@ -20,7 +20,8 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
    Give them the whole line, with the `cd` and any `SKINK_AGENT_SOURCE` it needs. It leaves the signed zips in `dist/`. Record their SHA-256 sums and the commit. The next run empties `dist/`, so copy the zips to the evidence folder.
 4. **Test the signed app**, on copies, never the maintainer's own app or profile. `release.sh` has already run `scripts/check.sh --signed`. Add what only a signed build can show:
    - **Memory install:** `Native.test_memory_install` in `scripts/test_native.py`, with `SKINK_MEMORY_ARCHIVE` set to this release's `Skink-Memory.zip`. Leave out `Native.test_memory_bad_archive`: it edits the app, which breaks the signature, so macOS blocks the launch. Run that one on an unsigned build.
-   - **Update:** `scripts/test_update.py`, when the updater changed since the last build. The updater that runs is the one in the older app, so a fault in this build can't be fixed by the next one.
+   - **Update, for every release:** `Release.test_the_last_release_updates_to_this_one` in `scripts/test_release.py`, with the last published app and this one. The last release's own updater installs this one from a release list on this computer, then the app opens again with its setting and task. The README's [Updates](../../../README.md#updates) has the command. The updater that runs is the one in the older app, so a fault in this build can't be fixed by the next one.
+   - **Updater:** `scripts/test_update.py`, when the updater changed since the last build.
    - **Whatever this release changes that needs a signature**, a real download or the real model.
 
    A failure stops the release. Say what failed and what it would mean for people using the app.
@@ -33,7 +34,9 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
      --title "Skink Gecko <N>" --notes-file <evidence>/notes.md
    ```
 
-7. **Check what people get.** Download both zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` with `Skink-Memory.zip` beside the app. Confirm that the tag names the release commit, and read the notes on the release page.
+7. **Check what people get.** Download both zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` with `Skink-Memory.zip` beside the app. Confirm that the tag names the release commit, and read the notes on the release page. Then run the two checks in `scripts/test_release.py` that need a published release, with the last published app and the one you tested:
+   - `Release.test_the_last_release_updates_from_github`: the real list and the real download, and what arrives is the app that was tested.
+   - `Release.test_memory_from_github`, with `--model` naming the pinned local model: the signed app downloads its memory, answers and remembers. It loads the model, so it waits for a place in the model queue.
 8. **Tell whoever is waiting.** Give the maintainer the link and the final team announcement. Send the final notes to the session that updates the website, but leave **Before you update** warnings off the website: they belong in the release notes and the team announcement. Tell sessions you asked to hold that they can go on. Comment on the SKK issues whose outcome needed a published build. A Linux package is a separate step: see the README.
 
 If a published build turns out to be bad, tell the maintainer at once. Deleting a release or publishing a replacement is their decision.
