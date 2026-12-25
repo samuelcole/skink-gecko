@@ -594,4 +594,13 @@ for kind in run tool; do
   check "$kind stops when a patch doesn't apply" "failed " "$([ "$rc" -ne 0 ] && echo failed) $out"
 done
 
+# Every session asks for the status, so it measures the slots only when told to.
+mkdir "$tmp/du"; printf '#!/bin/sh\necho asked >> "%s"\nprintf "7G\\t%%s\\n" "$2"\n' "$tmp/du/asked" > "$tmp/du/du"; chmod +x "$tmp/du/du"; touch "$tmp/du/asked"
+out=$(PATH="$tmp/du:$PATH" "$one" status)
+check "status measures nothing" "0 1" "$(grep -c asked "$tmp/du/asked") $(grep -cE '^slot-1: (free|busy), last synced from ' <<<"$out")"
+out=$(PATH="$tmp/du:$PATH" "$one" status --size)
+check "status --size gives each slot's size" 1 "$(grep -cE '^slot-1: (free|busy), 7G, last synced from ' <<<"$out")"
+rc=0; "$one" status --sizes >/dev/null 2>&1 || rc=$?
+check "status refuses a word it doesn't know" 2 "$rc"
+
 exit "$failed"
