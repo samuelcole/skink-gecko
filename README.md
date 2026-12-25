@@ -222,7 +222,7 @@ scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/S
 `scripts/test_release.py` checks a signed release the way people get it. The last release updates itself, quits, and is opened again on the same profile, first from a release list on this computer, and after publishing with the real download. It also checks that the new release gets its memory from GitHub. The [release skill](.agents/skills/release/SKILL.md) says when to run each. Get the last release's app from its `Skink-Gecko.zip`, and give every path in full, since the command runs in the tools tree. The memory check also needs `--model` and the pinned local model's file.
 
 ```sh
-scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" --output "$(mktemp -d)" Release.test_the_last_release_updates_to_this_one
+scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" --zip "<this one>/Skink-Gecko.zip" --output "$(mktemp -d)" Release.test_the_last_release_updates_to_this_one
 ```
 
 ### Update or roll back local memory

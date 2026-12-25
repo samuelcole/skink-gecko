@@ -8,13 +8,16 @@ people: a fault there can't be fixed by the release it installs.
 
   scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" \\
       "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" \\
-      --output DIR [--model PATH] Release.test_...
+      --output DIR [--zip Skink-Gecko.zip] [--model PATH] [--skip-builds] Release.test_...
 
   before publishing   Release.test_the_last_release_updates_to_this_one
+                      (needs --zip, the signed zip that will be published)
   after publishing    Release.test_the_last_release_updates_from_github
                       Release.test_memory_from_github (needs --model, the pinned local model)
 
 Name at least one: the last two use the network, and need a published release.
+The first app must be the build just before the second. --skip-builds allows an
+older one, for people who missed a release.
 """
 
 import json
@@ -35,14 +38,20 @@ TASK = "Water the ferns on Friday"
 class Release(harness.UINext):
     older: Path
     newer: Path
+    archive: Path  # Skink-Gecko.zip, as it will be published
 
     serve = update.Update.setUp  # a release list on 127.0.0.1
-    publish = update.Update.publish
 
     def test_the_last_release_updates_to_this_one(self):
-        """From a release list on this computer, so nothing has to be published."""
+        """From a release list on this computer, so nothing has to be published.
+        It serves the signed Skink-Gecko.zip itself."""
         self.serve()
-        self.publish(update.build_of(self.newer), self.newer)
+        build = update.build_of(self.newer)
+        self.files["/Skink-Gecko.zip"] = self.archive
+        self.releases.append({
+            "tag_name": f"build-{build}", "draft": False, "prerelease": True,
+            "assets": [{"name": "Skink-Gecko.zip", "browser_download_url": f"{self.base}/Skink-Gecko.zip"}],
+        })
         self.updates({"skink.update.feed": f"{self.base}/releases"}, f"{self.base}/releases")
 
     def test_the_last_release_updates_from_github(self):
@@ -62,7 +71,8 @@ class Release(harness.UINext):
             Services.prefs.setStringPref("skink.test.kept", "yes");
             Services.prefs.savePrefFile(null);""")
         listed = lambda: m.execute_script("return document.documentElement.textContent.includes(arguments[0])", script_args=[TASK])
-        has_list = m.execute_script("return document.documentURI").endswith("next/shell.xhtml")  # not before release 4
+        has_list = update.build_of(self.older) >= 4  # the window with the list came with release 4
+        self.assertEqual(m.execute_script("return document.documentURI").endswith("next/shell.xhtml"), has_list, "the window it opens")
         if has_list:
             self.wait_agent_ready(m)
             self.real_type(m, "[data-testid=add-input]", TASK)
@@ -118,15 +128,24 @@ class Release(harness.UINext):
         time.sleep(3)  # it could still fail to start
         self.screenshot(m, self._testMethodName)
         self.assertEqual(self.memory_line(m)[0], "installed", self.memory_line(m))
+        # A turn is saved when it fails too, with a note in place of the answer: read what it says.
         self.run_item(m, "My preferred wood for bookshelves is cedar. Reply only OK.")
         self.wait(lambda: len(self.typed_turns()) == 1, "an answer", 120)
-        self.wait(lambda: self.kept("cedar"), "it to be remembered", 120)
+        self.assertRegex(self.typed_turns()[0]["assistant"].strip(), r"(?i)^ok\b")
+        self.wait(lambda: self.kept("cedar"), "it to be saved", 120)
+        self.run_item(m, "Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
+        self.wait(lambda: len(self.typed_turns()) == 2, "the answer in a new task", 120)
+        self.screenshot(m, f"{self._testMethodName}-remembered")
+        self.assertIn("cedar", self.typed_turns()[-1]["assistant"].lower())
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     output, args = harness.take_option(args, "--output")
     model, args = harness.take_option(args, "--model")
+    archive, args = harness.take_option(args, "--zip")
+    skip = "--skip-builds" in args
+    args = [a for a in args if a != "--skip-builds"]
     if len(args) < 3 or not output or not harness.MAC or any(not a.startswith("Release.test_") for a in args[2:]):
         sys.exit(__doc__)
     Release.older, Release.newer = (Path(p).resolve() for p in args[:2])
@@ -134,8 +153,17 @@ if __name__ == "__main__":
         sys.exit(f"both apps must be called {harness.APP_NAME}, as in Skink-Gecko.zip")
     if not model and any("memory" in name for name in args[2:]):
         sys.exit("the memory check needs --model PATH")
-    if update.build_of(Release.older) >= update.build_of(Release.newer):
+    if not archive and any("to_this_one" in name for name in args[2:]):
+        sys.exit("the check before publishing needs --zip, the signed Skink-Gecko.zip")
+    Release.archive = Path(archive).resolve() if archive else None
+    if archive and (Release.archive.name != "Skink-Gecko.zip" or not Release.archive.is_file()):
+        sys.exit("--zip must be the signed Skink-Gecko.zip")
+    builds = update.build_of(Release.older), update.build_of(Release.newer)
+    print(f"from build {builds[0]} to build {builds[1]}", file=sys.stderr)
+    if builds[0] >= builds[1]:
         sys.exit("the first app must be an older build than the second")
+    if builds[0] != builds[1] - 1 and not skip:
+        sys.exit("the first app isn't the build just before the second (--skip-builds allows it)")
     Release.output = Path(output).resolve()
     Release.output.mkdir(parents=True, exist_ok=True)
     Release.model = Path(model).expanduser().resolve() if model else None
