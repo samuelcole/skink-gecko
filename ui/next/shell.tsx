@@ -72,6 +72,8 @@ function taskStatusMessage(status: TaskView["status"]): string {
   switch (status) {
     case "idle":
       return "";
+    case "queued":
+      return "Waiting for its turn…";
     case "running":
       return STARTING_WORD;
     case "waiting":
@@ -148,7 +150,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const busy = () => {
       const { running, queued, next, modelWaiting } = list.getSnapshot();
       // A reply to a task that waits for the model goes to the new one with it.
-      return running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
+      return running.length > 0 || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {
@@ -221,7 +223,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       const state = list?.getSnapshot();
       const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
       const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
-      if (state?.running && state.open === null && !typing) void list!.show(state.running);
+      const asks = state?.running.find(id => itemOf(state, id)?.status === "waiting") ?? state?.running[0];
+      if (asks !== undefined && state!.open === null && !typing) void list!.show(asks);
     };
     const stopAsked = wire.providers.onShareQuestion(asked => {
       setShareAsked(asked);
@@ -1000,12 +1003,13 @@ function completedNote({ finished_at, match }: Item): string {
 /** What a row says about its run. Nothing for an item nobody has run. */
 function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
   const id = item.identifier;
-  if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
+  if (state.removing.includes(id)) return (state.together ? state.running.includes(id) : state.running.length > 0) ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
   // Next in a line with nothing ahead of it: it's on its way.
-  if (state.queued.includes(id)) return state.running === null && state.queued[0] === id ? "Starting…" : "Waiting for its turn…";
+  if (state.queued.includes(id)) return state.together || (state.running.length === 0 && state.queued[0] === id) ? "Starting…" : "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (state.running === id) return underWay(view);
+  if (item.status === "queued") return "Waiting for its turn…";
+  if (state.running.includes(id)) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   if (state.runErrors[id]) return state.runErrors[id];
   if (item.state === "done") return "Completed";
@@ -1025,7 +1029,7 @@ function itemName(item: Item): string {
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const id = item.identifier;
   const name = itemName(item);
-  if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
+  if (state.running.includes(id) || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
     return (
       <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
         Stop
@@ -1164,8 +1168,8 @@ function Row({
   const done = item.state === "done";
   const found = item.state === "archived";
   // It can't leave the list until its work has stopped.
-  const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
-  const view = useTaskView(state.running === id ? list.conversation(id) : null);
+  const busy = state.running.includes(id) || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
+  const view = useTaskView(state.running.includes(id) ? list.conversation(id) : null);
   const status = rowStatus(item, state, useContext(WaitingNote), view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
@@ -1474,7 +1478,7 @@ function Conversation({
   const waitsForModel = state.modelWaiting.includes(id);
   const trouble = useContext(Trouble);
   const next = state.next[id];
-  const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  const busy = !trouble && (state.running.includes(id) || queued || waitsForModel || next !== undefined);
   /** Writing back closes the question, whatever it's about: nothing it asked
    * for is done, and Skink answers the message next. Called once the message
    * is in line, so the turn can't end with nothing after it. */
@@ -1506,7 +1510,7 @@ function Conversation({
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
   const asking = busy && item.status === "waiting";
-  const working = busy && state.running === id && !asking;
+  const working = busy && state.running.includes(id) && !asking && item.status !== "queued";
   // While Skink has the page, its line is around it.
   const onPage = busy && page !== null && holder?.who === "skink";
   const place = usePlace(onPage, working);
@@ -1703,7 +1707,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
   runErrors: {}, asking: null,
 };
 

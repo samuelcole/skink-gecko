@@ -134,6 +134,13 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
+/** The one at work, or null. This agent never gets two at once. */
+function running(list: TaskList): string | null {
+  const [one = null, ...others] = list.getSnapshot().running;
+  assert.deepEqual(others, []);
+  return one;
+}
+
 test("editing and ticking off change the agent's list and never start a chat", async () => {
   const { list, items, methods } = fakeAgent([{ text: "fold the laundry" }]);
   await list.start();
@@ -180,13 +187,13 @@ test("items run one at a time, in order, each in its own chat", async () => {
   const two = list.run("i2");
   assert.equal(await list.run("i2"), null, "already waiting");
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i1", ["i2"]]);
+  assert.deepEqual([running(list), list.getSnapshot().queued], ["i1", ["i2"]]);
   assert.equal(list.getSnapshot().items![0]!.status, "running");
   assert.equal(items[0]!.sessionId, "s1", "linked before it's sent, so a crash can't lose it");
   finish("done one");
   assert.equal(await one, true);
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], ["i2", []]);
+  assert.deepEqual([running(list), list.getSnapshot().queued], ["i2", []]);
   finish("done two");
   await two;
   assert.deepEqual(prompts(), ["first", "second"]);
@@ -245,7 +252,7 @@ test("stopping, ticking off or removing an item ends its run, waiting or not", a
   assert.deepEqual((await Promise.all(runs)).slice(1), [null, null]);
   assert.deepEqual(prompts(), ["a"]);
   assert.deepEqual(items.map(item => item.text), ["b", "c", "d"]);
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued, list.getSnapshot().removing], [null, [], []]);
+  assert.deepEqual([running(list), list.getSnapshot().queued, list.getSnapshot().removing], [null, [], []]);
 });
 
 test("an item stopped before its chat exists is never sent", async () => {
@@ -254,11 +261,11 @@ test("an item stopped before its chat exists is never sent", async () => {
   const ran = list.run("i1");
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(list.getSnapshot().running, "i1");
+  assert.equal(running(list), "i1");
   list.stop("i1");
   await ran;
   assert.deepEqual(prompts(), []);
-  assert.equal(list.getSnapshot().running, null);
+  assert.equal(running(list), null);
 });
 
 test("words the browser kept from the agent come back as never sent", async () => {
@@ -336,7 +343,7 @@ test("working on a ticked-off item puts it back, so it can't leave the list mid-
   await list.archive("i1");
   await settle();
   await list.archive("i1");
-  assert.deepEqual([items[0]!.state, list.getSnapshot().running], ["open", "i1"]);
+  assert.deepEqual([items[0]!.state, running(list)], ["open", "i1"]);
   finish("ok");
   await settle();
   assert.equal(list.getSnapshot().items![0]!.state, "open");
@@ -350,7 +357,7 @@ test("finishing from the conversation stops the work, ticks the item off and goe
   const id = list.getSnapshot().open!;
   await list.finish(id);
   await settle();
-  assert.deepEqual([items[0]!.state, list.getSnapshot().open, list.getSnapshot().running], ["done", null, null]);
+  assert.deepEqual([items[0]!.state, list.getSnapshot().open, running(list)], ["done", null, null]);
   assert.deepEqual(list.getSnapshot().unseen, []);
   await list.tick(id, false);
   await settle();
@@ -383,7 +390,7 @@ test("an open item needs the person unless Skink is on it, or it waits its turn"
   await list.tick("i1", true);
   assert.equal(marks()[0], false);
   const [item] = list.getSnapshot().items!;
-  const asking = { ...list.getSnapshot(), running: item!.identifier };
+  const asking = { ...list.getSnapshot(), running: [item!.identifier] };
   assert.equal(needsYou({ ...item!, state: "open", status: "waiting" }, asking), true, "a question for the person");
 });
 
@@ -423,7 +430,7 @@ test("asking adds the item, opens it and starts it, or keeps the text if it can'
   const { items, open } = list.getSnapshot();
   assert.deepEqual([items!.length, items![0]!.text, open], [1, "who won?", items![0]!.identifier]);
   await settle();
-  assert.deepEqual([prompts(), list.getSnapshot().running], [["who won?"], open]);
+  assert.deepEqual([prompts(), running(list)], [["who won?"], open]);
   // A second one waits, and is the one on show.
   assert.equal(await list.ask("next"), true);
   const second = list.getSnapshot();
@@ -484,17 +491,17 @@ test("a run while the model is loading waits, says so, and starts by itself once
   const second = list.run("i2");
   await settle();
   assert.deepEqual(list.getSnapshot().modelWaiting, ["i1", "i2"], "held here, not sent to the agent yet");
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().queued], [null, []]);
+  assert.deepEqual([running(list), list.getSnapshot().queued], [null, []]);
   assert.deepEqual(prompts(), []);
 
   list.setModelState("ready");
   await settle();
   assert.deepEqual(list.getSnapshot().modelWaiting, [], "moved into the ordinary chain");
-  assert.equal(list.getSnapshot().running, "i1");
+  assert.equal(running(list), "i1");
   finish("done one");
   assert.equal(await first, true);
   await settle();
-  assert.equal(list.getSnapshot().running, "i2");
+  assert.equal(running(list), "i2");
   finish("done two");
   assert.equal(await second, true);
   assert.deepEqual(prompts(), ["a", "b"]);
@@ -541,7 +548,7 @@ test("a failed load still lets a waiting run reach the agent, for its own retry"
   list.setModelState("failed");
   await settle();
   assert.deepEqual(list.getSnapshot().modelWaiting, []);
-  assert.equal(list.getSnapshot().running, "i1", "a failed load is no reason to hold it back; the agent decides");
+  assert.equal(running(list), "i1", "a failed load is no reason to hold it back; the agent decides");
   finish("worked anyway");
   assert.equal(await ran, true);
   assert.deepEqual(prompts(), ["a"]);
@@ -554,7 +561,7 @@ test("run() goes straight to the agent once the model is already ready or alread
     void list.run("i1");
     await settle();
     assert.deepEqual(list.getSnapshot().modelWaiting, []);
-    assert.equal(list.getSnapshot().running, "i1");
+    assert.equal(running(list), "i1");
     finish("ok");
     await settle();
     assert.deepEqual(prompts(), ["a"]);
@@ -577,7 +584,7 @@ test("the agent's reasons become messages a person can read, and a failed run fr
   const bannerBefore = list.getSnapshot().error;
   failNext({ code: -32603, message: "no session" });
   assert.equal(await list.run("i1"), null);
-  assert.equal(list.getSnapshot().running, null);
+  assert.equal(running(list), null);
   assert.deepEqual(list.getSnapshot().runErrors, { i1: "no session" }, "a run's own failure shows on the item, not the shared banner");
   assert.equal(list.getSnapshot().error, bannerBefore, "the shared banner is untouched by a run's own failure");
   void list.run("i1");
@@ -650,7 +657,7 @@ test("starting a suggestion works like starting an item you typed", async () => 
   assert.deepEqual(prompts(), ["pasta"]);
   finish("Here's one.");
   await settle();
-  assert.equal(list.getSnapshot().running, null);
+  assert.equal(running(list), null);
 });
 
 test("dismissing a suggestion removes it, starts nothing, and lets the next one in", async () => {
@@ -838,7 +845,7 @@ test("a reply written while Skink is busy is sent next, before tasks started lat
   assert.deepEqual(prompts(), ["a"], "not during the turn");
   finish("A.");
   await settle();
-  assert.deepEqual([prompts(), list.getSnapshot().next, list.getSnapshot().running], [["a", "and this"], {}, "i1"]);
+  assert.deepEqual([prompts(), list.getSnapshot().next, running(list)], [["a", "and this"], {}, "i1"]);
   finish("This.");
   await settle();
   assert.deepEqual([prompts(), back], [["a", "and this", "b"], []]);
@@ -855,7 +862,7 @@ test("a reply behind another task says so until that one is done, and more words
   assert.deepEqual(list.getSnapshot().next, { i1: { text: "one\n\ntwo", first: false } });
   finish("A.");
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().next.i1!.first], ["i2", true]);
+  assert.deepEqual([running(list), list.getSnapshot().next.i1!.first], ["i2", true]);
   assert.deepEqual(list.getSnapshot().unseen, [], "not ready while there's more to answer");
   finish("B.");
   await settle();
@@ -873,15 +880,15 @@ test("a message that closes a question goes on with that turn, ahead of tasks al
   finish("");
   assert.equal(await first, true, "the turn that asked is over, whatever comes next");
   await settle();
-  assert.deepEqual([prompts(), list.getSnapshot().running, list.getSnapshot().queued], [["a", "the blue one"], "i1", ["i2"]]);
+  assert.deepEqual([prompts(), running(list), list.getSnapshot().queued], [["a", "the blue one"], "i1", ["i2"]]);
   // It asked again, and got another message.
   list.sendNext("i1", "no, the red one", { closes: true });
   finish("");
   await settle();
-  assert.deepEqual([prompts().at(-1), list.getSnapshot().running], ["no, the red one", "i1"]);
+  assert.deepEqual([prompts().at(-1), running(list)], ["no, the red one", "i1"]);
   finish("Red.");
   await settle();
-  assert.deepEqual([prompts(), list.getSnapshot().running], [["a", "the blue one", "no, the red one", "b"], "i2"]);
+  assert.deepEqual([prompts(), running(list)], [["a", "the blue one", "no, the red one", "b"], "i2"]);
   finish("B.");
   await settle();
   assert.deepEqual([prompts().length, back, list.getSnapshot().next], [4, [], {}], "nothing is sent twice");
@@ -1193,17 +1200,17 @@ test("a reply counts as unsent until the agent has it, whatever it waits for", a
   list.subscribe(() => renders++);
   list.setModelState("ready");
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}], "the agent says it's on it");
+  assert.deepEqual([running(list), list.unsent()], ["i1", {}], "the agent says it's on it");
   assert.ok(renders > 0);
   list.sendNext("i1", "one");
   list.sendNext("i1", "two");
   assert.deepEqual(list.unsent(), { i1: "one\n\ntwo" });
   finish("ok");
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", { i1: "one\n\ntwo" }]);
+  assert.deepEqual([running(list), list.unsent()], ["i2", { i1: "one\n\ntwo" }]);
   finish("ok");
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}]);
+  assert.deepEqual([running(list), list.unsent()], ["i1", {}]);
   void list.run("i2", "behind another task");
   assert.deepEqual(list.unsent(), { i2: "behind another task" });
   list.stop("i2");
@@ -1234,7 +1241,7 @@ test("handing the page back leaves no unsent words, wherever it waits", async ()
   await Promise.resolve();
   assert.deepEqual(list.unsent(), {});
   await settle();
-  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", {}]);
+  assert.deepEqual([running(list), list.unsent()], ["i2", {}]);
 });
 
 test("handing the page back isn't something the person typed", async () => {

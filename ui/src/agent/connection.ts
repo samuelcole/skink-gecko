@@ -81,6 +81,9 @@ export interface PromptParams {
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;
+  /** Written instead of answering the task's question, so it goes ahead of
+   * tasks that wait for the AI. */
+  reply?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
@@ -139,7 +142,8 @@ export type SessionUpdate =
       _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } };
     };
 
-export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
+/** "queued": it has a turn, which waits for the AI while others use it. */
+export type TaskStatus = "idle" | "queued" | "running" | "waiting" | "cancelled" | "failed";
 
 export interface TaskWaiting {
   requestId: string;
@@ -280,7 +284,7 @@ function isPermissionOption(value: unknown): value is PermissionOption {
   return isRecord(value) && typeof value.optionId === "string";
 }
 
-const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running", "waiting", "cancelled", "failed"]);
+const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "queued", "running", "waiting", "cancelled", "failed"]);
 const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "allowed",
   "denied",
