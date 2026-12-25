@@ -3203,44 +3203,73 @@ class UINext(unittest.TestCase):
         time.sleep(0.5)
         self.assertIsNone(look()["at"], "and open nothing")
 
-    def test_a_click_still_replaces_the_address_once_the_box_already_has_the_keyboard(self):
-        """Choosing an AI (SKK-649) can give the box the keyboard back without
-        a click: its address is still selected right after, the same as a
-        fresh click would leave it. A click then — on an already-focused
-        box — must still select all of the address, not just move where
-        typing lands, or the next word runs into the address instead of
-        replacing it."""
+    def test_typing_replaces_the_address_after_a_dialog(self):
+        """The question about where the AI runs gives the box its keyboard back
+        when it closes, with no click. Typing then replaces the address, and so
+        does a click and typing. The click after that places the cursor."""
         site = self.two_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
         self.wait_agent_ready(m)
         look = lambda: m.execute_script(self.PAGE)
-        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
-        self.wait(lambda: look()["at"] == f"{site}/a.html", "the page")
+        address = f"{site}/a.html"
+        self.real_type(m, "[data-testid=add-input]", address + Keys.ENTER)
+        self.wait(lambda: look()["at"] == address, "the page")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=address]')?.checkVisibility()"), "its address")
         time.sleep(0.6)
-        # The keyboard returns to the box on its own, the way it does once an
-        # AI is chosen and the dialog that asked closes: not through a click.
-        m.execute_script("window.skinkPaneHost.selected().focus()")
-        self.assertFalse(look()["here"])
-        m.execute_script("document.querySelector('[data-testid=add-input]').focus()")
-        self.wait(lambda: look()["here"], "the box to already have the keyboard")
-        seen = look()
-        self.assertEqual((seen["value"], seen["chosen"]), (f"{site}/a.html", f"{site}/a.html"), "selected as soon as it has the keyboard")
-        drawn = m.execute_script("""
-            const words = document.querySelector("[data-testid=address]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
-            const r = document.createRange(); r.selectNodeContents(words); const t = r.getBoundingClientRect();
-            return {x: (t.left + t.right) / 2, y: t.top + t.height / 2};
-        """)
-        # A click, with the box already focused and already fully selected.
-        m.execute_script("""
-            for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, arguments[0], arguments[1], {button: 0, clickCount: 1}, {});
-        """, script_args=[drawn["x"], drawn["y"]])
-        seen = look()
-        self.assertEqual((seen["value"], seen["chosen"]), (f"{site}/a.html", f"{site}/a.html"), "still all selected after the click")
-        self.real_type(m, "[data-testid=add-input]", "L")
-        self.assertEqual(look()["value"], "L", "typing replaces the address, not inserts into it")
+
+        def leave():
+            m.execute_script("window.skinkPaneHost.selected().focus()")
+            self.wait(lambda: not look()["here"], "the keyboard to leave the box")
+
+        def after_the_dialog():
+            leave()
+            m.execute_script("document.querySelector('[data-testid=add-input]').focus()")
+            self.wait(lambda: look()["here"], "the box to have the keyboard")
+            # Not a real click, which would take the keyboard from the box first.
+            m.execute_script("document.querySelector('[data-testid=model-change]').click()")
+            self.choose(m, "cancel")
+            self.wait(lambda: not look()["asks"] and look()["here"], "the box to have the keyboard back")
+            time.sleep(0.3)
+
+        def click():
+            time.sleep(0.6)  # not a double click
+            m.execute_script("""
+                const r = document.querySelector("[data-testid=add-input]").getBoundingClientRect();
+                for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, r.left + 60, r.top + r.height / 2, {button: 0, clickCount: 1}, {});
+            """)
+            self.wait(lambda: look()["here"], "the box to have the keyboard")
+            time.sleep(0.3)
+
+        def typed():
+            # Straight to the window: real_type could move the cursor itself.
+            m.execute_script("""
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+                const key = new KeyboardEvent("", {key: "L", code: "KeyL", keyCode: 76});
+                tip.keydown(key);
+                tip.keyup(key);
+            """)
+            value = look()["value"]
+            self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len(value))
+            return value
+
+        with self.subTest("typing, with no click"):
+            after_the_dialog()
+            self.assertEqual((look()["value"], look()["chosen"]), (address, address))
+            self.assertEqual(typed(), "L")
+        with self.subTest("a click, then typing"):
+            after_the_dialog()
+            click()
+            self.assertEqual((look()["value"], look()["chosen"]), (address, address))
+            self.assertEqual(typed(), "L")
+        with self.subTest("a second click places the cursor"):
+            leave()
+            click()
+            self.assertEqual(look()["chosen"], address)
+            click()
+            self.assertEqual((look()["value"], look()["chosen"]), (address, ""))
 
     def test_a_full_box_scrolls(self):
         """More words than a box to type in has room for scroll inside it,
@@ -4286,6 +4315,11 @@ class UINext(unittest.TestCase):
         self.assertFalse(state["selected"], "nothing selected the way a plain click over the address would")
         self.assertTrue(state["over"], "the box's own full shape, marked for its CSS")
         self.screenshot(m, f"{self._testMethodName}-fresh")
+        m.execute_script("""
+            const r = document.querySelector("[data-testid=add-input]").getBoundingClientRect();
+            for (const type of ["mousemove", "mousedown", "mouseup"]) window.synthesizeMouseEvent(type, r.left + 20, r.top + r.height / 2, {button: 0, clickCount: 1}, {});
+        """)
+        self.assertEqual(box_state()["value"], "", "a click in it leaves it fresh too")
 
         # Typed, then Command-T again: the same key that opened it closes
         # it, back to the address, whatever's typed kept, not erased.
