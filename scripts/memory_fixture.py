@@ -43,7 +43,7 @@ def person_list(name, args, meta):
     there = bool(memory) and shown(memory)
     if name == "memory_forget":
         if there:
-            memory["forgotten"] = True
+            memory.update(forgotten=True, reason=args.get("reason"))
             save()
         return {"forgotten": there}
     assert meta["skink/provenance"]["source"] == "user_turn" and 0 < len(args["content"]) <= 4000

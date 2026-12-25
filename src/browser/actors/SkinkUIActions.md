@@ -65,7 +65,7 @@ the old UI doesn't have:
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
 | `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while no agent with a working memory runs. Only the person's window asks: no AI is offered these four calls, and the agent takes them only from here. |
 | `settings.editMemory` | `id`, `words` (skink-memory takes 1–4000 characters) | the new memory, or `null` | `null` when the old one had changed or gone. The host says where the words come from, not the bundle. It can take as long as the AI in use needs to look for passwords in them. |
-| `settings.forgetMemory` | `id` | `boolean` | `false` when it had gone. It's marked, and its words are kept. |
+| `settings.forgetMemory` | `id`, `reason` (can be empty, ≤300 chars) | `boolean` | `false` when it had gone. It's marked, its words are kept, and that you asked, with your reason, is saved as the newest memory about it. |
 | `settings.restoreMemory` | `id` | the memory, or `null` | Takes the mark off again. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |

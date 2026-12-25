@@ -2309,6 +2309,47 @@
   margin-inline-end: -8px;
 }
 
+/* Why it's to be forgotten, in place of the line. The rows below ease down. */
+.skink-memory > div {
+  transition: height var(--move);
+}
+
+.skink-memory[data-asking] > div {
+  height: 36px;
+}
+
+.skink-memory label {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  margin-inline-end: 4px;
+}
+
+.skink-memory label > input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--type);
+  box-shadow: 0 0 0 1px var(--field-line);
+  color: var(--ink);
+  font: inherit;
+}
+
+.skink-memory label > input:focus-visible {
+  outline-offset: -1px;
+}
+
+.skink-memory label > input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
 .skink-pane-root .skink-memory .skink-plain {
   flex: none;
   height: 18px;
@@ -2365,7 +2406,26 @@
   }
 
   .skink-memory > div {
+    flex-wrap: wrap;
+    align-content: start;
     height: 44px;
+  }
+
+  /* The question gets a line of its own. */
+  .skink-memory[data-asking] > div {
+    justify-content: end;
+    height: 92px;
+  }
+
+  .skink-memory label {
+    flex: 0 0 100%;
+    height: 48px;
+    margin-inline-end: 0;
+  }
+
+  .skink-memory label > input {
+    height: 36px;
+    font-size: 16px;
   }
 
   .skink-memory > div > span,

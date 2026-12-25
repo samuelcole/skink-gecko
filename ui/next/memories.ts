@@ -18,8 +18,8 @@ export interface MemoriesHost {
   list(query: string, after: string | null): Promise<MemoryPage | null>;
   /** The new memory, or null when the old one had changed or gone. */
   edit(id: string, words: string): Promise<Memory | null>;
-  /** Whether it was still there to forget. */
-  forget(id: string): Promise<boolean>;
+  /** Whether it was still there to forget. `reason` can be "". */
+  forget(id: string, reason: string): Promise<boolean>;
   restore(id: string): Promise<Memory | null>;
 }
 
@@ -32,6 +32,8 @@ export interface MemoryRow {
   /** The memory changed or went elsewhere, so they can't be saved. */
   stale: boolean;
   editing: boolean;
+  /** Why it's being forgotten, while that's asked. */
+  reason: string | null;
   /** Being saved, forgotten or brought back. */
   busy: boolean;
   /** Just forgotten, so it can still be undone. */
@@ -55,6 +57,7 @@ export interface MemoriesState {
 
 /** skink-memory counts characters as Python does, not as JavaScript does. */
 export const MEMORY_LIMIT = 4000;
+export const REASON_LIMIT = 300;
 const characters = (text: string) => [...text].length;
 
 const CLOSED: Omit<MemoriesState, "count"> = { open: false, status: "reading", query: "", rows: [], more: false, adding: false, note: "" };
@@ -126,7 +129,7 @@ export class Memories {
   }
 
   #rows(memories: Memory[]): MemoryRow[] {
-    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, stale: false, editing: false, busy: false, gone: false, note: "" }));
+    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, stale: false, editing: false, reason: null, busy: false, gone: false, note: "" }));
   }
 
   /** For the line on the settings page. The list itself isn't read again. */
@@ -198,7 +201,7 @@ export class Memories {
   /** Rows that another reading mustn't take away: those with words that aren't
    * saved, and those that can be undone. */
   #kept(): MemoryRow[] {
-    return this.#state.rows.filter(row => row.editing || row.busy || row.gone);
+    return this.#state.rows.filter(row => row.editing || row.reason !== null || row.busy || row.gone);
   }
 
   /** What the service gave, with the kept rows where they belong. A forgotten
@@ -275,11 +278,18 @@ export class Memories {
       { editing: true, note: "Skink couldn’t save this. Try again." });
   }
 
-  async forget(key: number): Promise<void> {
+  /** Asks why, first. null lets it be. */
+  why(key: number, reason: string | null = ""): void {
+    this.#change(key, { reason, note: "" });
+  }
+
+  /** The reason goes with the row's question: nothing here keeps it. */
+  async forget(key: number, reason = ""): Promise<void> {
     const row = this.#idle(key);
     if (!row) return;
-    this.#change(key, { busy: true, note: "" });
-    await this.#act(key, () => this.#host.forget(row.memory.id), forgotten => forgotten && { gone: true }, { note: "Skink couldn’t forget this. Try again." });
+    this.#change(key, { busy: true, reason: null, note: "" });
+    await this.#act(key, () => this.#host.forget(row.memory.id, reason.trim()), forgotten => forgotten && { gone: true },
+      { reason, note: "Skink couldn’t forget this. Try again." });
   }
 
   async undo(key: number): Promise<void> {

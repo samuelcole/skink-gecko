@@ -2179,10 +2179,10 @@ export function connect(window) {
       }
 
       if (action === "settings.forgetMemory" || action === "settings.restoreMemory") {
-        const [id] = args;
-        check(typeof id === "string");
+        const [id, reason = ""] = args;
         const forgets = action === "settings.forgetMemory";
-        const answer = callMemoryList(forgets ? "memory_forget" : "memory_restore", { id });
+        check(typeof id === "string" && typeof reason === "string" && (forgets || !reason));
+        const answer = callMemoryList(forgets ? "memory_forget" : "memory_restore", { id, ...(reason && { reason: [...reason].slice(0, 300).join("") }) });
         check(answer);
         return forgets ? (await answer).forgotten : (await answer).memory;
       }

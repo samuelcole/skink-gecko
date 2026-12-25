@@ -12932,6 +12932,80 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         """, script_args=[name])
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_forget_asks_why(self):
+        """Forget asks why, in the row itself. Return is enough, with no
+        reason made up. The rows below only make room."""
+        facts = [{"id": f"m{n}", "content": words, "checked": True, "provenance": {
+            "source": "user_turn", "chat_id": "a", "at": f"2026-12-0{n + 1}T10:00:00Z", "site": None}} for n, words in enumerate(
+            ("The user cycles to work most days.", "The user is learning to play the cello.", "Julie is going to Tom's party on Saturday.",
+             "The user's partner is Julie.", "The user is allergic to walnuts."))]
+        kept = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={kept: facts})
+        self.wait_agent_ready(m)
+        stored = lambda n: {**json.loads((self.data_root / kept).read_text())[n]}
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "memories")[2], "the list to be offered", 60)
+        self.real_click(m, "[data-testid=settings-memories] button")
+        row = lambda n: f"[data-testid=memory]:nth-child({n})"
+        why = "[data-testid=memory-why]"
+        there = lambda: m.execute_script("return !!document.querySelector('[data-testid=memory-why]')")
+        focus = lambda: m.execute_script("return document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.dataset.testid;")
+        places = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=memory]")].map(row => Math.round(row.getBoundingClientRect().top));""")
+        self.wait(lambda: len(places()) == 5, "the list")
+        for width, dark in ((1280, 0), (1280, 1), (390, 0), (390, 1)):
+            m.set_window_rect(width=width, height=820)
+            m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+            time.sleep(0.5)
+            before = places()
+            self.real_click(m, row(2) + " button[aria-label^=Forget]")
+            self.wait(lambda: focus() == "memory-why", "the question to have the keyboard")
+            time.sleep(0.6)
+            moved = [now - then for now, then in zip(places(), before)]
+            self.assertEqual(moved[:2], [0, 0])
+            self.assertEqual(moved[2:], [moved[2]] * 3, "the rows below move together")
+            self.assertTrue(0 < moved[2] <= (48 if width == 390 else 20), moved)
+            self.assertEqual(m.execute_script("""
+                const row = document.querySelector(arguments[0]), box = row.getBoundingClientRect(), field = row.querySelector("input");
+                const small = [...row.querySelectorAll("input, button")].filter(part => innerWidth < 900 && part.getBoundingClientRect().height < 36);
+                const out = [...row.querySelectorAll("*")].filter(part => part.getClientRects().length).filter(part => {
+                  const {top, right, bottom, left} = part.getBoundingClientRect();
+                  return top < box.top || bottom > box.bottom + 1 || left < box.left || right > box.right || (part.localName === "button" && part.scrollWidth > part.clientWidth);
+                });
+                const words = document.createRange(), style = getComputedStyle(field);
+                words.selectNodeContents(row.querySelector("p"));
+                const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+                const clear = field.getBoundingClientRect().top - ring >= words.getBoundingClientRect().bottom;
+                return [field.clientWidth >= 180 && ring > 0, clear, small.length, out.map(part => part.outerHTML.slice(0, 80))];""", script_args=[row(2)]), [True, True, 0, []], f"room for it at {width}")
+            self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+            self.real_type(m, why, "we broke up")
+            self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}-reason")
+            self.real_type(m, why, Keys.ESCAPE)
+            self.wait(lambda: not there() and focus() == "Forget: " + facts[3]["content"], "the row as it was, with the keyboard on its button")
+            time.sleep(0.6)
+            self.assertEqual(places(), before)
+        m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
+        m.set_window_rect(width=1280, height=820)
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=settings]').open"), "Escape was only for the question")
+        self.assertNotIn("forgotten", stored(3))
+
+        # What was typed and taken back isn't there the next time.
+        self.real_click(m, row(2) + " button[aria-label^=Forget]")
+        self.wait(there, "the question")
+        self.assertEqual(m.execute_script("return document.querySelector(arguments[0]).value", script_args=[why]), "")
+        self.real_type(m, why, "  we broke up ")
+        self.real_click(m, row(2) + " button[aria-label^=Forget]")
+        self.wait(lambda: focus() == "Undo forgetting: " + facts[3]["content"], "it to be forgotten, with the keyboard on Undo")
+        self.assertEqual((stored(3)["forgotten"], stored(3)["reason"]), (True, "we broke up"))
+        self.assertNotIn("we broke up", m.execute_script("return document.documentElement.textContent"))
+
+        # Return straight away.
+        self.real_click(m, row(3) + " button[aria-label^=Forget]")
+        self.wait(there, "the question")
+        self.real_type(m, why, Keys.ENTER)
+        self.wait(lambda: focus() == "Undo forgetting: " + facts[2]["content"], "it to be forgotten")
+        self.assertEqual((stored(2)["forgotten"], stored(2)["reason"]), (True, None))
+
     def test_settings_what_skink_remembers(self):
         """The list in Settings: find a memory, reword one, forget one and take
         that back. Nothing of a forgotten one is left once the list closes."""

@@ -201,7 +201,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const [memories] = useState(() => new Memories({
     list: (query, after) => wire.page.memories(query, after),
     edit: (id, words) => wire.page.editMemory(id, words),
-    forget: id => wire.page.forgetMemory(id),
+    forget: (id, reason) => wire.page.forgetMemory(id, reason),
     restore: id => wire.page.restoreMemory(id),
   }));
   // The menu bar's Settings. A question about the AI that's already up stays,

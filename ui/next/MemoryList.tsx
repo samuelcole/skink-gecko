@@ -3,10 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { memoryLine, type Memories, type MemoriesState, type MemoryRow } from "./memories.ts";
+import { REASON_LIMIT, memoryLine, type Memories, type MemoriesState, type MemoryRow } from "./memories.ts";
 
 function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; online: string }) {
-  const { key, memory, editing, busy, gone, note } = row;
+  const { key, memory, editing, reason, busy, gone, note } = row;
   const text = row.draft ?? memory.content;
   const field = useRef<HTMLTextAreaElement | null>(null);
   const edit = useRef<HTMLButtonElement | null>(null);
@@ -18,6 +18,15 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     field.current?.focus();
     field.current?.setSelectionRange(-1, -1);
   }, [editing]);
+  const asking = reason !== null;
+  const why = useRef<HTMLInputElement | null>(null);
+  const forget = useRef<HTMLButtonElement | null>(null);
+  const asked = useRef(asking);
+  useEffect(() => {
+    if (asked.current === asking) return;
+    asked.current = asking;
+    (asking ? why : forget).current?.focus();
+  }, [asking]);
 
   const save = () => void memories.save(key, text);
   const onKeyDown = (event: KeyboardEvent) => {
@@ -29,16 +38,36 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     event.preventDefault();
     event.stopPropagation();
   };
+  const onReasonKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") memories.why(key, null);
+    else if (event.key === "Enter") void memories.forget(key, reason ?? "");
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   // A second click of a double one would take back what the first did.
   const once = (act: () => unknown) => ({ detail }: { detail: number }) => void (detail < 2 && !busy && act());
   const named = (what: string) => `${what}: ${text}`;
 
   return (
-    <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} aria-busy={busy}>
+    <li className="skink-memory" data-testid="memory" data-gone={gone || undefined} data-editing={editing || undefined} data-asking={asking || undefined} aria-busy={busy}>
       {editing ? <textarea ref={field} aria-label="Memory" rows={1} value={text} onChange={event => memories.type(key, event.target.value)} onKeyDown={onKeyDown} /> : <p>{text}</p>}
       <div>
-        <span>{busy ? (row.draft === null ? "" : "Saving…") : gone ? "Marked as forgotten" : editing ? "" : memoryLine(memory, online)}</span>
-        {editing ? (
+        {asking ? (
+          <label>
+            Why forget this?
+            <input ref={why} type="text" data-testid="memory-why" placeholder="Just forget it" maxLength={REASON_LIMIT} value={reason} onChange={event => memories.why(key, event.target.value)} onKeyDown={onReasonKeyDown} />
+          </label>
+        ) : (
+          <span>{busy ? (row.draft === null ? "" : "Saving…") : gone ? "Marked as forgotten" : editing ? "" : memoryLine(memory, online)}</span>
+        )}
+        {asking ? (
+          <>
+            <button type="button" className="skink-plain" aria-label={named("Forget")} onClick={once(() => memories.forget(key, reason))}>Forget</button>
+            <button type="button" className="skink-plain" onClick={() => memories.why(key, null)}>Cancel</button>
+          </>
+        ) : editing ? (
           <>
             <button type="button" className="skink-plain" onClick={save}>Save</button>
             <button type="button" className="skink-plain" onClick={() => memories.edit(key, false)}>Cancel</button>
@@ -49,11 +78,12 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
             {/* One button for both, so the keyboard stays on it. */}
             <button
               key="forget"
+              ref={forget}
               type="button"
               className="skink-plain"
               aria-label={named(gone ? "Undo forgetting" : "Forget")}
               aria-disabled={busy}
-              onClick={once(() => (gone ? memories.undo(key) : memories.forget(key)))}
+              onClick={once(() => (gone ? memories.undo(key) : memories.why(key)))}
             >
               {gone ? "Undo" : "Forget"}
             </button>
