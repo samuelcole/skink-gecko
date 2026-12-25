@@ -155,6 +155,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 - test_the_agent_keeps_off_a_page_in_use: for 10 seconds after a click in a
   page, the page's own tools don't run, except ones that only look. The agent
   opens no other page over it, unless asked to after the click.
+- test_a_yes_does_nothing_twice: what the person does on a page while a
+  question is up isn't done again, or written over, when they press Allow.
 - test_a_local_conversation_searches_where_otari_is_set_up: the local model's
   searches go to Otari once it's signed in for web search, not before.
 - test_a_second_chat_remembers_the_first: what's typed in one
@@ -14720,6 +14722,178 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(used, ["approved"])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_yes_does_nothing_twice(self):
+        """A shop that counts its orders and stays as it is after each one."""
+        orders = []
+
+        class Shop(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                # It changes by itself all the time, and its script clicks and types too.
+                body = b"""<!doctype html><title>Shop</title>
+                    <style>button, input { position: fixed; left: 20px; width: 200px; height: 40px; }</style>
+                    <button style="top: 20px" onclick="fetch('/order', {method: 'POST'})">Place order</button>
+                    <input style="top: 80px" type=checkbox aria-label="Gift wrap">
+                    <input style="top: 140px" aria-label="Note">
+                    <p id=clock style="margin-top: 3000px"></p>
+                    <script>let n = 0; setInterval(() => {
+                      clock.textContent = ++n;
+                      for (const type of ["pointerdown", "mousedown", "keydown", "wheel"]) clock.dispatchEvent(new Event(type, {bubbles: true}));
+                    }, 50);</script>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                orders.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Shop))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        handed = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+
+        def in_page(code):
+            return m.execute_async_script("""
+                const [code, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(code, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [code])
+
+        state = lambda: in_page("const [box, note] = document.querySelectorAll('input'); return [box.checked, note.value];")
+
+        def act(*steps):
+            """The call a model would make after reading the page."""
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(r => done(r.outline), e => done(String(e)));
+            """)
+            actions = []
+            for name, more in steps:
+                ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+                self.assertTrue(ref, outline)
+                actions.append(dict(dict(ref=ref[1], do="click", why="To carry on", happens="It goes on", effect="none"), **more))
+            return dict(name="pages__webpane_act", arguments=dict(actions=actions))
+
+        def ask(words, call):
+            text = words + " CALL " + json.dumps([call])
+            self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER) if said() else self.run_item(m, text)
+
+        def question():
+            self.wait(asks, "a question that can be answered", timeout=30)
+
+        def end():
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+            time.sleep(0.3)  # an order on its way to the server
+
+        def allow():
+            self.real_click(m, "[data-testid=permission-allow]")
+            end()
+
+        def on_page(code, *values):
+            """Something the person does there, as the window gets it."""
+            m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                const {left, top} = b.getBoundingClientRect();
+            """ + code, script_args=list(values))
+            time.sleep(0.3)  # the page's process reports it
+
+        press = lambda y: on_page("""
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, left + 30, top + arguments[0], {button: 0, clickCount: 1}, {});""", y)
+        key = lambda name, code: on_page("""
+            b.focus();
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+            const event = new KeyboardEvent("", {key: arguments[0], code: arguments[1]});
+            tip.keydown(event);
+            tip.keyup(event);""", name, code)
+        ORDER, WRAP = 40, 100
+
+        def left():
+            self.assertTrue(said()[-1].endswith("to you."), said())
+            self.assertTrue(handed(), "it can be handed back")
+
+        self.run_item(m, "Open the shop. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
+        self.wait(lambda: said() and idle(), "the shop", timeout=30)
+
+        # Looking around isn't doing it: scrolled and pointed at, with the page changing by itself, a yes is a yes.
+        ask("Order it.", act(("Place order", dict(effect="pays"))))
+        question()
+        on_page("""
+            window.windowUtils.sendWheelEvent(left + 300, top + 200, 0, 60, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+            window.synthesizeMouseEvent("mousemove", left + 30, top + 40, {button: 0}, {});""")
+        allow()
+        self.assertEqual(len(orders), 1, said())
+
+        # They order it themselves while the question is up, then allow it.
+        orders.clear()
+        ask("REDO: order it again.", act(("Place order", dict(effect="pays"))))
+        question()
+        press(ORDER)
+        self.assertEqual(len(orders), 1, "their own press")
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        allow()
+        self.assertEqual(len(orders), 1, "it was ordered twice")
+        self.screenshot(m, f"{self._testMethodName}-left")
+        left()
+
+        # Handed back, it asks again, once, and a yes is a yes.
+        time.sleep(0.6)  # the button takes no press this soon after it was Stop (PRESS_GUARD_MS)
+        self.real_click(m, "[data-testid=hand-back]")
+        question()
+        self.assertEqual(len(orders), 1, "it pressed before it asked")
+        allow()
+        self.assertEqual(len(orders), 2, said())
+        self.assertFalse(handed())
+
+        # The same with Return on the question, after scrolling away from what they did.
+        orders.clear()
+        ask("One more.", act(("Place order", dict(effect="pays"))))
+        question()
+        press(ORDER)
+        on_page("window.windowUtils.sendWheelEvent(left + 300, top + 200, 0, 60, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);")
+        m.execute_script("document.querySelector('[data-testid=permission-allow]').focus()")
+        m.execute_script("return document.activeElement").send_keys(Keys.ENTER)
+        end()
+        self.assertEqual(len(orders), 1, "it was ordered twice")
+        left()
+
+        # A list: nothing in it is done over what they did, with the mouse or the keyboard.
+        ask("Wrap it, with a note.", act(("Gift wrap", {}), ("Note", dict(do="type", text="from Skink"))))
+        question()
+        press(WRAP)
+        in_page("document.querySelectorAll('input')[1].focus()")
+        key("m", "KeyM")
+        self.assertEqual(state(), [True, "m"], "what they did")
+        allow()
+        self.assertEqual(state(), [True, "m"])
+        left()
+
+        # Typing alone counts, and a new message hands the page back.
+        ask("Add a note.", act(("Note", dict(do="type", text="from Skink"))))
+        question()
+        key("e", "KeyE")
+        allow()
+        self.assertEqual(state(), [True, "me"])
+        left()
+        ask("Go on, write it.", act(("Note", dict(do="type", text="from Skink"))))
+        question()
+        allow()
+        self.assertEqual(state(), [True, "from Skink"])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_keeps_off_a_page_in_use(self):
         used, looked = [], threading.Event()
 
@@ -14815,9 +14989,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         errors = m.execute_script("return window.testErrors.filter(e => e.includes('userActed'))")
         self.assertEqual((used, showing(), errors), (["/used/look"], base + "/", []))
 
-        # A yes hands it back, for the rest of the answer.
+        # Used while the question is up, a yes does nothing there: they may have done it themselves.
+        used.clear()
         done = send("Buy it, then open the next one.", tool("buy"), opening("/next"))
         allow(click_page)
+        self.wait(done, "the turn to end", timeout=30)
+        self.assertEqual((used, showing()), ([], base + "/"))
+
+        # Used before the question, a yes hands it back, for the rest of the answer.
+        looked.clear()
+        done = send("Look, buy it, then open the next one.", tool("look"), tool("buy"), opening("/next"))
+        allow()
+        use_while_looking()
+        allow()
         self.wait(done, "the turn to end", timeout=30)
         self.assertEqual((used, showing()), (["/used/look", "/used/buy"], base + "/next"))
 
