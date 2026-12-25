@@ -399,6 +399,8 @@ export function connect(window) {
         description: typeof tool.description === "string" ? tool.description : "",
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
         binding: { kind: "page", documentId, rawName: tool.name, version: tool.version },
+        // The site's word: after a failure the agent may try such a tool once more. It still asks first.
+        onlyReads: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,
       });
       pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId, version: tool.version });
     }

@@ -225,9 +225,10 @@ async function handle(method, path, headers, body) {
       binding.unlisted = null;
       binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
       const openPage = binding.openPage?.();
-      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
+      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame, onlyReads }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
+        ...(onlyReads && { annotations: { readOnlyHint: true } }),
       })), ...(openPage?.host && { _meta: { skink: { openPage } } }) });
     }
     case "tools/call": {
