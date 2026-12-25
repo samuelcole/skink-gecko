@@ -12668,13 +12668,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(self.chats(server)), 1)
         self.assertIn("Name a flower", self.chats(server)[0]["body"])
 
-    def chatgpt_while_memory_starts(self):
+    def chatgpt_while_memory_starts(self, words):
         """Signed in to a stand-in ChatGPT, with one task done and memory still
-        starting. Once it has started, it asks ChatGPT about that task. ChatGPT
-        answers that, and a message with "hold", only when the check says so."""
-        m = self.run_app(ui_next=True, memory="slow stand-in")
+        starting, then given these words. Once memory_ready() lets it, memory
+        asks ChatGPT about the first task. ChatGPT answers that, and a message
+        with "hold", only when the check says so. Asked to ring the bell, it
+        opens that page, or looks at it if it's open, and presses the button."""
+        m = self.run_app(ui_next=True, memory="slow stand-in", extra_prefs=getattr(self, "public_prefs", {}))
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        next(self.data_root.rglob("python3.12")).with_name("sample").touch()
+        service = next(self.data_root.rglob("python3.12"))
+        service.with_name("sample").touch()
+        service.with_name("starting").touch()
+        service.with_name("slow").unlink()
         self.wait_agent_ready(m)
         m.execute_script("""
             const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
@@ -12683,8 +12688,21 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
             window.held = [];
             ChatGPT.fetch = (url, options) => {
-                const words = String(url).endsWith("/responses") ? JSON.stringify(JSON.parse(options.body).input.at(-1)) : "";
-                if (!/hold|marigold/.test(words)) return real(url, options);
+                const input = String(url).endsWith("/responses") ? JSON.parse(options.body).input : [];
+                const words = JSON.stringify(input.at(-1) ?? "");
+                const turn = input.slice(input.findLastIndex(item => item.role === "user"));
+                const page = /Open (\\S+) and ring it/.exec(JSON.stringify(turn[0] ?? ""))?.[1];
+                const calls = turn.filter(item => item.type === "function_call").map(item => item.name);
+                const call = (name, args) => Promise.resolve(new Response("data: " + JSON.stringify({type: "response.completed", response: {output: [
+                    {type: "function_call", call_id: "call" + Math.random(), name: "pages__" + name, arguments: JSON.stringify(args)}]}}) + "\\n\\n"));
+                if (page && !calls.length && !window.opened) {
+                    window.opened = true;
+                    return call("webpane_open", {url: page});
+                }
+                if (page && !calls.includes("pages__webpane_snapshot")) return call("webpane_snapshot", {});
+                if (page && !calls.includes("pages__webpane_act"))
+                    return call("webpane_act", {actions: [{ref: /"?Ring the bell.*?ref=(e\\d+)/.exec(words)?.[1] ?? "e1", do: "click", why: "You asked", happens: "It rings", effect: "none"}]});
+                if (!page && !/hold|marigold/.test(words)) return real(url, options);
                 const one = {words, aborted: false, closed: false};
                 const body = new ReadableStream({
                     start(controller) {
@@ -12700,11 +12718,13 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.add_item(m, "I like birch spoons.")
         self.choose(m, "chatgpt")
         self.wait(lambda: any("An orchid." in chats.read_text() for chats in self.data_root.rglob("chats.json")), "the first task to be done", timeout=30)
-        self.run_item(m, "Name a flower, and hold on.")
-        self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
-        self.assertEqual(self.held(m, "marigold"), [], "memory is still starting")
-        self.wait(lambda: self.held(m, "marigold"), "memory to ask about the first task", timeout=60)
+        self.run_item(m, words)
         return m
+
+    def memory_ready(self, m) -> None:
+        self.assertEqual(self.held(m, "marigold"), [], "memory is still starting")
+        next(self.data_root.rglob("python3.12")).with_name("starting").unlink()
+        self.wait(lambda: self.held(m, "marigold"), "memory to ask about the first task", timeout=60)
 
     def held(self, m, words) -> list:
         """What the stand-in ChatGPT keeps open that has these words."""
@@ -12723,7 +12743,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         """Skink asks ChatGPT what to remember of one message while it answers
         the next. Neither ends the other, Stop ends only the answer, and signing
         out ends what's left."""
-        m = self.chatgpt_while_memory_starts()
+        m = self.chatgpt_while_memory_starts("Name a flower, and hold on.")
+        self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
+        self.memory_ready(m)
         time.sleep(1)
         there = {"aborted": False, "closed": False}
         self.assertEqual((self.held(m, "hold on"), self.held(m, "marigold")), ([there], [there]))
@@ -12747,6 +12769,37 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
         self.real_click(m, "[data-testid=settings-chatgpt] button")
         self.wait(lambda: self.held(m, "marigold")[0]["aborted"], "signing out to end it", timeout=30)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_trying_again_asks_before_it_presses_again(self):
+        """A task pressed something on a page, as the person allowed, and then
+        didn't finish. Try again doesn't press it a second time by itself."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "bell.html").write_text("<!doctype html><title>Bell</title><h1>Bell</h1><button onclick=\"fetch('/rung')\">Ring the bell</button>")
+        base = self.pages_server(folder, "bells.example.com")
+        rung = lambda: len([path for path in self.requests if path.endswith("/rung")])
+        asks = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        m = self.chatgpt_while_memory_starts(f"Open {base}/bell.html and ring it. hold")
+        self.wait(asks, "the question", timeout=60)
+        self.assertEqual(rung(), 0)
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: rung() == 1 and self.held(m, "function_call_output"), "the press, and ChatGPT to go on", timeout=30)
+        # What cut it off in release 5. Now it takes a failure at ChatGPT.
+        self.memory_ready(m)
+        time.sleep(1)
+        print("Cut off by memory:", self.held(m, "function_call_output")[0]["aborted"], flush=True)
+        if not self.held(m, "function_call_output")[0]["aborted"]:
+            m.execute_script("held.find(one => one.words.includes('function_call_output')).say({type: 'response.failed'})")
+        self.wait(lambda: "Try again" in m.execute_script(self.CONVERSATION), "it to have failed")
+        self.let_chatgpt_say(m, "marigold", "marigold")
+        self.screenshot(m, f"{self._testMethodName}-failed")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: asks() or rung() > 1, "the question again", timeout=60)
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        time.sleep(3)
+        self.assertEqual((rung(), asks()), (1, True), "it pressed again without asking")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: rung() == 2, "the press they allowed", timeout=30)
 
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)

@@ -6,6 +6,8 @@ from pathlib import Path
 
 if Path(__file__).with_name("slow").exists():
     time.sleep(30)
+while Path(__file__).with_name("starting").exists():  # until the check says so
+    time.sleep(0.1)
 store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "fixture-facts.json"
 memories = json.loads(store.read_text()) if store.exists() else []
 # Site maps too, when the check asks for them: what the agent sends is what's kept.
