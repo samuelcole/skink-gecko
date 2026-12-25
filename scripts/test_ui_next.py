@@ -6327,9 +6327,15 @@ class UINext(unittest.TestCase):
         # In a narrow window the conversation fills it, and the page comes up over it.
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "a phone's width")
-        self.real_click(m, "[data-testid=bar]")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().height") >= 44, "the passage")
-        time.sleep(0.6)
+        def conversation():
+            self.real_click(m, "[data-testid=bar]")
+            time.sleep(0.6)
+            # Only the latest answer is up at first, and the passage is in the one before.
+            if m.execute_script("return document.querySelector('[data-testid=earlier]').textContent") == "Show earlier":
+                self.real_click(m, "[data-testid=earlier]")
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().height") >= 44, "the passage")
+            time.sleep(0.6)
+        conversation()
         for dark in (0, 1):
             m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
             self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
@@ -6340,8 +6346,7 @@ class UINext(unittest.TestCase):
         back("the words, in a narrow window")
         # With nothing to see on the page, the conversation stays up.
         self.ui_in_pane(m, tab(), "document.getElementById('words').textContent = 'removed'")
-        self.real_click(m, "[data-testid=bar]")
-        time.sleep(0.6)
+        conversation()
         self.click_passage(m)
         self.wait(lambda: self.passages(m)[0][1] == "No longer on the page", "that they're gone")
         time.sleep(0.6)
