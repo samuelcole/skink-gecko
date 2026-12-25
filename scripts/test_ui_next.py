@@ -6217,6 +6217,32 @@ class UINext(unittest.TestCase):
         self.assertTrue(listening(), "a read must not switch off somebody's screen reader")
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
+    def other_client(self, address):
+        """Another client of the agent, on its socket: one function to call a
+        method, and one that types a message."""
+        link = self.enterContext(socket.socket(socket.AF_UNIX))
+        link.settimeout(30)
+        link.connect(str(address))
+        lines = self.enterContext(link.makefile("rw", encoding="utf-8"))
+        serial = iter(range(1, 1000))
+
+        def call(method, **params):
+            mine = next(serial)
+            print(json.dumps(dict(jsonrpc="2.0", id=mine, method=method, params=params)), file=lines, flush=True)
+            for line in lines:
+                reply = json.loads(line)
+                if reply.get("id") == mine and "method" not in reply:
+                    return reply
+            self.fail("the agent went away")
+
+        return call, lambda session, text: call("session/prompt", sessionId=session, prompt=[dict(type="text", text=text)])
+
+    def why_unsent(self, reply):
+        self.assertIn("error", reply)
+        data = reply["error"]["data"]
+        self.assertEqual(data["reason"], "not_sent")
+        return data["message"]
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_words_from_another_client(self):
         """What's typed in another client of the agent goes the way of a message
@@ -6233,26 +6259,8 @@ class UINext(unittest.TestCase):
             ".filter(e => e.textContent.includes(arguments[0])).length", [text]) == 1
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
 
-        link = self.enterContext(socket.socket(socket.AF_UNIX))
-        link.settimeout(30)
-        link.connect(str(address))
-        lines = self.enterContext(link.makefile("rw", encoding="utf-8"))
-        serial = iter(range(1, 1000))
-
-        def call(method, **params):
-            mine = next(serial)
-            print(json.dumps(dict(jsonrpc="2.0", id=mine, method=method, params=params)), file=lines, flush=True)
-            for line in lines:
-                reply = json.loads(line)
-                if reply.get("id") == mine and "method" not in reply:
-                    return reply
-            self.fail("the agent went away")
-
-        def sessions():
-            return {one["sessionId"] for one in call("session/list")["result"]["sessions"]}
-
-        def types(session, text):
-            return call("session/prompt", sessionId=session, prompt=[dict(type="text", text=text)])
+        call, types = self.other_client(address)
+        sessions = lambda: {one["sessionId"] for one in call("session/list")["result"]["sessions"]}
 
         self.assertIn("error", call("session/list"), "it was let in without the key")
         self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
@@ -6274,13 +6282,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: shows("Feed the cat") and idle(), "the second task", timeout=30)
         (second,) = sessions() - {first}
         load(second)
-        why = lambda reply: (reply.get("error", {}).get("data", {}).get("reason"), reply.get("error", {}).get("data", {}).get("message"))
-        self.assertEqual(why(types(first, "Not here")), ("not_sent", "Not sent. Open this task on your computer first."))
+        self.assertEqual(self.why_unsent(types(first, "Not here")), "Not sent. Open this task on your computer first.")
 
         self.assertIn("result", types(second, "In the hall"))
         self.wait(lambda: shows("In the hall") and idle(), "words in the task that is open", timeout=30)
         self.assertFalse(shows("Not here"))
-
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_clicks_and_types_within_the_limits(self):
@@ -14131,6 +14137,70 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("Recalled memories", said[-1])
         self.assertIn("I prefer cedar bookshelves over walnut ones.", said[-1])
         self.assertEqual(facts(), [*kept, "And for a desk?"])
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_words_from_another_client_need_the_yes_from_here(self):
+        """An online AI gets what's typed in another client only with a yes
+        that was given in this window. Without one the other client is told,
+        and no question opens here, where there may be nobody."""
+        server = self.stand_in()
+        had = lambda words: any(words in request["body"] for request in server.requests)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="skink-", dir="/tmp")))
+        address, key = folder / "run/agent", "k" * 40
+        m = self.run_app(ui_next=True, scripted_model=True,
+                         extra_env={"SKINK_SHARE_SOCKET": str(address), "SKINK_TEST_SHARE_KEY": key})
+        self.wait_agent_ready(m)
+        # One agent at a time can have the store and the socket, and the shell's has them.
+        for line in self.agents():
+            os.kill(int(line.split()[0]), signal.SIGTERM)
+        self.wait(lambda: not self.agents(), "the shell's own agent to stop")
+        self.sign_in(m, server, "first-key")
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        session = self.new_session(m)
+        self.assertIn("result", self.say(m, session, "Water the fern. CALL []")())
+
+        call, types = self.other_client(address)
+        self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
+        self.assertIn("result", call("session/load", sessionId=session, cwd=str(folder), mcpServers=[]))
+        self.assertEqual(server.requests, [])
+
+        # With the yes from here, they go like any message.
+        moved = self.request(m, "selectChatModel", session,
+                             {"provider": "Otari", "destination": server.api, "model": "first-model"})
+        self.answer_question(m, True, "with Otari?")
+        self.assertEqual(moved(), {"value": "Otari · first-model"})
+        self.assertIn("result", types(session, "From the kitchen"))
+        self.assertTrue(had("From the kitchen"))
+
+        # Signed in as someone else since, so that yes is no longer for this.
+        self.sign_in(m, server, "second-key")
+        before = len(server.requests)
+        self.assertEqual(self.why_unsent(types(session, "Must stay private")),
+                         "Not sent. Sharing this conversation with Otari needs your OK on your computer.")
+        self.assertIsNone(self.question(m), "it asked here")
+        self.assertEqual(len(server.requests), before)
+
+        # Asked and answered here, it counts there too.
+        reply = self.say(m, session, "Go ahead")
+        self.answer_question(m, True)
+        self.assertIn("result", reply())
+        self.assertIn("result", types(session, "From the hall"))
+        self.assertTrue(had("From the hall"))
+        self.assertEqual(server.requests[-1]["key"], "Bearer second-key")
+
+        # While an answer is on its way, another message isn't taken.
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        reply = self.say(m, session, "Take your time")
+        self.wait(lambda: had("Take your time"), "the message to be on its way", 30)
+        self.assertEqual(self.why_unsent(types(session, "Too soon")), "Skink is still working on something else.")
+        server.hold_answer.set()
+        self.assertIn("result", reply())
+        self.assertIn("result", types(session, "From the garden"))
+        self.assertTrue(had("From the garden"))
+        for words in ("Must stay private", "Too soon"):
+            self.assertFalse(had(words), words)
 
     def test_a_yes_counts_only_for_what_was_asked(self):
         first, second = self.stand_in(), self.stand_in()
