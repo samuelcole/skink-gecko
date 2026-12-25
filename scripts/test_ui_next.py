@@ -10422,7 +10422,11 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents, "one window, one agent, from the start")
 
         self.run_item(m, "My preferred wood for tables is walnut. Reply only OK.")
-        self.wait(lambda: self.kept("walnut"), "what was typed next to be remembered", 240)
+        # In the memories themselves: the search index has the words a moment
+        # earlier, and a question asked then is answered without them.
+        self.wait(lambda: any("walnut" in path.read_text(encoding="utf-8")
+                              for path in self.data_root.rglob("memory/**/canonical.json")),
+                  "what was typed next to be remembered", 240)
         self.run_item(m, "Use your memory. What wood do I prefer for tables? Reply with the wood only.")
         self.wait(lambda: len(self.typed_turns()) == 3, "the answer", 240)
         self.assertIn("walnut", self.typed_turns()[-1]["assistant"].lower())
@@ -10865,6 +10869,7 @@ class UINext(unittest.TestCase):
         is_kept("My boat is red.")
         first.silent = True
         self.ask_online(m, first, "Forget the boat.")
+        time.sleep(2)  # the times are kept to the second, so this is later
         use(second)
         self.ask_online(m, second, "I sold it, and have a new boat.")
         is_kept("I sold it, and have a new boat.")
