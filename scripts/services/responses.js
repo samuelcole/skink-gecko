@@ -64,32 +64,45 @@ async function stream(response, write) {
 export function serveResponses(account, send) {
   const {HttpServer} = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
   const server = new HttpServer();
-  const key = randomBytes(32).toString("base64url");
-  let active, closed = false;
+  // What each key is for: its route and its open requests. The first is the
+  // agent's own, for any turn, one at a time, so it has no route here and a new
+  // request ends the one before. A turn among several can have more than one:
+  // its words may be judged for memory while it answers.
+  const uses = new Map();
+  const newKey = route => {
+    const key = randomBytes(32).toString("base64url");
+    uses.set("Bearer " + key, {route, active:new Set()});
+    return key;
+  };
+  const key = newKey(null);
+  const own = uses.get("Bearer " + key);
+  const end = use => { for (const controller of use?.active ?? []) controller.abort(); };
+  let closed = false;
   const path = "/" + account.id;
   server.registerPathHandler(path + "/chat/completions", (req, res) => {
     if (closed || req.method !== "POST" || req.hasHeader("Origin") ||
         req.getHeader("Host") !== "127.0.0.1:" + port ||
-        !req.hasHeader("Authorization") || req.getHeader("Authorization") !== "Bearer " + key) {
+        !req.hasHeader("Authorization") || !uses.has(req.getHeader("Authorization"))) {
       res.setStatusLine(req.httpVersion, 403, "Forbidden");
       return;
     }
+    const use = uses.get(req.getHeader("Authorization"));
     const body = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
     const controller = new AbortController();
-    active?.abort();
-    active = controller;
+    if (use === own) end(own);
+    use.active.add(controller);
     res.processAsync();
     res.setHeader("Content-Type", "text/event-stream", false);
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
     output.setOutputStream(res.bodyOutputStream);
     const write = text => output.writeByteArray(new TextEncoder().encode(text));
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
-    send(input(payload, account.model), signal).then(response => stream(response, write))
+    send(input(payload, account.model), signal, use.route).then(response => stream(response, write))
       .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
       .finally(() => {
-        if (active === controller) active = null;
+        use.active.delete(controller);
         res.finish();
       }).catch(() => {});
   });
@@ -103,10 +116,21 @@ export function serveResponses(account, send) {
   return {
     port, label: account.label, modelName: account.modelName,
     gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
-    cancel() { active?.abort(); },
+    // For one turn among several, with its own model, until it's closed.
+    forTurn(route) {
+      const key = newKey(route);
+      return {
+        gateway:{api:"http://127.0.0.1:" + port + path, model:route.model, key},
+        close() {
+          end(uses.get("Bearer " + key));
+          uses.delete("Bearer " + key);
+        },
+      };
+    },
+    cancel() { end(own); },
     close() {
       closed = true;
-      active?.abort();
+      for (const use of uses.values()) end(use);
       server.stop(() => {});
     },
   };

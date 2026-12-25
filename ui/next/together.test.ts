@@ -1,0 +1,275 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// TaskList with an agent that takes several tasks at once: one turn for each
+// chat, and anything may happen to the other chats meanwhile. The checks go by
+// what reaches the agent, not by how the list keeps track.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AcpClient, type Item, type LineTransport } from "../src/agent/connection.ts";
+import { TaskList } from "./list.ts";
+
+type Message = { id?: number; method: string; params: Record<string, any> };
+
+function agent(texts: string[]) {
+  let deliver: (line: string) => void = () => {};
+  const items = texts.map((text, i) => ({ identifier: `i${i + 1}`, created_at: "", updated_at: "", state: "open", text }) as Item);
+  const turns = new Map<string, number>(); // chat -> the id of its prompt
+  const prompts: Message["params"][] = [];
+  const cancelled: string[] = [];
+  const slow = { stops: false }; // true: a stopped turn ends only with end()
+  const loads: string[] = [];
+  let sessions = 0;
+  const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
+  const tell = (sessionId: string, status: string) => {
+    const item = items.find(other => other.sessionId === sessionId);
+    if (item) Object.assign(item, { status });
+    out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
+  };
+  function end(sessionId: string, status = "idle") {
+    const id = turns.get(sessionId);
+    turns.delete(sessionId);
+    tell(sessionId, status);
+    out({ id, result: { stopReason: status === "idle" ? "end_turn" : "cancelled" } });
+  }
+  function answer({ id, method, params }: Message): object | undefined {
+    if (method === "session/new") return { sessionId: `s${++sessions}` };
+    if (method === "session/load") {
+      assert.ok(!turns.has(params.sessionId), "a load during the same chat's turn");
+      loads.push(params.sessionId);
+      return {};
+    }
+    if (method === "session/prompt") {
+      assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
+      turns.set(params.sessionId, id!);
+      prompts.push(params);
+      tell(params.sessionId, "running");
+      return undefined;
+    }
+    if (method === "session/cancel") {
+      cancelled.push(params.sessionId);
+      if (turns.has(params.sessionId) && !slow.stops) end(params.sessionId, "cancelled");
+      return undefined;
+    }
+    if (method === "skink/suggestions") return { suggestions: [] };
+    if (params.action === undefined) return { items: items.filter(item => item.state !== "archived") };
+    if (params.action === "add") {
+      const item = { ...items[0]!, identifier: `i${items.length + 1}`, text: params.text, sessionId: undefined } as Item;
+      items.push(item);
+      return { item };
+    }
+    const item = items.find(other => other.identifier === params.id)!;
+    if (params.action === "remove") {
+      assert.ok(!turns.has(item.sessionId!), "a removal during its own turn");
+      items.splice(items.indexOf(item), 1);
+      return {};
+    }
+    const { action: _action, id: _id, ...change } = params;
+    Object.assign(item, change);
+    return { item };
+  }
+  const transport: LineTransport = {
+    send(line) {
+      const message = JSON.parse(line) as Message;
+      queueMicrotask(() => {
+        const result = answer(message);
+        if (result) out({ id: message.id, result });
+      });
+    },
+    onLine(handler) {
+      deliver = handler;
+      return () => {};
+    },
+    onClose: () => () => {},
+    close() {},
+  };
+  const list = new TaskList(new AcpClient(transport), "/work", "ready");
+  // Set from what the agent says at `initialize`.
+  list.severalTasks = true;
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, words: () => prompts.map(params => params.prompt[0].text) };
+}
+
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+
+test("a second task starts while the first is at work", async () => {
+  const { list, words, turns } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  assert.deepEqual(words(), ["a", "b"]);
+  assert.equal(turns.size, 2);
+});
+
+test("a new task starts and opens, though the list is read again meanwhile", async () => {
+  const { list, words, items } = agent(["a"]);
+  await list.start();
+  void list.ask("b");
+  // What other tasks do reads the list too, and overtakes the new one's read.
+  for (let n = 0; n < 40; n++) {
+    await null;
+    if (items.length === 2) void list.refresh();
+  }
+  await settle();
+  assert.deepEqual(words(), ["b"]);
+  assert.equal(list.openItem()?.identifier, "i2");
+});
+
+test("a task that waits for an answer holds nobody up", async () => {
+  const { list, words, items, tell, end } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  tell(items[0]!.sessionId!, "waiting");
+  const two = list.run("i2");
+  await settle();
+  assert.deepEqual(words(), ["a", "b"]);
+  end(items[1]!.sessionId!);
+  assert.equal(await two, true);
+  await settle();
+  assert.deepEqual(list.getSnapshot().items!.map(item => item.status), ["waiting", "idle"]);
+});
+
+test("Stop ends one task and leaves the other at work", async () => {
+  const { list, items, turns, cancelled } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  const [one, two] = items.map(item => item.sessionId!);
+  list.stop("i1");
+  await settle();
+  assert.deepEqual(cancelled, [one]);
+  assert.deepEqual([...turns.keys()], [two]);
+});
+
+test("a task that is still stopping keeps no other from starting or finishing", async () => {
+  const { list, words, turns, slow, end } = agent(["a", "b", "c"]);
+  await list.start();
+  slow.stops = true;
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.stop("i1");
+  void list.run("i3");
+  await settle();
+  assert.deepEqual(words(), ["a", "b", "c"]);
+  end("s2");
+  await settle();
+  // Its answer is there to be seen, as after any other turn.
+  assert.deepEqual(list.getSnapshot().unseen, ["i2"]);
+  end("s1", "cancelled");
+  await settle();
+  assert.deepEqual([...turns.keys()], ["s3"]);
+  assert.deepEqual(list.getSnapshot().unseen, ["i2"]);
+});
+
+test("deleting a task doesn't wait for another one", async () => {
+  const { list, items, turns } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  const removed = await Promise.race([list.remove("i2"), settle().then(() => "still waiting")]);
+  assert.equal(removed, true);
+  assert.deepEqual(items.map(item => item.identifier), ["i1"]);
+  assert.equal(turns.size, 1);
+});
+
+test("words written to a busy task follow its own turn, not another's", async () => {
+  const { list, items, words, prompts, end } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more for a");
+  const [one, two] = items.map(item => item.sessionId!);
+  end(two!);
+  await settle();
+  assert.deepEqual(words(), ["a", "b"], "a is still at work");
+  end(one!);
+  await settle();
+  assert.deepEqual(words(), ["a", "b", "more for a"]);
+  assert.equal(prompts[2]!.sessionId, one);
+});
+
+test("a task the agent has in its line says so, and isn't sent twice", async () => {
+  const { list, items, tell, words } = agent(["a"]);
+  await list.start();
+  void list.run("i1", "more");
+  await settle();
+  tell(items[0]!.sessionId!, "queued");
+  assert.equal(list.getSnapshot().items![0]!.status, "queued");
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], [["i1"], {}]);
+  assert.equal(await list.run("i1"), null);
+  assert.deepEqual(words(), ["more"]);
+});
+
+test("a reply that closes a question goes ahead, and only in its own task", async () => {
+  const { list, items, prompts, tell, end, words } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  const [one, two] = items.map(item => item.sessionId!);
+  tell(one!, "waiting");
+  list.sendNext("i1", "the blue one", { closes: true });
+  list.sendNext("i2", "and this");
+  assert.deepEqual(Object.values(list.getSnapshot().next).map(({ first }) => first), [true, true], "each is next in its own task");
+  end(two!);
+  await settle();
+  assert.deepEqual(words(), ["a", "b", "and this"]);
+  end(one!);
+  await settle();
+  assert.deepEqual(words(), ["a", "b", "and this", "the blue one"]);
+  assert.deepEqual(prompts.map(params => params.reply ?? false), [false, false, false, true]);
+});
+
+test("going back to a task that's been opened doesn't load it again", async () => {
+  const { list, items, end, loads } = agent(["a", "b"]);
+  await list.start();
+  for (const id of ["i1", "i2", "i1"]) {
+    const ran = list.run(id, "go");
+    await settle();
+    end(items.find(item => item.identifier === id)!.sessionId!);
+    assert.equal(await ran, true);
+  }
+  assert.deepEqual(loads, []);
+});
+
+test("one task failing or stopping leaves what the other says alone", async () => {
+  const { list, items, turns, end } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1", "one");
+  void list.run("i2", "two");
+  await settle();
+  assert.deepEqual(list.getSnapshot().running, ["i1", "i2"]);
+  list.stop("i1");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().runErrors], [["i2"], {}]);
+  assert.deepEqual([...turns.keys()], [items[1]!.sessionId]);
+  end(items[1]!.sessionId!);
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.getSnapshot().unseen], [[], ["i2"]]);
+});
+
+test("two tasks the browser asks about each wait for their own answer", async () => {
+  const { list, items, end } = agent(["a", "b"]);
+  await list.start();
+  void list.run("i1", "one");
+  void list.run("i2", "two");
+  await settle();
+  const [one, two] = items.map(item => item.sessionId!);
+  const statuses = () => list.getSnapshot().items!.map(({ status }) => status);
+  const was = statuses();
+  list.asks([one!]);
+  list.asks([one!, two!]);
+  assert.deepEqual(statuses(), ["waiting", "waiting"]);
+  assert.deepEqual(Object.entries(list.getSnapshot().asking).map(([id, { text }]) => [id, text]), [["i1", "one"], ["i2", "two"]]);
+  list.asks([two!]);
+  assert.deepEqual(statuses(), [was[0], "waiting"], "the other one still asks");
+  end(one!);
+  await settle();
+  assert.deepEqual(Object.keys(list.getSnapshot().asking), ["i2"]);
+});

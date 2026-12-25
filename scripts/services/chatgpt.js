@@ -169,8 +169,8 @@ export const ChatGPT = {
     const data = await read();
     const account = data.accounts.find(a => a.id === data.active);
     requireValue(account?.tokens);
-    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
-      const route = currentRoute();
+    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal, turnRoute) => {
+      const route = turnRoute ?? currentRoute(account.id);
       requireValue(route?.provider === "ChatGPT" && route.account === account.id);
       body.model = route.model;
       const access = await currentAccess(account.id, signal);

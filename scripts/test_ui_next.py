@@ -967,6 +967,51 @@ class Scripted(StandIn):
         self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
+class Errands(StandIn):
+    """An Otari server that several tasks use at once. A task's words say what
+    its model does, for the name in them: "visit" opens that name's page and
+    reads it, "press" presses the button there, "hold" does neither. Then all but
+    "press" wait for let_go(name), and the answer is what the task found."""
+
+    def do_POST(self):
+        if "/oauth/" in self.path:
+            return super().do_POST()
+        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        server, messages = self.server, json.loads(self.server.requests[-1]["body"])["messages"]
+        plain = lambda message: message["content"] if isinstance(message["content"], str) else json.dumps(message["content"])
+        asked = max(i for i, message in enumerate(messages) if message["role"] == "user")
+        task = plain(messages[asked])
+        if any("You decide whether a message a person typed" in plain(message) for message in messages if message.get("content")):
+            return self.stream({"content": json.dumps({"keep": True, "facts": [], "secrets": []})})
+        if "Answer with one word" in task:
+            return self.stream({"content": "no"})
+        what, name = re.findall(r"\b(visit|press|hold|say) (\w+)", task)[-1]
+        done = [plain(message) for message in messages[asked:] if message["role"] == "tool"]
+        page = {"visit": ["webpane_open", "webpane_read"], "press": ["webpane_open", "webpane_snapshot", "webpane_act"]}.get(what, [])
+        if len(done) < len(page):
+            tool = page[len(done)]
+            args = {"url": f"{server.site}/{name}.html"} if tool == "webpane_open" else {}
+            if tool == "webpane_act":
+                ref = re.search(r'button "Press \w+".*?\[ref=(e\d+)\]', done[1].replace('\\"', '"'))
+                args = {"actions": [dict(ref=ref[1] if ref else "e0", do="click", why="You asked", happens="It says so", effect="none")]}
+            return self.stream({"tool_calls": [{"index": 0, "id": f"call-{name}-{len(done)}", "type": "function",
+                                                "function": {"name": "pages__" + tool, "arguments": json.dumps(args)}}]})
+        if what in ("visit", "hold"):
+            server.thinking.add(name)
+            server.gates.setdefault(name, threading.Event()).wait(120)
+            server.thinking.discard(name)
+        found = re.findall(r"\w+ keeps \w+", done[-1]) if done else []
+        try:
+            self.stream({"content": f"For {name}: " + (", ".join(found) or "done") + "."})
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # its task was stopped meanwhile
+
+    def stream(self, delta):
+        chunk = {"id": "test", "model": "fixture", "created": 1, "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
+        self.answer(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
+
+
 # Unpacking the real memory service and its first start. A busy Mac took 150
 # seconds, 94 of them unpacking.
 UNPACKED = 600
@@ -7013,7 +7058,7 @@ class UINext(unittest.TestCase):
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-                did.append(body if self.path == "/did" else self.path)
+                did.append(body if self.path.endswith("/did") else self.path)
                 self.reply("<!doctype html><title>Ordered</title><h1>Ordered</h1>")
 
             def reply(self, body):
@@ -9994,6 +10039,13 @@ class UINext(unittest.TestCase):
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_trying_again_after_a_restart_is_remembered(self):
+        self.trying_again_after_a_restart({})
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_trying_again_after_a_restart_is_remembered_with_several_tasks(self):
+        self.trying_again_after_a_restart({"skink.tasks.several": True})
+
+    def trying_again_after_a_restart(self, prefs):
         """Quit while Skink works on a reply and two tasks wait. After the
         restart all of them are sent once more, and what the person typed is
         remembered. A task whose record doesn't say that they typed it isn't."""
@@ -10019,7 +10071,7 @@ class UINext(unittest.TestCase):
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs=prefs)
         self.wait_agent_ready(m)
 
         def facts():
@@ -11555,7 +11607,7 @@ class UINext(unittest.TestCase):
             const test = window.onlineTest = {host: connect(window), results: {}, replies: {}, events: []};
             test.host.subscribe(event => {
               test.events.push(event.type);
-              if (event.pane === "shareQuestion") test.asked = event.args[0];
+              if (event.pane === "shareQuestion") test.asked = event.args[0][0] ?? null;
               if (event.type !== "message") return;
               const message = JSON.parse(event.text);
               if (!message.method) test.replies[message.id] = message;
@@ -13538,6 +13590,302 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("marigold", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), before)
         self.screenshot(m, self._testMethodName)
+
+    KEEPS = {"ann": "herons", "bob": "tortoises", "cat": "beetles", "dan": "otters"}
+
+    def errands(self, **options):
+        """The app with several tasks allowed, an online AI for them, and a page
+        for each name. Returns the window, the AI, and what was pressed."""
+        pressed = []
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                name = Path(urlsplit(self.path).path).stem
+                body = (f"<!doctype html><title>{name}</title><h1>{name} keeps {UINext.KEEPS.get(name, 'nothing')}</h1>"
+                        f"<button onclick=\"navigator.sendBeacon('/did', '{name}')\">Press {name}</button>"
+                        # Tells when Skink points at the button, just before it presses it. While it asks,
+                        # the button is marked too, for as long as the question is up.
+                        "<script>const at = setInterval(() => { if (document.querySelector('button').getAnimations()"
+                        ".some(a => a.effect.getTiming().iterations === 1)) {"
+                        f" clearInterval(at); navigator.sendBeacon('/pointing', '{name}'); }} }}, 5)</script>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                name = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                pressed.append(name) if self.path.endswith("/did") else server.pointing.set()
+                self.send_response(204)
+                self.end_headers()
+
+        site = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.shutdown)
+        server = self.stand_in(Errands)
+        server.pointing = threading.Event()
+        server.site, server.gates, server.thinking = "http://errands.example.com", {}, set()
+        self.addCleanup(lambda: [gate.set() for gate in list(server.gates.values())])
+        m = self.run_app(ui_next=True, extra_prefs={
+            "skink.tasks.several": True, "network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+            "network.proxy.http_port": site.server_port, "dom.security.https_first": False}, **options)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        return m, server, pressed
+
+    def let_go(self, server, name):
+        server.gates.setdefault(name, threading.Event()).set()
+
+    def row(self, m, name):
+        return next((row for row in self.rows(m) if row["name"].endswith(" " + name)), None)
+
+    def conversation(self, m, name):
+        """Opens a task, and what its conversation says."""
+        self.open_row(m, self.row(m, name)["name"])
+        self.wait(lambda: self.row(m, name)["open"], f"{name} on show")
+        return m.execute_script("return document.getElementById('conversation-root').innerText")
+
+    def page_on_show(self, m):
+        return m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+    def only_its_own(self, server):
+        """No task's AI was sent another's words or page."""
+        for request in server.requests:
+            if not request["path"].endswith("/chat/completions"):
+                continue
+            named = {name for name, kept in self.KEEPS.items() if kept in request["body"] or re.search(rf"(visit|press|hold|say) {name}\b", request["body"])}
+            self.assertLessEqual(len(named), 1, request["body"][-1500:])
+
+    def test_several_tasks_side_by_side(self):
+        """Three at work at once, each on its own page. One finishes, one is
+        stopped, one is completed and one is deleted, and none of that touches
+        the others."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.run_item(m, "visit ann")
+        self.add_item(m, "visit bob")
+        self.add_item(m, "visit cat")
+        self.wait(lambda: server.thinking == {"ann", "bob", "cat"}, "all three at work at once", 60)
+        self.screenshot(m, f"{self._testMethodName}-three")
+        for name in ("ann", "bob", "cat"):
+            self.conversation(m, name)
+            self.wait(lambda: self.page_on_show(m) == f"{server.site}/{name}.html", f"{name}'s own page")
+            self.assertEqual(self.row(m, name)["run"] or "Stop", "Stop")
+
+        self.let_go(server, "bob")
+        self.conversation(m, "ann")
+        self.wait(lambda: self.row(m, "bob")["status"] == "Ready", "bob to be ready", 30)
+        self.assertEqual(server.thinking, {"ann", "cat"})
+        self.screenshot(m, f"{self._testMethodName}-one-ready")
+        self.wait(lambda: "For bob: bob keeps tortoises." in self.conversation(m, "bob"), "bob's own answer")
+        self.assertNotIn("herons", self.conversation(m, "bob"))
+
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]").textContent === "visit cat")
+              .querySelector("[data-testid=item-stop]").click();
+        """)
+        self.wait(lambda: self.row(m, "cat")["status"] == "Stopped.", "cat to stop")
+        self.assertIn("ann", server.thinking)
+        self.add_item(m, "visit dan")
+        self.wait(lambda: "dan" in server.thinking, "dan at work", 30)
+        press = lambda name, button: m.execute_script("""
+            const [name, button] = arguments;
+            [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent === name)
+              .querySelector(`[data-testid=${button}]`).click();
+        """, script_args=[name, button])
+        press("visit dan", "item-remove")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-delete]')"), "the question about deleting")
+        m.execute_script("document.querySelector('[data-testid=item-delete]').click()")
+        self.wait(lambda: self.row(m, "dan") is None, "dan to go without waiting for ann", 20)
+        press("visit bob", "item-check")
+        self.wait(lambda: self.row(m, "bob") is None or self.row(m, "bob")["state"] == "done", "bob to be completed")
+        self.assertIn("ann", server.thinking)
+        self.let_go(server, "ann")
+        self.wait(lambda: "For ann: ann keeps herons." in self.conversation(m, "ann"), "ann's own answer", 30)
+        self.assertEqual(self.page_on_show(m), f"{server.site}/ann.html")
+        self.only_its_own(server)
+
+    def test_a_press_as_another_task_is_opened(self):
+        """Another task is opened while Skink points at a button: the button
+        isn't pressed on a page nobody sees any more. With nothing opened, it is."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.run_item(m, "hold bob")
+
+        def allow(name):
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), f"{name}'s question", 60)
+            server.pointing.clear()
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.assertTrue(server.pointing.wait(20), f"Skink never pointed at {name}'s button")
+
+        self.run_item(m, "press ann")
+        allow("ann")
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === "hold bob").click();
+        """)
+        self.wait(lambda: self.row(m, "ann")["status"] == "Ready", "ann to end", 30)
+        self.assertEqual(pressed, [], "pressed on a page that's not on show")
+        self.run_item(m, "press cat")
+        allow("cat")
+        self.wait(lambda: pressed == ["cat"], "cat's button, which stayed on show", 20)
+
+    def test_questions_from_several_tasks(self):
+        """Two tasks each ask something, and a third works on. Each answer goes
+        to the task that asked, whichever is given first."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText ?? ''")
+
+        def allow():
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+
+        self.run_item(m, "press ann")
+        self.wait(lambda: "Press ann" in prompt(), "ann's question", 60)
+        self.run_item(m, "press cat")
+        self.wait(lambda: "Press cat" in prompt(), "cat's question", 60)
+        self.run_item(m, "visit bob")
+        self.wait(lambda: "bob" in server.thinking, "bob at work while both wait", 60)
+        self.assertEqual([self.row(m, name)["status"] for name in ("ann", "cat")], ["Needs your answer"] * 2)
+        self.assertEqual(prompt(), "", "another task's question")
+        self.screenshot(m, f"{self._testMethodName}-two-ask")
+        self.conversation(m, "ann")
+        self.wait(lambda: "Press ann" in prompt(), "ann's question again")
+        self.assertNotIn("Press cat", prompt())
+        allow()
+        self.wait(lambda: pressed == ["ann"], "ann's button, and no other", 20)
+        self.assertEqual(self.row(m, "cat")["status"], "Needs your answer")
+        self.conversation(m, "cat")
+        self.wait(lambda: "Press cat" in prompt(), "cat's question again")
+        m.execute_script("document.querySelector('[data-testid=permission-deny]').click()")
+        self.wait(lambda: self.row(m, "cat")["status"] != "Needs your answer", "cat's no to arrive")
+        self.assertIn("bob", server.thinking)
+        self.let_go(server, "bob")
+        self.wait(lambda: "For bob: bob keeps tortoises." in self.conversation(m, "bob"), "bob's answer", 30)
+        self.assertEqual(pressed, ["ann"])
+        self.only_its_own(server)
+
+    def test_tasks_typed_while_the_agent_is_slow(self):
+        """Three typed one after another, before the agent has answered about
+        the first: all of them are started, in order, and the last is open."""
+        m, server, _ = self.errands()
+        pid = int(self.agents()[0].split()[0])
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            for name, enter in (("ann", Keys.SHIFT + Keys.ENTER), ("bob", Keys.SHIFT + Keys.ENTER), ("cat", Keys.ENTER)):
+                self.real_type(m, "[data-testid=add-input]", f"hold {name}")
+                self.real_type(m, "[data-testid=add-input]", enter)
+            time.sleep(1)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        try:
+            self.wait(lambda: [row["name"] for row in self.rows(m)] == ["hold ann", "hold bob", "hold cat"], "all three on the list", 20)
+        except AssertionError as error:
+            raise AssertionError(f"{error}: {self.rows(m)}, in the box: " + json.dumps(
+                m.execute_script("return document.querySelector('[data-testid=add-input]')?.value"))) from None
+        self.wait(lambda: self.rows(m)[2]["open"], "the last one to open")
+        self.wait(lambda: server.thinking == {"ann", "bob", "cat"}, "all at work", 30)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "")
+
+    def test_a_new_task_opens_with_no_internet(self):
+        """Pages that refuse, never answer or can't be found, in two tasks at
+        once: a third still opens at once, and says something in the end."""
+        silent = self.enterContext(socket.create_server(("127.0.0.1", 0)))
+        m, server, _ = self.errands()
+        self.opens_with_no_internet(m, silent, server)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_new_task_opens_with_no_internet_on_this_mac(self):
+        """The same with the Mac's own AI, which one task has at a time, and with memory on."""
+        silent = self.enterContext(socket.create_server(("127.0.0.1", 0)))
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        self.opens_with_no_internet(m, silent)
+
+    def opens_with_no_internet(self, m, silent, server=None):
+        through = lambda port: {"network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": port}
+        took = {}
+        # Typed at different moments, also just as the first page fails.
+        for kind, prefs, pause in (*((f"refused{n}", through(1), n / 5) for n in range(6)), ("silent", through(silent.getsockname()[1]), 1),
+                                   ("unknown", {"network.proxy.type": 0}, 1)):
+            m.execute_script("""
+                for (const [name, value] of Object.entries(arguments[0]))
+                  typeof value == "number" ? Services.prefs.setIntPref(name, value) : Services.prefs.setStringPref(name, value);
+            """, script_args=[prefs])
+            site = f"https://{kind}.invalid"
+            if server:
+                server.site = site
+            names = [kind + n for n in ("one", "two", "three")]
+            for name in names[:2]:
+                self.add_item(m, f"Open {site}/{name}.html and visit {name}")
+            time.sleep(pause)
+            started = time.monotonic()
+            try:
+                self.run_item(m, f"Open {site}/{names[2]}.html and visit {names[2]}")
+            except AssertionError as error:
+                self.screenshot(m, f"{self._testMethodName}-{kind}")
+                raise AssertionError(f"{kind}: {error}: {json.dumps(self.rows(m)[-3:])}, typed: " + json.dumps(m.execute_script(
+                    "return [document.querySelector('[data-testid=add-input]')?.value, document.activeElement?.outerHTML.slice(0, 200)]"))) from None
+            took[kind] = round(time.monotonic() - started, 1)
+            for name in names if server else ():
+                self.let_go(server, name)
+            self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item] [data-testid=item-stop]')"), "all to end", 120)
+            print(kind, json.dumps([row["status"] for row in self.rows(m)[-3:]]), flush=True)
+        print("a third task opened after", took, "seconds", flush=True)
+        self.assertLess(max(took.values()), 3)
+
+    def test_several_tasks_after_a_quit(self):
+        """Quit, and then a crash, with three at work: every task is there
+        again with its own page, says what happened, and goes on."""
+        m, server, _ = self.errands()
+        names = ("ann", "bob", "cat")
+        self.run_item(m, "visit ann")
+        self.add_item(m, "visit bob")
+        self.add_item(m, "visit cat")
+        for end in ("quit", "crash"):
+            try:
+                self.wait(lambda: server.thinking >= set(names), "all three at work", 60)
+            except AssertionError as error:
+                self.screenshot(m, self._testMethodName)
+                state = dict(thinking=sorted(server.thinking), rows=self.rows(m), requests=len(server.requests),
+                             chats={name: self.conversation(m, name) for name in names})
+                raise AssertionError(f"{error}: {json.dumps(state, indent=1)}") from None
+            time.sleep(1)
+            if end == "crash":
+                self.crash_app()
+            else:
+                self.quit_app(m)
+            for name in names:
+                server.gates.pop(name).set()
+            self.wait(lambda: not server.thinking, "the old requests to end")
+            m = self.run_app(ui_next=True, again=True)
+            self.choose_in_old_ui(m, server)
+            m = self.restart(m)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 3, "all three on the list")
+            self.assertTrue(all(row["status"] for row in self.rows(m)), self.rows(m))
+            self.screenshot(m, f"{self._testMethodName}-{end}")
+            for name in names:
+                self.conversation(m, name)
+                self.wait(lambda: self.page_on_show(m) == f"{server.site}/{name}.html", f"{name}'s page after a {end}", 30)
+                self.real_type(m, "[data-testid=composer-input]", f"visit {name}" + Keys.ENTER)
+                if end == "quit":
+                    # Which AI has a conversation is written down when a turn
+                    # ends, and none did. Each asks for itself.
+                    self.answer_question(m, True)
+                    self.wait(lambda: name in server.thinking, f"{name} at work again", 30)
+        for name in names:
+            self.let_go(server, name)
+        for name in names:
+            self.wait(lambda: f"For {name}: {name} keeps {self.KEEPS[name]}." in self.conversation(m, name), f"{name}'s answer", 40)
+        self.only_its_own(server)
 
     def test_an_online_model_looks_things_up(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
