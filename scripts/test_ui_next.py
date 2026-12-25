@@ -6577,7 +6577,11 @@ class UINext(unittest.TestCase):
             allow()
             self.assertEqual(chosen("Country"), "Portugal")
             self.assertEqual(in_page("return document.defaultView.wrappedJSObject.told.join()"), "country input 2,country change 2", "the page hears of it once")
-            self.assertIn("Chose “Portugal” in “Country”", said())
+            # The AI on this Mac looks at the page again after it, so the two steps are one line that opens.
+            self.assertIn("Read the page and 1 more step", said())
+            self.assertNotIn("Chose “", said())
+            self.real_click(m, "[data-testid=turn]:last-child [data-testid=steps-toggle]")
+            self.wait(lambda: "Chose “Portugal” in “Country”" in said(), "the step to be named")
             self.screenshot(m, self._testMethodName + "-chose")
 
         with self.subTest("the list changes while the question is up"):
