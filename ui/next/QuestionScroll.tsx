@@ -24,20 +24,24 @@ export function QuestionScroll({ children }: { children: ReactNode }) {
     const inner = box.querySelector<HTMLElement>("[data-scrolls]");
     const scrollers = inner ? [box, inner] : [box];
     const steps = Array.from(box.querySelectorAll("[data-scrolls] > li"));
+    const wordsIn = (part: HTMLElement) => {
+      const words = document.createRange();
+      words.selectNodeContents(part);
+      return words.getBoundingClientRect();
+    };
     const over = (part: HTMLElement) => part.scrollHeight > part.clientHeight + 1;
     const look = () => {
       if (!box.getClientRects().length) return; // behind the bar of a narrow window
       if (inner) {
         // A short one is only as tall as its words.
-        const words = document.createRange();
-        words.selectNodeContents(inner);
-        inner.style.minHeight = `${Math.min(LEAST, Math.ceil(words.getBoundingClientRect().height))}px`;
+        inner.style.minHeight = `${Math.min(LEAST, Math.ceil(wordsIn(inner).height))}px`;
       }
       if (over(box)) setScrolls(true);
       if (!scrollers.some(over)) return setMore(null);
       const shownTo = Math.min(...scrollers.map(part => part.getBoundingClientRect().bottom));
       const count = moreBelow(steps.map(step => step.getBoundingClientRect().bottom), shownTo);
-      const rest = scrollers.some(part => part.scrollTop + part.clientHeight < part.scrollHeight - 1);
+      // Where the words end: the room under the last line's letters isn't more.
+      const rest = scrollers.some(part => wordsIn(part).bottom > part.getBoundingClientRect().bottom + 1);
       setMore(count ? `${count} more below` : rest ? "More below" : "");
     };
     look(); // the note is there from the first moment
