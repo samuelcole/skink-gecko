@@ -196,6 +196,41 @@ test("forgetting can be undone until the list closes, and then nothing of it is 
   assert.ok(!JSON.stringify(state()).includes("Memory 1"));
 });
 
+test("Forget asks why first, and the reason goes along once", async () => {
+  const sent: string[][] = [];
+  const { memories, state, key } = setup({ forget: async (id, reason) => (sent.push([id, reason]), true) });
+  memories.open();
+  await settled();
+  memories.why(key(0));
+  assert.deepEqual([state().rows[0]!.reason, sent], ["", []], "asking forgets nothing");
+  memories.why(key(0), "never mind");
+  memories.why(key(0), null);
+  memories.why(key(0));
+  assert.equal(state().rows[0]!.reason, "", "what was taken back is gone");
+  memories.why(key(0), "  we broke up ");
+  await memories.forget(key(0), state().rows[0]!.reason!);
+  await memories.forget(key(1));
+  assert.deepEqual(sent, [["1", "we broke up"], ["2", ""]]);
+  assert.ok(!JSON.stringify(state()).includes("broke up"), "nothing here keeps it");
+});
+
+test("a reason isn't lost when forgetting fails, or when looking for something else", async () => {
+  const { memories, state, key } = setup({ forget: async () => Promise.reject(new Error("no")) });
+  memories.open();
+  await settled();
+  memories.why(key(1), "we broke up");
+  memories.search("Memory 4");
+  await settled();
+  assert.deepEqual(state().rows.map(row => row.reason), ["we broke up", null]);
+  await memories.forget(key(0), "we broke up");
+  assert.deepEqual([state().rows[0]!.reason, state().rows[0]!.gone], ["we broke up", false]);
+  assert.match(state().rows[0]!.note, /couldn’t forget/);
+  memories.close();
+  memories.open();
+  await settled();
+  assert.ok(!JSON.stringify(state()).includes("broke up"), "closing drops it");
+});
+
 test("looking for something else keeps an edit, and what was typed", async () => {
   const { memories, state, words, key } = setup();
   memories.open();

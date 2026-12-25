@@ -13447,13 +13447,13 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # where it was; a Mac's mouse doesn't move it to a button.
         # It never says forgotten, or not forgotten, when that didn't work.
         refuse.touch()
-        self.real_click(m, button(1, "last-of-type"))
+        self.forget_row(m, 1)
         self.wait(lambda: rows()[0][2] == "Skink couldn’t forget this. Try again.", "why it wasn't forgotten")
-        self.assertTrue(rows()[0][1].startswith("You wrote"), rows()[0])
+        self.assertEqual(rows()[0][1], "", "it still asks why")
         self.assertNotIn("forgotten", stored()[-1])
         self.screenshot(m, self._testMethodName + "-not-forgotten")
         refuse.unlink()
-        self.real_type(m, button(1, "last-of-type"), Keys.ENTER)
+        self.real_type(m, "[data-testid=memory-why]", Keys.ENTER)
         self.wait(lambda: rows()[0][1] == "Marked as forgotten", "the mark")
         self.assertEqual(rows()[0][2], "")
         self.assertEqual(focus(), "Undo forgetting: " + new)
@@ -13466,7 +13466,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, button(1, "last-of-type"))
         self.wait(lambda: rows()[0][1].startswith("You wrote"), "it to be back")
         self.assertNotIn("forgotten", stored()[-1])
-        self.real_click(m, button(1, "last-of-type"))
+        self.forget_row(m, 1)
         self.wait(lambda: rows()[0][1] == "Marked as forgotten", "the mark once more")
         find("number 56")
         self.wait(lambda: words() == ["Errand number 56"], "something else, without it")
@@ -13551,6 +13551,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
         self.assertNotIn("Otari", intro())
 
+    def forget_row(self, m, n):
+        """Forget the nth memory in Settings, with no reason."""
+        self.real_click(m, f"[data-testid=memory]:nth-child({n}) button[aria-label^='Forget: ']")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "memory-why", "the question to have the keyboard")
+        self.real_type(m, "[data-testid=memory-why]", Keys.ENTER)
+
     def forget_during_a_reply(self, facts, typed, forget):
         """Says `typed`, forgets the memory `forget` in Settings while Skink is
         still answering, lets the reply end and says one more thing. Returns
@@ -13567,7 +13573,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         rows = lambda: m.execute_script("""
             return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
-              row.querySelector("p").textContent, row.querySelector("div > span").innerText]);""")
+              row.querySelector("p").textContent, row.querySelector("div > span")?.innerText ?? ""]);""")
         mark = lambda: next(line for words, line in rows() if words == forget)
 
         def open_list():
@@ -13580,7 +13586,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         open_list()
         self.wait(lambda: len(rows()) == len(facts), "the memories")
         n = [words for words, _ in rows()].index(forget) + 1
-        self.real_click(m, f"[data-testid=memory]:nth-child({n}) button:last-of-type")
+        self.forget_row(m, n)
         self.wait(lambda: mark() == "Marked as forgotten", "the mark")
         self.assertTrue(stored()[facts.index(forget)]["forgotten"])
         self.assertFalse(idle(), "Skink is still answering")
