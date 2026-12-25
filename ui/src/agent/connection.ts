@@ -81,6 +81,9 @@ export interface PromptParams {
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;
+  /** The same button, with a page open and nothing to go on with. The host puts
+   * the page's text in place of the prompt. */
+  look?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
