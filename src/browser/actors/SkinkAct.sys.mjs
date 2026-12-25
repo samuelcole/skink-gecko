@@ -62,7 +62,7 @@ export function alwaysAsks(el, key) {
 // without the letters icon fonts draw their pictures with.
 const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
 // Cut where it has to be, and it shows.
-const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
+const cut = (text, most) => text.length > most ? text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
 function headingAbove(el, hidden) {
@@ -74,15 +74,26 @@ function headingAbove(el, hidden) {
   return cut(last, 160);
 }
 
+// What's written on a button made from an input: its value, or Firefox's own
+// word when it has none. A picture's own words are the nearest there is.
+const FORM_WORDS = "chrome://global/locale/layout/HtmlForm.properties";
+const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") || el.type === "button" ? el.value
+  : Services.strings.createBundle(FORM_WORDS).GetStringFromName(el.type === "reset" ? "Reset" : "Submit");
+
 // A page can label a button "Show details" and write "Buy for $40" on it, or
 // name a field one thing for a screen reader and another beside it. The person
-// sees what's written, so that comes first when the label leaves it out.
+// sees what's written, so that comes first when the label differs: one with the
+// same words in it can still say the opposite, "Pay" and "Don't pay". What a
+// field is called does no harm, so there the label only has to have the words.
+const sameWords = (a, b) => a.replace(/\s/g, "").toLowerCase() === b.replace(/\s/g, "").toLowerCase();
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
+  const written = ["submit", "button", "reset", "image"].includes(el.type), pressed = !field || written || ["checkbox", "radio"].includes(el.type);
   if (el.isContentEditable) return name;
-  const text = field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
-  const words = cut(clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), 100);
-  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${words} (${name})` : words;
+  const text = el.localName === "input" && written ? onButton(el) : field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
+  const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
+  const told = pressed ? sameWords(name, words) : name.toLowerCase().includes(words.toLowerCase());
+  return !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short;
 }
 
 const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
@@ -150,7 +161,7 @@ export function describe(el, service, hidden) {
   const target = used(el);
   if (el.localName === "label" && target !== el) {
     const other = clean(read(target)?.name);
-    if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
+    if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   }
   return { role: about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden), secret: !!secretField(target),
     ...alikeAs(target, hidden),

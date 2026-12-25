@@ -3,8 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /** What Skink wants to do on a page, read from the agent's question and put
- * into words. The page's words and the AI's are always quoted, so neither can
- * pass for the window's own. */
+ * into words. The page's words are always quoted, so they can't pass for the
+ * window's own. What the AI says a step is for, or would do, is left out:
+ * nothing checks it. Asked for a checkout button that wasn't there, one chose
+ * "Sort by price" and said "The checkout process will start." */
 
 /** The window's own words, or someone else's to put in quotes. */
 export type Part = string | { quote: string; /** Set apart, since it can hold quote marks. */ own?: boolean };
@@ -26,9 +28,7 @@ export interface AskedStep {
   holds: string;
   /** Boxes beside a button that have nothing in them. */
   empty: string[];
-  why: string;
   effect: string;
-  guess: string;
   alwaysAsks: string[];
 }
 
@@ -36,8 +36,6 @@ export interface PageAsk {
   site: string;
   steps: AskedStep[];
 }
-
-const MOST_GUESS = 80;
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -78,9 +76,7 @@ function readStep(value: unknown): AskedStep | null {
     near: count(page.alike) > 1 ? plain(page.near) : "",
     holds: plain(page.holds),
     empty: Array.isArray(page.empty) ? page.empty.map(plain).filter(Boolean).slice(0, 5) : [],
-    why: plain(agent.why),
     effect: typeof agent.effect === "string" ? agent.effect : "unsure",
-    guess: plain(agent.guess),
     alwaysAsks: alwaysAsks.map(String),
   };
 }
@@ -222,25 +218,6 @@ export function warnings(step: AskedStep): string[] {
  * matters. */
 export const stillEmpty = ({ empty }: Pick<AskedStep, "empty">): Part[] | null =>
   empty.length ? ["Still empty: ", ...empty.flatMap((name, index): Part[] => [...(index ? [", "] : []), { quote: name }]), "."] : null;
-
-/** At most about 80 characters, ending with a whole word. */
-export function shortGuess(guess: string): string {
-  const characters = [...guess];
-  if (characters.length <= MOST_GUESS) return guess;
-  const cut = characters.slice(0, MOST_GUESS).join("");
-  const word = /\s/.test(characters[MOST_GUESS]) ? cut : cut.replace(/\s+\S*$/, "");
-  return `${word.replace(/[\s.,;:!?–—-]+$/, "")}…`;
-}
-
-/** What the AI says about it: its guess when it isn't sure what a step does,
- * and otherwise its reason. */
-export function agentSays(step: AskedStep): { label: string; words: string; guess: boolean } | null {
-  if (step.effect !== "none" && !CLAIMS.some(([effect]) => effect === step.effect) && step.guess) {
-    return { label: "Skink's guess:", words: shortGuess(step.guess), guess: true };
-  }
-  // For an ordinary step the AI's reason only repeats what was asked for.
-  return step.why && asksAlone(step) ? { label: "Skink's reason:", words: step.why, guess: false } : null;
-}
 
 export const allowLabel = ({ steps }: PageAsk): string => (steps.length > 1 ? `Allow all ${steps.length}` : "Allow once");
 
