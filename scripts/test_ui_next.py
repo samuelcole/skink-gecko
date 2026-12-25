@@ -6858,7 +6858,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
-        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertTrue(flat(shown).startswith(f"Typing this may send it. Skink wants to type this into “Message” under “Write to us” on {origin}:"), "the warning comes first, then where it goes")
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.assertEqual(more(), "More below")
         reach = js("""
@@ -7077,6 +7077,8 @@ class UINext(unittest.TestCase):
         press("permission-allow")
         gone("a yes")
         self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+        # Skink reads the page again after a press, and a ref from before that finds nothing.
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
 
         ask(0)
         self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
@@ -8752,8 +8754,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              // It says Send only when there are words to send, so only its end is still.
-              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
+              // What it says and does changes (Send, Stop, a look at the page), so only its end is still.
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=conversation] .skink-work'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
