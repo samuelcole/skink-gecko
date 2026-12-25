@@ -525,10 +525,8 @@ const host = {
     coming.set(task, uri);
     render();
   },
-  noneComing() {
-    if (!coming.size) return;
-    coming.clear();
-    render();
+  noneComing(task) {
+    if (coming.delete(task)) render();
   },
   // Keeps how a pane looks now, for while the next page isn't ready to be seen.
   async picture(b) {

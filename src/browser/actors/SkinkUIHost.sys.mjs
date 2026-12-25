@@ -328,7 +328,10 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
-  let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage}
+  // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage}.
+  // Only one at a time for now: see sendPrompt().
+  const turns = new Map();
+  const running = turn => turns.get(turn.session) === turn;
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
   // Every pages-registry token ever minted this window, so a stale one is
@@ -772,7 +775,7 @@ export function connect(window) {
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
     if (taken) return taken;
-    if (signal.aborted || (turn?.session === session && turn.stopping)) return { text: "Stopped", isError: true };
+    if (signal.aborted || turns.get(session)?.stopping) return { text: "Stopped", isError: true };
     // Its parts describe the page before this step.
     pane.outline = null;
     // Firefox takes what follows for the person's own doing. It's Skink's, so it
@@ -847,7 +850,7 @@ export function connect(window) {
   // `site`: whose tool it was, for the agent to name.
   function inUse(session, site) {
     const use = SkinkAgent.uses.get(session);
-    if (!use || use.at <= (turn?.session === session ? turn.at : 0)) return null;
+    if (!use || use.at <= (turns.get(session)?.at ?? 0)) return null;
     const did = { click: "clicked", type: "typed", scroll: "scrolled", touch: "touched" }[use.input] ?? "acted";
     const seconds = Math.round((Date.now() - use.at) / 1000);
     return { text: `Not done: the user is using the page themselves. They ${did} on ${use.url || "the page"} ` +
@@ -863,7 +866,8 @@ export function connect(window) {
   // otherwise: reading a page doesn't take it from them.
   function holder(session) {
     const used = SkinkAgent.uses.get(session)?.at ?? 0;
-    const who = turn?.session === session && turn.hasPage && used <= turn.at ? "skink" : "you";
+    const turn = turns.get(session);
+    const who = turn?.hasPage && used <= turn.at ? "skink" : "you";
     if (holders.get(session)?.who !== who) holders.set(session, { who, since: Date.now() });
     return holders.get(session);
   }
@@ -873,15 +877,17 @@ export function connect(window) {
   }
 
   function takePage(session) {
-    if (turn?.session !== session) return;
+    const turn = turns.get(session);
+    if (!turn) return;
     turn.hasPage = true;
     tellHolder();
   }
 
-  function endTurn() {
-    if (turn) showAsked(turn.session); // a question nobody answered in time
-    turn = null;
-    window.skinkPaneHost?.noneComing();
+  function endTurn(turn) {
+    if (!running(turn)) return;
+    showAsked(turn.session); // a question nobody answered in time
+    turns.delete(turn.session);
+    window.skinkPaneHost?.noneComing(turn.session);
     tellHolder();
   }
 
@@ -1223,7 +1229,7 @@ export function connect(window) {
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
-    endTurn();
+    for (const turn of [...turns.values()]) endTurn(turn);
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
       pendingRegistry = null;
@@ -1277,9 +1283,10 @@ export function connect(window) {
               result: { outcome: { outcome: "selected", optionId: "allow" } } }) + "\n").catch(() => {});
             return;
           }
+          const turn = parsed.method === undefined && turns.values().find(one => one.sent && one.id === parsed.id);
           if (parsed.method !== undefined) {
             if (parsed.id != null) pendingAgentRequests.set(parsed.id, parsed);
-          } else if (turn?.sent && parsed.id === turn.id) {
+          } else if (turn) {
             if (parsed.error?.data?.reason === "other_provider") {
               void continueHere(turn, procRef);
               return;
@@ -1287,7 +1294,7 @@ export function connect(window) {
             // Where it went, so that a later change of model asks first.
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
-            endTurn();
+            endTurn(turn);
           } else if (pendingRegistry && parsed.id === pendingRegistry.requestId) {
             // session/load's reply carries no sessionId; it's already known
             // from the request that started this registry.
@@ -1365,11 +1372,12 @@ export function connect(window) {
     emit({ channel, type: "message", text: JSON.stringify({ jsonrpc: "2.0", id: id ?? null, ...reply }) });
   }
 
-  // The adapter answers only the agent it was started for, and only for the
-  // route of the turn that is running.
+  // The adapter answers only the agent it was started for, and only while a
+  // turn that uses its account is running, for that turn's route.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    return ChatGPT.start(() => turn?.route);
+    return ChatGPT.start(account => turns.values().map(turn => turn.route)
+      .find(route => route?.provider === "ChatGPT" && route.account === account));
   }
 
   function closeWith(service, liveProc) {
@@ -1489,9 +1497,9 @@ export function connect(window) {
     } catch {
       error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
-    if (proc !== liveProc || turn !== mine) return;
+    if (proc !== liveProc || !running(mine)) return;
     if (error || mine.cancelled) {
-      endTurn();
+      endTurn(mine);
       replyToBundle(mine.id, mine.cancelled ? stoppedUnsent() : notSent(error));
       return;
     }
@@ -1509,20 +1517,21 @@ export function connect(window) {
     check(id != null);
     // The agent takes one at a time too. Refused here so that the route of
     // the running turn is never another turn's.
-    if (turn) return refuse("Skink is still working on something else.");
-    const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
+    if (turns.size) return refuse("Skink is still working on something else.");
+    const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
+    turns.set(mine.session, mine);
     tellHolder();
     const { choice } = params;
     delete params.choice;
     // One that doesn't say belongs to the model that's chosen now.
     const chosen = choice === undefined ? defaultRoute : routes.get(choice);
     if (!chosen) {
-      endTurn();
+      endTurn(mine);
       return refuse("Not sent. The model this was for isn’t set up any more. Send it again.");
     }
     const liveProc = proc;
-    const current = () => check(proc === liveProc && turn === mine);
+    const current = () => check(proc === liveProc && running(mine));
     let method = "session/prompt";
     try {
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
@@ -1552,8 +1561,8 @@ export function connect(window) {
       }
       current();
     } catch (error) {
-      if (turn !== mine) return; // the agent was stopped; nothing is waiting for an answer
-      endTurn();
+      if (!running(mine)) return; // the agent was stopped; nothing is waiting for an answer
+      endTurn(mine);
       if (mine.cancelled) return replyToBundle(id, stoppedUnsent());
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
@@ -1563,7 +1572,7 @@ export function connect(window) {
         : "Not sent. Could not use " + provider + ". Check your sign-in.");
     }
     if (mine.cancelled) {
-      endTurn();
+      endTurn(mine);
       return replyToBundle(id, stoppedUnsent());
     }
     mine.sent = true;
@@ -1574,12 +1583,12 @@ export function connect(window) {
   // Moves a conversation to another model from its next message on. Returns
   // its name, or null after a no.
   async function switchModel(session, target) {
-    check(proc && !turn && typeof session === "string" && session);
+    check(proc && !turns.size && typeof session === "string" && session);
     const liveProc = proc;
     const record = chatRoute(session);
     const { provider, destination, model } = asObject(target);
     const route = provider === "Local" ? LOCAL_ROUTE : await onlineRoute({ provider, destination, model });
-    check(route.model && proc === liveProc && !turn);
+    check(route.model && proc === liveProc && !turns.size);
     // Another model from the provider that already has this conversation
     // needs no new question, as long as the yes to that provider stands.
     // With no record, another model (the local one, say) may have had it,
@@ -1615,7 +1624,7 @@ export function connect(window) {
           return false;
         }
       };
-      if (!valid(defaultRoute) || !valid(turn?.route)) closeAgent();
+      if (!valid(defaultRoute) || !turns.values().every(turn => valid(turn.route))) closeAgent();
     },
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
@@ -1634,8 +1643,8 @@ export function connect(window) {
       if (msg.id == null || !("result" in msg || "error" in msg) || !asked) return;
       pendingAgentRequests.delete(msg.id);
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
-      if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&
-          turn?.session === asked.params?.sessionId) {
+      const turn = turns.get(asked.params?.sessionId);
+      if (turn && asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow") {
         turn.at = Date.now(); // a yes hands the page back
         tellHolder();
       }
@@ -1651,12 +1660,13 @@ export function connect(window) {
     }
     const params = rebuildParams(msg.method, msg.params);
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
-    if (msg.method === "session/cancel" && turn && !turn.sent && turn.session === params.sessionId) {
+    const turn = msg.method === "session/cancel" && turns.get(params.sessionId);
+    if (turn && !turn.sent) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
       endQuestion(false);
       return;
     }
-    if (msg.method === "session/cancel" && turn?.session === params.sessionId) {
+    if (turn) {
       // Straight to the page: by way of the agent, a press could come first.
       turn.stopping = true;
       stopActing(params.sessionId);
