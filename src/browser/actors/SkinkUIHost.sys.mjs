@@ -1969,9 +1969,12 @@ export function connect(window) {
   }
 
   // The local model comes first: the two never download at the same time.
-  async function memoryState() {
+  // again: the service can have ended, or work again, since the agent said. Until
+  // it answers, `asking` goes with what's known.
+  async function memoryState(again = false) {
     if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
-    if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
+    if (again && memoryWorks !== null) startMemory();
+    if (memoryWorks === false) return { enabled: true, asking: memoryStarting, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
     // This agent started without memory, because the file couldn't be written
     // or the service didn't start. The shell starts another once nothing is running.
@@ -1981,7 +1984,7 @@ export function connect(window) {
     if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
     service.ensureInstalled();
     const install = service.status();
-    if (install.state !== "installed" || memoryWorks) return { enabled: true, install };
+    if (install.state !== "installed" || memoryWorks) return { enabled: true, asking: memoryStarting, install };
     startMemory();
     return { enabled: true, install: { state: "checking" } };
   }
@@ -2147,10 +2150,13 @@ export function connect(window) {
 
       if (action === "cancelModel") return cancelModel();
 
-      if (action === "memory.getState") return memoryState();
+      if (action === "memory.getState") return memoryState(args[0] === true);
 
       if (action === "memory.retryInstall") {
-        if (memoryWorks === false) memoryWorks = null;
+        if (memoryWorks === false) {
+          memoryWorks = null;
+          memoryStarting = false; // one that's under way may be too early to work
+        }
         (await memoryDownload()).retry();
         return;
       }

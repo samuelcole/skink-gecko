@@ -605,7 +605,7 @@ export class SkinkWireClient {
   // --- memory ---------------------------------------------------------------
 
   readonly memory = {
-    getState: (): Promise<unknown> => this.request("memory.getState"),
+    getState: (again = false): Promise<unknown> => this.request("memory.getState", again),
     getSettings: (): Promise<unknown> => this.request("memory.getSettings"),
     retryInstall: (): Promise<unknown> => this.request("memory.retryInstall"),
     forget: (query: string): Promise<unknown> => this.request("memory.forget", query),

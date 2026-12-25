@@ -2098,7 +2098,7 @@ function ListScreen({
           }} />
           <ul data-testid="list">
             {state.items?.map(row)}
-            <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running !== null}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
               offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
@@ -2178,10 +2178,12 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
-    const look = async () => {
+    const look = async (again: boolean) => {
       let next: typeof words = "";
+      let asking = false;
       try {
-        const { enabled, install } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null };
+        asking = known.asking === true;
         // Between two tries it's neither, for a moment.
         if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
@@ -2189,10 +2191,10 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }
       if (over) return;
       setWords(next);
-      if (next === "installing" || next === "checking") timer = setTimeout(look, 1000);
+      if (next === "installing" || next === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
       if (next === "waiting") void replaceAgent().catch(() => {});
     };
-    void look();
+    void look(true);
     return () => {
       over = true;
       clearTimeout(timer);

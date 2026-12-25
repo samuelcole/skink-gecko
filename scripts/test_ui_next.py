@@ -10624,6 +10624,15 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents, "the same agent goes on")
         self.ask_scripted(m, "I like maple bowls.")
         self.assertIn("I like maple bowls. CALL []", self.facts())
+        # It ends, and then can't open their memories. The line stops saying that
+        # memory is on, and says so again once it is.
+        python.write_text("#!/bin/sh\nexit 3\n")
+        subprocess.run(["pkill", "-f", str(python)], check=False)
+        self.ask_scripted(m, "I like willow baskets.")
+        self.wait_memory(m, "unreadable", 30)
+        python.write_text(works)
+        self.ask_scripted(m, "I like cherry trays.")
+        self.wait_memory(m, "installed", 30)
 
     @REAL_MEMORY
     def test_memory_download_interrupted(self):
