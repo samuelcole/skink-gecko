@@ -1951,6 +1951,7 @@ function ListScreen({
       const now = all[id] ?? "";
       return { ...all, [id]: shown ? now || text : putBack(text, now) };
     });
+    list.retaken = (id, text) => setReplies(all => (all[id]?.trim() === text.trim() ? { ...all, [id]: "" } : all));
   }, [list]);
   // The row whose Remove was pressed: one at a time.
   const [removing, setRemoving] = useState<string | null>(null);

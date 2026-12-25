@@ -689,25 +689,33 @@ test("trying again sends what didn't work, once, and not the task's first words"
   await first;
   const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
   refused.set("and then?", no);
+  const box: unknown[] = [];
+  list.retaken = (id, text) => box.push(["out", id, text]);
+  list.returned = (id, text, shown) => box.push(["back", id, text, shown]);
   await list.run("i1", "and then?");
   list.chose(1);
+  // It's in the box too, so it leaves that, and comes back if it fails again.
+  assert.equal(await list.again("i1"), false);
+  assert.deepEqual(box.splice(0), [["out", "i1", "and then?"], ["back", "i1", "and then?", true]]);
   refused.clear();
   const again = list.again("i1");
   await settle();
-  assert.deepEqual(prompts(), ["first", "and then?", "and then?"]);
+  assert.deepEqual(prompts(), ["first", "and then?", "and then?", "and then?"]);
   finish("another");
   await again;
+  assert.deepEqual(box.splice(0), [["out", "i1", "and then?"]]);
   // Pressed twice, it goes once. Stopped, it can go again.
   const pressed = [list.goOn("i1"), list.goOn("i1"), list.look("i1")];
   await settle();
   list.stop("i1");
   assert.deepEqual((await Promise.all(pressed)).slice(1), [null, null]);
-  assert.deepEqual(prompts().slice(3), ["Go on"]);
+  assert.deepEqual(prompts().slice(4), ["Go on"]);
   const more = list.again("i1");
   await settle();
   finish("more");
   await more;
-  assert.deepEqual(prompts().slice(3), ["Go on", "Go on"]);
+  assert.deepEqual(prompts().slice(4), ["Go on", "Go on"]);
+  assert.deepEqual(box, [], "a press isn't in any box");
 });
 
 test("trying again after a restart sends the conversation's last message", async () => {
@@ -719,10 +727,13 @@ test("trying again after a restart sends the conversation's last message", async
       say("s9", "user_message_chunk", words);
       say("s9", "agent_message_chunk", "Something went wrong.");
     }
+    const out: string[] = [];
+    list.retaken = (_id, text) => out.push(text);
     const again = list.again("i1");
     await settle();
     finish("an answer");
     await again;
+    assert.deepEqual(out, asked.slice(-1), "it leaves the box");
     assert.notEqual(sent.find(m => m.method === "session/prompt")!.params.typed, true, "it isn't known who typed it");
     return prompts();
   };

@@ -59,7 +59,7 @@ const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_r
 const HAND_BACK = Symbol("hand back");
 const LOOK = Symbol("look");
 const GO_ON = "Go on";
-/** Tried again after a restart: the conversation says what was sent last. */
+/** Pressed to send the last thing again: see `#work`. */
 const AGAIN = Symbol("again");
 type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
@@ -171,6 +171,9 @@ export class TaskList {
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
+  /** Told of a reply that's sent again. It's in its box as well, where a reply
+   * goes when it fails, and would be sent twice from there. */
+  retaken: ((id: string, text: string) => void) | null = null;
   // Completed items that something waits to run, found or not: the agent's list
   // doesn't have them until it does.
   #kept = new Map<string, Item>();
@@ -720,7 +723,7 @@ export class TaskList {
   /** Runs what didn't work once more: the last thing sent, or the item's own
    * text if that's all there was. */
   again(id: string): Promise<Sent> {
-    return this.run(id, this.#unanswered.get(id) ?? (this.#item(id)?.sessionId ? AGAIN : undefined));
+    return this.run(id, this.#item(id)?.sessionId ? AGAIN : undefined);
   }
 
   /** Has Skink say something about the page that's open, and only read it. */
@@ -836,6 +839,16 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    let again = "";
+    const retake = (words: string) => {
+      if (words === GO_ON) return; // pressed, so no box has it
+      again = words;
+      this.retaken?.(id, words);
+    };
+    if (followUp === AGAIN && this.#unanswered.has(id)) {
+      followUp = this.#unanswered.get(id);
+      if (typeof followUp === "string") retake(followUp);
+    }
     this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped = false;
@@ -855,10 +868,11 @@ export class TaskList {
       if (this.#bound !== sessionId) await this.#load(sessionId);
       if (this.#stopped) return;
       if (followUp === AGAIN) {
-        // The first is the task's own text, which may have been edited since.
+        // After a restart the conversation says what was sent last. The first
+        // is the task's own text, which may have been edited since.
         // One with no words was a press, to look or hand back.
         const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
-        if (turns.length > 1) text = turns.at(-1)!.question || GO_ON;
+        if (turns.length > 1) retake((text = turns.at(-1)!.question || GO_ON));
       }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
@@ -889,7 +903,9 @@ export class TaskList {
     const unseen = answered && !more;
     this.#words = null;
     this.#set({ running: null, asking: null, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-    return prompted ? ran : null;
+    const sent = prompted ? ran : null;
+    if (again && !sent) this.returned?.(id, again, true);
+    return sent;
   }
 
   async #newSession(id: string): Promise<string> {
