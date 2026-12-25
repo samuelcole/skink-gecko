@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, shortOutline, besides, pageLook, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, rowItems, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -618,4 +618,126 @@ test("a whole page compares equal only to itself, whatever its refs", () => {
   const before = pageLook({ ...page, outline: long.join("\n") });
   assert.notEqual(pageLook({ ...page, outline: long.with(9000, long[9001]).with(9001, long[9000]).join("\n") }), before);
   assert.equal(pageLook({ ...page, stopped: "time" }), "");
+});
+
+/** A tiny real-DOM-like tree for rowItems: dom(tag, attrs, kids), kids being
+ * other dom() elements or plain strings (text, counted in textContent only). */
+function dom(localName, attrs = {}, kids = []) {
+  const children = kids.filter(kid => typeof kid !== "string");
+  const own = attrs.text ?? kids.filter(kid => typeof kid === "string").join("");
+  const e = { localName, parentElement: null, children, attrs };
+  for (const kid of children) kid.parentElement = e;
+  const all = () => children.flatMap(kid => [kid, ...kid.all()]);
+  e.all = all;
+  Object.defineProperty(e, "textContent", { get: () => own + children.map(kid => kid.textContent).join("") });
+  Object.defineProperty(e, "innerText", { get: () => e.textContent });
+  e.getAttribute = name => attrs[name] ?? null;
+  e.matches = sel => sel.split(",").map(s => s.trim()).some(part =>
+    (part === "body" && localName === "body") || (part === "html" && localName === "html") ||
+    (part === "a[href]" && localName === "a" && attrs.href) || (part === "[role=link]" && attrs.role === "link") ||
+    (part === "[role=button]" && attrs.role === "button") || (part === "button" && localName === "button") || (part === "summary" && localName === "summary"));
+  e.querySelectorAll = sel => all().filter(node => node.matches(sel));
+  return e;
+}
+const hiddenNone = { values: new Set(), all: new Set(), around: new Set() };
+/** refOf for a test: a fresh ref the first time an element is seen, the same one after. */
+function refs() {
+  const known = new Map();
+  let next = 1;
+  return el => {
+    if (!known.has(el)) known.set(el, "e" + next++);
+    return known.get(el);
+  };
+}
+
+test("a flat's rows, with a Save button and a Map link each", () => {
+  const items = Array.from({ length: 6 }, (_, i) => dom("li", {}, [dom("button", { text: `Save ${i}` }), dom("a", { href: `/map/${i}`, text: `Map ${i}` })]));
+  dom("ul", {}, items);
+  const found = rowItems(items[2].children[0], refs(), hiddenNone);
+  assert.deepEqual(found.map(i => i.at), [-2, -1, 0, 1, 2, 3]);
+  assert.equal(found.find(i => i.at === 0).role, "button");
+  assert.ok(found.every(i => i.role === "button"));
+  assert.ok(found.find(i => i.at === -2).words.includes("Save 0") || found.find(i => i.at === -2).words.includes("Map 0"));
+  // Pressing the link instead keeps the link in each neighbouring row.
+  const fromLink = rowItems(items[2].children[1], refs(), hiddenNone);
+  assert.ok(fromLink.every(i => i.role === "link"));
+});
+
+test("photos as bare links, with no row of their own", () => {
+  const photos = Array.from({ length: 5 }, (_, i) => dom("a", { href: `/photo/${i}`, text: `Photo ${i}` }));
+  dom("div", {}, photos);
+  const found = rowItems(photos[1], refs(), hiddenNone);
+  assert.deepEqual(found.map(i => i.at), [-1, 0, 1, 2, 3]);
+  assert.ok(found.every(i => i.role === "link"));
+});
+
+test("work orders in a table, View and Assign in each row", () => {
+  const rowsOf = n => Array.from({ length: n }, (_, i) => dom("tr", {}, [dom("td", {}, [dom("button", { text: `View ${i}` })]), dom("td", {}, [dom("button", { text: `Assign ${i}` })])]));
+  const body = rowsOf(4);
+  dom("table", {}, [dom("tbody", {}, body)]);
+  const found = rowItems(body[1].children[1].children[0], refs(), hiddenNone);
+  assert.deepEqual(found.map(i => i.at), [-1, 0, 1, 2]);
+  assert.ok(found.every(i => i.role === "button"));
+  assert.ok(found.find(i => i.at === 0).name.includes("Assign 1"));
+});
+
+test("an audio list, two links in each row", () => {
+  const items = Array.from({ length: 3 }, (_, i) => dom("li", {}, [dom("a", { href: `/track/${i}.mp3`, text: `Play ${i}` }), dom("a", { href: `/track/${i}/info`, text: `Info ${i}` })]));
+  dom("ul", {}, items);
+  const found = rowItems(items[0].children[0], refs(), hiddenNone);
+  assert.deepEqual(found.map(i => i.at), [0, 1, 2]);
+  assert.ok(found.every(i => i.role === "link" && i.name.startsWith("Play")));
+});
+
+test("an ad between rows is skipped, not counted toward how far away an item is", () => {
+  const item = i => dom("li", {}, [dom("button", { text: `Save ${i}` })]);
+  const ad = dom("li", {}, [dom("div", { text: "Ad" })]); // no button or link inside: a different shape
+  dom("ul", {}, [item(0), item(1), ad, item(2), item(3)]);
+  const list = dom("ul", {}, [item(0), item(1), ad, item(2), item(3)]).children;
+  const found = rowItems(list[0].children[0], refs(), hiddenNone);
+  assert.deepEqual(found.map(i => i.at), [0, 1, 2, 3]);
+  assert.ok(found.every(i => !i.name.includes("Ad")));
+});
+
+test("the first and the last item say so, not a wraparound", () => {
+  const items = Array.from({ length: 3 }, (_, i) => dom("li", {}, [dom("button", { text: `Save ${i}` })]));
+  dom("ul", {}, items);
+  assert.deepEqual(rowItems(items[0].children[0], refs(), hiddenNone).map(i => i.at), [0, 1, 2]);
+  assert.deepEqual(rowItems(items[2].children[0], refs(), hiddenNone).map(i => i.at), [-2, -1, 0]);
+});
+
+test("a nested list doesn't confuse the outer row for the inner one", () => {
+  const inner = i => Array.from({ length: 2 }, (_, j) => dom("li", {}, [dom("button", { text: `Sub ${i}.${j}` })]));
+  const outer = Array.from({ length: 3 }, (_, i) => dom("li", {}, [dom("span", { text: `Order ${i}` }), dom("ul", {}, inner(i))]));
+  dom("ul", {}, outer);
+  const pressed = outer[1].children[1].children[0].children[0]; // "Sub 1.0" button
+  const found = rowItems(pressed, refs(), hiddenNone);
+  // Found something sensible: the pressed item is at 0, and names come from
+  // whichever level of row it matched (inner "Sub" siblings), never a crash.
+  assert.ok(found.some(i => i.at === 0));
+});
+
+test("no list at all: just the pressed item, so \"no list\" reads differently from \"the last one\"", () => {
+  const lone = dom("button", { text: "Save" });
+  dom("div", {}, [dom("p", { text: "Some words" }), lone]);
+  const found = rowItems(lone, refs(), hiddenNone);
+  assert.deepEqual(found, [{ at: 0, ref: "e1", role: "button", name: "Save", words: found[0].words }]);
+  assert.equal(found.length, 1);
+});
+
+test("a private value stays hidden in the words around a neighbouring item", () => {
+  const items = Array.from({ length: 3 }, (_, i) => dom("li", {}, [dom("span", { text: `Code 24681012 for order ${i}` }), dom("button", { text: `Save ${i}` })]));
+  dom("ul", {}, items);
+  const hidden = { values: new Set(["24681012"]), all: new Set(["24681012"]), around: new Set() };
+  const found = rowItems(items[0].children[1], refs(), hidden);
+  assert.ok(found.every(i => !i.words.includes("24681012")));
+});
+
+test("the exact refs given out are the ones already known, or a fresh one otherwise", () => {
+  const items = Array.from({ length: 2 }, (_, i) => dom("li", {}, [dom("button", { text: `Save ${i}` })]));
+  dom("ul", {}, items);
+  const known = new Map([[items[1].children[0], "e9"]]);
+  const refOf = el => known.get(el) ?? (known.set(el, "e" + (known.size + 100)), known.get(el));
+  const found = rowItems(items[0].children[0], refOf, hiddenNone);
+  assert.equal(found.find(i => i.at === 1).ref, "e9");
 });

@@ -402,6 +402,62 @@ export function wordsOf(row, el, hidden) {
 const MAX_ROW_CHARS = 3000;
 const MAX_ROW_BUTTONS = 30;
 
+// link or button, for telling one row's shape from another's; nothing finer.
+const linkOrButton = el => el.matches("a[href],[role=link]") ? "link" : "button";
+
+// `el` itself, if it's one of the pressable things, and what's pressable inside it.
+const controlsIn = el => el.matches(PRESSED) ? [el, ...el.querySelectorAll(PRESSED)] : [...el.querySelectorAll(PRESSED)];
+const shapeOf = el => controlsIn(el).map(linkOrButton).join(",");
+
+/** The largest ancestor of `el` (`el` itself counts) that has a sibling of the
+ * same tag whose pressable things (link or button) are in the same order: a
+ * row, card, line item, table row, or a list of bare links with no row of
+ * their own. `null` if `el` isn't part of such a list. */
+function rowShape(el) {
+  let row = null, list = null;
+  for (let candidate = el; candidate && !candidate.matches("body,html"); candidate = candidate.parentElement) {
+    if (candidate.textContent.length > MAX_ROW_CHARS) break;
+    const mine = controlsIn(candidate);
+    if (mine.length > MAX_ROW_BUTTONS) break;
+    const parent = candidate.parentElement;
+    if (!parent || !mine.length) continue;
+    const shape = mine.map(linkOrButton).join(",");
+    const alike = [...parent.children].filter(sibling => sibling !== candidate && sibling.localName === candidate.localName && shapeOf(sibling) === shape);
+    if (!alike.length) continue;
+    row = candidate;
+    list = [...parent.children].filter(sibling => sibling === candidate || alike.includes(sibling));
+  }
+  return row && { row, list };
+}
+
+/**
+ * What's around the item `el` was pressed in, for the agent to find the next
+ * (or previous) one after a press that opened a page: `[{at, ref, role, name,
+ * words}]`, `at` 0 being the item itself, up to 2 before it and 4 after, in
+ * page order. `refOf(element)` gives the ref an item is already known by, or
+ * assigns a new one (so every ref here is one ActTargets/ActStep accept).
+ * Just the pressed item, alone, if it isn't part of any such list: that tells
+ * "no list" apart from "the last one" (a list, with nothing after it).
+ */
+export function rowItems(el, refOf, hidden) {
+  const item = (at, control, row) => ({ at, ref: refOf(control), role: linkOrButton(control),
+    name: cut(clean(control.getAttribute("aria-label") || control.innerText || ""), 200), words: wordsOf(row, control, hidden) });
+  const shape = rowShape(el);
+  if (!shape) return [item(0, el, el.parentElement)];
+  const { row, list } = shape;
+  const place = controlsIn(row).indexOf(el);
+  const index = list.indexOf(row);
+  const found = [];
+  for (let at = -2; at <= 4; at++) {
+    const other = list[index + at];
+    if (!other) continue;
+    const controls = controlsIn(other);
+    const control = controls[place] ?? controls[0];
+    if (control) found.push(item(at, control, other));
+  }
+  return found;
+}
+
 /**
  * For things to use that share a role and a name, or have none, the words that
  * tell each from the others: {ref: words}. None for one whose row has a heading
