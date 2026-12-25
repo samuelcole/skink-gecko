@@ -33,6 +33,10 @@ const front = new Map();
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
 const coming = new Map();
+// The page a detour left behind, kept alive and off screen so going back to
+// a list never discards it (SKK-654's "like tabs", not the back button). Not
+// yet read by anything: backToList in SkinkUIHost.sys.mjs still uses goTo().
+const background = new Map();
 // The task the UI is changing to (null for none), until view() catches up.
 let opening;
 const closedPanes = new WeakMap(); // the pane each closed page was in
@@ -498,6 +502,24 @@ const host = {
     show(b);
     window.focus();
     return b;
+  },
+  // Opens a fresh page for the task without disturbing the one in front: it
+  // stays alive, off screen, as the task's one background page, until
+  // handBack() or another detour() replaces it. Nothing calls this yet.
+  detour(task) {
+    background.set(task, front.get(task) ?? null);
+    const b = create({ task });
+    show(b);
+    return b;
+  },
+  // Brings the task's backgrounded page back to front, if it's still there.
+  // Nothing calls this yet.
+  handBack(task) {
+    const left = background.get(task);
+    background.delete(task);
+    if (!left?.isConnected) return null;
+    show(left);
+    return left;
   },
   // Keeps where a page goes to itself, while it isn't known whether there is
   // anything there. The function it returns ends that: with true the page on
