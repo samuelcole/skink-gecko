@@ -324,13 +324,19 @@ export class SkinkPageChild extends JSWindowActorChild {
         if (result?.ok && el) this.#lastPressed = new WeakRef(el);
         return result;
       }
-      // What's around the thing this document's own last successful step
-      // pressed, for the agent to go on from (webpane_snapshot's back flag):
-      // null if nothing was pressed here, or it's gone.
+      // The items around what was pressed here last. `data` is what was kept of
+      // a press, to find it again if the page was loaded anew. Null if it's gone.
       case "Skink:AroundPressed": {
-        const el = this.#lastPressed?.deref();
+        const { PRESSED, matchPressed, privateFields, rowItems } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+        let el = this.#lastPressed?.deref();
+        if (!el?.isConnected && data) {
+          const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+          const all = [...doc.querySelectorAll(PRESSED)].filter(one => !data.goes || one.href === data.goes).slice(0, 500);
+          const found = await this.#withAccessibility(() => targets(doc, all));
+          el = all[matchPressed(found.targets.map(one => one ?? {}), data)];
+          if (el) this.#lastPressed = new WeakRef(el);
+        }
         if (!el?.isConnected) return null;
-        const { privateFields, rowItems } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
         const hidden = privateFields(doc);
         const refOf = target => {
           for (const [ref, had] of this.#outlined) if (had === target) return ref;

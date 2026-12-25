@@ -712,9 +712,8 @@ test("a nested list doesn't confuse the outer row for the inner one", () => {
   dom("ul", {}, outer);
   const pressed = outer[1].children[1].children[0].children[0]; // "Sub 1.0" button
   const found = rowItems(pressed, refs(), hiddenNone);
-  // Found something sensible: the pressed item is at 0, and names come from
-  // whichever level of row it matched (inner "Sub" siblings), never a crash.
-  assert.ok(found.some(i => i.at === 0));
+  assert.equal(found.find(i => i.at === 0).name, "Sub 1.0");
+  assert.equal(found.length > 1, true);
 });
 
 test("no list at all: just the pressed item, so \"no list\" reads differently from \"the last one\"", () => {
@@ -773,4 +772,30 @@ test("nothing fits, or more than one does, never a guess", () => {
   const tie = { role: "button", name: "Save", under: "Cart", goes: "", alike: 2, nth: 1, near: "" };
   assert.equal(matchPressed([tie, { ...tie }], tie), -1);
   assert.equal(matchPressed([{ role: "button" }], undefined), -1);
+});
+
+test("the next photo in a grid is the one beside it, not the one below", () => {
+  const cell = i => dom("div", {}, [dom("a", { href: `/photo/${i}`, text: `Photo ${i}` })]);
+  const lines = [0, 3, 6].map(from => dom("div", {}, [cell(from), cell(from + 1), cell(from + 2)]));
+  dom("section", {}, lines);
+  const found = rowItems(lines[1].children[0].children[0], refs(), hiddenNone);
+  assert.equal(found.find(i => i.at === 1).name, "Photo 4");
+});
+
+test("two links in a row to one thing are one item: next is the row below", () => {
+  const line = i => dom("tr", {}, [dom("td", {}, [dom("a", { href: `/files/${i}.wav`, text: "Play" })]), dom("td", {}, [dom("a", { href: `/files/${i}.wav`, text: `Tale ${i}` })]), dom("td", {}, [dom("a", { href: "/people/finch", text: "Orla Finch" })])]);
+  const lines = [0, 1, 2].map(line);
+  dom("table", {}, [dom("tbody", {}, lines)]);
+  const next = place => rowItems(lines[0].children[place].children[0], refs(), hiddenNone).find(i => i.at === 1).name;
+  assert.equal(next(0), "Play");
+  assert.equal(next(1), "Tale 1");
+  assert.match(rowItems(lines[0].children[0].children[0], refs(), hiddenNone).find(i => i.at === 1).words, /Tale 1/);
+});
+
+test("in a list with groups, next is the next one in the group", () => {
+  const order = (g, i) => dom("li", {}, [dom("span", { text: `Order ${g}.${i}` }), dom("button", { text: "View" })]);
+  const groups = [0, 1, 2].map(g => dom("section", {}, [dom("ul", {}, [order(g, 0), order(g, 1), order(g, 2)])]));
+  dom("div", {}, groups);
+  const found = rowItems(groups[1].children[0].children[0].children[1], refs(), hiddenNone);
+  assert.match(found.find(i => i.at === 1).words, /Order 1\.1/);
 });

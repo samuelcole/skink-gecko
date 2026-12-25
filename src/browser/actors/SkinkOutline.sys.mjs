@@ -436,25 +436,36 @@ const linkOrButton = el => el.matches("a[href],[role=link]") ? "link" : "button"
 const controlsIn = el => el.matches(PRESSED) ? [el, ...el.querySelectorAll(PRESSED)] : [...el.querySelectorAll(PRESSED)];
 const shapeOf = el => controlsIn(el).map(linkOrButton).join(",");
 
-/** The largest ancestor of `el` (`el` itself counts) that has a sibling of the
- * same tag whose pressable things (link or button) are in the same order: a
- * row, card, line item, table row, or a list of bare links with no row of
- * their own. `null` if `el` isn't part of such a list. */
+// Where a link leads without its last part, and a button's words: alike for the
+// photos in one line of a grid, but not for a title beside its author.
+const kindOf = control => control.matches("a[href]")
+  ? control.getAttribute("href").replace(/[?#].*$/s, "").replace(/[^/]*\/?$/, "")
+  : clean(control.getAttribute("aria-label") || control.innerText || "");
+
+/**
+ * The item `el` belongs to, and all the items of its list: an ancestor (or `el`
+ * itself) with siblings of the same tag and the same links and buttons in the
+ * same order. Often several fit, such as a cell, its row and a group of rows.
+ * It's the smallest whose siblings hold the same kind of thing but another
+ * one, or else the largest: two cells of one row can both lead to one item.
+ * `null` if `el` isn't in a list.
+ */
 function rowShape(el) {
-  let row = null, list = null;
-  for (let candidate = el; candidate && !candidate.matches("body,html"); candidate = candidate.parentElement) {
-    if (candidate.textContent.length > MAX_ROW_CHARS) break;
-    const mine = controlsIn(candidate);
+  let largest = null;
+  for (let row = el; row && !row.matches("body,html"); row = row.parentElement) {
+    if (row.textContent.length > MAX_ROW_CHARS) break;
+    const mine = controlsIn(row);
     if (mine.length > MAX_ROW_BUTTONS) break;
-    const parent = candidate.parentElement;
-    if (!parent || !mine.length) continue;
+    if (!row.parentElement || !mine.length) continue;
     const shape = mine.map(linkOrButton).join(",");
-    const alike = [...parent.children].filter(sibling => sibling !== candidate && sibling.localName === candidate.localName && shapeOf(sibling) === shape);
-    if (!alike.length) continue;
-    row = candidate;
-    list = [...parent.children].filter(sibling => sibling === candidate || alike.includes(sibling));
+    const list = [...row.parentElement.children].filter(other => other === row || other.localName === row.localName && shapeOf(other) === shape);
+    if (list.length < 2) continue;
+    largest = { row, list };
+    const place = mine.indexOf(el), goes = el.getAttribute("href");
+    const others = list.filter(other => other !== row).map(other => controlsIn(other)[place]).filter(Boolean);
+    if (others.length && others.every(other => kindOf(other) === kindOf(el) && !(goes && other.getAttribute("href") === goes))) break;
   }
-  return row && { row, list };
+  return largest;
 }
 
 /**

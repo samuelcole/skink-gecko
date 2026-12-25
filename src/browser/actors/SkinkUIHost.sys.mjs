@@ -45,7 +45,7 @@ import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMov
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { pressFacts, pressOpened, questionMeta, withoutAddressParts } from "resource:///actors/SkinkAct.sys.mjs";
+import { backTo, pressFacts, pressOpened, questionMeta, withoutAddressParts } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, pageLook, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -533,19 +533,19 @@ export function connect(window) {
     }
   }
 
-  // Notices the page a press opened, once: the first new history entry while
-  // the press is still within PRESS_SETTLES_MS of it. A later one is the
-  // person's own navigation, so it's never credited to the press.
+  // Notices the page a press opened: the first new history entry within
+  // PRESS_SETTLES_MS of it. A later one is the person's own doing. It's kept
+  // apart from the press, since pressing something on that page, such as Pause,
+  // mustn't lose the list it was opened from.
   function settleLastPress(pane) {
     const press = pane.lastPress;
-    if (!press || press.toId !== undefined) return;
+    if (!press) return;
     const history = pane.browser?.browsingContext?.sessionHistory;
     const id = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
-    if (id === undefined || id === press.fromId) {
-      if (Date.now() > press.at + PRESS_SETTLES_MS) press.toId = null; // settled: this press opened nothing
-      return;
-    }
-    press.toId = Date.now() <= press.at + PRESS_SETTLES_MS ? id : null;
+    const late = Date.now() > press.at + PRESS_SETTLES_MS;
+    if (!late && (id === undefined || id === press.fromId)) return;
+    if (!late) pane.opened = { ...press, toId: id };
+    pane.lastPress = null;
   }
 
   function createPane(task) {
@@ -709,9 +709,13 @@ export function connect(window) {
       }
       return;
     }
-    // Waits for it: a page opened meanwhile would leave this one in the history,
-    // and the next failure would come back to it.
-    const { URI: from } = history.getEntryAtIndex(index);
+    await goTo(browser, index);
+  }
+
+  // Waits for it: a page opened meanwhile would leave this one in the history,
+  // and the next failure would come back to it.
+  async function goTo(browser, index) {
+    const { URI: from } = browser.browsingContext.sessionHistory.getEntryAtIndex(index);
     SkinkAgent.localAddresses.opening(browser, from.spec, SkinkAgent.localAddresses.wasShown(browser, from));
     browser.gotoIndex(index);
     await SkinkAgent._loaded(browser);
@@ -808,6 +812,51 @@ export function connect(window) {
     return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...beside(pane.browser, whole ? pageLook(read) : "") };
   }
 
+  // For the agent itself, once the person asks for another item: the list an
+  // item was pressed in, with the items around that one. It goes back only if
+  // the list isn't on this page. `reason` says why there's none:
+  // moved: the person went on to another page, or nothing was opened from a list
+  // form: the list came from a form, which would be sent again
+  // unconfirmed: the list didn't come back in time
+  // gone: the item isn't in the list any more
+  // nolist: what was pressed isn't one of several alike
+  async function backToList(session, args, signal, online) {
+    const pane = panes.get(session);
+    await arrived(pane, signal);
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    const browser = pane?.browser;
+    const none = reason => ({ text: "The list isn't there to go on from.", isError: true, structuredContent: { reason } });
+    const around = facts => {
+      const shown = webDocument(browser);
+      return shown && askPage(shown.global, "Skink:AroundPressed", facts, signal);
+    };
+    let facts = null;
+    if (!((await around(null))?.length > 1)) {
+      const history = browser?.browsingContext?.sessionHistory;
+      const { index, reason } = backTo(pane?.opened, history);
+      if (reason) return none(reason);
+      const busy = inUse(session);
+      if (busy) return busy;
+      takePage(session);
+      const { fromId } = pane.opened;
+      facts = pane.opened.facts;
+      pane.outline = pane.lastPress = pane.pressed = null;
+      await Promise.race([goTo(browser, index), new Promise(resolve => {
+        setTimeout(resolve, PRESS_SETTLES_MS);
+        signal.addEventListener("abort", resolve, { once: true });
+      })]);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (!webDocument(browser) || history.getEntryAtIndex(history.index)?.ID !== fromId) return none("unconfirmed");
+    }
+    // First, since it numbers the refs anew.
+    const look = await outlinePage(session, args, signal, online);
+    if (look.isError) return look;
+    const items = await around(facts);
+    if (signal.aborted) return { text: "Stopped", isError: true };
+    if (!items) return none("gone");
+    return items.length > 1 ? { ...look, structuredContent: { ...look.structuredContent, items } } : none("nolist");
+  }
+
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
 
   // Only looks: the agent asks before it decides anything, and again before each step.
@@ -848,12 +897,16 @@ export function connect(window) {
     const fromTitle = pageTitle(pane.browser), fromUri = shown.uri;
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
     pane.pressed = { at: Date.now(), loading };
+    // A page that opens at once can take the answer with it.
+    if (done ? done.ok === true : !signal.aborted) {
+      pane.lastPress = { at: Date.now(), fromId, title: fromTitle, uri: fromUri, facts: pressFacts(expect) };
+      settleLastPress(pane); // it may have come already
+    }
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
-    if (done.ok === true) pane.lastPress = { at: Date.now(), fromId, title: fromTitle, uri: fromUri, facts: pressFacts(expect) };
     return result(done.ok === true, done.reason);
   }
 
@@ -1158,8 +1211,7 @@ export function connect(window) {
       const { documentURI: uri, documentTitle } = shown.global;
       const oneLine = text => text.replace(/\s+/g, " ");
       const title = oneLine(withoutAddressParts(documentTitle, uri)).trim().slice(0, 200);
-      const press = pane.lastPress;
-      const opened = press && pressOpened(press, browser.browsingContext?.sessionHistory) ? press : null;
+      const opened = pressOpened(pane.opened, browser.browsingContext?.sessionHistory) ? pane.opened : null;
       const media = /^(audio|video)\//.test(browser.documentContentType || "") ? browser.documentContentType.split("/")[0] : undefined;
       return {
         host: uri.displayHostPort, path: uri.filePath, title,
@@ -1219,6 +1271,7 @@ export function connect(window) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
     if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
+    if (binding?.kind === "snapshot" && meta?.back === true) return backToList(session, asObject(args), signal, meta.online === true);
     if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, meta?.online === true, meta?.peek === true);
     if (binding?.kind === "targets") return describeTargets(session, asObject(args), signal);
     if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
