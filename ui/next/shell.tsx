@@ -609,6 +609,7 @@ function Composer({
   onStop,
   place,
   onHandBack,
+  onLook,
   draft,
   setDraft,
   onSend,
@@ -657,6 +658,7 @@ function Composer({
   place?: LinePlace;
   /** Given while the page can be handed back to Skink. */
   onHandBack?: () => void;
+  onLook?: () => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   /** Anything but true puts the text back, for another try. */
@@ -936,6 +938,7 @@ function Composer({
             testId={`${testId}-send`}
             onStop={onStop}
             onHandBack={onHandBack}
+            onLook={onLook}
             onGone={() => (away ? document.querySelector<HTMLElement>("[data-testid=bar]") : inputRef.current)?.focus()}
           />
         </div>
@@ -1519,6 +1522,8 @@ function Conversation({
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   // An offer to hand the page back takes up the same question.
   const canGoOn = !canHandBack && !busy && item.state !== "archived" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
+  // With nothing to go on with, a press has it look at the page on show.
+  const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
@@ -1551,6 +1556,12 @@ function Conversation({
     // This button goes.
     sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     void list.run(id, "Go on");
+  };
+  const look = () => {
+    // The answer is all there is to see.
+    if (bar) setUp(true);
+    else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.look(id);
   };
   useEffect(() => {
     // The button that had the keyboard went when Skink asked, or nothing had
@@ -1699,6 +1710,7 @@ function Conversation({
         place={place}
         onStop={() => list.stop(id)}
         onHandBack={canHandBack ? handBack : undefined}
+        onLook={canLook ? look : undefined}
         draft={draft}
         setDraft={setDraft}
         onSend={text => {
