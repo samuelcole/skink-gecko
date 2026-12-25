@@ -1251,6 +1251,8 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            // Their memories are there, but the service can't read them.
+            memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
           }
           if (parsed.method === undefined) {
@@ -1726,6 +1728,7 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  let memoryUnreadable = false; // why it doesn't
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -1968,7 +1971,7 @@ export function connect(window) {
   // The local model comes first: the two never download at the same time.
   async function memoryState() {
     if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
-    if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: "start" } };
+    if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
     // This agent started without memory, because the file couldn't be written
     // or the service didn't start. The shell starts another once nothing is running.
