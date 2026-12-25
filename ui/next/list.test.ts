@@ -755,7 +755,8 @@ test("a reply that's tried again leaves its box at once, and comes back if it's 
 });
 
 test("trying again after a restart sends the conversation's last message", async () => {
-  const restarted = async (asked: string[], opened = true) => {
+  const restarted = async (words: string[], opened = true, typed = true) => {
+    const asked = words.map(text => (typed ? { typed: text } : text));
     const { list, sent, prompts, finish, history } = fakeAgent([{ text: "first, edited", sessionId: "s9", status: "failed" }]);
     await list.start();
     history.push(...asked);
@@ -766,13 +767,15 @@ test("trying again after a restart sends the conversation's last message", async
     await settle();
     finish("an answer");
     await again;
-    assert.deepEqual(out, asked.slice(-1), "it leaves the box");
-    assert.notEqual(sent.find(m => m.method === "session/prompt")!.params.typed, true, "it isn't known who typed it");
+    // With nothing to say who typed it, what's in the box stays.
+    assert.deepEqual(out, typed ? words.slice(-1) : [], "it leaves the box");
+    assert.equal(sent.find(m => m.method === "session/prompt")!.params.typed, typed && !!words.length);
     return prompts();
   };
   // With one message, that's the task's own text, which may have changed.
   assert.deepEqual(await restarted([]), ["first, edited"]);
   assert.deepEqual(await restarted(["and then?"]), ["and then?"]);
+  assert.deepEqual(await restarted(["and then?"], true, false), ["and then?"]);
   assert.deepEqual(await restarted(["and then?", "and after that?"]), ["and after that?"]);
   // From its row, with the conversation not loaded yet.
   assert.deepEqual(await restarted(["and then?"], false), ["and then?"]);
@@ -1303,17 +1306,21 @@ test("trying again after a restart still knows what the person typed", async () 
 
 test("a suggestion's words never go in the box, where sending them would make them the person's", async () => {
   for (const opened of [true, false]) {
-    for (const [item, boxed] of [[{ text: "Skink's idea" }, []], [{ text: "Skink's idea", typed: true }, ["out", "in"]]] as const) {
+    // The task may have been edited since: what counts is who typed what was sent.
+    for (const [item, words, boxed] of [
+      [{ text: "Skink's idea" }, "Skink's idea", []], [{ text: "My bike is green." }, "Skink's idea", []], [{ text: "My bike is green.", typed: true }, "Skink's idea", []],
+      [{ text: "Read this" }, { typed: "Read this" }, ["out", "in"]], [{ text: "Skink's idea" }, { typed: "My cat is Tom." }, ["out", "in"]],
+    ] as const) {
       const { list, history, refused } = fakeAgent([{ sessionId: "s9", status: "failed", ...item }]);
       await list.start();
-      history.push("Skink's idea"); // tried a second time before the restart
+      history.push(words); // tried a second time before the restart
       if (opened) await list.show("i1");
       const seen: string[] = [];
       list.retaken = () => seen.push("out");
       list.returned = () => seen.push("in");
-      refused.set("Skink's idea", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+      refused.set(typeof words === "string" ? words : words.typed, { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
       await list.again("i1");
-      assert.deepEqual(seen, boxed, `${opened} ${JSON.stringify(item)}`);
+      assert.deepEqual(seen, boxed, `${opened} ${JSON.stringify([item, words])}`);
     }
   }
 });

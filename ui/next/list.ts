@@ -709,14 +709,6 @@ export class TaskList {
     return this.run(id, GO_ON);
   }
 
-  /** Whether words sent before belong in the reply box if they can't be sent
-   * now. What a button said doesn't, and neither does a task's own text that
-   * the person didn't type: sent from there, it would count as theirs. */
-  #replied(id: string, words: string): boolean {
-    const item = this.#item(id);
-    return words !== GO_ON && (words !== item?.text || item.typed === true);
-  }
-
   /** Runs what didn't work once more: the last thing sent, or the item's own
    * text if that's all there was. */
   async again(id: string): Promise<Sent> {
@@ -724,9 +716,11 @@ export class TaskList {
     const session = this.#item(id)?.sessionId;
     const failed = this.#unanswered.get(id);
     const turns = this.#stores.get(session ?? "")?.getSnapshot().turns ?? [];
-    const words = failed ?? (turns.length > 1 ? turns.at(-1)!.question : "");
+    // Only the person's own words: sent from the box, any others would count as theirs.
+    const last = turns.length > 1 ? turns.at(-1)! : undefined;
+    const words = failed ?? (last?.typed ? last.question : "");
     // Out of the box as it's pressed: it may have to wait for its turn.
-    const boxed = typeof words === "string" && this.#replied(id, words) ? words : "";
+    const boxed = typeof words === "string" && words !== GO_ON ? words : "";
     if (boxed) this.retaken?.(id, boxed);
     const sent = await this.run(id, session ? AGAIN : undefined);
     if (boxed && !sent) this.returned?.(id, boxed, true);
@@ -880,7 +874,7 @@ export class TaskList {
           text = last.question || GO_ON;
           typed = text !== GO_ON && last.typed === true;
         }
-        if (turns.length > 1 && !known && this.#replied(id, text)) this.retaken?.(id, (unopened = text));
+        if (turns.length > 1 && !known && typed) this.retaken?.(id, (unopened = text));
       }
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
