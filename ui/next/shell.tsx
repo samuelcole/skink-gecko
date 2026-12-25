@@ -90,7 +90,7 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
     async choose(place, onProgress, address, number) {
       const stop = wire.providers.onModelProgress(onProgress);
@@ -105,6 +105,7 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): Mo
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
     ready,
+    stayed,
   });
 }
 
@@ -161,9 +162,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued, next, modelWaiting } = list.getSnapshot();
+      const { running, queued, next, modelWaiting } = list.getSnapshot(), { asking, working } = choice.getSnapshot();
       // A reply to a task that waits for the model goes to the new one with it.
-      return running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
+      // Nor does it go in the middle of a change of AI, which what waits belongs to.
+      return asking || working !== null || running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {
@@ -197,9 +199,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setTries(0);
       setBoots(count => count + 1);
     }
-  }));
+  }, () => (listRef.current ?? closedRef.current)?.stayed()));
   useEffect(() => choice.subscribe(() => {
-    if (choice.getSnapshot().working) listRef.current?.settingUp();
+    const { working } = choice.getSnapshot();
+    if (working) listRef.current?.settingUp(working);
   }), [choice]);
   const [settings] = useState(() => new Settings({
     accounts: () => wire.page.accounts(),
@@ -270,6 +273,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);
         setMissing(model.reason === "model_missing");
+        const { working } = choice.getSnapshot();
+        if (working) list.settingUp(working);
         nameModel();
         // A download or sign-in that tasks asked for shows on them, so it
         // stops with the last of them.
