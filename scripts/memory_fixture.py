@@ -14,7 +14,7 @@ maps = {} if Path(__file__).with_name("maps").exists() else None
 MAP_TOOLS = ("map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete")
 # The person's own list (skink-memory's CONTRACT.md). Oldest first here; a
 # retired memory keeps its place, so a page can go on from it.
-LIST_TOOLS = ("memory_list", "memory_edit", "memory_forget", "memory_restore")
+LIST_TOOLS = ("memory_list", "memory_edit")
 
 
 def save():
@@ -36,16 +36,7 @@ def person_list(name, args, meta):
         rest, limit = found(newest[start:]), args.get("limit", 50)
         return {"memories": [view(m) for m in rest[:limit]], "total": len(found(newest)), "more": len(rest) > limit}
     memory = next((m for m in memories if m["id"] == args["id"]), None)
-    if name == "memory_restore":
-        back = memory if memory and not memory.get("replaced") and memory.pop("forgotten", False) else None
-        save()
-        return {"memory": back and view(back)}
     there = bool(memory) and shown(memory)
-    if name == "memory_forget":
-        if there:
-            memory.update(forgotten=True, reason=args.get("reason"))
-            save()
-        return {"forgotten": there}
     assert meta["skink/provenance"]["source"] == "user_turn" and 0 < len(args["content"]) <= 4000
     if not there:
         return {"memory": None}

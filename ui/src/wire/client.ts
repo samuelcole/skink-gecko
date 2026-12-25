@@ -510,8 +510,6 @@ export class SkinkWireClient {
     /** null while Skink's AI isn't running. */
     memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
     editMemory: (id: string, words: string): Promise<Memory | null> => this.request("settings.editMemory", id, words),
-    forgetMemory: (id: string, reason: string): Promise<boolean> => this.request("settings.forgetMemory", id, reason),
-    restoreMemory: (id: string): Promise<Memory | null> => this.request("settings.restoreMemory", id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),

@@ -4,8 +4,7 @@
 
 // The list of what Skink remembers, in Settings, with no DOM dependency
 // (memories.test.ts). Memories can hold a page's words: show them as text only.
-// Only words that aren't saved yet outlive the open list, so a forgotten memory
-// leaves no trace here.
+// Only words that aren't saved yet outlive the open list.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
 import type { Memory, MemoryPage } from "../src/wire/client.ts";
@@ -13,14 +12,11 @@ import type { Memory, MemoryPage } from "../src/wire/client.ts";
 export type { Memory, MemoryPage };
 
 export interface MemoriesHost {
-  /** null while Skink's AI, and its memory with it, isn't running. The others
-   * fail then. */
+  /** null while Skink's AI, and its memory with it, isn't running. An edit
+   * fails then. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
   /** The new memory, or null when the old one had changed or gone. */
   edit(id: string, words: string): Promise<Memory | null>;
-  /** Whether it was still there to forget. `reason` can be "". */
-  forget(id: string, reason: string): Promise<boolean>;
-  restore(id: string): Promise<Memory | null>;
 }
 
 export interface MemoryRow {
@@ -32,12 +28,8 @@ export interface MemoryRow {
   /** The memory changed or went elsewhere, so they can't be saved. */
   stale: boolean;
   editing: boolean;
-  /** Why it's being forgotten, while that's asked. */
-  reason: string | null;
-  /** Being saved, forgotten or brought back. */
+  /** Being saved. */
   busy: boolean;
-  /** Just forgotten, so it can still be undone. */
-  gone: boolean;
   note: string;
 }
 
@@ -57,7 +49,6 @@ export interface MemoriesState {
 
 /** skink-memory counts characters as Python does, not as JavaScript does. */
 export const MEMORY_LIMIT = 4000;
-export const REASON_LIMIT = 300;
 const characters = (text: string) => [...text].length;
 
 const CLOSED: Omit<MemoriesState, "count"> = { open: false, status: "reading", query: "", rows: [], more: false, adding: false, note: "" };
@@ -94,8 +85,6 @@ export class Memories {
   // Changes when the list is opened, closed or read again, so that a late page
   // isn't added to another list.
   #time = 0;
-  // Forgotten rows that what's looked for doesn't match, for Undo.
-  #hidden: MemoryRow[] = [];
   // Rows with words that weren't saved when the list closed.
   #unsaved: MemoryRow[] = [];
   #reading = false;
@@ -123,13 +112,11 @@ export class Memories {
   }
 
   #change(key: number, change: Partial<MemoryRow>): void {
-    const changed = (row: MemoryRow) => (row.key === key ? { ...row, ...change } : row);
-    this.#hidden = this.#hidden.map(changed);
-    this.#set({ rows: this.#state.rows.map(changed) });
+    this.#set({ rows: this.#state.rows.map(row => (row.key === key ? { ...row, ...change } : row)) });
   }
 
   #rows(memories: Memory[]): MemoryRow[] {
-    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, stale: false, editing: false, reason: null, busy: false, gone: false, note: "" }));
+    return memories.map(memory => ({ key: ++this.#keys, memory, draft: null, stale: false, editing: false, busy: false, note: "" }));
   }
 
   /** For the line on the settings page. The list itself isn't read again. */
@@ -144,13 +131,12 @@ export class Memories {
     void this.#read();
   }
 
-  /** Lets go of every row, and with it the way to undo. */
+  /** Lets go of every row, but not of words that aren't saved. */
   close(): void {
     if (!this.#state.open) return;
     this.#time++;
     this.#unsaved.push(...this.#state.rows.filter(row => row.editing && !row.stale && row.draft !== null && row.draft !== row.memory.content));
     this.#last = null;
-    this.#hidden = [];
     this.#set(CLOSED);
     void this.recount();
   }
@@ -198,20 +184,14 @@ export class Memories {
     }
   }
 
-  /** Rows that another reading mustn't take away: those with words that aren't
-   * saved, and those that can be undone. */
+  /** Rows that another reading mustn't take away: their words aren't saved. */
   #kept(): MemoryRow[] {
-    return this.#state.rows.filter(row => row.editing || row.reason !== null || row.busy || row.gone);
+    return this.#state.rows.filter(row => row.editing || row.busy);
   }
 
-  /** What the service gave, with the kept rows where they belong. A forgotten
-   * one shows only where its words are looked for, as before. */
+  /** What the service gave, with the kept rows where they belong. */
   #merge(memories: Memory[], unsaved: MemoryRow[]): MemoryRow[] {
-    const wanted = this.#state.query.trim().toLowerCase();
-    this.#hidden.push(...this.#kept().filter(row => row.gone));
-    const gone = this.#hidden.filter(row => row.memory.content.toLowerCase().includes(wanted));
-    this.#hidden = this.#hidden.filter(row => !gone.includes(row));
-    const kept = [...this.#kept().filter(row => !row.gone), ...unsaved, ...gone];
+    const kept = [...this.#kept(), ...unsaved];
     const rows = this.#rows(memories).map(row => kept.find(one => one.memory.id === row.memory.id) ?? row);
     for (const row of kept.filter(one => !rows.includes(one))) {
       const at = rows.findIndex(one => (one.memory.provenance?.at ?? "") <= (row.memory.provenance?.at ?? ""));
@@ -267,69 +247,31 @@ export class Memories {
   /** The row says the new words at once: an AI may look for passwords in them
    * before the answer comes. */
   async save(key: number, text: string): Promise<void> {
-    const row = this.#idle(key);
+    const row = this.#state.rows.find(one => one.key === key && !one.busy);
     const words = text.trim();
     if (!row) return;
     if (!words || words === row.memory.content) return this.edit(key, false);
     if (characters(words) > MEMORY_LIMIT) return this.#change(key, { draft: words, note: `That’s too long. ${MEMORY_LIMIT.toLocaleString()} characters is the most.` });
-    this.#change(key, { busy: true, editing: false, note: "", draft: words });
-    await this.#act(key, () => this.#host.edit(row.memory.id, words),
-      memory => memory && { memory, draft: null },
-      { editing: true, note: "Skink couldn’t save this. Try again." });
-  }
-
-  /** Asks why, first. null lets it be. */
-  why(key: number, reason: string | null = ""): void {
-    this.#change(key, { reason, note: "" });
-  }
-
-  /** The reason goes with the row's question: nothing here keeps it. */
-  async forget(key: number, reason = ""): Promise<void> {
-    const row = this.#idle(key);
-    if (!row) return;
-    this.#change(key, { busy: true, reason: null, note: "" });
-    await this.#act(key, () => this.#host.forget(row.memory.id, reason.trim()), forgotten => forgotten && { gone: true },
-      { reason, note: "Skink couldn’t forget this. Try again." });
-  }
-
-  async undo(key: number): Promise<void> {
-    const row = this.#idle(key);
-    if (!row?.gone) return;
-    this.#change(key, { busy: true, note: "" });
-    await this.#act(key, () => this.#host.restore(row.memory.id), memory => memory && { memory, gone: false }, { note: "Skink couldn’t bring this back. Try again." });
-  }
-
-  #idle(key: number): MemoryRow | undefined {
-    return this.#state.rows.find(row => row.key === key && !row.busy);
-  }
-
-  async #act<T>(key: number, ask: () => Promise<T>, done: (answer: T) => Partial<MemoryRow> | null | false, failed: Partial<MemoryRow>): Promise<void> {
-    const asked = this.#state.rows.find(row => row.key === key)!;
-    let change: Partial<MemoryRow> | null | false;
-    try {
-      change = done(await ask());
-    } catch {
-      change = failed;
-    }
-    const all = [...this.#state.rows, ...this.#hidden];
-    if (!all.some(row => row.key === key)) {
+    const saving = { ...row, busy: true, editing: false, note: "", draft: words };
+    const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
+    this.#change(key, saving);
+    // undefined when it failed, null when the old one had changed or gone.
+    const memory = await this.#host.edit(row.memory.id, words).catch(() => undefined);
+    if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
-      if (change !== failed || asked.draft === null) return;
-      this.#unsaved.push({ ...asked, ...failed, busy: false });
+      if (memory !== undefined) return;
+      this.#unsaved.push({ ...saving, ...failed });
       if (this.#state.open) await this.#read();
       return;
     }
-    if (change) {
+    if (memory === undefined) return this.#change(key, failed);
+    if (memory) {
       // A reading during the save may have found the new words already.
-      const id = change.memory?.id;
-      if (id) this.#set({ rows: this.#state.rows.filter(row => row.key === key || row.memory.id !== id) });
-      return this.#change(key, { ...change, busy: false });
+      this.#set({ rows: this.#state.rows.filter(one => one.key === key || one.memory.id !== memory.id) });
+      return this.#change(key, { memory, draft: null, busy: false });
     }
-    // It had changed or gone meanwhile, as when it was forgotten in a task.
-    if (asked.draft !== null) this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
-    else {
-      this.#set({ rows: this.#state.rows.filter(row => row.key !== key), note: "That one had changed, so Skink read the list again." });
-    }
+    // As when it was forgotten in a task.
+    this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
     await this.#read();
   }
 }

@@ -73,7 +73,7 @@ function memoryDownload() {
 const MEMORY_START = "skink-memory-start";
 // The person's own list, in Settings. An edit can wait for an AI that looks for
 // passwords in it, as long as a message being saved can.
-const MEMORY_LIST = ["memory_list", "memory_edit", "memory_forget", "memory_restore"];
+const MEMORY_LIST = ["memory_list", "memory_edit"];
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -2184,15 +2184,6 @@ export function connect(window) {
         const answer = callMemoryList("memory_edit", { id, content }, { "skink/provenance": provenance });
         check(answer);
         return (await answer).memory;
-      }
-
-      if (action === "settings.forgetMemory" || action === "settings.restoreMemory") {
-        const [id, reason = ""] = args;
-        const forgets = action === "settings.forgetMemory";
-        check(typeof id === "string" && typeof reason === "string" && (forgets || !reason));
-        const answer = callMemoryList(forgets ? "memory_forget" : "memory_restore", { id, ...(reason && { reason: [...reason].slice(0, 300).join("") }) });
-        check(answer);
-        return forgets ? (await answer).forgotten : (await answer).memory;
       }
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
