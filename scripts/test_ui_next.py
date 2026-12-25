@@ -14244,11 +14244,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(1)  # A press right after the work ends was meant for Stop.
             self.assertIn("This answer was cut short.", texts("turn-text")[-1])
 
-        for width in (1280, 390):
+        def resize(width):
             m.set_window_rect(width=width, height=800)
             self.wait(lambda: js("return innerWidth") == width, f"{width} px")
+            time.sleep(0.7)
+            if js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+                self.real_click(m, "[data-testid=bar]")
+                self.wait(lambda: js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "up", "the conversation over the page")
+                time.sleep(0.7)
+
+        for width in (1280, 390):
             server.script = [f"{base}/ferns.html", cut("First part."), "Second part.", cut("Third part."), "Marmalade day is worth noting."]
             self.run_item(m, f"Tell me about {base}/ferns.html at {width}")
+            both("First part.")
+            resize(width)  # On a phone the open task covers the list, so it starts before that.
             both("First part.")
             self.screenshot(m, f"{self._testMethodName}-{width}-both")
             pages, asked, questions = len(self.requests), len(sent()), len(texts("turn-question"))
