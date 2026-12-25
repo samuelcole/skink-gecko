@@ -30,36 +30,66 @@ let shown = null;
 let viewing = null;
 const find = createFind();
 const front = new Map();
-// Tasks that have had a page: their conversation stays beside it, also after it closes.
-const paged = new Set();
-// The task the last render drew.
-let drawn = null;
-
-/* When a page opens beside a conversation that had the open space, its box to
-   type in eases to its place on the right, and the words and the page fade in.
-   Only drawing: everything is already where it belongs, so typing never waits.
-   Call it before the change, and what it returns after. */
-function replyTravels() {
-  const box = document.querySelector("[data-testid=composer]");
-  // In a narrow window it becomes the bar under the page, which moves by itself.
-  if (!box || matchMedia("(prefers-reduced-motion: reduce), (max-width: 899px)").matches) return null;
-  const from = box.getBoundingClientRect();
-  return () => {
-    const to = box.getBoundingClientRect();
-    const move = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
-    box.animate([
-      { width: `${from.width}px`, translate: `${from.left - to.left}px ${from.bottom - to.bottom}px` },
-      { width: `${to.width}px`, translate: "0 0" },
-    ], move);
-    for (const el of [document.querySelector("[data-testid=transcript]"), panes]) {
-      el?.animate([{ opacity: 0 }, { opacity: 1 }], move);
-    }
-  };
-}
+// The page Skink is opening for a task, or last tried to, until its answer ends.
+// Its place stays open that long, whatever happens to the pages in between.
+const coming = new Map();
+// The task the UI is changing to (null for none), until view() catches up.
+let opening;
 const closedPanes = new WeakMap(); // the pane each closed page was in
+
+/* While Skink opens a page, what the pane goes through isn't shown: nothing
+   yet, a page that isn't there, or a new one that hasn't painted. A picture of
+   the page from before stands in for it, or, without one, the empty mat. It's
+   the background of #panes, so a click on it reaches no page. */
+const PICTURE = "skink-page-before";
+const isBlank = b => !b.currentURI || b.currentURI.spec === "about:blank";
+
+function cover(b) {
+  // Keys don't go to a page nobody can see. They're back with it once it shows.
+  if (document.activeElement === b) {
+    b.skinkHadKeys = true;
+    b.blur();
+  }
+  if (b.skinkCovered) return;
+  b.skinkCovered = true;
+  render();
+}
+
+function uncover(b) {
+  if (!b.skinkCovered) return;
+  b.skinkCovered = false;
+  render();
+  const nowhere = [null, document.body, document.documentElement].includes(document.activeElement);
+  if (b.skinkHadKeys && b === shown && nowhere) b.focus();
+  b.skinkHadKeys = false;
+}
+
+function drawCover() {
+  const covered = !!shown?.skinkCovered;
+  for (const b of panes.children) {
+    b.style.opacity = b === shown && covered ? "0" : "";
+    b.style.pointerEvents = b === shown && covered ? "none" : "";
+  }
+  // Behind the page the whole time it's kept, so there's no gap as it's covered.
+  const picture = shown?.skinkPicture;
+  document.mozSetImageElement(PICTURE, picture ?? null);
+  panes.style.backgroundImage = picture ? `-moz-element(#${PICTURE})` : "";
+}
+
+// The page a pane has just gone to is shown once it has painted, if it's there.
+async function showOncePainted(b) {
+  const page = b.browsingContext?.currentWindowGlobal;
+  let there = false;
+  try {
+    there = await page.getActor("SkinkPage").sendQuery("Skink:Painted");
+  } catch {
+    // Gone, or not a web page: the end of the hold shows what's there.
+  }
+  if (there && b.skinkHeld && b.browsingContext?.currentWindowGlobal === page) uncover(b);
+}
 const notices = createNotices({
   viewing: () => viewing,
-  focusPage: () => shown?.focus(),
+  focusPage: () => asking()?.focus(),
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
@@ -116,10 +146,18 @@ function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) {
         if (!b.skinkHeld) landed(b, uri);
       }
+      if (webProgress.isTopLevel && b.skinkHeld?.covers && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+        cover(b);
+        if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
+      }
       if (webProgress.isTopLevel && b === shown) tellAddress();
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
+  // A page from another site can be drawn before the change of address is known.
+  b.addEventListener("WillChangeBrowserRemoteness", () => {
+    if (b.skinkHeld?.covers) cover(b);
+  });
   return b;
 }
 
@@ -142,7 +180,7 @@ window.PopupNotifications = new PopupNotifications(
     documentGlobal: window,
     tabContainer,
     get selectedBrowser() {
-      return shown ?? noPage;
+      return asking() ?? noPage;
     },
     selectedTab: pageCorner,
   },
@@ -153,6 +191,10 @@ window.PopupNotifications = new PopupNotifications(
   { getVisibleAnchorElement: () => pageCorner }
 );
 let prompting = null; // the page whose prompts may show
+// A covered page's prompts wait too: another one's picture and address are up.
+function asking() {
+  return shown?.skinkCovered ? null : shown;
+}
 
 // Takes a page's pane away, and withdraws whatever it was asking.
 function discard(b) {
@@ -173,6 +215,7 @@ window.browserDOMWindow = {
   QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
   openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
     const b = create({ task: taskOf(openWindowInfo) });
+    SkinkAgent.localAddresses.popup(b, openWindowInfo?.parent?.top.embedderElement, openWindowInfo);
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
     show(b);
     return b.browsingContext;
@@ -190,6 +233,7 @@ window.browserDOMWindow = {
     }
     const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType,
       task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo) });
+    SkinkAgent.localAddresses.popup(b, params.openerBrowser ?? params.openWindowInfo?.parent?.top.embedderElement, params.openWindowInfo);
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
       show(b);
     } else {
@@ -221,10 +265,14 @@ window.addEventListener("DOMWindowClose", e => {
 
 /* The address of the page on show, for the box above it. It comes from the
    browser, never from the page: where the page really is, not where it's going,
-   without a user name or password. https:// goes without saying. */
+   without a user name or password. https:// goes without saying. A picture of
+   the page from before has that page's address. Only an empty place has the
+   address of what's coming. */
 function address() {
-  const uri = shown?.currentURI;
-  if (!uri || uri.spec === "about:blank") return null;
+  // Covered comes first: a pane is blank for a moment as it changes process.
+  const empty = !shown || (shown.skinkCovered ? !shown.skinkPicture : isBlank(shown));
+  const uri = empty ? coming.get(viewing) : shown.skinkCovered ? shown.skinkPictureOf : shown.currentURI;
+  if (!uri) return null;
   const safe = Services.io.createExposableURI(uri);
   let site = "";
   try {
@@ -244,7 +292,7 @@ const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", 
 
 /* Who has the page on show, Skink or the person, and since when. Null without
    a page, or beside no task. SkinkUIHost decides (holderOf). */
-const holder = () => (shown && viewing !== null && host.holderOf?.(viewing)) || null;
+const holder = () => ((shown || coming.has(viewing)) && viewing !== null && host.holderOf?.(viewing)) || null;
 let toldHolder = null;
 function tellHolder() {
   const now = holder();
@@ -257,6 +305,11 @@ function tellHolder() {
 // and whether #panes and the root's "pages" attribute say a page exists.
 // "beside" puts the open task's conversation in its own column on the right;
 // without it, the conversation has the space where a page would be.
+function hasPlace(id) {
+  const task = now(id);
+  return front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task));
+}
+
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
@@ -265,30 +318,34 @@ function render() {
     b.docShellIsActive = on;
     b.renderLayers = on;
   }
-  const any = !!shown;
-  panes.hidden = !any;
-  find.follow(shown);
-  document.documentElement.toggleAttribute("pages", any);
-  if (any && viewing !== null) paged.add(viewing);
   const root = document.documentElement;
-  const beside = any || paged.has(viewing);
-  // Only for the task on show: another one's conversation is new, not moved.
-  const moves = beside && !root.hasAttribute("beside") && root.hasAttribute("open") && viewing === drawn;
-  const travelled = moves ? replyTravels() : null;
+  // A task's columns are right from the start, so its rows move only once. The
+  // page of the task before is gone by then, if this one has none.
+  const place = !!shown || coming.has(viewing);
+  const beside = opening === undefined ? place : hasPlace(opening);
+  const any = place && (beside || opening === null);
+  const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open");
+  const travelled = moves ? host.columnsTravel?.() : null;
+  drawCover();
+  panes.hidden = !any;
+  root.toggleAttribute("pages", any);
   root.toggleAttribute("beside", beside);
   travelled?.();
-  drawn = viewing;
+  find.follow(shown);
   tellAddress();
   tellHolder();
-  if (prompting !== shown) {
+  if (prompting !== asking()) {
     menu.close();
-    prompting = shown;
+    prompting = asking();
     // A form's list belongs to the page that was in front, which may not close it itself.
     document.getElementById("PopupAutoComplete").hidePopup();
     // PopupNotifications hides one page's prompts and shows another's on this event.
     tabContainer.dispatchEvent(new Event("TabSelect"));
   }
 }
+
+// A task goes by its item until it has a session.
+const now = task => host.nowAt?.(task) ?? task;
 
 // Tells SkinkUIHost which page a task is on, so it can be brought back after a
 // restart: its address, or null when the one before has closed and nothing
@@ -311,11 +368,15 @@ function show(browser) {
   const typing = typingIn(shown);
   const here = browser.skinkTask === viewing;
   if (here) {
+    if (typing && browser.skinkCovered) {
+      shown.blur();
+      browser.skinkHadKeys = true; // it gets them once it can be seen
+    }
     shown = browser;
-    browser.focus();
+    if (!browser.skinkCovered) browser.focus();
   }
   render();
-  if (here && typing) browser.focus();
+  if (here && typing && !browser.skinkCovered) browser.focus();
 }
 
 // Whether the keyboard is in this page or its find bar, so it goes on to the
@@ -378,9 +439,17 @@ const host = {
       return false;
     }
   },
+  // The UI opens a task, or closes the one it had, and draws it now. view()
+  // follows with its page.
+  opens(task) {
+    // In a narrow window the page and the words have no columns to be ready.
+    opening = matchMedia("(min-width: 900px)").matches ? task : undefined;
+    render();
+  },
   // Leaves the keyboard where it is: the person chose a task, not its page.
   view(task) {
     viewing = task;
+    if (opening !== undefined && now(task) === now(opening)) opening = undefined;
     shown = front.get(task) ?? null;
     render();
     notices.open(task);
@@ -396,10 +465,13 @@ const host = {
       frontChanged(task);
     }
     front.delete(from);
+    if (coming.has(from)) {
+      coming.set(task, coming.get(from));
+      coming.delete(from);
+    }
     if (from !== null) {
-      if (paged.delete(from)) paged.add(task);
       if (viewing === from) viewing = task;
-      if (drawn === from) drawn = task;
+      if (opening === from) opening = task;
     }
     notices.adopt(from, task);
   },
@@ -408,7 +480,7 @@ const host = {
       host.close(String(b.browserId));
     }
     front.delete(task);
-    paged.delete(task);
+    if (coming.delete(task)) render();
     notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {
@@ -430,14 +502,59 @@ const host = {
   // Keeps where a page goes to itself, while it isn't known whether there is
   // anything there. The function it returns ends that: with true the page on
   // show there counts as its task's, otherwise the one before still does. A
-  // later hold on the same page takes over from this one.
-  hold(b) {
-    const held = (b.skinkHeld = {});
-    return good => {
+  // later hold on the same page takes over from this one. `covers`: what the
+  // pane goes through meanwhile isn't shown, as above.
+  hold(b, { covers = false } = {}) {
+    const held = (b.skinkHeld = { covers });
+    if (covers && isBlank(b)) cover(b);
+    return async good => {
       if (b.skinkHeld !== held) return;
+      if (good && b.skinkCovered) {
+        // Loaded isn't painted yet. One that never paints is shown all the same.
+        await Promise.race([showOncePainted(b), new Promise(done => setTimeout(done, 1000))]);
+        if (b.skinkHeld !== held) return;
+      }
       b.skinkHeld = null;
       if (good) landed(b, b.currentURI);
+      uncover(b);
+      b.skinkPicture = b.skinkPictureOf = null;
     };
+  },
+  // Skink is opening a page for a task: its place opens now and stays until noneComing().
+  expect(task, uri) {
+    coming.set(task, uri);
+    render();
+  },
+  noneComing() {
+    if (!coming.size) return;
+    coming.clear();
+    render();
+  },
+  // Keeps how a pane looks now, for while the next page isn't ready to be seen.
+  async picture(b) {
+    if (b !== shown || b.skinkCovered || isBlank(b)) return;
+    const page = b.browsingContext?.currentWindowGlobal;
+    const of = b.currentURI;
+    try {
+      // A page that's stuck can't be drawn, and mustn't hold up the next one.
+      let late = false;
+      const drawn = page.drawSnapshot(null, window.devicePixelRatio, "white");
+      const timer = new Promise(done => setTimeout(done, 1000)).then(() => {
+        late = true;
+      });
+      drawn.then(bitmap => late && bitmap.close(), () => {});
+      const bitmap = await Promise.race([drawn, timer]);
+      if (!bitmap) return;
+      if (b.browsingContext?.currentWindowGlobal !== page) return bitmap.close();
+      const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("bitmaprenderer").transferFromImageBitmap(bitmap);
+      b.skinkPicture = canvas;
+      b.skinkPictureOf = of;
+    } catch {
+      // The empty mat stands in for it.
+    }
   },
   // The agent's page comes to the front of the panes, without raising the window.
   reveal(b) {
@@ -445,7 +562,9 @@ const host = {
       show(b);
     }
   },
-  close(id) {
+  // `failed`: nothing was there, and Skink may try another. Anyone else who
+  // closes a task's last page closes its place too.
+  close(id, { failed = false } = {}) {
     const b = host.find(id);
     if (b.skinkChat) {
       b.skinkChat.stop();
@@ -464,6 +583,7 @@ const host = {
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
     if (shown === b) shown = front.get(viewing) ?? null;
+    if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
     if (typing) shown?.focus();
   },
@@ -498,6 +618,7 @@ window.addEventListener("oop-browser-crashed", e => {
   }
   if (!old.skinkReloadedAfterCrash) {
     fresh.skinkReloadedAfterCrash = true;
+    SkinkAgent.localAddresses.crashed(old, fresh, url);
     fresh.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
   }
   wasShown ? show(fresh) : render();

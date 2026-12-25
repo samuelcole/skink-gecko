@@ -86,6 +86,8 @@ export interface PromptParams {
 }
 export interface PromptResult {
   stopReason: string;
+  /** `notSent`: stopped before the browser passed it to the agent. */
+  _meta?: { skink?: { notSent?: boolean } };
 }
 
 export interface HandBack {
@@ -95,7 +97,7 @@ export interface HandBack {
 }
 
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
-export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
+export type PermissionOutcome = "allowed" | "denied" | "replied" | "expired" | "cancelled";
 
 /** One thing done within a call that does several, in the agent's words.
  * `status` is "completed", "failed" or "skipped". */
@@ -221,6 +223,13 @@ export interface Item {
 
 export type ItemChange = Partial<Pick<Item, "text" | "url" | "state" | "sessionId">>;
 
+/** What the person has typed and not sent: the box for a new item, and each
+ * item's reply by its id. */
+export interface UnsentWords {
+  new: string;
+  items: Record<string, string>;
+}
+
 /** Something Skink offers that isn't on the list (`skink/suggestions`).
  * Only the agent makes one; a client can accept or dismiss it. */
 export interface Suggestion {
@@ -275,6 +284,7 @@ const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running
 const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "allowed",
   "denied",
+  "replied",
   "expired",
   "cancelled",
 ]);
@@ -554,8 +564,12 @@ export class AcpClient {
    * already-answered id (the UI acted on a view that's since moved on), or
    * one left over from before the connection closed, is a silent no-op,
    * not an error — but the caller can still tell the two apart from the
-   * return value if it needs to. */
-  answerPermission(requestId: string, allow: boolean): boolean {
+   * return value if it needs to.
+   *
+   * "replied" is for a message written instead of an answer: nothing is
+   * done, and it isn't a no that lasts. It goes as a Deny with a mark, so an
+   * agent that doesn't know the mark does nothing either. */
+  answerPermission(requestId: string, answer: boolean | "replied"): boolean {
     for (const [key, id] of this.#pendingIncoming) {
       if (String(id) !== requestId) continue;
       this.#pendingIncoming.delete(key);
@@ -563,7 +577,10 @@ export class AcpClient {
         JSON.stringify({
           jsonrpc: "2.0",
           id,
-          result: { outcome: { outcome: "selected", optionId: allow ? "allow" : "deny" } },
+          result: {
+            outcome: { outcome: "selected", optionId: answer === true ? "allow" : "deny" },
+            ...(answer === "replied" ? { _meta: { skink: { replied: true } } } : {}),
+          },
         }),
       );
       return true;
@@ -577,6 +594,17 @@ export class AcpClient {
 
   replacePreferences(revision: number, values: unknown): Promise<PreferencesSnapshot> {
     return this.#request("skink/preferences", { revision, values });
+  }
+
+  /** What was typed and not sent, by a window that has since closed. */
+  async readUnsent(): Promise<UnsentWords> {
+    const words = await this.#request<Partial<UnsentWords>>("skink/drafts", {});
+    return { new: words.new ?? "", items: words.items ?? {} };
+  }
+
+  /** The box for a new item, or an item's reply. Empty text clears it. */
+  async saveUnsent(text: string, id?: string): Promise<void> {
+    await this.#request("skink/drafts", { action: "set", ...(id === undefined ? {} : { id }), text });
   }
 
   /** What Skink offers that isn't on the list yet, newest first. */

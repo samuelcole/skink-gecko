@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
-import { itemOf, needsYou, TaskList } from "./list.ts";
+import { itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -259,6 +259,56 @@ test("an item stopped before its chat exists is never sent", async () => {
   await ran;
   assert.deepEqual(prompts(), []);
   assert.equal(list.getSnapshot().running, null);
+});
+
+test("words the browser kept from the agent come back as never sent", async () => {
+  const { list, refused } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  refused.set("kept back", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+  refused.set("went wrong", { code: -32603, message: "No.", data: { reason: "turn_failed" } });
+  assert.equal(await list.run("i1", "kept back"), null);
+  assert.equal(list.getSnapshot().runErrors["i1"], "Not sent.");
+  assert.equal(await list.run("i1", "went wrong"), false);
+});
+
+test("what the browser asks about is on show until its run is over", async () => {
+  const { list, finish } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  assert.equal(list.getSnapshot().asking, null);
+  list.asks("s1");
+  assert.equal(list.getSnapshot().asking?.text, "send this");
+  list.asks(null);
+  assert.equal(list.getSnapshot().asking?.text, "send this", "no gap after a yes");
+  finish("Done.");
+  await ran;
+  assert.equal(list.getSnapshot().asking, null);
+});
+
+test("words asked about come back when Skink's AI closes meanwhile", async () => {
+  const { list, die } = fakeAgent([{ text: "a", sessionId: "s1" }]);
+  await list.start();
+  const ran = list.run("i1", "send this");
+  await settle();
+  list.asks("s1");
+  die();
+  assert.equal(await ran, null);
+  assert.equal(list.getSnapshot().asking, null);
+});
+
+test("an item the browser asks about waits for the person, until that's over", async () => {
+  const { list } = fakeAgent([{ text: "a", sessionId: "s1", status: "running" }, { text: "b" }]);
+  await list.refresh();
+  const statuses = () => list.getSnapshot().items!.map(item => item.status);
+  const before = statuses();
+  list.asks(list.getSnapshot().items![0]!.sessionId!);
+  assert.equal(statuses()[0], "waiting");
+  assert.equal(statuses()[1], before[1]);
+  await list.refresh();
+  assert.equal(statuses()[0], "waiting", "a new read of the list doesn't end the question");
+  list.asks(null);
+  assert.deepEqual(statuses(), before);
 });
 
 test("a follow-up stopped while waiting stays stopped when another is queued after it", async () => {
@@ -588,8 +638,12 @@ test("starting a suggestion works like starting an item you typed", async () => 
   await list.start();
   await settle();
   void list.accept("g1");
-  assert.deepEqual(offered(list), ["news"], "gone at once, so a second click can't start it twice");
-  assert.equal(await list.accept("g1"), false);
+  assert.deepEqual(offered(list), ["pasta", "news"], "it stays where it is until its task is there");
+  list.subscribe(() => {
+    const { items: now, suggestions } = list.getSnapshot();
+    assert.equal(suggestions.some(({ text }) => text === "pasta"), !now!.some(({ text }) => text === "pasta"), "one or the other, never both or neither");
+  });
+  assert.equal(await list.accept("g1"), false, "a second click doesn't start it twice");
   await settle();
   assert.deepEqual(items.map(item => item.text), ["pasta"]);
   assert.equal(list.getSnapshot().open, items[0]!.identifier);
@@ -713,6 +767,7 @@ test("what a closed agent's list was holding can go to the next one", async () =
   await settle();
   const [entry] = list.release();
   assert.deepEqual([entry!.id, entry!.followUp], ["i1", "and more"]);
+  assert.deepEqual(unsentIn([entry!]), { i1: "and more" });
   entry!.resolve(null);
   assert.equal(await held, null, "whoever took it says what became of it");
   answers[0]!(true);
@@ -805,6 +860,66 @@ test("a reply behind another task says so until that one is done, and more words
   finish("B.");
   await settle();
   assert.deepEqual(prompts(), ["a", "b", "one\n\ntwo"]);
+});
+
+test("a message that closes a question goes on with that turn, ahead of tasks already in the line", async () => {
+  const { list, prompts, finish, back } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  const first = list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "the blue one", { closes: true });
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "the blue one", first: true } });
+  finish("");
+  assert.equal(await first, true, "the turn that asked is over, whatever comes next");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().running, list.getSnapshot().queued], [["a", "the blue one"], "i1", ["i2"]]);
+  // It asked again, and got another message.
+  list.sendNext("i1", "no, the red one", { closes: true });
+  finish("");
+  await settle();
+  assert.deepEqual([prompts().at(-1), list.getSnapshot().running], ["no, the red one", "i1"]);
+  finish("Red.");
+  await settle();
+  assert.deepEqual([prompts(), list.getSnapshot().running], [["a", "the blue one", "no, the red one", "b"], "i2"]);
+  finish("B.");
+  await settle();
+  assert.deepEqual([prompts().length, back, list.getSnapshot().next], [4, [], {}], "nothing is sent twice");
+});
+
+test("words already waiting go with the message that closes a question", async () => {
+  const { list, prompts, finish } = withBox([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "one");
+  assert.equal(list.getSnapshot().next.i1!.first, false);
+  list.sendNext("i1", "two", { closes: true });
+  assert.deepEqual(list.getSnapshot().next, { i1: { text: "one\n\ntwo", first: true } });
+  finish("");
+  await settle();
+  finish("Both.");
+  await settle();
+  assert.deepEqual(prompts(), ["a", "one\n\ntwo", "b"]);
+});
+
+test("a message that closed a question goes back in the box when it's taken back, or that turn is stopped or fails", async () => {
+  for (const how of ["take back", "stop", "fail"]) {
+    const { list, prompts, finish, back, failNext } = withBox([{ text: "a", sessionId: "s9" }, { text: "b" }]);
+    await list.start();
+    await list.show("i1");
+    if (how === "fail") failNext({ code: -32603, message: "x", data: { reason: "turn_failed" } });
+    void list.run("i1", "first");
+    void list.run("i2");
+    list.sendNext("i1", "second", { closes: true });
+    if (how !== "fail") await settle();
+    if (how === "take back") list.takeBack("i1");
+    if (how === "stop") list.stop("i1");
+    if (how === "take back") finish("Done.");
+    await settle();
+    assert.deepEqual([back, prompts()], [[["i1", "second", false]], ["first", "b"]], how);
+  }
 });
 
 test("a waiting reply goes back in the box when it's taken back, or the work is stopped, fails or can't go on", async () => {
@@ -929,6 +1044,7 @@ test("a reply waiting for a model goes with its task to the next agent, for the 
   const [held] = first.list.release();
   first.list.dispose();
   assert.deepEqual([first.back, held!.next!.text, held!.next!.choice], [[], "more", 4]);
+  assert.deepEqual([first.list.unsent(), unsentIn([held!])], [{}, { i1: "more" }], "still unsent in between");
   const second = withBox([{ text: "one" }], "loading", [], undefined, -2);
   await second.list.start();
   second.list.take(held!);
@@ -1065,6 +1181,60 @@ test("a waiting task keeps its model when another agent takes over", async () =>
   void next.list.run("i1");
   await settle();
   assert.equal(next.sent.filter(m => m.method === "session/prompt").at(-1)!.params.choice, -2, "what's sent now is for this agent's own");
+});
+
+test("a reply counts as unsent until the agent has it, whatever it waits for", async () => {
+  const { list, finish } = fakeAgent([{ text: "a", sessionId: "s8" }, { text: "b", sessionId: "s9" }], "loading");
+  await list.start();
+  void list.run("i1", "waits for the model");
+  void list.run("i2");
+  assert.deepEqual(list.unsent(), { i1: "waits for the model" }, "a task's own text is on the list already");
+  let renders = 0;
+  list.subscribe(() => renders++);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}], "the agent says it's on it");
+  assert.ok(renders > 0);
+  list.sendNext("i1", "one");
+  list.sendNext("i1", "two");
+  assert.deepEqual(list.unsent(), { i1: "one\n\ntwo" });
+  finish("ok");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", { i1: "one\n\ntwo" }]);
+  finish("ok");
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i1", {}]);
+  void list.run("i2", "behind another task");
+  assert.deepEqual(list.unsent(), { i2: "behind another task" });
+  list.stop("i2");
+  assert.deepEqual(list.unsent(), {}, "it's back in its box");
+});
+
+test("a reply the agent never answers for is unsent until it fails", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "no" });
+  const sent = list.run("i1", "lost on the way");
+  await Promise.resolve();
+  assert.deepEqual(list.unsent(), { i1: "lost on the way" });
+  assert.equal(await sent, null);
+  assert.deepEqual(list.unsent(), {});
+});
+
+test("handing the page back leaves no unsent words, wherever it waits", async () => {
+  const { list, finish } = fakeAgent([{ text: "a", sessionId: "s8" }, { text: "b", sessionId: "s9" }], "loading");
+  await list.start();
+  void list.handBack("i1");
+  assert.deepEqual([list.getSnapshot().modelWaiting, list.unsent()], [["i1"], {}], "for the model");
+  list.setModelState("ready");
+  await settle();
+  void list.handBack("i2");
+  assert.deepEqual([list.getSnapshot().queued, list.unsent()], [["i2"], {}], "behind another task");
+  finish("ok");
+  await Promise.resolve();
+  assert.deepEqual(list.unsent(), {});
+  await settle();
+  assert.deepEqual([list.getSnapshot().running, list.unsent()], ["i2", {}]);
 });
 
 test("handing the page back isn't something the person typed", async () => {

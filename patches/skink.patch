@@ -2,10 +2,11 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,19 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,20 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
++    "SkinkAct.sys.mjs",
 +    "SkinkAgent.sys.mjs",
 +    "SkinkMenus.sys.mjs",
 +    "SkinkObserve.sys.mjs",
@@ -444,7 +445,95 @@ index 1b30273..386a5fe 100644
 diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
 --- a/browser/app/macbuild/Contents/Info.plist.in
 +++ b/browser/app/macbuild/Contents/Info.plist.in
-@@ -255,7 +255,7 @@
+@@ -25,26 +25,22 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+-			<key>CFBundleTypeExtensions</key>
+-			<array>
+-				<string>json</string>
+-			</array>
+ 			<key>CFBundleTypeIconFile</key>
+ 			<string>document.icns</string>
+-			<key>CFBundleTypeMIMETypes</key>
+-			<array>
+-				<string>application/json</string>
+-			</array>
+ 			<key>CFBundleTypeName</key>
+-			<string>JSON File</string>
+-			<key>CFBundleTypeOSTypes</key>
++			<string>Text</string>
++			<key>LSItemContentTypes</key>
+ 			<array>
+-				<string>TEXT</string>
++				<string>public.text</string>
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -89,6 +85,8 @@
+ 			<string>Viewer</string>
+ 			<key>NSDocumentClass</key>
+ 			<string>BrowserDocument</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -112,6 +110,8 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -133,6 +133,8 @@
+ 			</array>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -150,6 +152,8 @@
+ 			<string>HTML5 Audio (Ogg)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -166,6 +170,8 @@
+ 			<string>HTML5 Video (Ogg)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
+ 		</dict>
+ 		<dict>
+ 			<key>CFBundleTypeExtensions</key>
+@@ -182,6 +188,8 @@
+ 			<string>HTML5 Video (WebM)</string>
+ 			<key>CFBundleTypeRole</key>
+ 			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>None</string>
+ 		</dict>
+ 	</array>
+ 	<key>CFBundleExecutable</key>
+@@ -255,7 +263,7 @@
  	<key>LSFileQuarantineEnabled</key>
  	<true/>
  	<key>LSMinimumSystemVersion</key>
