@@ -125,7 +125,8 @@ export class ModelChoice {
     const attempt = this.#attempt;
     const question = (await this.#host.unsure?.(address).catch(() => null)) ?? null;
     if (attempt !== this.#attempt) return null; // closed meanwhile
-    if (!question) void this.choose("otari", address);
+    if (question) this.#set({ error: null });
+    else void this.choose("otari", address);
     return question;
   }
 

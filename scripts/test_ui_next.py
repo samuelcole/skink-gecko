@@ -10724,7 +10724,6 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
-    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
     def test_a_model_release_5_picked_is_looked_at_again(self):
         """Release 5 saved the model it picked with no word on who keeps data.
         After the update Skink picks again, once, without holding up a message.
@@ -10891,7 +10890,7 @@ class UINext(unittest.TestCase):
         js("document.querySelector('[data-testid=choice-server]').select()")
         self.real_type(m, "[data-testid=choice-server]", server.api)
         self.press_soon(m, "[data-testid=choice-connect]")
-        self.wait(lambda: has("choice-unsure") and focused() == "choice-anyway", "the question")
+        self.wait(lambda: has("choice-unsure") and focused() == "choice-not-anyway", "the question")
         self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
                          f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
         self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
@@ -10914,6 +10913,7 @@ class UINext(unittest.TestCase):
         self.assertFalse(has("choice-unsure"), "asked twice")
         self.assertFalse([r["path"] for r in server.requests if "/catalog/" in r["path"]], "nothing is checked there")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
     def test_a_forget_wins_and_survives(self):
         """A message its AI couldn't be asked about waits, and is asked about
         again later. What was forgotten meanwhile stays forgotten, and a

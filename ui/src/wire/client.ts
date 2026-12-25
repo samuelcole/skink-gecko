@@ -411,7 +411,7 @@ export class SkinkWireClient {
     /** `anyway`: a yes to an Otari server that `unsureServer` asks about, or to an AI
      * that may store what it's sent, after a result with `unmarked`. */
     chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number, anyway?: true): Promise<ChooseProviderResult> =>
-      this.request("chooseProvider", provider, accountOrServer, number, anyway),
+      this.request("chooseProvider", provider, accountOrServer, number, ...(anyway ? [anyway] : [])),
     /** What to ask about the server at this address, if Skink can't tell what
      * it stores and has yet to ask, or null (new UI only). */
     unsureServer: (address: string): Promise<string | null> => this.request("unsureServer", address),

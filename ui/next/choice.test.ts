@@ -194,3 +194,42 @@ test("a server to ask about first gets nothing until the yes", async () => {
   assert.equal(await choice.connect("https://api.otari.ai"), null);
   assert.deepEqual(chosen[1], ["otari", "https://api.otari.ai", undefined]);
 });
+
+test("no AI that's marked: another choice or a yes, and nothing carries over", async () => {
+  const chosen: unknown[] = [];
+  const choice = new ModelChoice({
+    choose: async (place, _progress, address, _number, anyway) => {
+      chosen.push([place, address, anyway]);
+      if (place === "otari" && !anyway) throw Object.assign(new Error("May store."), { unmarked: true });
+      return true;
+    },
+    cancel() {},
+  });
+  const server = "https://api.otari.ai";
+  choice.change();
+  await choice.choose("otari", server);
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().error, choice.getSnapshot().asking], [server, "May store.", true]);
+  choice.another();
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().error, choice.getSnapshot().asking], [null, null, true]);
+  await choice.choose("otari", server);
+  choice.cancel();
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().asking], [null, false]);
+  choice.change();
+  await choice.choose("otari", server);
+  await choice.choose("otari", choice.unmarked!, true);
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().asking], [null, false]);
+  assert.deepEqual(chosen.map(one => (one as unknown[])[2]), [undefined, undefined, undefined, true]);
+});
+
+test("a question about a server takes the place of an earlier error", async () => {
+  const choice = new ModelChoice({
+    choose: async () => { throw new Error("Could not connect."); },
+    cancel() {},
+    unsure: async address => address.includes("otari.example") ? "Use it anyway?" : null,
+  });
+  choice.change();
+  await choice.choose("otari", "https://api.otari.ai");
+  assert.equal(choice.getSnapshot().error, "Could not connect.");
+  assert.equal(await choice.connect("otari.example"), "Use it anyway?");
+  assert.equal(choice.getSnapshot().error, null);
+});

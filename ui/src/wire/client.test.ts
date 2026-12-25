@@ -423,3 +423,12 @@ test("a listener that unsubscribes another mid-dispatch skips it, like a real Ev
   fake.respond({ pane: "pane.event", args: [{ sessionId: "s1", type: "closed" }] });
   assert.deepEqual(seen, ["after"], "a listener removed mid-dispatch, before its own turn, must not run");
 });
+
+test("a choice says yes only when there's a yes", () => {
+  const { transport, sent } = createFakeTransport();
+  const client = new SkinkWireClient(transport);
+  void client.providers.chooseProvider("local", undefined, 3);
+  void client.providers.chooseProvider("otari", "https://otari.example", 4, true);
+  // JSON would send a missing yes as null, which the window refuses.
+  assert.deepEqual(sent.map(request => request.args), [["local", null, 3], ["otari", "https://otari.example", 4, true]]);
+});
