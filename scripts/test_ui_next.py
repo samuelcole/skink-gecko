@@ -12226,6 +12226,49 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     @unittest.skipUnless(MAC, "the application menu is macOS only")
+    def test_the_app_is_called_skink(self):
+        """In the application menu, the window's title and the About window,
+        in light and dark: never by the file's name."""
+        m = self.run_app(ui_next=True)
+        words = m.execute_script("""
+            const menus = Services.appShell.hiddenDOMWindow.document;
+            return [document.title, ...["aboutName", "menu_mac_hide_app", "menu_FileQuitItem"].map(id => menus.getElementById(id).getAttribute("label"))];""")
+        self.assertIn("About Skink", words)
+        self.assertEqual([w for w in words if "Gecko" in w], [])
+        main = m.current_chrome_window_handle
+        for dark in (0, 1):
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            m.execute_script("Services.appShell.hiddenDOMWindow.document.getElementById('aboutName').doCommand()")
+            self.wait(lambda: len(m.chrome_window_handles) == 2, "the About window")
+            m.switch_to_window(next(h for h in m.chrome_window_handles if h != main))
+            self.wait(lambda: m.execute_script("return document.readyState") == "complete", "the About window to load")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{'dark' if dark else 'light'}")
+            title, text, marks = m.execute_async_script("""
+                const done = arguments[arguments.length - 1];
+                (async () => {
+                  const marks = [];
+                  for (const name of ["about-wordmark", "firefox-wordmark"]) {
+                    const svg = new DOMParser().parseFromString(await (await fetch(`chrome://branding/content/${name}.svg`)).text(), "image/svg+xml").documentElement;
+                    const word = svg.querySelector("text"), asked = Number(word.getAttribute("textLength"));
+                    word.removeAttribute("textLength");
+                    document.documentElement.append(document.importNode(svg, true));
+                    const drawn = document.documentElement.lastElementChild;
+                    marks.push([word.textContent, asked / drawn.querySelector("text").getComputedTextLength()]);
+                    drawn.remove();
+                  }
+                  return [document.title, document.documentElement.textContent, marks];
+                })().then(done, e => done(["", String(e), []]));""")
+            self.assertNotIn("Gecko", title + text)
+            # Drawn at about its own width, not squeezed or stretched to the old name's.
+            self.assertEqual([word for word, _ in marks], ["Skink", "Skink"], text)
+            for _, stretch in marks:
+                self.assertAlmostEqual(stretch, 1, delta=0.08)
+            m.execute_script("window.close()")
+            m.switch_to_window(main)
+            self.wait(lambda: len(m.chrome_window_handles) == 1, "the About window to close")
+
+    @unittest.skipUnless(MAC, "the application menu is macOS only")
     def test_the_menu_opens_settings(self):
         """Skink > Settings opens the settings page: with a page on show, a
         task running and a reply half typed, wide and narrow, with the question about the AI already up, and with no
