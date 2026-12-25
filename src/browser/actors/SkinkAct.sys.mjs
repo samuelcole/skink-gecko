@@ -215,6 +215,65 @@ export function same(now, expect) {
   return !!now && !!expect && FACTS.every(fact => fact in expect && now[fact] === expect[fact]);
 }
 
+// What tells a pressed thing apart from another, kept on the pane's record of a
+// press so a later look (say which press opened this page, or go back to find
+// it) can match it again. Not `secret`, `clickAlwaysAsks` or `enterAlwaysAsks`:
+// those are about doing a step, not about identifying what was pressed.
+const PRESS_FACTS = ["role", "name", "under", "goes", "alike", "nth", "near"];
+
+/** The subset of a step's `expect` worth keeping once the press is done. */
+export function pressFacts(expect) {
+  const facts = {};
+  for (const fact of PRESS_FACTS) if (expect && fact in expect) facts[fact] = expect[fact];
+  return facts;
+}
+
+/**
+ * Whether a press's record still points at a real navigation: the history's
+ * current entry is the one the press led to, and the entry it was pressed
+ * from is still in the history (a full history drops old entries, so this
+ * looks for the ID, never an index). False once `record` has no `toId`
+ * (nothing new opened, or it's too soon to tell).
+ */
+export function pressOpened(record, history) {
+  if (!record?.toId || !history?.count) return false;
+  const idAt = i => {
+    try {
+      return history.getEntryAtIndex(i)?.ID;
+    } catch {
+      return undefined;
+    }
+  };
+  if (idAt(history.index) !== record.toId) return false;
+  for (let i = 0; i < history.count; i++) if (idAt(i) === record.fromId) return true;
+  return false;
+}
+
+// Letter by letter, so that a broken code doesn't keep the rest as it is.
+const decodedPart = text => text.replace(/%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](%[89ab][0-9a-f]){2}|%f[0-7](%[89ab][0-9a-f]){3}/gi, codes => {
+  try {
+    return decodeURIComponent(codes);
+  } catch {
+    return codes;
+  }
+});
+
+/**
+ * `title` with whatever only repeats a part of `uri` (its query, fragment or
+ * sign-in) taken out. `uri` is read-only: `query`, `ref` and `userPass`, as
+ * nsIURI has them. See openPage() in SkinkUIHost.sys.mjs, which this was
+ * pulled out of so the same rule applies to an earlier page's title too.
+ */
+export function withoutAddressParts(title, uri) {
+  const oneLine = text => text.replace(/\s+/g, " ");
+  const parts = [uri?.query && `?${uri.query}`, uri?.ref && `#${uri.ref}`, uri?.userPass && `${uri.userPass}@`].filter(Boolean);
+  return parts
+    .flatMap(part => [part, decodedPart(part), decodedPart(part.replaceAll("+", " "))].map(oneLine))
+    .filter(part => part.trim().length > 1)
+    .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(title || ""))
+    .trim();
+}
+
 /** Why a step may not run on a target that is what it was, or "". */
 export function refusal(step, now, approved) {
   // An arrow moves a list, such as the month a card runs out.
@@ -326,6 +385,32 @@ async function write(target, text, acting) {
   // Some editors take the text themselves and show it a moment later.
   for (let i = 0; i < 20 && plain(target.innerText) !== plain(text); i++) await sleep(25);
   return plain(target.innerText) === plain(text);
+}
+
+/**
+ * Where going back to find what a press opened would land, or why not:
+ * `{ index }` of the entry to go to, or `{ reason: "moved" | "form" }`.
+ * "moved": the person has since gone to a different history entry (pressOpened
+ * says so). "form": the list's own entry would resend a form, which Firefox
+ * never does again just to look. Never guesses: the caller can only report one
+ * of these two reasons, or its own ("gone", "unconfirmed"), back to the agent.
+ */
+export function backTo(record, history) {
+  if (!pressOpened(record, history)) return { reason: "moved" };
+  const idAt = i => {
+    try {
+      return history.getEntryAtIndex(i)?.ID;
+    } catch {
+      return undefined;
+    }
+  };
+  for (let i = 0; i < history.count; i++) {
+    if (idAt(i) !== record.fromId) continue;
+    const entry = history.getEntryAtIndex(i);
+    if (entry?.hasPostData) return { reason: "form" };
+    return { index: i };
+  }
+  return { reason: "moved" };
 }
 
 /**

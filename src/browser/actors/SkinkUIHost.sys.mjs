@@ -45,7 +45,7 @@ import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMov
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
+import { pressFacts, pressOpened, questionMeta, withoutAddressParts } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, pageLook, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 
@@ -533,6 +533,21 @@ export function connect(window) {
     }
   }
 
+  // Notices the page a press opened, once: the first new history entry while
+  // the press is still within PRESS_SETTLES_MS of it. A later one is the
+  // person's own navigation, so it's never credited to the press.
+  function settleLastPress(pane) {
+    const press = pane.lastPress;
+    if (!press || press.toId !== undefined) return;
+    const history = pane.browser?.browsingContext?.sessionHistory;
+    const id = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
+    if (id === undefined || id === press.fromId) {
+      if (Date.now() > press.at + PRESS_SETTLES_MS) press.toId = null; // settled: this press opened nothing
+      return;
+    }
+    press.toId = Date.now() <= press.at + PRESS_SETTLES_MS ? id : null;
+  }
+
   function createPane(task) {
     let paneBrowser = null;
     let selectionObserver = null;
@@ -561,6 +576,7 @@ export function connect(window) {
       report() {
         // Only the live session's own page has tools to offer it.
         if (registry && registry.sessionId === pane.task) registry.update(computeTools(pane));
+        settleLastPress(pane);
       },
       event(type) {
         if (type === "closed") {
@@ -826,6 +842,10 @@ export function connect(window) {
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
     const loading = pane.browser.webProgress?.isLoadingDocument === true;
+    // Before the step, so a page opened by it is known from what came before.
+    const history = pane.browser.browsingContext?.sessionHistory;
+    const fromId = history?.count ? history.getEntryAtIndex(history.index)?.ID : undefined;
+    const fromTitle = pageTitle(pane.browser), fromUri = shown.uri;
     const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
     pane.pressed = { at: Date.now(), loading };
     if (!done) stopActing(session); // stopped, or out of time
@@ -833,6 +853,7 @@ export function connect(window) {
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
+    if (done.ok === true) pane.lastPress = { at: Date.now(), fromId, title: fromTitle, uri: fromUri, facts: pressFacts(expect) };
     return result(done.ok === true, done.reason);
   }
 
@@ -1128,27 +1149,23 @@ export function connect(window) {
   function openPage(session) {
     if (!session) return null;
     try {
-      const browser = panes.get(session)?.browser;
+      const pane = panes.get(session);
+      const browser = pane?.browser;
       const shown = window.skinkPaneHost?.selected() === browser && webDocument(browser);
       if (!shown) return null;
       // Both from the document itself, so that while another page loads they're
       // never one page's address with the other's title.
       const { documentURI: uri, documentTitle } = shown.global;
       const oneLine = text => text.replace(/\s+/g, " ");
-      // Letter by letter, so that a broken code doesn't keep the rest as it is.
-      const decoded = text => text.replace(/%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](%[89ab][0-9a-f]){2}|%f[0-7](%[89ab][0-9a-f]){3}/gi, codes => {
-        try {
-          return decodeURIComponent(codes);
-        } catch {
-          return codes;
-        }
-      });
-      const title = [uri.query && `?${uri.query}`, uri.ref && `#${uri.ref}`, uri.userPass && `${uri.userPass}@`]
-        .filter(Boolean)
-        .flatMap(part => [part, decoded(part), decoded(part.replaceAll("+", " "))].map(oneLine))
-        .filter(part => part.trim().length > 1)
-        .reduce((kept, part) => kept.replaceAll(part, ""), oneLine(documentTitle || ""));
-      return { host: uri.displayHostPort, path: uri.filePath, title: oneLine(title).trim().slice(0, 200) };
+      const title = oneLine(withoutAddressParts(documentTitle, uri)).trim().slice(0, 200);
+      const press = pane.lastPress;
+      const opened = press && pressOpened(press, browser.browsingContext?.sessionHistory) ? press : null;
+      const media = /^(audio|video)\//.test(browser.documentContentType || "") ? browser.documentContentType.split("/")[0] : undefined;
+      return {
+        host: uri.displayHostPort, path: uri.filePath, title,
+        ...(opened && { from: { name: (opened.facts.name ?? "").slice(0, 200), title: oneLine(withoutAddressParts(opened.title, opened.uri)).trim().slice(0, 200) } }),
+        ...(media && { media }),
+      };
     } catch (error) {
       // Going away, or anything else: the chat goes on without it.
       console.error(error);

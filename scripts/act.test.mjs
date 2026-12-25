@@ -3,7 +3,13 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { alikeAs, backTo, beside, describe, emptyBeside, holds, pressFacts, pressOpened, questionMeta, refusal, same, validStep, withoutAddressParts } =
+  await import("../src/browser/actors/SkinkAct.sys.mjs");
+
+/** A session history of entries by ID, some with post data, at `index`. */
+function fakeHistory(entries, index) {
+  return { count: entries.length, index, getEntryAtIndex: i => entries[i] && { ID: entries[i].id, hasPostData: !!entries[i].post } };
+}
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -228,6 +234,48 @@ test("a button whose row is another one by now isn't the same", () => {
 test("an icon font's letters are left out, and a name isn't said twice", () => {
   assert.equal(shown(button("\ue8b5 Leave now \ue5c5"), { accName: "\ue8b5 Leave now \ue5c5" }).name, "Leave now");
   assert.equal(shown(button("\ue8b5 Leave now \ue5c5"), { accName: "Leave now" }).name, "Leave now");
+});
+
+test("what a press's record keeps is only what tells it apart, never how it must be used", () => {
+  assert.deepEqual(pressFacts({ ...plain, secret: true }), { role: "button", name: "Next", under: "Books", goes: "", alike: 1, nth: 1, near: "" });
+  assert.deepEqual(pressFacts({ role: "link" }), { role: "link" });
+  assert.deepEqual(pressFacts(undefined), {});
+});
+
+test("a press opened the page only while its own history entry is still the one shown", () => {
+  const history = fakeHistory([{ id: "a" }, { id: "b" }], 1);
+  assert.ok(pressOpened({ fromId: "a", toId: "b" }, history));
+  // The person moved on to something else since.
+  assert.ok(!pressOpened({ fromId: "a", toId: "c" }, history));
+  // Nothing opened yet.
+  assert.ok(!pressOpened({ fromId: "a" }, history));
+  assert.ok(!pressOpened(null, history));
+});
+
+test("the fromId is found by its ID, not its index: a full history drops old entries", () => {
+  // Entry "a" fell off the front; "b" kept its ID at a new index.
+  const history = fakeHistory([{ id: "b" }, { id: "c" }], 1);
+  assert.ok(pressOpened({ fromId: "b", toId: "c" }, history));
+  assert.ok(!pressOpened({ fromId: "a", toId: "c" }, history));
+});
+
+test("going back only when the press is still there, and never to resend a form", () => {
+  const moved = fakeHistory([{ id: "a" }, { id: "b" }], 1);
+  assert.deepEqual(backTo({ fromId: "a", toId: "x" }, moved), { reason: "moved" });
+  const plainBack = fakeHistory([{ id: "a" }, { id: "b" }], 1);
+  assert.deepEqual(backTo({ fromId: "a", toId: "b" }, plainBack), { index: 0 });
+  const sentForm = fakeHistory([{ id: "a", post: true }, { id: "b" }], 1);
+  assert.deepEqual(backTo({ fromId: "a", toId: "b" }, sentForm), { reason: "form" });
+  // Dropped from history entirely: not found, so not credited to the press.
+  const dropped = fakeHistory([{ id: "b" }], 0);
+  assert.deepEqual(backTo({ fromId: "a", toId: "b" }, dropped), { reason: "moved" });
+});
+
+test("a title loses only the parts that repeat the address, never its own words", () => {
+  assert.equal(withoutAddressParts("Reader's Guide ?book=42", { query: "book=42" }), "Reader's Guide");
+  assert.equal(withoutAddressParts("Chapter 1 - Walden", { query: "", ref: "" }), "Chapter 1 - Walden");
+  assert.equal(withoutAddressParts("user%40example.com@Settings", { userPass: "user%40example.com" }), "Settings");
+  assert.equal(withoutAddressParts("", { query: "a=1" }), "");
 });
 
 test("what a field without a name holds, unless it's private", () => {
