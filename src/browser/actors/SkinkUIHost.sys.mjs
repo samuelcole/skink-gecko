@@ -731,10 +731,11 @@ export function connect(window) {
   // any of its frames. isPlaying, not isAudible: a muted player still plays.
   // Read each time, because another page has another controller. Firefox leaves
   // out very short clips and sound a script makes, so false isn't proof.
-  // And what the whole page was, on a fresh read: see pageLook().
+  // And what the whole page was, on a fresh read: see pageLook(). "" if that
+  // can't be told.
   function beside(browser, look) {
     const sound = browser.browsingContext?.mediaController?.isPlaying;
-    const said = { ...(typeof sound === "boolean" ? { sound } : {}), ...(look ? { look } : {}) };
+    const said = { ...(typeof sound === "boolean" ? { sound } : {}), ...(look === undefined ? {} : { look }) };
     return Object.keys(said).length ? { structuredContent: said } : {};
   }
 
@@ -742,9 +743,10 @@ export function connect(window) {
   // which takes a moment to come: read at once, the old page looks as if the
   // press did nothing. A load can begin a third of a second after the press. And
   // between two sites there is briefly no page at all. One that was loading
-  // before the press gets less time, since some never finish.
+  // before the press gets less time, since some never finish. False if it was
+  // still loading in the end: what's there then says nothing about the press.
   async function arrived(pane, signal) {
-    if (!pane) return;
+    if (!pane) return true;
     const { browser, pressed } = pane;
     pane.pressed = null;
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -755,17 +757,18 @@ export function connect(window) {
     let quiet = 0;
     while (!signal.aborted && browser.isConnected && Date.now() < until) {
       const there = !!webDocument(browser);
-      if (there && !(pressed && loading())) return;
+      if (there && !(pressed && loading())) return true;
       quiet = loading() ? 0 : quiet + 1;
-      if (quiet > (pressed ? 10 : 0)) return;
+      if (quiet > (pressed ? 10 : 0)) return true;
       await sleep(50);
     }
+    return false;
   }
 
   // peek: for the agent itself, to compare. The refs the model holds stay.
   async function outlinePage(session, args, signal, online, peek) {
     const pane = panes.get(session);
-    await arrived(pane, signal);
+    const whole = await arrived(pane, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const shown = webDocument(pane?.browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
@@ -786,7 +789,7 @@ export function connect(window) {
     const parts = outlineParts(page.outline, online ? MAX_ONLINE_BYTES : undefined);
     const read = { global: shown.global, url, online, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
     if (!peek) pane.outline = read.parts && read;
-    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...beside(pane.browser, pageLook(read)) };
+    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...beside(pane.browser, whole ? pageLook(read) : "") };
   }
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
