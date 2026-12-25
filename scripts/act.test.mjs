@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -51,9 +51,20 @@ test("a click doesn't choose in a card's list that's drawn open", () => {
   const open = { ...plain, role: "listbox", name: "Expiry month" };
   for (const yes of [true, false]) {
     assert.equal(refusal({ do: "click" }, { ...open, secret: true }, yes), "private");
+    assert.equal(refusal({ do: "click" }, { ...open, role: "option", secret: true }, yes), "private", "one of its entries");
     assert.equal(refusal({ do: "click" }, open, yes), "", "any other list");
     assert.equal(refusal({ do: "click" }, { ...open, role: "combobox", secret: true }, yes), "", "a closed one");
   }
+});
+
+test("an open list is known by what it is, not by what the page calls it", () => {
+  const select = more => ({ localName: "select", multiple: false, size: 0, ...more });
+  const inside = list => ({ localName: "option", closest: () => list });
+  for (const list of [select({ size: 4 }), select({ multiple: true })]) {
+    assert.equal(openList(list), list);
+    assert.equal(openList(inside(list)), list);
+  }
+  for (const el of [select(), select({ size: 1 }), inside(select()), inside(null), { localName: "div", size: 4 }]) assert.equal(openList(el), null);
 });
 
 test("a malformed step does nothing", () => {

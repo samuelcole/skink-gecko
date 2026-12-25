@@ -145,6 +145,13 @@ export function outline(els, mayScroll) {
   return () => { for (const one of shown) one.cancel(); };
 }
 
+/** The list this is, or is an entry of, if its entries all show: a click there
+ * chooses one. What the page calls it doesn't count. */
+export function openList(el) {
+  const list = el.localName === "option" ? el.closest("select") : el;
+  return list?.localName === "select" && (list.multiple || list.size > 1) ? list : null;
+}
+
 /** The element as it is now, or null if it can't be used or described. */
 export function describe(el, service, hidden) {
   if (!el?.isConnected) return null;
@@ -163,7 +170,9 @@ export function describe(el, service, hidden) {
     const other = clean(read(target)?.name);
     if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   }
-  return { role: about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden), secret: !!secretField(target),
+  const open = openList(el);
+  return { role: open ? (open === el ? "listbox" : "option") : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
+    secret: !!secretField(open ?? target),
     ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
     clickAlwaysAsks: alwaysAsks(el), enterAlwaysAsks: alwaysAsks(el, "Enter") };
@@ -298,7 +307,7 @@ export function same(now, expect, step) {
 export function refusal(step, now, approved) {
   // An arrow moves a list, such as the month a card runs out, and a click in one
   // that's drawn open chooses what's under it.
-  const changes = step.do === "type" || step.do === "choose" || (step.do === "click" && now.role === "listbox") ||
+  const changes = step.do === "type" || step.do === "choose" || (step.do === "click" && ["listbox", "option"].includes(now.role)) ||
     (step.do === "press" && (["Space", "Backspace", "Delete"].includes(step.key) || step.key.startsWith("Arrow")));
   // A field the site doesn't mark as one for cards can still ask for a card.
   if (changes && (now.secret || cardNumber(step.text ?? step.option ?? ""))) return "private";
