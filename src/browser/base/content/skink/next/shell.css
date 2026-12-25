@@ -2658,6 +2658,12 @@
         padding-inline: 12px;
       }
 
+      /* A question can take more of a very small window when the text is
+         large, up to the reply box, so Deny is always on show. */
+      & .skink-panel-in:has(.skink-permission) {
+        max-height: min(max(55vh, 12.5em), 100vh - 24px - 4em);
+      }
+
       & .skink-transcript {
         flex: 0 1 auto;
       }
@@ -2686,7 +2692,7 @@
         flex: 0 1 auto;
         /* 120px, and more with larger text, as far as the panel has room
            under its own buttons. */
-        min-height: min(8em, 55vh - 84px);
+        min-height: min(8em, max(55vh, 12.5em * 13 / 15) - 84px);
         max-height: none;
         margin-block-end: 12px;
       }

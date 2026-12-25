@@ -11480,7 +11480,7 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
-    def says_whats_below(self, m, where, sizes, zooms=(1, 2)):
+    def says_whats_below(self, m, where, sizes, zooms=(1, 2), warnings=0):
         """A question never hides some of what it says without a word: what's
         out of sight is measured against every box that cuts it off."""
         problems = []
@@ -11515,10 +11515,10 @@ class UINext(unittest.TestCase):
             const words = document.createRange();
             if (inner) words.selectNodeContents(inner);
             const empty = inner ? Math.round(inner.getBoundingClientRect().height - words.getBoundingClientRect().height) : 0;
-            const first = question.querySelector("p"), range = document.createRange();
+            const first = question.querySelector("p:not([data-testid])") ?? question.querySelector("p"), range = document.createRange();
             range.selectNodeContents(first);
             // What it pays for, sends or deletes is never the line that's cut.
-            const box = scroll.getBoundingClientRect(), warned = [...question.querySelectorAll("[data-testid=page-question-warning]")].every(el => {
+            const box = scroll.getBoundingClientRect(), warned = [...question.querySelectorAll("[data-testid=page-question-warning]")].map(el => {
                 const words = document.createRange();
                 words.selectNodeContents(el);
                 const r = words.getBoundingClientRect();
@@ -11548,8 +11548,11 @@ class UINext(unittest.TestCase):
                     problems.append(f"{size}: below is {top['below']!r}, and the note says {top['note']!r}")
                 if not top["some"]:
                     problems.append(f"{size}: none of the question is on show")
-                if not top["warned"]:
-                    problems.append(f"{size}: the warning isn't all on show")
+                if len(top["warned"]) != warnings:
+                    problems.append(f"{size}: {len(top['warned'])} warnings, not {warnings}")
+                # Only the biggest is sure to have room in the smallest windows with the largest text.
+                elif not all(top["warned"] if zoom == 1 else top["warned"][:1]):
+                    problems.append(f"{size}: a warning isn't all on show: {top['warned']}")
                 if not top["reach"]:
                     problems.append(f"{size}: the keyboard can't scroll it")
                 if top["empty"] > 6:
@@ -11590,6 +11593,7 @@ class UINext(unittest.TestCase):
             "a long text": ({"kind": "actions", "steps": [write]}, True),
             "a list": ({"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 9)]}, True),
             "a payment": ({"kind": "actions", "steps": [press("Place order", effect="pays", why="You asked me to buy what's in the basket, and to have it sent to the library by Friday")]}, None),
+            "a payment beside a card": ({"kind": "actions", "steps": [{**press("Place order", effect="pays"), "browser": {"alwaysAsks": ["sensitive"]}}]}, None),
             "a step up": ({"kind": "level", "agent": {"why": "To fill in the booking form for the reading room, each Friday from now on"}}, None),
             "another tool": (None, None),
             "a short text": ({"kind": "actions", "steps": [{**write, "text": "Say \"hi\" to them"}]}, None),
@@ -11614,7 +11618,8 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
             self.assertEqual(m.execute_script("return !!document.querySelector('[data-testid=page-question], [data-testid=level-question]')"), bool(ask), where)
-            found, told = self.says_whats_below(m, where, self.MORE_BELOW_SIZES)
+            found, told = self.says_whats_below(m, where, (*self.MORE_BELOW_SIZES, (320, 480)) if "payment" in where else self.MORE_BELOW_SIZES,
+                                                warnings={"a payment": 1, "a payment beside a card": 2}.get(where, 0))
             problems += found
             if long:
                 self.assertIn(True, told, f"{where} has to be long enough to check this")
