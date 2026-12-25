@@ -220,6 +220,12 @@ There's no way to pull back a published build: apps never go to a lower number, 
 scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
 ```
 
+`scripts/test_release.py` checks a signed release the way people get it. The last release updates itself, quits, and is opened again on the same profile, first from a release list on this computer, and after publishing with the real download. It also checks that the new release gets its memory from GitHub. The [release skill](.agents/skills/release/SKILL.md) says when to run each. Get the last release's app from its `Skink-Gecko.zip`, and give every path in full, since the command runs in the tools tree. The memory check also needs `--model` and the pinned local model's file.
+
+```sh
+scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" --zip "<this one>/Skink-Gecko.zip" --output "$(mktemp -d)" Release.test_the_last_release_updates_to_this_one
+```
+
 ### Rename an older app to Skink
 
 New downloads hold `Skink.app`. An app from before keeps the file name `Skink Gecko.app`, though the Dock, the menu bar and Finder call it Skink, and it goes on updating. There's no need to rename it.
@@ -233,12 +239,6 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/samuelcole/skink-gec
 It says what it did. If anything isn't as expected, such as another app called `Skink.app` in Applications, it stops without changing anything. To go back to the old name, use the same line with `--undo` added at the end.
 
 `scripts/test-rename-app.sh` checks the script on made-up folders. It never looks at the real app or its data.
-
-`scripts/test_release.py` checks a signed release the way people get it. The last release updates itself, quits, and is opened again on the same profile, first from a release list on this computer, and after publishing with the real download. It also checks that the new release gets its memory from GitHub. The [release skill](.agents/skills/release/SKILL.md) says when to run each. Get the last release's app from its `Skink-Gecko.zip`, and give every path in full, since the command runs in the tools tree. The memory check also needs `--model` and the pinned local model's file.
-
-```sh
-scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" --zip "<this one>/Skink-Gecko.zip" --output "$(mktemp -d)" Release.test_the_last_release_updates_to_this_one
-```
 
 ### Update or roll back local memory
 
