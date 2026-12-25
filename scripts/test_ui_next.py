@@ -3243,6 +3243,93 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         check("add", "narrow-whats-next")
 
+    def cut_at_sizes(self, m: Marionette, state: str, parts: list) -> list:
+        """What's cut off or covered among these parts, in three widths, with normal and double-size text."""
+        problems = []
+        for width in (1280, 800, 390):
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                size = f"{state} at {width}px, text x{zoom}"
+                self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{zoom}".replace(" ", "-"))
+                problems += [f"{size}: {problem}" for problem in m.execute_script("""
+                    const out = [];
+                    for (const [id, sideways] of arguments[0]) {
+                      const el = [...document.querySelectorAll(id)].find(e => e.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                      if (!el) { out.push(`${id} isn't there`); continue; }
+                      if (el.localName === "textarea") { // its hint is one line
+                        const line = parseFloat(getComputedStyle(el).lineHeight), room = el.closest(".skink-field").getBoundingClientRect().height;
+                        if (room < line - 1) out.push(`${id} has ${room}px for a line of ${line}px`);
+                        continue;
+                      }
+                      const range = document.createRange(), clip = {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
+                      range.selectNodeContents(el);
+                      const words = range.getBoundingClientRect();
+                      for (let at = el; at && at !== document.documentElement; at = at.parentElement) {
+                        const style = getComputedStyle(at), box = at.getBoundingClientRect();
+                        if (style.overflowY !== "visible") {
+                          clip.left = Math.max(clip.left, box.left); clip.top = Math.max(clip.top, box.top);
+                          clip.right = Math.min(clip.right, box.right); clip.bottom = Math.min(clip.bottom, box.bottom);
+                        }
+                        if (style.position === "fixed") break; // nothing further out cuts it
+                      }
+                      const box = el.closest("[data-testid=add], [data-testid=composer]")?.getBoundingClientRect();
+                      const composer = document.querySelector("[data-testid=composer]").getBoundingClientRect();
+                      if (!words.height) out.push(`${id} has no words`);
+                      if (words.top < clip.top - 1 || words.bottom > clip.bottom + 1) out.push(`${id} is cut off: ${words.top} to ${words.bottom} in ${clip.top} to ${clip.bottom}`);
+                      if (sideways && (words.left < clip.left - 1 || words.right > clip.right + 1)) out.push(`${id} is cut sideways: ${words.left} to ${words.right} in ${clip.left} to ${clip.right}`);
+                      if (box && (words.top < box.top || words.bottom > box.bottom)) out.push(`${id} runs over its box`);
+                      if (!box && words.bottom > composer.top + 1) out.push(`${id} goes under the reply box`);
+                    }
+                    const box = document.querySelector("[data-testid=add]").getBoundingClientRect(), page = document.getElementById("panes").getBoundingClientRect();
+                    if (innerWidth >= 900 && document.documentElement.hasAttribute("pages") && box.bottom > page.top) out.push(`the address box ends at ${box.bottom}, over the page at ${page.top}`);
+                    return out;
+                """, script_args=[[part for part, widths in parts if width in widths]])]
+                m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        return problems
+
+    def test_larger_text_is_whole(self):
+        """With double-size text the line over the reply, Start, Send, Stop,
+        "What's next?" and the page's address are all still whole."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title><body>a")
+        url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
+        server = self.stand_in()
+        server.issues = "a-key"
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        every, wide = (1280, 800, 390), (1280,)
+        status, start = (("[data-testid=task-status] > span", False), every), (("[data-testid=item-run]", True), every)
+        word, hint = ((".skink-work-words > [data-on]", True), every), (("[data-testid=add-input]", False), wide)
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "Name a flower" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        time.sleep(0.8)
+        self.real_click(m, "[data-testid=item-open]")
+        problems = self.cut_at_sizes(m, "not started", [status, start, hint])
+        server.hold_answer = gate
+        self.real_click(m, "[data-testid=item-run]")
+        self.pick_otari(m, server)
+        self.wait(lambda: any(r["path"].endswith("/chat/completions") for r in server.requests), "the question to arrive", 30)
+        problems += self.cut_at_sizes(m, "working", [word, hint])
+        gate.set()
+        server.hold_answer = None
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a tree")
+        problems += self.cut_at_sizes(m, "a reply", [word, hint])
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        self.real_type(m, "[data-testid=composer-input]", "And a bird")
+        problems += self.cut_at_sizes(m, "a page", [((".skink-address", False), wide), word])
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def test_the_row_over_a_conversation_beside_a_page(self):
         """List, Show earlier and Back to page fit in a narrow window, whole,
         and none of them moves when the earlier messages come and go. They

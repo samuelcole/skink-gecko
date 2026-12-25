@@ -263,7 +263,8 @@
 }
 
 .skink-pane-root .skink-work:is([data-does="send"], [data-does="stop"]) {
-  width: calc(var(--spiral) + 2 * var(--inset) + 42px);
+  /* 42px for the word, and more with larger text. */
+  width: calc(var(--spiral) + 2 * var(--inset) + 8px + 34em / 13);
 }
 
 .skink-pane-root .skink-work:is([data-does="back"], [data-does="look"], [data-does="stop"]) {
@@ -349,6 +350,8 @@
   top: 0;
   bottom: 0;
   display: grid;
+  /* Larger text can be taller than the button, and stays in its middle. */
+  align-content: center;
   align-items: center;
   text-align: end;
 }
@@ -550,7 +553,17 @@
   }
 
   :root:is([open], [pages]) [data-testid="add"]:not(:focus-within) .skink-field {
-    max-height: 18px;
+    max-height: calc(18em / 13);
+  }
+
+  /* Larger text takes some of the 7px above and below it, so the box still
+     ends above the page. */
+  :root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
+    padding-block: max(4px, 20px - 1em);
+
+    & .skink-address {
+      top: max(4px, 20px - 1em);
+    }
   }
 }
 
@@ -1400,7 +1413,7 @@
 
 .skink-pane-root .skink-item-head button {
   flex: none;
-  height: 18px;
+  height: 1.5em;
   font-size: 12px;
   font-weight: 500;
 }
@@ -1659,7 +1672,8 @@
 
 .skink-task-status {
   min-width: 0;
-  height: 24px;
+  /* 24px, and more with larger text. */
+  height: 2em;
   margin: 0;
   font-size: 12px;
   overflow: hidden;
@@ -1669,7 +1683,7 @@
 
 .skink-task-status[data-status="failed"] {
   height: auto;
-  min-height: 24px;
+  min-height: 2em;
   white-space: normal;
   color: var(--ink);
 }
@@ -2496,7 +2510,7 @@
        status's line. */
     & .skink-pane-root .skink-item-head button {
       height: 44px;
-      margin: -13px -12px;
+      margin: calc(9em / 13 - 22px) -12px;
       padding: 0 12px;
       font-size: 13px;
     }
@@ -2565,7 +2579,7 @@
     }
 
     & .skink-work:is([data-does="send"], [data-does="stop"]) {
-      width: calc(var(--spiral) + 2 * var(--inset) + 48px);
+      width: calc(var(--spiral) + 2 * var(--inset) + 8px + 40em / 15);
     }
 
     & .skink-pane-root .skink-permission-actions :is(.skink-main, .skink-plain) {
@@ -2698,7 +2712,7 @@
       }
 
       & [data-testid="composer"]:has([data-does="send"], [data-does="stop"]) {
-        --button: 108px;
+        --button: calc(68px + 40em / 13);
       }
 
       & [data-testid="composer"] .skink-field {
@@ -2710,7 +2724,7 @@
       }
 
       & [data-testid="composer"] .skink-field {
-        margin-inline-end: 116px;
+        margin-inline-end: calc(76px + 40em / 17);
       }
 
       & .skink-under-reply {
@@ -2741,6 +2755,7 @@
       }
 
       & [data-testid="composer"] {
+        font-size: 13px;
         min-height: 48px;
         background: transparent;
         box-shadow: none;
@@ -2756,6 +2771,13 @@
       }
     }
   }
+}
+
+/* Worked out once, in the bar's own text size, for all that ends before it. */
+@property --button {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 60px;
 }
 
 .skink-bar-site,
