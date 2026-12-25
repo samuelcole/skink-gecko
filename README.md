@@ -21,7 +21,7 @@ Skink opens to your to-do list, with a few suggestions the first time. Type some
 
 - Type a web address in the box to open it. Each task has its own page, beside its conversation, and it's there again when you come back to the task.
 - Ask about a fact and Skink looks it up, opens a page, answers from it and highlights the passage. Your search words go to a search service.
-- Before Skink presses or types anything on a page, it asks, and says exactly what it will press or type. It adds a warning when that pays, posts, sends or deletes something. It can also ask to go further on a site by itself; a yes to that lasts for this task.
+- Skink asks before it presses or types on a page, and says exactly what it will press or type. It adds a warning when that pays, posts, sends or deletes something. It can also ask to go further on a site by itself. If you say yes, it can act there without asking each time, for that task only.
 - Click, type or scroll in the page while Skink is working, and the page is yours: Skink stops using it until you write again or say yes to one of its questions. The **Hand back the page** button gives it back without writing.
 - Command-F (Ctrl-F elsewhere) finds words on the page.
 
@@ -30,18 +30,20 @@ Skink opens to your to-do list, with a few suggestions the first time. Type some
 The first time you start something, Skink asks where its AI should run:
 
 - **Otari:** you choose a server and sign in on its page, which opens beside the list.
-- **On this Mac** (or this computer): a 5.4 GB download, memory included. It needs 16 GB of memory or more. Nothing you write goes to an AI on a server.
+- **On this Mac** (or this computer): a 5.4 GB download, memory included. It needs 16 GB of memory or more. The AI itself runs on your computer, not on a server. Web searches still go to a search service.
 - **ChatGPT:** you sign in through your browser, and Skink uses your ChatGPT plan.
 
 With Otari or ChatGPT, your questions, the pages Skink reads for you and what it remembers go to that service. Press the AI's name, at the bottom left, to change it. A conversation that had another AI asks before it goes to a different online one: **Share** or **Not now**.
 
 ### Memory
 
-Skink remembers what you tell it, whichever AI you use. There's no switch. Memory downloads by itself once you've chosen an AI, and a line under your tasks says how far it is. To make Skink forget something, tell it to. Nothing is deleted then: what you said last counts.
+Skink remembers what you tell it, whichever AI you use. There's no switch. Memory downloads by itself once you've chosen an AI, and a line under your tasks says whether it's downloading, starting or on. To make Skink forget something, tell it to. Nothing is deleted then: what you said last counts.
 
 ### Settings
 
 On a Mac, choose **Settings…** in the menu with the app's name. You can change where Skink's AI runs, sign out of Otari or ChatGPT, and make Skink your default browser.
+
+### The window
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
 
@@ -217,7 +219,7 @@ There's no way to pull back a published build: apps never go to a lower number, 
 scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_update.py" "$PWD/dist/Skink Gecko.app" "<build-1>/Skink Gecko.app" "<build-2>/Skink Gecko.app" --output "$(mktemp -d)"
 ```
 
-`scripts/test_release.py` checks a signed release the way people get it. The last release updates itself, quits, and is opened again on the same profile, first from a release list on this computer, and after publishing with the real download. It also checks that the new release gets its memory from GitHub. The [release skill](.agents/skills/release/SKILL.md) says when to run each:
+`scripts/test_release.py` checks a signed release the way people get it. The last release updates itself, quits, and is opened again on the same profile, first from a release list on this computer, and after publishing with the real download. It also checks that the new release gets its memory from GitHub. The [release skill](.agents/skills/release/SKILL.md) says when to run each. Get the last release's app from its `Skink-Gecko.zip`, and give every path in full, since the command runs in the tools tree. The memory check also needs `--model` and the pinned local model's file.
 
 ```sh
 scripts/slot.sh tool -- ./mach python "$PWD/scripts/test_release.py" "<last release>/Skink Gecko.app" "<this one>/Skink Gecko.app" --output "$(mktemp -d)" Release.test_the_last_release_updates_to_this_one

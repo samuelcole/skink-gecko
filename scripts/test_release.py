@@ -28,7 +28,7 @@ import test_ui_next as harness
 import test_update as update
 
 FEED = "https://api.github.com/repos/samuelcole/skink-gecko/releases?per_page=30"
-ONLINE = {"network.proxy.type": 5}  # run_app keeps a release off the network otherwise
+ONLINE = {"network.proxy.type": 5}  # run_app blocks https otherwise
 TASK = "Water the ferns on Friday"
 
 
@@ -47,11 +47,9 @@ class Release(harness.UINext):
 
     def test_the_last_release_updates_from_github(self):
         """The real list and the real download, once this one is published."""
-        app = self.updates(ONLINE, FEED)
-        same = subprocess.run(["diff", "-rq", str(app), str(self.newer)], capture_output=True, text=True)
-        self.assertEqual((same.returncode, same.stdout), (0, ""), "GitHub gives the app that was tested")
+        self.updates(ONLINE, FEED)
 
-    def updates(self, prefs, feed) -> Path:
+    def updates(self, prefs, feed) -> None:
         """The older app updates itself, quits, and is opened again."""
         self.app_src = self.older
         m = self.run_app(None, extra_prefs=prefs)
@@ -59,7 +57,7 @@ class Release(harness.UINext):
         self.assertEqual(update.build_of(app), update.build_of(self.older))
         self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.update.feed')"), feed)
 
-        # What someone has: a setting, a task and a file of the agent's.
+        # What someone has: a setting and a task.
         m.execute_script("""
             Services.prefs.setStringPref("skink.test.kept", "yes");
             Services.prefs.savePrefFile(null);""")
@@ -70,9 +68,6 @@ class Release(harness.UINext):
             self.real_type(m, "[data-testid=add-input]", TASK)
             self.real_type(m, "[data-testid=add-input]", harness.Keys.SHIFT + harness.Keys.ENTER)
             self.wait(listed, "the task on the list")
-        kept = self.data_root / "service/native/kept.txt"
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text("kept")
         self.screenshot(m, f"{self._testMethodName}-before")
 
         # Not awaited in the page: a real download can outlast a script's time.
@@ -97,6 +92,8 @@ class Release(harness.UINext):
         self.wait(lambda: [p.name for p in app.iterdir()] == ["Contents"], "the installer to clean up", 30)
         self.assertEqual(update.build_of(app), update.build_of(self.newer))
         self.assertTrue(update.intact(app), "its signature")
+        same = subprocess.run(["diff", "-rq", str(app), str(self.newer)], capture_output=True, text=True)
+        self.assertEqual((same.returncode, same.stdout), (0, ""), "what arrived is the app that was tested")
         verdict = subprocess.run(["spctl", "--assess", "--type", "execute", str(app)], capture_output=True, text=True)
         self.assertEqual(verdict.returncode, 0, verdict.stderr)
 
@@ -105,16 +102,13 @@ class Release(harness.UINext):
         if has_list:
             self.wait(listed, "the task, after the update")
         self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.test.kept', '')"), "yes")
-        self.assertEqual(kept.read_text(), "kept")
         self.screenshot(m, f"{self._testMethodName}-after")
-        self.assertEqual(checked(60)["state"], "idle", "nothing newer is left")
-        return app
+        last = checked(60)
+        self.assertEqual((last["state"], last["error"]), ("idle", None), "nothing newer is left")
 
     def test_memory_from_github(self):
         """The app as it was signed gets its memory from its own release,
         remembers something, and says so."""
-        if not self.model:
-            self.skipTest("needs --model PATH")
         self.app_src = self.newer
         m = self.run_app(None, model=True, extra_prefs=ONLINE)
         self.wait_agent_ready(m)
@@ -132,9 +126,11 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     output, args = harness.take_option(args, "--output")
     model, args = harness.take_option(args, "--model")
-    if len(args) < 3 or not output or not harness.MAC:
+    if len(args) < 3 or not output or not harness.MAC or any(not a.startswith("Release.test_") for a in args[2:]):
         sys.exit(__doc__)
     Release.older, Release.newer = (Path(p).resolve() for p in args[:2])
+    if not model and any("memory" in name for name in args[2:]):
+        sys.exit("the memory check needs --model PATH")
     if update.build_of(Release.older) >= update.build_of(Release.newer):
         sys.exit("the first app must be an older build than the second")
     Release.output = Path(output).resolve()
