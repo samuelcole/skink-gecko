@@ -86,12 +86,14 @@ has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}
 or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
 the page since their message. If so, the page can be handed back. The host answers
-the agent's `_skink/recalled` itself. `memory.getState` answers
-with `{enabled, install}`, and downloads this release's service once a model
+the agent's `_skink/recalled` itself. `memory.getState(again?)` answers
+with `{enabled, asking?, install}`, and downloads this release's service once a model
 is chosen (after the local model's own download) if the service isn't there; the shell asks every second during a download.
+`again` re-checks a service that has failed, instead of waiting for the next message to try it;
+`asking` is true while that re-check, or the original start, is still under way.
 `install.state` is `installing`, `checking` (the agent is starting the
 service; messages go ahead meanwhile), `installed`, `failed` (with `reason: "room"` when
-the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
+the disk is too full, `"unreadable"` when the memories are there but can't be read, or `"start"` for any other failure to run), or `waiting` for an agent that started without memory,
 which the shell replaces once no task is running.
 `memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
@@ -334,7 +336,7 @@ treated as `unknown`.
 
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
-| `memory.getState` | — | `{enabled, server, install, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
+| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
 | `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
 | `memory.retryInstall` | — | memory host's own | |
 | `memory.forget` | `query` (non-empty, ≤900 chars) | a sentence to show the user | Requires memory to be on. Saves the request as a memory; deletes nothing. |
