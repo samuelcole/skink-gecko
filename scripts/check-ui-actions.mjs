@@ -212,7 +212,7 @@ const bridgeEvents = new Set(matchAll(bridgeSource, /\.(?:on|emit)\(\s*"([^"]+)"
 
 const problems = [];
 // For the new UI's settings page and its questions. The old UI has none of these.
-const hostOnly = new Set(["answerShare", "unsureServer", "settings.accounts", "settings.signOut", "settings.isDefaultBrowser", "settings.makeDefaultBrowser"]);
+const hostOnly = new Set(["answerShare", "unsureServer", "settings.accounts", "settings.signOut", "settings.memories", "settings.editMemory", "settings.isDefaultBrowser", "settings.makeDefaultBrowser"]);
 
 for (const action of exactActions) {
   if (!docActions.has(action)) problems.push(`doc (${docPath}) is missing action "${action}"`);
