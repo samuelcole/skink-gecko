@@ -6320,7 +6320,7 @@ class UINext(unittest.TestCase):
         # In a narrow window the conversation fills it, and the page comes up over it.
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "a phone's width")
-        self.real_click(m, "[data-testid=bar] button")
+        self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().height") >= 44, "the passage")
         time.sleep(0.6)
         for dark in (0, 1):
