@@ -31,10 +31,11 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
         </div>
       </QuestionScroll>
       <div className="skink-permission-actions">
-        {yes}
-        <button type="button" data-testid="share-no" className="skink-plain" onClick={onNo}>
+        {!asked.instead && yes}
+        <button type="button" data-testid="share-no" className={asked.instead ? "skink-main" : "skink-plain"} onClick={onNo}>
           {asked.instead ? ANOTHER_AI : NOT_NOW}
         </button>
+        {asked.instead && yes}
       </div>
     </div>
   );

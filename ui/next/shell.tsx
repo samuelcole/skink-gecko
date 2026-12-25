@@ -418,7 +418,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string; onAllow: () => void }) {
+function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: string; plain?: boolean; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -438,7 +438,7 @@ function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string;
     };
   }, []);
   return (
-    <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
+    <button ref={buttonRef} type="button" data-testid="permission-allow" className={plain ? "skink-plain" : "skink-main"} disabled={!armed} onClick={onAllow}>
       {label}
     </button>
   );
@@ -1708,7 +1708,7 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={share.instead ? USE_ANYWAY : SHARE} onAllow={() => answerShare(true)} />}
+              yes={<AllowButton key={share.id} shown={!away} label={share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
               onNo={() => {
                 answerShare(false);
                 if (share.instead) chooseAI(null);

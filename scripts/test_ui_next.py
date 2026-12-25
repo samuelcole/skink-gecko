@@ -10846,6 +10846,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.question(m), "the question")
         self.assertIn("This AI may store your questions, the pages it reads and what Skink remembers about you.", self.question(m))
         self.assertEqual(len(self.chats(server)), before, "nothing goes before the answer")
+        cut = """
+            const box = document.querySelector("[data-testid=share-question] .skink-permission-scroll");
+            const words = document.createRange();
+            words.selectNodeContents(box);
+            return words.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + 1;
+        """
+        for width in (1280, 390):
+            self.look(m, width, 800)
+            self.assertFalse(js(cut), f"the warning is cut off at {width}")
         self.pictures(m, "message")
         self.press_soon(m, "[data-testid=share-no]")
         self.wait(lambda: js("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of AI")
@@ -10854,7 +10863,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=choice-cancel]")
         self.run_item(m, "I like walnut.")
         self.wait(lambda: self.question(m), "the question again")
-        yes = "[data-testid=share-question] .skink-main"
+        yes = "[data-testid=share-question] [data-testid=permission-allow]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
         self.real_click(m, yes)
         self.wait(lambda: len(self.chats(server)) > before, "the message to go")
