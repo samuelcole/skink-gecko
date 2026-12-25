@@ -345,7 +345,7 @@ export function connect(window) {
   // the last one, unless several can be at work.
   const registries = new Map();
   const pendingRegistries = new Map(); // by request id: for a session/new or session/load, before its reply
-  const opening = new Map(); // by session: whether this host could open it by itself, for words from another client
+  const opening = new Map(); // by session: the request with which this host opens it by itself, for words from another client
 
   // Outlines what an open question is about on its own task's page, if that's
   // the one on show. With no refs, takes the outlines away.
@@ -370,7 +370,10 @@ export function connect(window) {
 
   function revokeRegistries(...maps) {
     for (const map of maps) {
-      for (const { token } of map.values()) SkinkPagesServer.revoke(token);
+      for (const { token, answered } of map.values()) {
+        SkinkPagesServer.revoke(token);
+        answered.resolve(false);
+      }
       map.clear();
     }
   }
@@ -1191,7 +1194,7 @@ export function connect(window) {
 
   function startSession(requestId, method, knownSessionId) {
     if (!several) revokeRegistries(pendingRegistries, registries);
-    const record = { sessionId: null, pageTools: new Map(), askedFor: new Map() };
+    const record = { sessionId: null, pageTools: new Map(), askedFor: new Map(), answered: Promise.withResolvers() };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
       () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
     tokens.add(created.token);
@@ -1242,7 +1245,6 @@ export function connect(window) {
     chatGPT = new Map();
     for (const turn of [...turns.values()]) endTurn(turn);
     revokeRegistries(pendingRegistries, registries);
-    for (const { resolve } of opening.values()) resolve(false);
     opening.clear();
     // The panes themselves are left open: only the registries were the agent's.
     // Chained, so a later open also waits for a process an earlier one stopped.
@@ -1320,9 +1322,6 @@ export function connect(window) {
             // session/load's reply carries no sessionId; it's already known
             // from the request that started this registry.
             const sessionId = record.method === "session/load" ? record.knownSessionId : parsed.result?.sessionId;
-            const opened = opening.get(sessionId);
-            const mine = opened?.id === parsed.id;
-            if (mine) opening.delete(sessionId);
             if (!parsed.error && typeof sessionId === "string") {
               if (record.method === "session/new") fresh.add(sessionId);
               record.sessionId = sessionId;
@@ -1333,8 +1332,9 @@ export function connect(window) {
             } else {
               SkinkPagesServer.revoke(record.token);
             }
-            if (mine) {
-              opened.resolve(!parsed.error);
+            record.answered.resolve(!parsed.error);
+            if (opening.get(sessionId) === parsed.id) {
+              opening.delete(sessionId);
               return;
             }
           }
@@ -1590,14 +1590,15 @@ export function connect(window) {
   // these are the client's own words, unchanged.
   let lastWords = 0, lastOpened = 0;
   function openByItself(session, liveProc) {
-    if (!opening.has(session)) {
-      const id = "open-" + ++lastOpened;
-      const { promise, resolve } = Promise.withResolvers();
-      opening.set(session, { id, promise, resolve });
-      const params = { sessionId: session, cwd: paths().cwd, mcpServers: startSession(id, "session/load", session) };
-      liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "session/load", params }) + "\n").catch(() => resolve(false));
-    }
-    return opening.get(session).promise;
+    // The shell may be opening it just now. It needs what the agent says to that.
+    const already = pendingRegistries.values().find(record => record.knownSessionId === session);
+    if (already) return already.answered.promise;
+    const id = "open-" + ++lastOpened;
+    opening.set(session, id);
+    const params = { sessionId: session, cwd: paths().cwd, mcpServers: startSession(id, "session/load", session) };
+    const { answered } = pendingRegistries.get(id);
+    liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "session/load", params }) + "\n").catch(() => answered.resolve(false));
+    return answered.promise;
   }
 
   async function sendWords({ id, params }, liveProc) {

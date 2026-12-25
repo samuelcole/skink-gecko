@@ -6338,6 +6338,49 @@ class UINext(unittest.TestCase):
         self.wait(lambda: said("And the ivy") == 1 and idle(), "the next words", 30)
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_words_from_another_client_as_their_task_opens(self):
+        """Words that come while the person is opening that very task: what was
+        said before still shows, and the words are sent once. The agent is held
+        still meanwhile and then gets both at once, so either can come first."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="skink-", dir="/tmp")))
+        address, key = folder / "run/agent", "k" * 40
+        env = {"SKINK_SHARE_SOCKET": str(address), "SKINK_TEST_SHARE_KEY": key}
+        m = self.run_app(ui_next=True, scripted_model=True, extra_env=env, extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-question]')].map(e => e.textContent.trim())")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        names = [f"Water plant {n}" for n in range(6)]
+        for name in names:
+            self.run_item(m, name)
+            self.wait(lambda: len(said()) == 1 and name in said()[0] and idle(), f"the answer to {name}", 30)
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True, extra_env=env)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        call, types = self.other_client(address)
+        self.assertIn("result", call("initialize", protocolVersion=1, _meta=dict(skink=dict(key=key))))
+        tasks = {item["text"]: item["sessionId"] for item in call("skink/items")["result"]["items"]}
+        (agent,) = (int(line.split()[0]) for line in self.agents())
+        for n, name in enumerate(names):
+            ended = []
+            words = f"And pot {n}"
+            at = [row["name"] for row in self.rows(m)].index(name)
+            os.kill(agent, signal.SIGSTOP)
+            try:
+                typing = threading.Thread(target=lambda: ended.append(types(tasks[name], words)), daemon=True)
+                typing.start()
+                self.real_click(m, f"[data-testid=item]:nth-child({at + 1}) [data-testid=item-open]")
+                time.sleep(0.5)
+            finally:
+                os.kill(agent, signal.SIGCONT)
+            typing.join(30)
+            self.assertEqual(len(ended), 1, f"{words}: no answer")
+            self.assertIn("result", ended[0])
+            self.wait(lambda: len(said()) >= 2 and idle(), f"{name} with its new words, not {said()}", 30)
+            self.assertEqual([[name in one for one in said()], [words in one for one in said()]], [[True, False], [False, True]])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""
