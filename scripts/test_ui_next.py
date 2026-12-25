@@ -6944,7 +6944,7 @@ class UINext(unittest.TestCase):
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-                did.append(body if self.path == "/did" else self.path)
+                did.append(body if self.path.endswith("/did") else self.path)
                 self.reply("<!doctype html><title>Ordered</title><h1>Ordered</h1>")
 
             def reply(self, body):
@@ -13406,7 +13406,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             def do_GET(self):
                 name = Path(urlsplit(self.path).path).stem
                 body = (f"<!doctype html><title>{name}</title><h1>{name} keeps {UINext.KEEPS.get(name, 'nothing')}</h1>"
-                        f"<button onclick=\"navigator.sendBeacon('/did', '{name}')\">Press {name}</button>").encode()
+                        f"<button onclick=\"navigator.sendBeacon('/did', '{name}')\">Press {name}</button>"
+                        # Tells when Skink points at the button, just before it presses it. While it asks,
+                        # the button is marked too, for as long as the question is up.
+                        "<script>const at = setInterval(() => { if (document.querySelector('button').getAnimations()"
+                        ".some(a => a.effect.getTiming().iterations === 1)) {"
+                        f" clearInterval(at); navigator.sendBeacon('/pointing', '{name}'); }} }}, 5)</script>").encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
@@ -13414,7 +13419,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.wfile.write(body)
 
             def do_POST(self):
-                pressed.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                name = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                pressed.append(name) if self.path.endswith("/did") else server.pointing.set()
                 self.send_response(204)
                 self.end_headers()
 
@@ -13422,6 +13428,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         threading.Thread(target=site.serve_forever, daemon=True).start()
         self.addCleanup(site.shutdown)
         server = self.stand_in(Errands)
+        server.pointing = threading.Event()
         server.site, server.gates, server.thinking = "http://errands.example.com", {}, set()
         self.addCleanup(lambda: [gate.set() for gate in list(server.gates.values())])
         m = self.run_app(ui_next=True, extra_prefs={
@@ -13504,6 +13511,30 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "For ann: ann keeps herons." in self.conversation(m, "ann"), "ann's own answer", 30)
         self.assertEqual(self.page_on_show(m), f"{server.site}/ann.html")
         self.only_its_own(server)
+
+    def test_a_press_as_another_task_is_opened(self):
+        """Another task is opened while Skink points at a button: the button
+        isn't pressed on a page nobody sees any more. With nothing opened, it is."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.run_item(m, "hold bob")
+
+        def allow(name):
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), f"{name}'s question", 60)
+            server.pointing.clear()
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.assertTrue(server.pointing.wait(20), f"Skink never pointed at {name}'s button")
+
+        self.run_item(m, "press ann")
+        allow("ann")
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === "hold bob").click();
+        """)
+        self.wait(lambda: self.row(m, "ann")["status"] == "Ready", "ann to end", 30)
+        self.assertEqual(pressed, [], "pressed on a page that's not on show")
+        self.run_item(m, "press cat")
+        allow("cat")
+        self.wait(lambda: pressed == ["cat"], "cat's button, which stayed on show", 20)
 
     def test_questions_from_several_tasks(self):
         """Two tasks each ask something, and a third works on. Each answer goes

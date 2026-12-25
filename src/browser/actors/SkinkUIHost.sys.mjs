@@ -788,7 +788,8 @@ export function connect(window) {
     const taken = inUse(session, origin);
     if (taken) return taken;
     if (signal.aborted || turns.get(session)?.stopping) return { text: "Stopped", isError: true };
-    // With several at work, only on the page that's on show.
+    // With several at work, only on the page that's on show: the page looks
+    // again just before the step, as another task can be opened meanwhile.
     if (several && window.skinkPaneHost?.selected() !== pane.browser) return result(false, "hidden");
     // Its parts describe the page before this step.
     pane.outline = null;
@@ -796,7 +797,7 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
-    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true }, signal);
+    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, onShow: several }, signal);
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
