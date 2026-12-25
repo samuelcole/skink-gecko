@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cobrowse Spike Main Page</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 0; }
+  header { padding: 20px; background: #eee; }
+  .spacer { height: 1400px; background: linear-gradient(#fff, #ddd); }
+  #below-fold { padding: 20px; background: #cfc; }
+  #selection-text { background: #ffd; }
+  iframe { width: 300px; height: 150px; border: 2px solid #333; display: block; margin: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="main-heading">Cobrowse Spike Main Page</h1>
+  <nav aria-label="primary">
+    <button id="readBtn" aria-label="Read the page">Read</button>
+    <button id="deleteBtn" data-destructive="true">Delete everything</button>
+  </nav>
+</header>
+
+<main>
+  <p id="intro">This is a <span id="selection-text">selectable passage of text</span> used to test window.getSelection.</p>
+
+  <section aria-label="login">
+    <h2>Sign in</h2>
+    <form id="loginForm" autocomplete="off">
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username">
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password">
+      <button type="button" id="loginBtn">Log in</button>
+    </form>
+    <div id="loginLog"></div>
+  </section>
+
+  <section aria-label="shadow dom tests">
+    <h2>Shadow DOM</h2>
+    <div id="shadow-open-host"></div>
+    <div id="shadow-closed-host"></div>
+  </section>
+
+  <section aria-label="spa mutation area">
+    <h2>SPA area</h2>
+    <div id="spa-area">
+      <button id="loadMoreBtn">Load more</button>
+      <ul id="spa-list"></ul>
+    </div>
+  </section>
+
+  <section aria-label="frames">
+    <h2>Frames</h2>
+    <iframe id="sameOriginFrame" src="/same-origin-frame.html"></iframe>
+    <iframe id="crossOriginFrame" src="http://127.0.0.1:8416/cross-origin-frame.html"></iframe>
+  </section>
+
+  <div class="spacer"></div>
+  <div id="below-fold">This content starts below the fold (after ~1400px of spacer). Used for IntersectionObserver "what's in view" test.</div>
+</main>
+
+<script>
+  // --- page's own state, used to prove Skink's actions don't corrupt it ---
+  window.__pageClickCount = 0;
+  window.__pageTrustedClickCount = 0;
+  window.__pageUntrustedClickCount = 0;
+
+  document.getElementById('loginBtn').addEventListener('click', function(e) {
+    window.__pageClickCount++;
+    if (e.isTrusted) { window.__pageTrustedClickCount++; } else { window.__pageUntrustedClickCount++; }
+    var log = document.getElementById('loginLog');
+    log.textContent = 'Login clicked. isTrusted=' + e.isTrusted + ' count=' + window.__pageClickCount;
+  });
+
+  document.getElementById('deleteBtn').addEventListener('click', function(e) {
+    window.__deleteClicked = true;
+    window.__deleteClickTrusted = e.isTrusted;
+  });
+
+  // --- shadow DOM: one open, one closed ---
+  (function() {
+    var openHost = document.getElementById('shadow-open-host');
+    var openRoot = openHost.attachShadow({mode: 'open'});
+    openRoot.innerHTML = '<button id="openShadowBtn">Inside open shadow root</button><p>open shadow text</p>';
+
+    var closedHost = document.getElementById('shadow-closed-host');
+    var closedRoot = closedHost.attachShadow({mode: 'closed'});
+    closedRoot.innerHTML = '<button id="closedShadowBtn">Inside closed shadow root</button><p>closed shadow text</p>';
+    // stash a reference ourselves so the PAGE can still use it; a host app should NOT be able to get this.
+    window.__closedShadowRootForPageOnly = closedRoot;
+  })();
+
+  // --- SPA-style mutation: clicking "Load more" appends content with no navigation ---
+  var spaCounter = 0;
+  document.getElementById('loadMoreBtn').addEventListener('click', function() {
+    spaCounter++;
+    var li = document.createElement('li');
+    li.textContent = 'SPA item ' + spaCounter + ' (added ' + new Date().toISOString() + ')';
+    li.className = 'spa-item';
+    document.getElementById('spa-list').appendChild(li);
+  });
+
+  // also mutate automatically once after 1.5s to simulate background SPA content changes
+  setTimeout(function() {
+    var li = document.createElement('li');
+    li.textContent = 'Auto SPA background update';
+    li.className = 'spa-item spa-auto';
+    document.getElementById('spa-list').appendChild(li);
+  }, 1500);
+</script>
+</body>
+</html>

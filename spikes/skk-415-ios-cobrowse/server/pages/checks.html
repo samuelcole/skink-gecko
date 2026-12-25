@@ -1,0 +1,25 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Checks</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:17px -apple-system;margin:16px}button,input{font-size:17px;padding:10px;margin:6px 0}.gap{height:1500px}iframe{width:300px;height:90px}</style></head><body>
+<h1>Top heading</h1>
+<button id="plain">Plain button</button> <button id="strict">Trusted only</button><br>
+<button id="opener">Open window</button>
+<form id="form"><input id="tracked" aria-label="Tracked"><input id="strictInput" aria-label="Strict"><input type="checkbox" id="box"><button id="submit">Send</button></form>
+<div id="edit" contenteditable="true"></div><div id="closed"></div>
+<iframe id="cross" src="http://localhost:8416/checks-frame.html"></iframe>
+<div class="gap"></div><h2>Far heading</h2><p id="far">The questions that disturb and puzzle us are far down this page.</p><div class="gap"></div>
+<script>
+window.log={plain:[],strict:0,strictRefused:0,submit:[],open:null,mutations:0,accepted:'',strictInput:[],frameMsg:0};
+const $=id=>document.getElementById(id);
+$('plain').onclick=e=>log.plain.push(e.isTrusted);
+$('strict').onclick=e=>{e.isTrusted?log.strict++:log.strictRefused++};
+$('opener').onclick=()=>{log.open={active:navigator.userActivation?navigator.userActivation.isActive:'n/a',opened:!!window.open('about:blank')}};
+$('form').onsubmit=e=>{e.preventDefault();log.submit.push(e.isTrusted)};
+// Same idea as React's controlled inputs: remember the last value set through the element's own setter.
+const t=$('tracked'),d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');let last='';
+Object.defineProperty(t,'value',{configurable:true,get(){return d.get.call(this)},set(v){last=v;d.set.call(this,v)}});
+t.addEventListener('input',()=>{const v=d.get.call(t);if(v!==last){last=v;log.accepted=v}});
+$('strictInput').addEventListener('input',e=>log.strictInput.push(e.isTrusted));
+$('closed').attachShadow({mode:'closed'}).innerHTML='<button>Inside closed root</button>';
+new MutationObserver(m=>log.mutations+=m.length).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
+</script></body></html>
