@@ -50,6 +50,9 @@ const STILL_CANT = "Skink’s AI still can’t start. Download Skink again from 
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 /** Either of those in the one short line a bar has. Opened, it says it in full. */
 const STOPPED = "Skink stopped. Reopen it.";
+/** Shown instead of a blank conversation while its turn to load waits behind
+ * another item's running one. */
+const STILL_OPENING = "Still opening…";
 
 function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries: number): string {
   switch (phase) {
@@ -1520,7 +1523,8 @@ function Conversation({
 }) {
   const { wire, client, list } = agent;
   const id = item.identifier;
-  const view = useTaskView(list.conversation(id));
+  const store = list.conversation(id);
+  const view = useTaskView(store);
   const waiting = useContext(WaitingNote);
   const notStarted = useContext(NotStartedNote);
   const queued = state.queued.includes(id);
@@ -1528,6 +1532,10 @@ function Conversation({
   const trouble = useContext(Trouble);
   const next = state.next[id];
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  // It has a session already, but nothing of it to show yet: either its turn
+  // to load hasn't come, behind another item's still-running one, or the
+  // load itself is on its way back.
+  const opening = item.sessionId !== undefined && (store === null || (view.status === "idle" && view.turns.length === 0));
   /** Writing back closes the question, whatever it's about: nothing it asked
    * for is done, and Skink answers the message next. Called once the message
    * is in line, so the turn can't end with nothing after it. */
@@ -1536,7 +1544,7 @@ function Conversation({
   };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
