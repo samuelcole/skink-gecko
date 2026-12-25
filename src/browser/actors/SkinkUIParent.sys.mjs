@@ -1711,6 +1711,7 @@ export class SkinkUIParent extends JSWindowActorParent {
               return await win.skinkChooseProvider("--gateway");
             } catch (error) {
               if (error.name === "SkinkSignInRefused") return { error: error.message, signInAgain: error.api };
+              if (error.name === "SkinkNoModel") return { error: error.message };
               return { error: "Could not connect to Otari. Check your sign-in and connection, then try again." };
             }
           }

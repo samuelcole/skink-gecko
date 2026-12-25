@@ -15,24 +15,27 @@ const words = (provider: string) => ({
   question: `Share this conversation with ${provider}?`,
   what: "It gets what’s written and looked up here, the pages in this task, and things Skink remembers that seem related, even from other chats. Your sign-ins stay private.",
 });
+export const USE_ANYWAY = "Use it anyway";
+export const ANOTHER_AI = "Choose another AI";
 export const SHARE = "Share";
 export const NOT_NOW = "Not now";
 
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
-  const { question, what } = words(asked.provider);
+  const { question, what } = asked.instead ? { question: asked.instead, what: "" } : words(asked.provider);
   return (
     <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
       <QuestionScroll>
         <div role="alert">
-          <p>{question}</p>
-          <p className="skink-share-what">{what}</p>
+          <p className={asked.instead && "skink-may-store"}>{question}</p>
+          {what && <p className="skink-share-what">{what}</p>}
         </div>
       </QuestionScroll>
       <div className="skink-permission-actions">
-        {yes}
-        <button type="button" data-testid="share-no" className="skink-plain" onClick={onNo}>
-          {NOT_NOW}
+        {!asked.instead && yes}
+        <button type="button" data-testid="share-no" className={asked.instead ? "skink-main" : "skink-plain"} onClick={onNo}>
+          {asked.instead ? ANOTHER_AI : NOT_NOW}
         </button>
+        {asked.instead && yes}
       </div>
     </div>
   );

@@ -2131,6 +2131,23 @@
   font-weight: 500;
 }
 
+/* A message is held until this is answered. */
+.skink-permission .skink-may-store {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+#skink-choice-unmarked {
+  margin: 0;
+  font: 17px / 24px var(--serif);
+  color: var(--ink);
+}
+#skink-choice-unsure {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .skink-choice-server label {
   display: block;
   font-size: 14px;

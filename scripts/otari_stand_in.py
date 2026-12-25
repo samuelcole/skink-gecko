@@ -65,6 +65,9 @@ class Otari(BaseHTTPRequestHandler):
             return self.reply(401)
         if what == "models":
             return self.reply(200, {"data": [{"id": "mistralai/mistral-large-4", "type": "chat"}]})
+        if what == "catalog/models/mistralai/mistral-large-4":
+            return self.reply(200, {"id": "mistralai/mistral-large-4", "offerings": [
+                {"selector": "mistral:mistral-large-4", "provider": "mistral", "zero_data_retention": True, "provider_filtered": False}]})
         if what == "search":
             return self.reply(200, {"results": [{"title": "Books", "url": "https://example.org/", "snippet": "Cedar"}]})
         self.reply(404)

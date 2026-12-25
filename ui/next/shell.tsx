@@ -28,7 +28,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
@@ -92,18 +92,19 @@ interface Agent {
 
 function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
   return new ModelChoice({
-    async choose(place, onProgress, address, number) {
+    async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
       try {
-        const result = await wire.providers.chooseProvider(place, address, number);
+        const result = await wire.providers.chooseProvider(place, address, number, anyway);
         const error = (result as { error?: unknown } | null)?.error;
-        if (typeof error === "string") throw new Error(error);
+        if (typeof error === "string") throw Object.assign(new Error(error), { unmarked: (result as { unmarked?: unknown }).unmarked === true });
         return result === true;
       } finally {
         stop();
       }
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
+    unsure: address => wire.providers.unsureServer(address),
     ready,
   });
 }
@@ -217,6 +218,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
+  useEffect(() => wire.providers.onModelRenewed(nameModel), []);
   useEffect(() => wire.app.onSetView(view => {
     if (view === "settings" && !choice.getSnapshot().asking) settings.open();
   }), [wire, choice, settings]);
@@ -432,7 +434,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string; onAllow: () => void }) {
+function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: string; plain?: boolean; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -452,7 +454,7 @@ function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string;
     };
   }, []);
   return (
-    <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
+    <button ref={buttonRef} type="button" data-testid="permission-allow" className={plain ? "skink-plain" : "skink-main"} disabled={!armed} onClick={onAllow}>
       {label}
     </button>
   );
@@ -1648,6 +1650,7 @@ function Conversation({
   }, [disabled, unstarted, narrow]);
 
   const share = shareAsked?.session === item.sessionId ? shareAsked : null;
+  const chooseAI = useContext(ChooseAI);
   const answerShare = (yes: boolean) => {
     if (share) void wire.providers.answerShare(share.id, yes).catch(() => {});
   };
@@ -1722,8 +1725,11 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={SHARE} onAllow={() => answerShare(true)} />}
-              onNo={() => answerShare(false)}
+              yes={<AllowButton key={share.id} shown={!away} label={share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
+              onNo={() => {
+                answerShare(false);
+                if (share.instead) chooseAI(null);
+              }}
             />
           )}
         </div>
