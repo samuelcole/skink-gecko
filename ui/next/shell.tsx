@@ -28,7 +28,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { SHARE, ShareQuestion } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
@@ -334,7 +334,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
+function Turn({ turn, doing, waitingOn, onLink }: { turn: TurnView; doing?: string; waitingOn?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -346,7 +346,7 @@ function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink:
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} />}
+      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} asking={waitingOn} />}
     </li>
   );
 }
@@ -388,7 +388,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} />
         ))}
         {asking && (
           <li data-testid="turn">
@@ -412,7 +412,8 @@ function Transcript({
 interface PermissionToolCall {
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null } };
+  // Or who an earlier task would go to, when that's what's asked.
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean } } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -464,6 +465,7 @@ function PermissionPrompt({
   if (request?.requestId !== waiting.requestId) return null;
   const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const share = _meta?.skink?.share;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
 
@@ -480,6 +482,8 @@ function PermissionPrompt({
           <PageQuestion ask={ask} />
         ) : level ? (
           <LevelQuestion ask={level} />
+        ) : share ? (
+          <OldTasksQuestion {...share} />
         ) : (
           <>
             <p role="alert">
@@ -498,9 +502,9 @@ function PermissionPrompt({
         )}
       </QuestionScroll>
       <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : "Allow once"} onAllow={() => answer(true)} />
+        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : share ? SHARE : "Allow once"} onAllow={() => answer(true)} />
         <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
-          Deny
+          {share ? NOT_NOW : "Deny"}
         </button>
       </div>
     </div>
@@ -613,6 +617,7 @@ function Composer({
   onStop,
   place,
   onHandBack,
+  onLook,
   draft,
   setDraft,
   onSend,
@@ -661,6 +666,7 @@ function Composer({
   place?: LinePlace;
   /** Given while the page can be handed back to Skink. */
   onHandBack?: () => void;
+  onLook?: () => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   /** Anything but true puts the text back, for another try. */
@@ -940,6 +946,7 @@ function Composer({
             testId={`${testId}-send`}
             onStop={onStop}
             onHandBack={onHandBack}
+            onLook={onLook}
             onGone={() => (away ? document.querySelector<HTMLElement>("[data-testid=bar]") : inputRef.current)?.focus()}
           />
         </div>
@@ -1502,6 +1509,8 @@ function Conversation({
   // Only at rest, for the last answer, and while it can still be done.
   const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
+  // With nothing to go on with, a press has it look at the page on show.
+  const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(false);
   const [news, setNews] = useState(false);
   const bar = narrow && page !== null;
@@ -1529,6 +1538,12 @@ function Conversation({
     if (bar) setUp(false);
     else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     void list.handBack(id);
+  };
+  const look = () => {
+    // The answer is all there is to see.
+    if (bar) setUp(true);
+    else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.look(id);
   };
   useEffect(() => {
     // The button that had the keyboard went when Skink asked, or nothing had
@@ -1673,6 +1688,7 @@ function Conversation({
         place={place}
         onStop={() => list.stop(id)}
         onHandBack={canHandBack ? handBack : undefined}
+        onLook={canLook ? look : undefined}
         draft={draft}
         setDraft={setDraft}
         onSend={text => {

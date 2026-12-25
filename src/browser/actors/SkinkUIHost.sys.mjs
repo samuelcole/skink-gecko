@@ -328,7 +328,7 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
-  // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage}.
+  // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage, reading?}.
   // Only one at a time for now: see sendPrompt().
   const turns = new Map();
   const running = turn => turns.get(turn.session) === turn;
@@ -1318,7 +1318,15 @@ export function connect(window) {
             const record = registries.get(parsed.params.sessionId);
             const page = record?.pageTools.get(toolCall.title);
             record?.askedFor.set(toolCall.title, page);
+            const known = toolCall._meta?.skink?.known === true;
             toolCall._meta = questionMeta(toolCall, page);
+            // The agent's own question, before an online model sees tasks that
+            // were done with another one. Who gets them is said here, by what
+            // the turn really uses.
+            if (toolCall.title === "tasks__search") {
+              const route = turns.get(parsed.params.sessionId)?.route;
+              toolCall._meta.skink.share = { to: route ? route.provider : "this AI", known };
+            }
             const steps = toolCall._meta.skink.ask?.steps;
             if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
             text = JSON.stringify(parsed);
@@ -1356,7 +1364,7 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : {}),
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}),
         ...(params.reply === true ? { skinkReply: true } : {}) } };
     }
     if (method === "skink/items") {
@@ -1410,7 +1418,7 @@ export function connect(window) {
         throw error;
       });
       if (attempt !== token) return null;
-      return { route, proc: await start({ api, model, key }) };
+      return { route, proc: await start({ api, model, key, account: route.account }) };
     }
     const service = await startChatGPT();
     try {
@@ -1560,7 +1568,7 @@ export function connect(window) {
           params.route = "local";
         } else if (route.provider === "Otari") {
           const { destination: api, model } = route;
-          params.route = { api, model, key: gatewayCredentials(api).key };
+          params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
         } else {
           if (!chatGPT.has(route.account)) {
             const service = await startChatGPT();
@@ -1589,6 +1597,18 @@ export function connect(window) {
     if (mine.cancelled) {
       endTurn(mine);
       return replyToBundle(id, stoppedUnsent());
+    }
+    if (params._meta.skinkLook) {
+      // Read here, so the window's own code never holds a page's words. Marked
+      // for the model alone, the agent can't take them for the person's.
+      mine.reading = new AbortController();
+      const page = await readPage(params.sessionId, mine.reading.signal);
+      if (proc !== liveProc || !running(mine)) return;
+      if (mine.cancelled || page.isError) {
+        endTurn(mine);
+        return mine.cancelled ? replyToBundle(id, stoppedUnsent()) : refuse("Skink couldn’t read this page.");
+      }
+      params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
@@ -1679,6 +1699,7 @@ export function connect(window) {
     const turn = msg.method === "session/cancel" && turns.get(params.sessionId);
     if (turn && !turn.sent) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
+      turn.reading?.abort();
       endQuestion(params.sessionId, false);
       return;
     }

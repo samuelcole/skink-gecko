@@ -1262,6 +1262,20 @@ test("handing the page back isn't something the person typed", async () => {
     [[false, undefined], [false, true], [true, undefined]]);
 });
 
+test("a look at the page isn't something the person typed", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "compare them" }]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  finish("One.");
+  await settle();
+  void list.look("i1");
+  void list.look("i1"); // pressed twice
+  await settle();
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => [m.params.typed, m.params.look, m.params.handBack]),
+    [[false, undefined, undefined], [false, true, undefined]]);
+});
+
 const walden = { text: "What's Walden about?", state: "archived" as const, sessionId: "s9", finished_at: "2026-12-02T10:00:00Z" };
 const names = (items: Item[]) => items.map(item => item.text);
 

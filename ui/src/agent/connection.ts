@@ -84,6 +84,9 @@ export interface PromptParams {
   /** Written instead of answering the task's question, so it goes ahead of
    * tasks that wait for the AI. */
   reply?: boolean;
+  /** The same button, with a page open and nothing to go on with. The host puts
+   * the page's text in place of the prompt. */
+  look?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
