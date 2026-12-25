@@ -399,8 +399,6 @@ export function connect(window) {
         description: typeof tool.description === "string" ? tool.description : "",
         inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object", properties: {} },
         binding: { kind: "page", documentId, rawName: tool.name, version: tool.version },
-        // The site's word: after a failure the agent may try such a tool once more. It still asks first.
-        onlyReads: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,
       });
       pageTools.set("pages__" + exposed, { site: hostPort, tool: tool.name, documentId, version: tool.version });
     }
@@ -724,7 +722,17 @@ export function connect(window) {
     ].join("\n\n") };
   }
 
-  async function outlinePage(session, args, signal, online) {
+  // For the agent, not the model: whether the page is playing something now, in
+  // any of its frames. isPlaying, not isAudible: a muted player still plays.
+  // Read each time, because another page has another controller. Firefox leaves
+  // out very short clips and sound a script makes, so false isn't proof.
+  function playing(browser) {
+    const playing = browser.browsingContext?.mediaController?.isPlaying;
+    return typeof playing === "boolean" ? { structuredContent: { sound: playing } } : {};
+  }
+
+  // peek: for the agent itself, to compare. The refs the model holds stay.
+  async function outlinePage(session, args, signal, online, peek) {
     const pane = panes.get(session);
     const shown = webDocument(pane?.browser);
     if (!shown) return { text: "No page is open beside the chat.", isError: true };
@@ -734,8 +742,8 @@ export function connect(window) {
     // be had is never an error: the page is read instead.
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
-    if (kept?.parts[args.part - 1]) return { text: partReply(kept, args.part) };
-    const page = await askPage(shown.global, "Skink:Outline", {}, signal);
+    if (!peek && kept?.parts[args.part - 1]) return { text: partReply(kept, args.part), ...playing(pane.browser) };
+    const page = await askPage(shown.global, "Skink:Outline", { peek }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
     if (now?.global !== shown.global || Services.io.createExposableURI(now.uri).spec !== url) {
@@ -744,8 +752,8 @@ export function connect(window) {
     if (!page?.outline) return { text: "The page isn't answering.", isError: true };
     const parts = outlineParts(page.outline, online ? MAX_ONLINE_BYTES : undefined);
     const read = { global: shown.global, url, online, title: pane.browser.contentTitle || "", ...page, parts: parts.length > 1 ? parts : null };
-    pane.outline = read.parts && read;
-    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read) };
+    if (!peek) pane.outline = read.parts && read;
+    return { text: read.parts?.[args.part - 1] ? partReply(read, args.part) : outlineReply(read), ...playing(pane.browser) };
   }
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
@@ -1016,34 +1024,36 @@ export function connect(window) {
 
   async function callPageTool(session, name, binding, args, signal) {
     const { documentId, rawName, version } = binding;
+    // Beside the text, where a page can't put it: the page was never asked.
+    const notRun = text => ({ text, isError: true, structuredContent: { skink: "not_run" } });
     const browser = panes.get(session)?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
-      return { text: "The page is no longer shown.", isError: true };
+      return notRun("The page is no longer shown.");
     }
     const global = browser.browsingContext?.currentWindowGlobal;
     if (!global || String(global.innerWindowId) !== documentId) {
-      return { text: "The page changed before this tool ran.", isError: true };
+      return notRun("The page changed before this tool ran.");
     }
     const asked = "pages__" + name;
     const approved = askedFor.get(asked);
     if (!approved) {
-      return { text: "Nobody was asked about this tool.", isError: true };
+      return notRun("Nobody was asked about this tool.");
     }
     if (approved.documentId !== documentId) {
-      return { text: "The permission was for a different page.", isError: true };
+      return notRun("The permission was for a different page.");
     }
     if (approved.version !== version) {
-      return { text: "The page changed this tool. Ask again.", isError: true };
+      return notRun("The page changed this tool. Ask again.");
     }
     const record = SkinkAgent.page(browser);
     const tool = record?.actor.manager === global && record.tools.find(t => t.name === rawName);
     if (!tool) {
-      return { text: "This tool is no longer offered. List the page's tools again.", isError: true };
+      return notRun("This tool is no longer offered. List the page's tools again.");
     }
     // The page's own label for a tool never lifts this.
     const busy = inUse(session, global.documentPrincipal.originNoSuffix);
     if (busy) return busy;
-    if (signal.aborted) return { text: "Stopped", isError: true };
+    if (signal.aborted) return notRun("Stopped");
     takePage(session);
     const id = Services.uuid.generateUUID().toString();
     const onAbort = () => {
@@ -1154,7 +1164,7 @@ export function connect(window) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
     if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
-    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, meta?.online === true);
+    if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, meta?.online === true, meta?.peek === true);
     if (binding?.kind === "targets") return describeTargets(session, asObject(args), signal);
     if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);

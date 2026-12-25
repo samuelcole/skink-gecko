@@ -225,10 +225,9 @@ async function handle(method, path, headers, body) {
       binding.unlisted = null;
       binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
       const openPage = binding.openPage?.();
-      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame, onlyReads }) => ({
+      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
-        ...(onlyReads && { annotations: { readOnlyHint: true } }),
       })), ...(openPage?.host && { _meta: { skink: { openPage } } }) });
     }
     case "tools/call": {
@@ -240,7 +239,7 @@ async function handle(method, path, headers, body) {
         const document = binding.listed.get(name);
         const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
           msg.params._meta?.skink)
-          : { text: "The page tool is no longer available.", isError: true };
+          : { text: "The page tool is no longer available.", isError: true, structuredContent: { skink: "not_run" } };
         const structured = result.structuredContent;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
