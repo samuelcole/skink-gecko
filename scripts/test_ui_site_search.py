@@ -169,6 +169,14 @@ class UISiteSearch(UINext):
         m = self.open_sites()
         opened = self.ask(m, self.look("watched"))[0]
         self.assertEqual(self.asked, [["GET", "watched", "/search", [["q", WORDS]]]], opened)
+        # The page does see a person's click, so it would have told of Skink's.
+        self.ask(m, ["webpane_open", {"url": "http://watched.example.com/"}])
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});
+        """)
+        self.wait(lambda: ["GET", "watched", "/saw/click", []] in self.asked, "the page to see the click")
 
     def test_a_false_mark(self):
         m = self.open_sites()
