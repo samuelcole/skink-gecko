@@ -443,7 +443,6 @@ index 1b30273..386a5fe 100644
  bottom-links-privacy = Privacy Notice
  
 diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
-index 32f717f..4a43ccb 100644
 --- a/browser/app/macbuild/Contents/Info.plist.in
 +++ b/browser/app/macbuild/Contents/Info.plist.in
 @@ -25,26 +25,22 @@
@@ -525,7 +524,7 @@ index 32f717f..4a43ccb 100644
  		</dict>
  		<dict>
  			<key>CFBundleTypeExtensions</key>
-@@ -182,8 +188,14 @@
+@@ -182,6 +188,8 @@
  			<string>HTML5 Video (WebM)</string>
  			<key>CFBundleTypeRole</key>
  			<string>Viewer</string>
@@ -533,14 +532,8 @@ index 32f717f..4a43ccb 100644
 +			<string>None</string>
  		</dict>
  	</array>
-+	<key>CFBundleDisplayName</key>
-+	<string>Skink Gecko</string>
-+	<key>LSHasLocalizedDisplayName</key>
-+	<true/>
  	<key>CFBundleExecutable</key>
- 	<string>@MOZ_APP_NAME@</string>
- 	<key>CFBundleGetInfoString</key>
-@@ -255,7 +267,7 @@
+@@ -255,7 +263,7 @@
  	<key>LSFileQuarantineEnabled</key>
  	<true/>
  	<key>LSMinimumSystemVersion</key>
@@ -549,16 +542,6 @@ index 32f717f..4a43ccb 100644
    <key>NSSupportsAutomaticGraphicsSwitching</key>
    <true/>
    <key>NSRequiresAquaSystemAppearance</key>
-diff --git a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
-index c84535d..a22f2b2 100644
---- a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
-+++ b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
-@@ -3,3 +3,5 @@
-  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
- 
- CFBundleName = "@MAC_APP_NAME@";
-+/* Skink: Finder shows this only while Info.plist's CFBundleDisplayName is the app's file name. */
-+CFBundleDisplayName = "@MAC_APP_NAME@";
 diff --git a/toolkit/moz.configure b/toolkit/moz.configure
 index b3ceb31..d259799 100644
 --- a/toolkit/moz.configure

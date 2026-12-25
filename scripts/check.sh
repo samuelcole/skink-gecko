@@ -21,10 +21,10 @@ if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
   expect "name" "$(plist CFBundleName)" "Skink"
-  # Finder shows the localized name only while this one is the app's file name.
-  expect "file name" "$(plist CFBundleDisplayName).app" "Skink Gecko.app"
-  expect "localized name allowed" "$(plist LSHasLocalizedDisplayName)" "true"
   names="$res/en.lproj/InfoPlist.strings"
+  # patches/finder-name.patch: Finder shows Skink for a file called "Skink Gecko.app" only with all three.
+  expect "old file name" "$(plist CFBundleDisplayName)" "Skink Gecko"
+  expect "localized name allowed" "$(plist LSHasLocalizedDisplayName)" "true"
   expect "name in Finder" "$(plutil -extract CFBundleDisplayName raw "$names" 2>/dev/null)" "Skink"
   expect "name in the menu bar" "$(plutil -extract CFBundleName raw "$names" 2>/dev/null)" "Skink"
   # A helper under its old name, left from an earlier build, would ship beside the new one.
