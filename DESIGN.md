@@ -323,7 +323,7 @@ With a page open, a quiet line sits right above the reply: "On fellside.example 
 
 **Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say. What the AI says a step is for, or would do, is never shown: nothing checks it, and it can be wrong. (Asking to go further on a site does have Skink's own reason, labeled as its own.)
 
-Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
+Anything big gets a question of its own, with Allow once and Deny, and one line in bold. It comes first, above what Skink wants to do, and is whole even in a small window with large text:
 
 - "This pays for something."
 - "This posts something."

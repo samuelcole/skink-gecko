@@ -3547,6 +3547,101 @@ class UINext(unittest.TestCase):
                 m.execute_script("window.browsingContext.textZoom = 1")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
+    def test_the_bar_has_room_for_larger_text(self):
+        """The site has a line of its own in the bar under a page, however
+        large the text is: over your words when it's away, and over the reply
+        when it's open. The words on its buttons are whole, and nothing is
+        under them."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>a</title>a")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 390, 800)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar ?? null")
+        self.run_item(m, f"open {self.pages_server(folder)}/a.html")
+        self.wait(lambda: bar() == "away", "the page, with Skink put away")
+        lines = lambda: m.execute_script("""
+            const box = document.querySelector("[data-testid=composer]"), at = el => {
+                const words = document.createRange();
+                words.selectNodeContents(el);
+                return words.getBoundingClientRect();
+            };
+            const frame = box.getBoundingClientRect(), site = at(box.querySelector(".skink-bar-site")), note = box.querySelector(".skink-bar-note");
+            const up = document.querySelector("[data-testid=conversation]").dataset.bar === "up";
+            const below = up ? box.querySelector("textarea").getBoundingClientRect() : note.textContent ? at(note) : null;
+            return {height: Math.round(frame.height), site: [site.top - frame.top, site.bottom - frame.top], under: below && [below.top - frame.top, below.bottom - frame.top], needs: up ? parseFloat(getComputedStyle(box.querySelector("textarea")).lineHeight) : 0};
+        """)
+        problems = []
+        def check(where, zoom, height):
+            m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+            time.sleep(0.8)
+            self.screenshot(m, f"{self._testMethodName}-{where}-{zoom}".replace(" ", "-"))
+            now = lines()
+            if zoom == 1 and now["height"] != height:
+                problems.append(f"{where}: {now['height']} px high, not {height}")
+            under = now["under"]
+            if now["site"][0] < 0 or (under or now["site"])[1] > now["height"] + 1:
+                problems.append(f"{where}, text x{zoom}: out of the bar: {now}")
+            if under and (under[0] < now["site"][1] - 1 or under[1] - under[0] < now["needs"] - 1):
+                problems.append(f"{where}, text x{zoom}: the lines run into each other: {now}")
+            cut = m.execute_script("""
+                const words = el => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    return range.getBoundingClientRect();
+                };
+                const box = document.querySelector("[data-testid=conversation]"), wrong = [];
+                const buttons = [...box.querySelectorAll("button:not(.skink-bar-open)")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}) && el.getBoundingClientRect().height);
+                const around = [...box.querySelectorAll(".skink-bar-site, .skink-bar-note, textarea")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}));
+                for (const button of buttons) {
+                    const word = button.matches(".skink-work") ? button.querySelector("[data-on]") : button, r = button.getBoundingClientRect();
+                    if (word?.textContent.trim()) {
+                        const w = words(word);
+                        if (w.left < r.left || w.right > r.right || w.top < r.top - 1 || w.bottom > r.bottom + 1 || r.left < 0 || r.right > innerWidth) wrong.push(`${word.textContent} is cut`);
+                    }
+                    for (const other of [...buttons, ...around]) {
+                        const o = other.getBoundingClientRect();
+                        if (other != button && o.width && o.left < r.right - 1 && o.right > r.left + 1 && o.top < r.bottom - 1 && o.bottom > r.top + 1) wrong.push(`${button.dataset.testid} is over ${other.dataset.testid || other.className}`);
+                    }
+                }
+                return wrong;
+            """)
+            if cut:
+                problems.append(f"{where}, text x{zoom}: {cut}")
+        for zoom in (1, 1.5, 2):
+            check("away", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the bar to open")
+        for zoom in (1, 1.5, 2):
+            check("open", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_type(m, "[data-testid=composer-input]", "say Which gate is open")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "the page again")
+        for zoom in (1, 1.5, 2):
+            check("away with a draft", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the bar to open again")
+        for zoom in (1, 1.5, 2):
+            check("open with a draft", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        (self.data_root / "go").unlink()  # Skink works until it's back
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-does=stop]')"), "Stop")
+        for zoom in (1, 1.5, 2):
+            check("open while Skink works", zoom, 56)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "the page while Skink works")
+        for zoom in (1, 1.5, 2):
+            check("away while Skink works", zoom, 48)
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def test_a_narrow_window(self):
         """One thing at a time: the list, a conversation, or a page with a
         bar under it that opens into the conversation. Back to page, Escape and a
@@ -6765,7 +6860,7 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-long")
         flat = lambda text: re.sub(r"\s+", " ", text)
         self.assertIn(flat(letter), flat(shown))
-        self.assertTrue(flat(shown).startswith(f"Skink wants to type this into “Message” under “Write to us” on {origin}:"), "where it goes comes first")
+        self.assertTrue(flat(shown).startswith(f"Typing this may send it. Skink wants to type this into “Message” under “Write to us” on {origin}:"), "the warning comes first, then where it goes")
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.assertEqual(more(), "More below")
         reach = js("""
@@ -6984,6 +7079,8 @@ class UINext(unittest.TestCase):
         press("permission-allow")
         gone("a yes")
         self.wait(lambda: did == ["stove"], "the press, on the one that was named")
+        # Skink reads the page again after a press, and a ref from before that finds nothing.
+        self.wait(lambda: status() == "idle", "the answer", timeout=30)
 
         ask(0)
         self.real_type(m, "[data-testid=composer-input]", "not that one SHOW" + Keys.ENTER)
@@ -7073,7 +7170,7 @@ class UINext(unittest.TestCase):
                 self.real_type(m, "[data-testid=composer-input]", "Press the button." + call("webpane_act", actions=[step | ({"effect": effect} if effect else {})]) + Keys.ENTER)
                 self.wait(question, "the question", timeout=30)
                 try:
-                    self.assertEqual(question(), f"Skink wants to press “{name}” under “Plants” on {site}." + (f" {warning}" if warning else ""))
+                    self.assertEqual(question(), (f"{warning} " if warning else "") + f"Skink wants to press “{name}” under “Plants” on {site}.")
                     for width in (1280, 390):
                         m.set_window_rect(width=width, height=800)
                         self.wait(lambda: js("return innerWidth") == width, f"{width} px")
@@ -8659,8 +8756,8 @@ class UINext(unittest.TestCase):
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
-              // It says Send only when there are words to send, so only its end is still.
-              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=composer-send]'))),
+              // What it says and does changes (Send, Stop, a look at the page), so only its end is still.
+              send: (({left, top, width, height}) => ({ left: Math.round(left + width), top, width: 0, height }))(rect(document.querySelector('[data-testid=conversation] .skink-work'))),
               done: rect(document.querySelector('[data-testid=composer-done]')),
             };
         """)
@@ -12043,7 +12140,7 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
-    def says_whats_below(self, m, where, sizes, zooms=(1, 2)):
+    def says_whats_below(self, m, where, sizes, zooms=(1, 2), warnings=0):
         """A question never hides some of what it says without a word: what's
         out of sight is measured against every box that cuts it off."""
         problems = []
@@ -12078,9 +12175,16 @@ class UINext(unittest.TestCase):
             const words = document.createRange();
             if (inner) words.selectNodeContents(inner);
             const empty = inner ? Math.round(inner.getBoundingClientRect().height - words.getBoundingClientRect().height) : 0;
-            const first = question.querySelector("p"), range = document.createRange();
+            const first = question.querySelector("p:not([data-testid])") ?? question.querySelector("p"), range = document.createRange();
             range.selectNodeContents(first);
-            return {below, any, some, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
+            // What it pays for, sends or deletes is never the line that's cut.
+            const box = scroll.getBoundingClientRect(), warned = [...question.querySelectorAll("[data-testid=page-question-warning]")].map(el => {
+                const words = document.createRange();
+                words.selectNodeContents(el);
+                const r = words.getBoundingClientRect();
+                return r.top >= box.top - 1 && r.bottom <= shownTo(el) + 1;
+            });
+            return {below, any, some, warned, reach: scroll.scrollHeight <= scroll.clientHeight + 1 || scroll.tabIndex === 0, empty, note: note && onShow(note) ? note.innerText.trim() : "", buttons: [yes, no].every(onShow), at: Math.round(yes.getBoundingClientRect().top),
                     first: range.getBoundingClientRect().bottom <= shownTo(first) + 1 && range.getBoundingClientRect().top >= first.closest(".skink-permission-scroll").getBoundingClientRect().top - 1};
         """)
         scroll = lambda to: m.execute_script("""
@@ -12104,6 +12208,11 @@ class UINext(unittest.TestCase):
                     problems.append(f"{size}: below is {top['below']!r}, and the note says {top['note']!r}")
                 if not top["some"]:
                     problems.append(f"{size}: none of the question is on show")
+                if len(top["warned"]) != warnings:
+                    problems.append(f"{size}: {len(top['warned'])} warnings, not {warnings}")
+                # Only the biggest is sure to have room in the smallest windows with the largest text.
+                elif not all(top["warned"] if zoom == 1 else top["warned"][:1]):
+                    problems.append(f"{size}: a warning isn't all on show: {top['warned']}")
                 if not top["reach"]:
                     problems.append(f"{size}: the keyboard can't scroll it")
                 if top["empty"] > 6:
@@ -12144,6 +12253,7 @@ class UINext(unittest.TestCase):
             "a long text": ({"kind": "actions", "steps": [write]}, True),
             "a list": ({"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 9)]}, True),
             "a payment": ({"kind": "actions", "steps": [press("Place order", effect="pays", why="You asked me to buy what's in the basket, and to have it sent to the library by Friday")]}, None),
+            "a payment beside a card": ({"kind": "actions", "steps": [{**press("Place order", effect="pays"), "browser": {"alwaysAsks": ["sensitive"]}}]}, None),
             "a step up": ({"kind": "level", "agent": {"why": "To fill in the booking form for the reading room, each Friday from now on"}}, None),
             "another tool": (None, None),
             "a short text": ({"kind": "actions", "steps": [{**write, "text": "Say \"hi\" to them"}]}, None),
@@ -12168,7 +12278,8 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
             self.assertEqual(m.execute_script("return !!document.querySelector('[data-testid=page-question], [data-testid=level-question]')"), bool(ask), where)
-            found, told = self.says_whats_below(m, where, self.MORE_BELOW_SIZES)
+            found, told = self.says_whats_below(m, where, (*self.MORE_BELOW_SIZES, (320, 480)) if "payment" in where else self.MORE_BELOW_SIZES,
+                                                warnings={"a payment": 1, "a payment beside a card": 2}.get(where, 0))
             problems += found
             if long:
                 self.assertIn(True, told, f"{where} has to be long enough to check this")
