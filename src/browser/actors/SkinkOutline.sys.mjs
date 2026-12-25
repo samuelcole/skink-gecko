@@ -371,7 +371,8 @@ export function besides(refs, hidden) {
   for (const [ref, { el, role, name }] of refs) {
     if (!name || !USABLE.has(role)) continue;
     const key = `${role} ${name}`;
-    groups.set(key, [...(groups.get(key) ?? []), [ref, el]]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push([ref, el]);
   }
   for (const group of groups.values()) {
     // With so many, looking through every row would hold the page up.
