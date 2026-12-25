@@ -201,7 +201,7 @@ registry per session (`session/new`/`session/load` above), offering only
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an
 HTTP 4xx/5xx response is an error, not a success, and so is a local address
-the agent didn't mark `_meta.skink.typed`) and the visible pane's own
+the agent didn't mark `_meta.skink.typed`; with `search`, see below) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
 Tools are offered only while the pane is the shown one, and republished
@@ -225,6 +225,24 @@ Unless noted, `session` is a chat's session id and must be a non-empty
 string up to 256 characters; an action under `pane.`, `pages.` or `relay.`
 (other than `relay.active`) is routed to that session's own pane state and
 returns `null`/throws if no pane is attached.
+
+#### `webpane_open` with `search`
+
+The site opens first. Then `searchAddress()` in `SkinkPageChild` looks for one
+form marked as a search (`type=search`, `role=search` or `searchbox`, `<search>`,
+`enterkeyhint=search`), and the address it would lead to opens as any other page
+does. Nothing is typed on the page, no form is sent, and the page isn't told. So
+it needs no more permission than opening an address does. A `POST` form, a box
+with no form, and a page with two searches are left for `webpane_act`.
+
+The mark is the page's claim. A form that asks for more than the words, or leads
+to another site, isn't used. A newsletter marked as a search gets the words as an
+address on its own site. Its hidden fields go along, to that site only. If the
+results fail to open, or lead to another site or a local address, the site's page
+comes back and the model is told to go on without `search`.
+
+skink-agent asks first in a chat that recalled a memory, and refuses more than
+200 bytes.
 
 ### Providers and setup
 
