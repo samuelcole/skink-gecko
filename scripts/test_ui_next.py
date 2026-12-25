@@ -4001,7 +4001,16 @@ class UINext(unittest.TestCase):
                     for (const button of row.querySelectorAll(".skink-item-actions button")) {
                         const boxes = words(button), label = button.innerText;
                         names.push(label);
-                        if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) bad.push([label, "not shown"]);
+                        if (!button.checkVisibility({opacityProperty: true, visibilityProperty: true})) {
+                            // This has failed now and then, just after the text size changes. Say
+                            // what hid the button at that moment: it can be back on the next look.
+                            const hidden = [];
+                            for (let el = button; el; el = el.parentElement) {
+                                const style = getComputedStyle(el);
+                                if (style.opacity !== "1" || style.visibility !== "visible" || style.display === "none") hidden.push([el.className || el.localName, style.opacity, style.visibility, style.display]);
+                            }
+                            bad.push([label, "not shown", {pointed: row.matches(":hover"), hidden, text: getComputedStyle(row.querySelector("[data-testid=item-open]")).fontSize}]);
+                        }
                         if (new Set(boxes.map(b => Math.round(b.top))).size !== 1) bad.push([label, "wraps"]);
                         for (const b of boxes) {
                             lines.add(Math.round(b.top));
