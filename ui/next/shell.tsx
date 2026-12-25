@@ -162,10 +162,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued, next, modelWaiting } = list.getSnapshot();
+      const { running, queued, next, modelWaiting } = list.getSnapshot(), { asking, working } = choice.getSnapshot();
       // A reply to a task that waits for the model goes to the new one with it.
       // Nor does it go in the middle of a change of AI, which what waits belongs to.
-      return choice.getSnapshot().working !== null || running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
+      return asking || working !== null || running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {

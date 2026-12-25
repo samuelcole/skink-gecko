@@ -344,13 +344,13 @@ export class TaskList {
 
   /** The AI stays the one it was. What waited for another isn't sent to it. */
   stayed(): void {
+    this.#set({}); // `replaceAgent` in shell.tsx waits for the question to be over
     if (this.#choice !== NEXT_AI) return;
     this.#choice = this.#before;
     const left = [...this.#tickets].filter(([, { choice }]) => choice === NEXT_AI).map(([id]) => id);
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
     for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
-    this.#set({}); // `replaceAgent` in shell.tsx waits for a change of AI to be over
   }
 
   #startWaiting(): void {
