@@ -168,3 +168,11 @@ test("someone could come in only by a code that counts, or as a paired phone", a
   await it.door.remove(phone.id);
   assert.equal(it.door.needed(), false);
 });
+
+test("nothing from the public internet, by Tailscale's own mark", async () => {
+  const it = setUp(), phone = await join(it);
+  const { token } = (await enter(it, phone)).body;
+  const headers = { "tailscale-funnel-request": "?1", ...bearer(token).headers };
+  for (const path of ["/nonce", "/pair", "/open", "/say"]) no(await it.ask(path, {}, { headers }));
+  assert.deepEqual(it.said, []);
+});

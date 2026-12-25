@@ -141,8 +141,10 @@ export function makeDoor({ crypto, origin, host, phones, save, enter, now = Date
   async function handle({ method, path, headers, body = "" }) {
     expire();
     // A page of any other site, a program that names none, or a name that was
-    // made to point here.
-    if (headers.origin !== origin || headers.host !== host || body.length > MAX_BODY) {
+    // made to point here. Nor anything that came by Tailscale's Funnel, which
+    // is open to the whole internet.
+    if (headers.origin !== origin || headers.host !== host || body.length > MAX_BODY ||
+        headers["tailscale-funnel-request"] !== undefined) {
       return { status: 403, headers: { "Cache-Control": "no-store" }, body: { error: "refused" } };
     }
     if (method === "OPTIONS") {
