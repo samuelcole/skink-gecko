@@ -13444,6 +13444,140 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             problems.append("no window open: New Window didn't open Skink's")
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
+    @unittest.skipUnless(MAC, "only the Mac's menu bar opens the Library")
+    def test_the_library_opens_pages_in_skink(self):
+        """A page opened from the Library, from History, a bookmark or where a
+        download came from, opens in Skink, however it's opened. Nothing there
+        opens a plain Firefox window or offers one."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("garden", "pond", "shed"):
+            (folder / f"{name}.html").write_text(f"<title>The {name}</title><h1>The {name}</h1>")
+        site = self.pages_server(folder)
+        garden, pond, shed = (f"{site}/{name}.html" for name in ("garden", "pond", "shed"))
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.NO_DOWNLOADS | {"widget.macos.native-context-menus": False})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        # A new profile's own bookmarks come first, and replace any before them.
+        self.wait(lambda: m.execute_async_script("""const done = arguments[arguments.length - 1];
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            PlacesUtils.promiseDBConnection().then(db => db.execute("SELECT count(*) FROM moz_bookmarks")).then(rows => done(rows[0].getResultByIndex(0) > 6), () => done(false));"""), "the first bookmarks", 60)
+        error = m.execute_async_script("""const done = arguments[arguments.length - 1], [garden, pond, shed] = arguments;
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            (async () => {
+              await PlacesUtils.history.insertMany([garden, pond].map(url => ({url, title: url, visits: [{}]})));
+              const { bookmarks } = PlacesUtils;
+              await bookmarks.insertTree({guid: bookmarks.menuGuid, children: [{type: bookmarks.TYPE_FOLDER, title: "Outdoors", children: [pond, shed].map(url => ({url, title: url}))}]});
+            })().then(() => done(), e => done(String(e)));""", script_args=[garden, pond, shed])
+        self.assertIsNone(error)
+        kinds = lambda: m.execute_script("""return [...Services.wm.getEnumerator(null)].map(w => w.document.documentElement?.getAttribute("windowtype") ?? "")""")
+        library = """const w = Services.wm.getMostRecentWindow("Places:Organizer"), d = w?.document, tree = w?.ContentTree?.view;"""
+        problems = []
+
+        def show(where, expect):
+            """Opens the Library there, with `expect` in its list."""
+            m.execute_script("Services.tm.dispatchToMainThread(() => Services.appShell.hiddenDOMWindow.PlacesCommandHook.showPlacesOrganizer(arguments[0]));".replace("arguments[0]", json.dumps(where)))
+            self.wait(lambda: m.execute_script(library + "return !!tree?.view && d.readyState == 'complete'"), "the Library")
+            if where == "BookmarksMenu":
+                m.execute_script(library + "tree.place = 'place:parent=' + w.PlacesUtils.bookmarks.menuGuid;")
+            if where == "History":
+                m.execute_script(library + "w.PlacesOrganizer.selectLeftPaneBuiltIn('History'); tree.load(w.PlacesUtils.history.getNewQuery(), w.PlacesUtils.history.getNewQueryOptions());")
+            self.wait(lambda: m.execute_script(library + "return [...Array(tree.view.rowCount).keys()].some(i => tree.view.nodeForTreeIndex(i).title == arguments[0])", script_args=[expect]), f"{expect} in the Library")
+
+        def select(*titles):
+            m.execute_script(library + """tree.view.selection.clearSelection(); tree.focus();
+                for (const i of Array(tree.view.rowCount).keys()) if (arguments[0].includes(tree.view.nodeForTreeIndex(i).uri) || arguments[0].includes(tree.view.nodeForTreeIndex(i).title)) {
+                    tree.view.selection.rangedSelect(i, i, true);
+                    tree.view.selection.currentIndex = i;
+                }
+                tree.ensureRowIsVisible(tree.currentIndex);""", script_args=[list(titles)])
+
+        def opens(how, page, script, *args):
+            """Runs one way to open `page`. None means it opens nothing at all."""
+            before = m.execute_script("return window.skinkPaneHost?.selected()?.currentURI.spec ?? null")
+            m.execute_script(library + "const args = arguments; Services.tm.dispatchToMainThread(() => {" + script + "});", script_args=list(args))
+            there = lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI.spec ?? null")
+            deadline = time.monotonic() + (10 if page else 2)
+            while time.monotonic() < deadline and "navigator:browser" not in kinds() and not (page and there() == page):
+                time.sleep(0.1)
+            if there() != (page or before) or "navigator:browser" in kinds():
+                problems.append(f"{how}: Skink has {there()}, and the windows are {kinds()}")
+            m.execute_script("for (const w of [...Services.wm.getEnumerator('navigator:browser')]) w.close();")
+            self.wait(lambda: "navigator:browser" not in kinds(), "Firefox's window to close")
+
+        def offers(what):
+            """What the right-click menu shows there."""
+            return m.execute_async_script("const done = arguments[arguments.length - 1];" + library + """
+                const menu = d.getElementById("placesContext");
+                menu.addEventListener("popupshown", () => {
+                  const shown = [...menu.children].filter(i => !i.hidden && i.id.startsWith("placesContext_open") && i.localName != "menuseparator").map(i => i.id);
+                  if ([...menu.children].find(i => !i.hidden && i.localName != "script")?.localName == "menuseparator") shown.push("a line above everything");
+                  menu.addEventListener("popuphidden", () => done(shown), {once: true});
+                  menu.hidePopup();
+                }, {once: true});
+                const at = tree.getCoordsForCellItem(tree.currentIndex, tree.columns[0], "text"), box = tree.body.getBoundingClientRect();
+                w.synthesizeMouseEvent("contextmenu", box.left + at.x + 4, box.top + at.y + 4, {button: 2, clickCount: 1});
+            """)
+
+        click = """const at = tree.getCoordsForCellItem(tree.currentIndex, tree.columns[0], "text"), box = tree.body.getBoundingClientRect();
+            const press = (button, clickCount) => { for (const type of ["mousedown", "mouseup"]) w.synthesizeMouseEvent(type, box.left + at.x + 4, box.top + at.y + 4, {button, clickCount}); };"""
+        command = "tree.controller.doCommand(args[0]);"
+        # Before the Library has ever been open. Firefox would show a PDF itself. This one doesn't exist, so nothing starts.
+        opens("a downloaded PDF", None, """const file = Services.dirsvc.get("TmpD", Ci.nsIFile);
+            file.append("skink-no-such-file.pdf");
+            ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs").DownloadUIHelper.loadFileIn(file);""")
+        show("History", garden)
+        other = {garden: pond, pond: garden}
+        page = garden
+        for how, script, *args in (
+            ("a double-click", click + "press(0, 1); press(0, 2);"),
+            ("Return", "tree.dispatchEvent(new w.KeyboardEvent('keypress', {keyCode: w.KeyEvent.DOM_VK_RETURN, bubbles: true}));"),
+            ("a middle click", click + "press(1, 1);"),
+            ("Open", command, "placesCmd_open"),
+            ("Open in New Tab", command, "placesCmd_open:tab"),
+            ("Open in New Window", command, "placesCmd_open:window"),
+            ("Open in New Private Window", command, "placesCmd_open:privatewindow"),
+        ):
+            select(page)
+            opens(how, page, script, *args)
+            page = other[page]
+        select(garden)
+        seen = offers("a page")
+        if seen != ["placesContext_open"]:
+            problems.append(f"a page offers {seen}")
+        opens("where a download came from", shed, "w.openURL(args[0]);", shed)
+
+        opens("an address with a password in it", garden, "w.openURL(args[0]);", garden.replace("://", "://someone:secret@"))
+
+        # Only looked at: it would look for other browsers' data on this Mac.
+        if m.execute_script(library + "return [...d.querySelectorAll('#maintenanceButtonPopup > :not([hidden])')].at(-1).id") != "fileExport":
+            problems.append("Import and Backup still ends with importing from another browser")
+        pdf_app = m.execute_script("""return Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService).getFromTypeAndExtension("", "pdf").defaultDescription""")
+        self.assertTrue(pdf_app, "the Mac says which app opens a PDF")
+        # Stand-ins for files, which only say what would happen to them.
+        ours, others, pdf, unknown = m.execute_script("""
+            const { isThisApp } = ChromeUtils.importESModule("resource:///actors/SkinkMenus.sys.mjs");
+            const { DownloadUIHelper } = ChromeUtils.importESModule("resource://gre/modules/DownloadUIHelper.sys.mjs");
+            const done = leafName => {
+              let did = null;
+              DownloadUIHelper.loadFileIn({leafName, launch: () => { did = "open"; }, reveal: () => { did = "show in Finder"; }});
+              return did;
+            };
+            return [["Skink Gecko", "Skink Gecko.app"].map(isThisApp), ["Preview", "Firefox", ""].map(isThisApp), done("map.pdf"), done("map")];""")
+        self.assertEqual((ours, others), ([True, True], [False] * 3))
+        self.assertEqual((pdf, unknown), ("show in Finder" if pdf_app.startswith("Skink Gecko") else "open", "show in Finder"))
+
+        # Several at once: nothing Skink's window does, so it isn't offered.
+        select(garden, pond)
+        if seen := offers("two pages"):
+            problems.append(f"two pages offer {seen}")
+        opens("two pages at once", None, "w.PlacesUIUtils.openMultipleLinksInTabs(tree.selectedNodes, new w.MouseEvent('click', {button: 1}), tree);")
+        show("BookmarksMenu", "Outdoors")
+        select("Outdoors")
+        if seen := offers("a folder"):
+            problems.append(f"a folder offers {seen}")
+        opens("a middle click on a folder", None, click + "press(1, 1);")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     @unittest.skipUnless(MAC, "the application menu is macOS only")
     def test_the_app_is_called_skink(self):
         """In the application menu, the window's title and the About window,
