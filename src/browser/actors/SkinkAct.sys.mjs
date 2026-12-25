@@ -161,7 +161,7 @@ export function describe(el, service, hidden) {
   const target = used(el);
   if (el.localName === "label" && target !== el) {
     const other = clean(read(target)?.name);
-    if (other && !name.toLowerCase().includes(other.toLowerCase())) name = name ? `${cut(name, 120)} (${other})` : other;
+    if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   }
   return { role: about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden), secret: !!secretField(target),
     ...alikeAs(target, hidden),
