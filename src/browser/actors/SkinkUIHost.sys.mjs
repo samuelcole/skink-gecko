@@ -1646,7 +1646,7 @@ export function connect(window) {
       return;
     }
     if (!AGENT_METHODS.has(msg.method)) {
-      replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink Gecko" } });
+      replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink" } });
       return;
     }
     const params = rebuildParams(msg.method, msg.params);

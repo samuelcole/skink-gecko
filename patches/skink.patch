@@ -443,6 +443,7 @@ index 1b30273..386a5fe 100644
  bottom-links-privacy = Privacy Notice
  
 diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+index 32f717f..4a43ccb 100644
 --- a/browser/app/macbuild/Contents/Info.plist.in
 +++ b/browser/app/macbuild/Contents/Info.plist.in
 @@ -25,26 +25,22 @@
@@ -524,7 +525,7 @@ diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/
  		</dict>
  		<dict>
  			<key>CFBundleTypeExtensions</key>
-@@ -182,6 +188,8 @@
+@@ -182,8 +188,14 @@
  			<string>HTML5 Video (WebM)</string>
  			<key>CFBundleTypeRole</key>
  			<string>Viewer</string>
@@ -532,8 +533,14 @@ diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/
 +			<string>None</string>
  		</dict>
  	</array>
++	<key>CFBundleDisplayName</key>
++	<string>Skink Gecko</string>
++	<key>LSHasLocalizedDisplayName</key>
++	<true/>
  	<key>CFBundleExecutable</key>
-@@ -255,7 +263,7 @@
+ 	<string>@MOZ_APP_NAME@</string>
+ 	<key>CFBundleGetInfoString</key>
+@@ -255,7 +267,7 @@
  	<key>LSFileQuarantineEnabled</key>
  	<true/>
  	<key>LSMinimumSystemVersion</key>
@@ -542,3 +549,69 @@ diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/
    <key>NSSupportsAutomaticGraphicsSwitching</key>
    <true/>
    <key>NSRequiresAquaSystemAppearance</key>
+diff --git a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
+index c84535d..a22f2b2 100644
+--- a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
++++ b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
+@@ -3,3 +3,5 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ CFBundleName = "@MAC_APP_NAME@";
++/* Skink: Finder shows this only while Info.plist's CFBundleDisplayName is the app's file name. */
++CFBundleDisplayName = "@MAC_APP_NAME@";
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+index b3ceb31..d259799 100644
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -3318,8 +3318,22 @@ with only_when(target_is_android):
+                 return "unknown"
+ 
+ 
+-@depends("MOZ_APP_DISPLAYNAME", mangled_username)
+-def moz_app_displayname(value, username):
++# Skink: the name people see on a Mac. The app's file and its helpers' bundle IDs
++# keep the branding's name, which updates and macOS know them by.
++option(env="SKINK_DISPLAY_NAME", nargs=1, help="Name shown to people")
++
++
++@depends("MOZ_APP_DISPLAYNAME")
++def skink_file_name(value):
++    if value:
++        return value[0]
++
++
++@depends("MOZ_APP_DISPLAYNAME", mangled_username, "SKINK_DISPLAY_NAME")
++def moz_app_displayname(value, username, shown):
++    if shown:
++        return shown[0]
++
+     if not value:
+         return
+ 
+@@ -3967,7 +3981,7 @@ with only_when(target_is_osx):
+         help="Prefix for the mac bundle name",
+     )
+ 
+-    @depends(moz_app_displayname, "--with-macbundlename-prefix", moz_debug)
++    @depends(skink_file_name, "--with-macbundlename-prefix", moz_debug)
+     def mac_bundle_name(moz_app_displayname, mac_bundle_name_prefix, moz_debug):
+         suffix = "Debug" if moz_debug else ""
+         prefix = mac_bundle_name_prefix[0] if mac_bundle_name_prefix else ""
+@@ -4012,7 +4026,7 @@ with only_when(target_is_osx):
+ 
+     # Generate a lower case string with no spaces to be used as the bundle ID
+     # for the EME helper .app of the form org.mozilla.<executable-name>.
+-    @depends(moz_app_displayname, moz_eme_process_name, "--with-distribution-id")
++    @depends(skink_file_name, moz_eme_process_name, "--with-distribution-id")
+     def moz_eme_process_bundle_id(app_displayname, eme_process_name, distribution_id):
+         if not app_displayname:
+             return
+@@ -4046,7 +4060,7 @@ with only_when(target_is_osx):
+ 
+     # Generate a lower case string with no spaces to be used as the bundle ID
+     # for the GPU helper .app of the form org.mozilla.<executable-name>.
+-    @depends(moz_app_displayname, moz_gpu_process_name, "--with-distribution-id")
++    @depends(skink_file_name, moz_gpu_process_name, "--with-distribution-id")
+     def moz_gpu_process_bundle_id(app_displayname, gpu_process_name, distribution_id):
+         if not app_displayname:
+             return

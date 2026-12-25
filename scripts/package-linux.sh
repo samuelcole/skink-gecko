@@ -20,7 +20,7 @@ cp "$app/browser/chrome/icons/default/default128.png" "$root/usr/share/icons/hic
 cat > "$root/usr/share/applications/skink-gecko.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Skink Gecko
+Name=Skink
 Comment=Chat with an agent beside the web
 Exec=skink-gecko %u
 Icon=skink-gecko

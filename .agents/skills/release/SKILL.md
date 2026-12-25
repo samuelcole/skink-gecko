@@ -30,7 +30,7 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
    ```sh
    gh release create build-<N> <evidence>/Skink-Gecko.zip <evidence>/Skink-Memory.zip \
      --repo samuelcole/skink-gecko --prerelease --target <full release SHA> \
-     --title "Skink Gecko <N>" --notes-file <evidence>/notes.md
+     --title "Skink <N>" --notes-file <evidence>/notes.md
    ```
 
 7. **Check what people get.** Download both zips from the release into a new folder, compare their sums, and run `scripts/check.sh "<app>" --signed` with `Skink-Memory.zip` beside the app. Confirm that the tag names the release commit, and read the notes on the release page.

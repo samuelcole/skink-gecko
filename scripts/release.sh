@@ -93,6 +93,6 @@ fi
 source firefox.txt
 tag="build-$SKINK_BUILD_NUMBER"
 gh release create "$tag" dist/Skink-Gecko.zip dist/Skink-Memory.zip --repo "$repo" --prerelease --target "$head" \
-  --title "Skink Gecko $SKINK_BUILD_NUMBER" \
+  --title "Skink $SKINK_BUILD_NUMBER" \
   --notes "Built from Firefox ${FIREFOX_TAG} with Skink's changes at ${head}. Memory downloads separately when you turn it on."
 echo "release.sh: published $tag"
