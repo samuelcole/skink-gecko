@@ -10859,22 +10859,34 @@ class UINext(unittest.TestCase):
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_an_item_whose_model_is_gone_stays(self):
-        """Sent to Otari, and signed out of before its turn: it isn't sent
-        anywhere, says so and keeps its words. The others go on."""
-        server = self.stand_in()
+        """Sent to one Otari server, and signed out of before its turn, with
+        another chosen since: it isn't sent anywhere, says so and keeps its
+        words. The others go on."""
+        server, second = self.stand_in(), self.stand_in()
         # Not held by Otari: signing out while it answers ends that at once.
         m = self.start_waiting(server, online=False)
         self.run_item(m, "I like birch spoons. CALL []")
         self.use_otari(m, server)
         self.run_item(m, "Name a flower. CALL []")
-        self.use_local(m)
+        second.issues = "second-key"
+        self.sign_in(m, second, "second-key")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        self.wait(lambda: m.execute_script("""
+            const {savedGateway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            return savedGateway().api === arguments[0] && !!document.querySelector("[data-testid=model-change]") &&
+              !document.querySelector("[data-testid=choice]")?.open;""", script_args=[second.api]), "the second server to be the one chosen")
         self.run_item(m, "I like pine shelves. CALL []")
-        m.execute_script("Services.prefs.clearUserPref('skink.otari.providers')")
+        m.execute_script("""
+            const pref = "skink.otari.providers", left = JSON.parse(Services.prefs.getStringPref(pref)).filter(([api]) => api !== arguments[0]);
+            Services.prefs.setStringPref(pref, JSON.stringify(left));
+        """, script_args=[server.api])
         status = lambda: [row["status"] or "" for row in self.rows(m)]
         next(self.data_root.rglob("hold")).unlink()
         self.wait(lambda: status()[2] == "Not sent. Could not use Otari. Check your sign-in.", "the one for Otari to stay", 90)
         self.wait(lambda: any("pine" in path.read_text() for path in self.data_root.rglob("fixture-facts.json")), "the last one to be done", 30)
-        self.assertEqual(self.chats(server), [])
+        self.assertEqual((self.chats(server), len(self.chats(second))), ([], 1))
+        self.assertIn("pine", self.chats(second)[0]["body"])
         self.assertEqual([row["name"] for row in self.rows(m)],
                          ["Name a lake. CALL []", "I like birch spoons. CALL []", "Name a flower. CALL []", "I like pine shelves. CALL []"])
         self.screenshot(m, f"{self._testMethodName}-not-sent")
@@ -12123,8 +12135,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
 
-        # The model changes while the question about sharing is open: that
-        # ends it, nothing goes to either server, and the words come back.
+        # What's sent while another server is being chosen waits for that one:
+        # nothing more goes to the one before, and nothing is asked about it.
         def pick(server):
             self.real_click(m, "[data-testid=model-change]")
             self.pick_otari(m, server)
@@ -12138,13 +12150,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len([r for r in second.requests if r["path"] == "/v1/models"]) > asked, "the choice to be under way")
         self.real_type(m, reply, "And a cat")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: self.question(m), "the question about the first server")
-        second.hold_models.set()
-        self.wait(lambda: not working() and not self.question(m), "the choice to end, and the question with it")
-        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).value", script_args=[reply]) == "And a cat", "the words to come back")
+        self.wait(lambda: "Starts when done." in said(), "the reply to wait")
+        time.sleep(1)
+        self.assertIsNone(self.question(m))
         self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 1))
-        self.press_soon(m, "[data-testid=composer-send]")
+        second.hold_models.set()
         self.wait(lambda: len(self.chats(second)) == 2, "it to go to the server that's chosen now, which has the conversation")
+        self.assertEqual(len(self.chats(first)), 1)
         self.assertIn("And a cat", self.chats(second)[1]["body"])
         self.assertIsNone(self.question(m))
         self.wait(lambda: said().count("Noted.") == 3, "the third answer")
