@@ -6609,6 +6609,18 @@ class UINext(unittest.TestCase):
             (f'<input type="image" src="{picture}" width="90" height="30" alt="Pay now" aria-label="Save draft">', "Pay now (Save draft)"),
             (f'<input type="image" src="{picture}" width="90" height="30" alt="Pay now">', "Pay now"),
             ('<input type="submit" value="Save draft">', "Save draft"),
+            ('<input type="submit" value="Pay" aria-label="Don\'t pay, save draft">', "Pay (Don't pay, save draft)"),
+            ('<button type="button" aria-label="Don\'t pay, save draft">Pay</button>', "Pay (Don't pay, save draft)"),
+            ('<input type="submit" value="Pay" aria-label="Pay later, save draft">', "Pay (Pay later, save draft)"),
+            ('<button type="button" aria-label="Pay later, save draft">Pay</button>', "Pay (Pay later, save draft)"),
+            ('<button type="button" aria-label="Edit profile">Edit</button>', "Edit (Edit profile)"),
+            ('<label><input type="checkbox" aria-label="Don\'t pay"> Pay</label>', "Pay (Don't pay)"),
+            # The same words, however they're laid out, are said once.
+            ('<button type="button" style="text-transform: uppercase"><b>Save</b> <span style="display: block">draft</span></button>', "SAVE DRAFT"),
+            ('<label><input type="checkbox"> Large print</label>', "Large print"),
+            (f'<button type="button"><img src="{picture}" width="30" height="10" alt="Cart"> Checkout</button>', "Checkout (Cart Checkout)"),
+            (f'<button type="button"><img src="{picture}" width="30" height="10" alt=""> Checkout</button>', "Checkout"),
+            ('<button type="button"><svg width="9" height="9" aria-hidden="true"></svg> Checkout</button>', "Checkout"),
             ('<button type="button" aria-label="Save draft">Pay now</button>', "Pay now (Save draft)"),
             (f'<button type="button" aria-label="Save draft">{long}</button>', f"{long[:99].rstrip()}… (Save draft)"),
             (f'<button type="button" aria-label="Save draft">{"a" * 98}🦎🦎🦎</button>', f"{'a' * 98}… (Save draft)"),
@@ -6629,7 +6641,7 @@ class UINext(unittest.TestCase):
                 url = f"{base}/{index}.html"
                 self.run_item(m, "Open it." + call("webpane_open", url=url))
                 self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == url and idle(), "the page", timeout=30)
-                ref = re.search(r"button .*\[ref=(e\d+)\]", m.execute_async_script("""
+                ref = re.search(r"(?:button|checkbox) .*\[ref=(e\d+)\]", m.execute_async_script("""
                     const done = arguments[0];
                     window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
                 """)["outline"])[1]

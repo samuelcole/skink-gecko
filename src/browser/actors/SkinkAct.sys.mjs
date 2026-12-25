@@ -82,13 +82,18 @@ const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") |
 
 // A page can label a button "Show details" and write "Buy for $40" on it, or
 // name a field one thing for a screen reader and another beside it. The person
-// sees what's written, so that comes first when the label leaves it out.
+// sees what's written, so that comes first when the label differs: one with the
+// same words in it can still say the opposite, "Pay" and "Don't pay". What a
+// field is called does no harm, so there the label only has to have the words.
+const sameWords = (a, b) => a.replace(/\s/g, "").toLowerCase() === b.replace(/\s/g, "").toLowerCase();
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
+  const written = ["submit", "button", "reset", "image"].includes(el.type), pressed = !field || written || ["checkbox", "radio"].includes(el.type);
   if (el.isContentEditable) return name;
-  const text = el.localName === "input" && ["submit", "button", "reset", "image"].includes(el.type) ? onButton(el) : field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
+  const text = el.localName === "input" && written ? onButton(el) : field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
   const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
-  return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${short} (${name})` : short;
+  const told = pressed ? sameWords(name, words) : name.toLowerCase().includes(words.toLowerCase());
+  return !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short;
 }
 
 const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
