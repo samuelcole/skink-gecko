@@ -1356,7 +1356,7 @@ export function connect(window) {
       return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
     }
     if (method === "skink/items") {
-      const allowed = ["action", "id", "text", "url", "parent", "state", "sessionId", "archived", "query"];
+      const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
       return Object.fromEntries(allowed.filter(key => params[key] !== undefined).map(key => [key, params[key]]));
     }
     if (method === "skink/drafts") {

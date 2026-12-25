@@ -131,7 +131,6 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
   // The task that was open when an agent closed. The next one opens it again.
   const openRef = useRef<Item | null>(null);
-  const typedRef = useRef(new Map<string, string>());
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
@@ -250,7 +249,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
       onReady(client, model, channel) {
         list = new TaskList(client, cwd, model.state,
-          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), typedRef.current, -channel);
+          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), -channel);
         listRef.current = list;
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);

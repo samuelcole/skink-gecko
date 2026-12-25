@@ -116,7 +116,12 @@ export interface StepPart {
  * a partial update may carry only `content` or `_meta`, leaving a tool
  * call's existing status alone (see ./task.ts). */
 export type SessionUpdate =
-  | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "user_message_chunk";
+      content: ChunkContent;
+      /** `typed`: the person typed these words, as this window said when it sent them. */
+      _meta?: { skink?: { typed?: boolean } };
+    }
   | {
       sessionUpdate: "agent_message_chunk";
       content: ChunkContent;
@@ -213,6 +218,8 @@ export interface Item {
   updated_at: string;
   state: "open" | "done" | "archived";
   text?: string;
+  /** The person typed the text. Absent if that isn't known. */
+  typed?: boolean;
   url?: string;
   parent?: string;
   finished_at?: string;
@@ -316,6 +323,7 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
     (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.typed === undefined || typeof skink.typed === "boolean") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
     (skink.goOn === undefined || typeof skink.goOn === "boolean") &&
@@ -336,7 +344,6 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
     case "user_message_chunk":
-      return isContentLike(value.content);
     case "agent_message_chunk":
       return isContentLike(value.content) && hasValidSkinkMeta(value._meta);
     case "tool_call":
@@ -640,7 +647,7 @@ export class AcpClient {
     return (await this.#request<{ items: Item[] }>("skink/items", { archived: true, query })).items;
   }
 
-  async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {
+  async addItem(item: { text?: string; typed?: true; url?: string; parent?: string }): Promise<Item> {
     return (await this.#request<{ item: Item }>("skink/items", { action: "add", ...item })).item;
   }
 
