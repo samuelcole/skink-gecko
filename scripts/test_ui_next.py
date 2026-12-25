@@ -142,6 +142,8 @@ skink-agent's test build (SKINK_SCRIPTED_AGENT) and skip without it:
 
 - test_a_bot_check_goes_to_the_person: on a page that checks for a person, the
   page's own tool is neither asked about nor run until the person is through.
+- test_skink_leaves_a_cards_lists_alone: an arrow key moves a list, but not one
+  that's a card's, nor one that becomes a card's while the question is up.
 - test_no_open_page_is_named_with_nothing_shown,
   test_the_open_page_is_named_and_updates_after_navigation: the local model is
   told which page is open beside its chat, and only then.
@@ -6219,6 +6221,87 @@ class UINext(unittest.TestCase):
         ask("Sign in.", act("Password", "type", text="made-up"))
         self.assertFalse(asks())
         self.assertEqual(value("#p"), "")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_leaves_a_cards_lists_alone(self):
+        """An arrow key moves a list, after a yes. The month a card runs out is
+        the person's to choose: nobody is asked, and the page itself refuses,
+        also when the list becomes a card's while the question is up."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        entries = "<option>January<option>February<option>March</select></label>"
+        (folder / "pay.html").write_text("<!doctype html><meta charset=utf-8><title>Pay</title><h1>Pay</h1>"
+            "<label>Delivery month <select id=plain>" + entries + "<label>Expiry month <select id=card autocomplete=cc-exp-month>" + entries)
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+
+        def page(message, data):
+            return m.execute_async_script("""
+                const [message, data, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data).then(done, e => done(String(e)));
+            """, [message, data])
+
+        def in_page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        month = lambda which: in_page(f"return document.getElementById('{which}').value")
+
+        def ref(name):
+            outline = page("Skink:Outline", {})["outline"]
+            found = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(found, outline)
+            return found[1]
+
+        def down(name):
+            before = turns()
+            call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(
+                ref=ref(name), do="press", key="ArrowDown", why="To set the month", happens="The month changes", effect="none")]))
+            self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([call]) + Keys.ENTER)
+            self.wait(lambda: asks() or (turns() > before and idle()), "the turn to end or ask", timeout=30)
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=base + "/pay.html"))]))
+        self.wait(lambda: turns() == 1 and idle(), "the page", timeout=30)
+
+        with self.subTest("any other list"):
+            down("Delivery month")
+            self.assertTrue(asks())
+            allow()
+            self.assertEqual(month("plain"), "February", "a yes moves it by one")
+
+        with self.subTest("the page refuses by itself, whatever the agent sends"):
+            mine = ref("Expiry month")
+            expect = page("Skink:ActTargets", [mine])["targets"][0]
+            done = page("Skink:ActStep", dict(step=dict(ref=mine, do="press", key="ArrowDown"), expect=expect, approved=True))
+            self.assertEqual((done, month("card")), (dict(ok=False, reason="private"), "January"))
+
+        with self.subTest("nobody is asked about a card's list"):
+            before = month("card")
+            down("Expiry month")
+            self.assertFalse(asks(), "it asked to change a card field")
+            self.assertEqual(month("card"), before)
+
+        with self.subTest("it becomes a card's while the question is up"):
+            down("Delivery month")
+            self.assertTrue(asks())
+            in_page("document.getElementById('plain').autocomplete = 'cc-exp-month'")
+            allow()
+            self.assertEqual(month("plain"), "February")
+            down("Delivery month")
+            self.assertFalse(asks(), "it asked to change a card field")
+            self.assertEqual(month("plain"), "February")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_on_pages_as_they_really_are(self):
