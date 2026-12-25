@@ -9041,6 +9041,8 @@ class UINext(unittest.TestCase):
             self.assertIn(f"Share old tasks with Otari? A different AI {who} them. Otari gets what’s written in the ones that fit.", words)
             for never in ("tasks__", "query", "Stuff a marrow", "walnuts"):
                 self.assertNotIn(never, words)
+            looks = lambda: m.execute_script("return [...document.querySelectorAll('[data-tool=tasks__search]')].map(step => step.textContent)")
+            self.assertEqual(looks(), ["Looked in your completed tasks"])
             self.assertNotIn("walnuts", sent())
             self.assertNotIn("Stuff a marrow", sent())
             self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Share to work")
@@ -9056,6 +9058,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda: said() == ["Found it." if share else "I can't say without it."] and idle(), "the answer", timeout=30)
             self.assertGreater(len(second.requests), before)
             self.assertEqual("walnuts" in sent(), share)
+            self.assertEqual(looks(), ["Looked in your completed tasks"])
 
     def test_another_account_at_one_server_asks_too(self):
         """Two sign-ins at one Otari server: the second is asked about, and

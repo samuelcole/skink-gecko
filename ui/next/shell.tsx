@@ -327,7 +327,7 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink: (url: string) => void }) {
+function Turn({ turn, doing, waitingOn, onLink }: { turn: TurnView; doing?: string; waitingOn?: string; onLink: (url: string) => void }) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -339,7 +339,7 @@ function Turn({ turn, doing, onLink }: { turn: TurnView; doing?: string; onLink:
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
-      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} />}
+      {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} asking={waitingOn} />}
     </li>
   );
 }
@@ -381,7 +381,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} />
         ))}
         {asking && (
           <li data-testid="turn">
