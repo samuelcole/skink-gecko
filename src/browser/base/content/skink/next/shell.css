@@ -1738,7 +1738,7 @@
   font-weight: 600;
 }
 
-.skink-ask :is(.skink-ask-warning, .skink-ask-says) {
+.skink-ask :is(p + .skink-ask-warning, .skink-ask-warning + p, .skink-ask-says) {
   margin-block-start: 4px;
 }
 
@@ -2704,7 +2704,8 @@
       & [data-testid="composer"] .skink-field {
         min-height: 23px;
         max-height: 115px;
-        margin: 27px 12px 6px;
+        /* The site's line is above it, and grows with the text: 27px. */
+        margin: calc(6px + 21em / 17) 12px 6px;
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
@@ -2741,7 +2742,9 @@
       }
 
       & [data-testid="composer"] {
-        min-height: 48px;
+        /* 48px: two lines of 18px, which grow with the text. */
+        font-size: 13px;
+        min-height: calc(12px + 36em / 13);
         background: transparent;
         box-shadow: none;
       }
@@ -2785,16 +2788,18 @@
 }
 
 [data-bar="away"] .skink-bar-site:has(+ .skink-bar-note:empty) {
-  top: 15px;
+  top: calc(6px + 9em / 13);
 }
 
+/* Under the site's line, which grows with the text: 24px. */
 .skink-bar-note {
-  top: 24px;
+  top: calc(6px + 18em / 15);
   font-family: var(--serif);
   font-size: 15px;
 }
 
 .skink-bar-note[data-news="asks"] {
+  top: calc(6px + 18em / 13);
   font: 600 13px / 18px var(--sans);
   color: var(--needs-you);
 }
