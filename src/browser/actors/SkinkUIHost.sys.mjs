@@ -701,7 +701,7 @@ export function connect(window) {
   }
 
   // For a look, what's selected on the page comes last, and takes its room from
-  // the rest: with everything selected, nothing is sent twice.
+  // the rest, so a look never sends more than MAX_READ of the page's words.
   async function readPage(session, signal, forLook = false) {
     const browser = panes.get(session)?.browser;
     const shown = webDocument(browser);
