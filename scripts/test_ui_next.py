@@ -12758,12 +12758,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.held(m, "hold it"), "ChatGPT to get the next message", timeout=30)
         self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
         self.wait(lambda: "Try again" in m.execute_script(self.CONVERSATION), "it to stop")
-        for _ in range(3):  # what it still says goes nowhere
-            self.let_chatgpt_say(m, "hold it", "An oak.", ends=False)
-            time.sleep(0.3)
-            if self.held(m, "hold it")[0]["closed"]:
-                break
-        self.assertEqual((self.held(m, "hold it")[0]["closed"], self.held(m, "marigold")), (True, [there]))
+        # Though ChatGPT hasn't said a word of it.
+        self.wait(lambda: self.held(m, "hold it")[0]["aborted"], "the request to end with it", timeout=10)
+        self.assertEqual(self.held(m, "marigold"), [there])
 
         self.open_settings(m)
         self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
@@ -12787,7 +12784,6 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # What cut it off in release 5. Now it takes a failure at ChatGPT.
         self.memory_ready(m)
         time.sleep(1)
-        print("Cut off by memory:", self.held(m, "function_call_output")[0]["aborted"], flush=True)
         if not self.held(m, "function_call_output")[0]["aborted"]:
             m.execute_script("held.find(one => one.words.includes('function_call_output')).say({type: 'response.failed'})")
         self.wait(lambda: "Try again" in m.execute_script(self.CONVERSATION), "it to have failed")

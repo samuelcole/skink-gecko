@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 let handler;
+const beats = new Set();
+const beat = () => { for (const one of [...beats]) one(); };
 class HttpServer {
   identity = { primaryPort: 4100 };
   registerPathHandler(_path, handle) { handler = handle; }
@@ -13,7 +15,8 @@ class HttpServer {
   stop() {}
 }
 globalThis.ChromeUtils = {
-  importESModule: () => ({ HttpServer, setTimeout, clearTimeout }),
+  importESModule: () => ({ HttpServer, setTimeout, clearTimeout,
+    setInterval(one) { beats.add(one); return one; }, clearInterval(one) { beats.delete(one); } }),
   base64URLEncode: bytes => Buffer.from(bytes).toString("base64url"),
 };
 globalThis.Ci = {};
@@ -48,13 +51,15 @@ function service() {
     sent.push(one);
     return new Response(upstream);
   });
-  const ask = () => {
+  const ask = (body = { messages: [{ role: "user", content: "hi" }] }) => {
     const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + made.gateway.key };
     const out = [], answer = { status: 200, out };
-    answer.finished = new Promise(finish => handler(
+    let finish;
+    answer.finished = new Promise(resolve => { finish = resolve; });
+    handler(
       { method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
-        bodyInputStream: new TextEncoder().encode(JSON.stringify({ messages: [{ role: "user", content: "hi" }] })) },
-      { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out }));
+        bodyInputStream: new TextEncoder().encode(JSON.stringify(body)) },
+      { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });
     return answer;
   };
   return { made, sent, ask };
@@ -87,6 +92,28 @@ test("Stop, which closes the agent's side of one, ends only that one", async () 
   done(sent[1]);
   await judging.finished;
   assert.match(judging.out.join(""), /\[DONE\]/);
+});
+
+test("Stop ends it too while ChatGPT hasn't said anything", async () => {
+  const { sent, ask } = service();
+  const answer = ask(), judging = ask();
+  beat();
+  assert.deepEqual(aborted(sent), [false, false]);
+  answer.out.gone = true;
+  beat();
+  assert.deepEqual(aborted(sent), [true, false]);
+  await answer.finished;
+  done(sent[1]);
+  await judging.finished;
+  // What was written meanwhile is nothing to the agent, which reads "data:".
+  assert.match(judging.out.join(""), /^(:\n\n)+data: .*\[DONE\]/s);
+  assert.equal(beats.size, 0, "an ended request is still watched");
+});
+
+test("a request that can't be read isn't kept", () => {
+  const { sent, ask } = service();
+  assert.throws(() => ask({}));
+  assert.deepEqual([sent.length, beats.size], [0, 0]);
 });
 
 for (const how of ["cancel", "close"])

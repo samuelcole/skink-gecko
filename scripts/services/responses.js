@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { randomBytes } from "./gecko.js";
+import { clearInterval, randomBytes, setInterval } from "./gecko.js";
 
 function input({messages, tools = []}, model) {
   const items = [];
@@ -81,6 +81,7 @@ export function serveResponses(account, send) {
     const body = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
+    const asked = input(payload, account.model);
     const controller = new AbortController();
     open.add(controller);
     res.processAsync();
@@ -89,9 +90,19 @@ export function serveResponses(account, send) {
     output.setOutputStream(res.bodyOutputStream);
     const write = text => output.writeByteArray(new TextEncoder().encode(text));
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
-    send(input(payload, account.model), signal).then(response => stream(response, write))
+    // The agent closes its side when the person presses Stop. Only a write tells,
+    // and ChatGPT can say nothing for minutes. The agent passes over this one.
+    const watch = setInterval(() => {
+      try {
+        write(":\n\n");
+      } catch {
+        controller.abort();
+      }
+    }, 1000);
+    send(asked, signal).then(response => stream(response, write))
       .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
       .finally(() => {
+        clearInterval(watch);
         open.delete(controller);
         res.finish();
       }).catch(() => {});
