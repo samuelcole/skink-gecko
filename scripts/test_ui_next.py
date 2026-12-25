@@ -6651,6 +6651,56 @@ class UINext(unittest.TestCase):
                     self.wait(lambda: idle() and not question(), "the question to go", timeout=30)
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_question_has_the_words_on_the_button(self):
+        """What a page tells a screen reader can differ from what's written on
+        the button. The question has what's written, for every kind of button."""
+        picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='30'%3E%3Crect width='90' height='30' fill='green'/%3E%3C/svg%3E"
+        long = "Pay now for every fern, moss and marsh plant in the whole garden, and for the garden itself, before the end of the day"
+        buttons = [
+            ('<input type="submit" value="Pay now" aria-label="Save draft">', "Pay now (Save draft)"),
+            ('<input type="button" value="Pay now" aria-label="Save draft">', "Pay now (Save draft)"),
+            ('<input type="reset" value="Clear it all" aria-label="Save draft">', "Clear it all (Save draft)"),
+            ('<input type="submit" aria-label="Save draft">', "Submit Query (Save draft)"),
+            ('<input type="reset" aria-label="Save draft">', "Reset (Save draft)"),
+            (f'<input type="image" src="{picture}" width="90" height="30" alt="Pay now" aria-label="Save draft">', "Pay now (Save draft)"),
+            (f'<input type="image" src="{picture}" width="90" height="30" alt="Pay now">', "Pay now"),
+            ('<input type="submit" value="Save draft">', "Save draft"),
+            ('<button type="button" aria-label="Save draft">Pay now</button>', "Pay now (Save draft)"),
+            (f'<button type="button" aria-label="Save draft">{long}</button>', f"{long[:99].rstrip()}… (Save draft)"),
+            (f'<button type="button" aria-label="Save draft">{"a" * 98}🦎🦎🦎</button>', f"{'a' * 98}… (Save draft)"),
+        ]
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for index, (button, _) in enumerate(buttons):
+            (folder / f"{index}.html").write_text(f"<!doctype html><meta charset=utf-8><title>Plants</title><h1>Plants</h1><form>{button}</form>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        js = m.execute_script
+        idle = lambda: js("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        question = lambda: re.sub(r"\s+", " ", js("return document.querySelector('[data-testid=page-question]')?.innerText") or "")
+        call = lambda tool, **args: f" CALL {json.dumps([dict(name='pages__' + tool, arguments=args)])}"
+        for index, (button, name) in enumerate(buttons):
+            with self.subTest(button=button):
+                url = f"{base}/{index}.html"
+                self.run_item(m, "Open it." + call("webpane_open", url=url))
+                self.wait(lambda: js("return window.skinkPaneHost.selected()?.currentURI.spec") == url and idle(), "the page", timeout=30)
+                ref = re.search(r"button .*\[ref=(e\d+)\]", m.execute_async_script("""
+                    const done = arguments[0];
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+                """)["outline"])[1]
+                step = dict(ref=ref, do="click", why="You asked", happens="It is saved", effect="none")
+                self.real_type(m, "[data-testid=composer-input]", "Press it." + call("webpane_act", actions=[step]) + Keys.ENTER)
+                self.wait(question, "the question", timeout=30)
+                self.screenshot(m, f"{self._testMethodName}-{index}")
+                try:
+                    self.assertIn(f"Skink wants to press “{name}” under “Plants” on {base}.", question())
+                finally:
+                    self.wait(lambda: js("return document.querySelector('[data-testid=permission-deny]')?.disabled === false"), "Deny to be ready")
+                    self.real_click(m, "[data-testid=permission-deny]")
+                    self.wait(lambda: idle() and not question(), "the question to go", timeout=30)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):
         """A yes is for the button that was shown. One that has changed since,
         moved to another page or been covered isn't pressed. And a form behind

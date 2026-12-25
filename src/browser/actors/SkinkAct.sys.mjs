@@ -62,7 +62,7 @@ export function alwaysAsks(el, key) {
 // without the letters icon fonts draw their pictures with.
 const clean = text => plain(text ?? "").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\s+/g, " ").trim();
 // Cut where it has to be, and it shows.
-const cut = (text, most) => text.length > most ? text.slice(0, most - 1).trimEnd() + "…" : text;
+const cut = (text, most) => text.length > most ? text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
 function headingAbove(el, hidden) {
@@ -74,13 +74,19 @@ function headingAbove(el, hidden) {
   return cut(last, 160);
 }
 
+// What's written on a button made from an input: its value, or Firefox's own
+// word when it has none. A picture's own words are the nearest there is.
+const FORM_WORDS = "chrome://global/locale/layout/HtmlForm.properties";
+const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") || el.type === "button" ? el.value
+  : Services.strings.createBundle(FORM_WORDS).GetStringFromName(el.type === "reset" ? "Reset" : "Submit");
+
 // A page can label a button "Show details" and write "Buy for $40" on it, or
 // name a field one thing for a screen reader and another beside it. The person
 // sees what's written, so that comes first when the label leaves it out.
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
   if (el.isContentEditable) return name;
-  const text = field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
+  const text = el.localName === "input" && ["submit", "button", "reset", "image"].includes(el.type) ? onButton(el) : field ? [...(el.labels ?? [])].find(inView)?.innerText : el.innerText;
   const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
   return !/[\p{L}\p{N}]/u.test(words) || name.toLowerCase().includes(words.toLowerCase()) ? name : name ? `${short} (${name})` : short;
 }
