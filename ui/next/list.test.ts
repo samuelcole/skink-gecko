@@ -616,6 +616,7 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
   assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
+  assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.
   await refuse("model_refused");
   list.chose(1);
@@ -623,6 +624,44 @@ test("a service that said no is named, and marked as not worth trying again", as
   await refuse("key_refused");
   list.stop("i1");
   assert.deepEqual([list.getSnapshot().runErrors, list.getSnapshot().refusals], [{}, {}]);
+});
+
+test("trying again sends what didn't work, once, and not the task's first words", async () => {
+  const { list, refused, prompts, finish } = fakeAgent([{ text: "first" }]);
+  await list.start();
+  const first = list.run("i1");
+  await settle();
+  finish("an answer");
+  await first;
+  const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
+  refused.set("and then?", no);
+  await list.run("i1", "and then?");
+  list.chose(1);
+  refused.clear();
+  const again = list.again("i1");
+  await settle();
+  assert.deepEqual(prompts(), ["first", "and then?", "and then?"]);
+  finish("another");
+  await again;
+  // Pressed twice, it goes once. Stopped, it can go again.
+  const pressed = [list.goOn("i1"), list.goOn("i1"), list.look("i1")];
+  await settle();
+  list.stop("i1");
+  assert.deepEqual((await Promise.all(pressed)).slice(1), [null, null]);
+  assert.deepEqual(prompts().slice(3), ["Go on"]);
+  const more = list.again("i1");
+  await settle();
+  finish("more");
+  await more;
+  assert.deepEqual(prompts().slice(3), ["Go on", "Go on"]);
+  // What never reached the agent is in the box again, so it isn't sent from here.
+  refused.set("kept back", { code: -32603, message: "Not sent.", data: { reason: "not_sent" } });
+  assert.equal(await list.run("i1", "kept back"), null);
+  const last = list.again("i1");
+  await settle();
+  assert.equal(prompts().at(-1), "first");
+  finish("done");
+  await last;
 });
 
 test("an item waiting for the model isn't marked, but one whose run failed is", async () => {

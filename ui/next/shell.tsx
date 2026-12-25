@@ -1059,7 +1059,7 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   if (!item.sessionId && typedAddress(name) !== null) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
-    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
+    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
       {label}
     </button>
   );
@@ -1525,7 +1525,7 @@ function Conversation({
   const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
   // An offer to hand the page back takes up the same question.
-  const canGoOn = !canHandBack && !busy && item.state !== "archived" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
+  const canGoOn = !canHandBack && !busy && item.state === "open" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
   // With nothing to go on with, a press has it look at the page on show.
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(false);
@@ -1559,7 +1559,7 @@ function Conversation({
   const goOn = () => {
     // This button goes.
     sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
-    void list.run(id, "Go on");
+    void list.goOn(id);
   };
   const look = () => {
     // The answer is all there is to see.

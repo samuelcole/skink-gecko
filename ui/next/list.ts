@@ -53,11 +53,12 @@ export interface ListState {
 
 /** What the service wouldn't take: the request, or the key it came with. */
 export type Refusal = "request" | "key";
-const REFUSALS: Record<string, Refusal> = { model_refused: "request", key_refused: "key" };
+const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
 const LOOK = Symbol("look");
+const GO_ON = "Go on";
 type FollowUp = string | typeof HAND_BACK | typeof LOOK;
 
 export interface ModelWaitingEntry {
@@ -110,7 +111,7 @@ const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
 function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
-    const refusal = REFUSALS[error.reason ?? ""];
+    const refusal = REFUSALS.get(error.reason ?? "");
     if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
@@ -174,6 +175,8 @@ export class TaskList {
   #typed: Map<string, string>;
   // The conversation the browser asks about, and its item's own status.
   #asks: { sessionId: string; status: Item["status"] } | null = null;
+  /** What an item's last turn was sent, if it failed or was stopped. */
+  #unanswered = new Map<string, FollowUp>();
   #words: string | null = null; // of the turn under way, a task's own as well
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
@@ -372,7 +375,7 @@ export class TaskList {
       await change();
     } catch (caught) {
       error = readable(caught, this.ai);
-      if (caught instanceof AcpError) refusal = REFUSALS[caught.reason ?? ""];
+      if (caught instanceof AcpError) refusal = REFUSALS.get(caught.reason ?? "");
     }
     if (error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
@@ -692,6 +695,17 @@ export class TaskList {
     return this.run(id, HAND_BACK);
   }
 
+  /** Carries on with an answer that was cut short. */
+  goOn(id: string): Promise<Sent> {
+    return this.run(id, GO_ON);
+  }
+
+  /** Runs what didn't work once more: the last thing sent, or the item's own
+   * text if that's all there was. */
+  again(id: string): Promise<Sent> {
+    return this.run(id, this.#unanswered.get(id));
+  }
+
   /** Has Skink say something about the page that's open, and only read it. */
   look(id: string): Promise<Sent> {
     return this.run(id, LOOK);
@@ -838,6 +852,11 @@ export class TaskList {
         throw error;
       }
     });
+    // Words that never reached the agent go back in the box instead.
+    if (prompted || followUp === undefined || typeof followUp === "symbol" || followUp === GO_ON) {
+      if (followUp !== undefined && (!ran || this.#stopped)) this.#unanswered.set(id, followUp);
+      else this.#unanswered.delete(id);
+    }
     this.#kept.delete(id);
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
