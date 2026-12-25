@@ -120,6 +120,8 @@ function waitingNote({ asking, working, progress }: ChoiceState): string {
   return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
 }
 const WaitingNote = createContext("");
+/** Asks which AI to use, or for the sign-in to one again. */
+const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
 function useShell(wire: SkinkWireClient, cwd: string) {
   const listRef = useRef<TaskList | undefined>(undefined);
@@ -683,6 +685,8 @@ function Composer({
   onClose?: () => void;
 }) {
   const [sending, setSending] = useState(false);
+  // How many are being sent, and the words of those that failed, in order.
+  const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
   const composingRef = useRef(false);
@@ -775,16 +779,24 @@ function Composer({
       onNext(text);
       return;
     }
-    if (sending) return;
+    // The next new task can follow while one is still being saved.
+    if (sending && !onStay) return;
     setSending(true);
-    if (at !== undefined) setSent({ text: draft, at });
+    const mine = at !== undefined ? { text: draft, at } : null;
+    if (mine) setSent(mine);
     setDraft("");
+    const out = outRef.current;
+    out.count++;
     const taken = await send(text);
-    setSending(false);
-    setSent(null);
-    if (taken === null) setDraft(current => putBack(text, current));
+    if (taken === null) out.failed.push(text);
+    setSent(current => (current === mine ? null : current));
+    if (--out.count === 0) {
+      setSending(false);
+      const failed = out.failed.splice(0).join("\n\n");
+      if (failed) setDraft(current => putBack(failed, current));
+    }
     // The conversation shows it already, so it gives way to anything newer.
-    else if (!taken) setDraft(current => (current === "" ? text : current));
+    if (taken === false) setDraft(current => (current === "" ? text : current));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -923,7 +935,7 @@ function Composer({
         </span>
       )}
       {!onStop && (
-        <button type="submit" data-testid={`${testId}-send`} className="skink-main" disabled={disabled || busy || sending || draft.trim() === ""}>
+        <button type="submit" data-testid={`${testId}-send`} className="skink-main" disabled={disabled || busy || (sending && !onStay) || draft.trim() === ""}>
           {action}
         </button>
       )}
@@ -1031,6 +1043,7 @@ function itemName(item: Item): string {
 /** Stop while Skink is on it. Items start by themselves, so the rest is for
  * ones that didn't finish, or were still waiting when Skink closed. */
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
+  const chooseAI = useContext(ChooseAI);
   const id = item.identifier;
   const name = itemName(item);
   if (state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
@@ -1041,11 +1054,22 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  // Its service said no, so the same thing again won't do.
+  const refusal = state.refusals[id];
+  if (refusal) {
+    const again = refusal === "key" && list.ai === "Otari";
+    const label = again ? "Sign in again" : "Choose another AI";
+    return (
+      <button type="button" data-testid="item-choose-ai" aria-label={`${label}: ${name}`} onClick={() => chooseAI(again ? { place: "otari", server: null } : null)}>
+        {label}
+      </button>
+    );
+  }
   // A page to look at: there's nothing to start.
   if (!item.sessionId && typedAddress(name) !== null) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
-    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.run(id)}>
+    <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
       {label}
     </button>
   );
@@ -1510,6 +1534,8 @@ function Conversation({
   // Only at rest, for the last answer, and while it can still be done.
   const offer = !busy && !disabled && item.status !== "waiting" ? view.turns.at(-1)?.handBack : undefined;
   const canHandBack = page !== null && offer !== undefined && (offer.page === undefined || offer.page === toolSite(page.site));
+  // An offer to hand the page back takes up the same question.
+  const canGoOn = !canHandBack && !busy && item.state === "open" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
   // With nothing to go on with, a press has it look at the page on show.
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(false);
@@ -1539,6 +1565,11 @@ function Conversation({
     if (bar) setUp(false);
     else sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     void list.handBack(id);
+  };
+  const goOn = () => {
+    // This button goes.
+    sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
+    void list.goOn(id);
   };
   const look = () => {
     // The answer is all there is to see.
@@ -1665,7 +1696,11 @@ function Conversation({
               {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
-            {!disabled && !busy && <RunButton item={item} state={state} list={list} />}
+            {!disabled && !busy && (canGoOn ? (
+              <button type="button" data-testid="item-go-on" onClick={goOn}>
+                Go on
+              </button>
+            ) : <RunButton item={item} state={state} list={list} />)}
           </div>
           {!disabled && <PermissionPrompt view={view} request={permissionRequest} client={client} shown={!away} />}
           {!disabled && share && (
@@ -1721,7 +1756,7 @@ const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
   items: null, found: [], foundFor: "", visiting: null, suggestions: [], running: null, queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
-  runErrors: {}, asking: null,
+  runErrors: {}, refusals: {}, asking: null,
 };
 
 /** Before the agent connects there's no `TaskList` yet, so this falls back
@@ -1916,6 +1951,7 @@ function ListScreen({
       const now = all[id] ?? "";
       return { ...all, [id]: shown ? now || text : putBack(text, now) };
     });
+    list.retaken = (id, text) => setReplies(all => (all[id]?.trim() === text.trim() ? { ...all, [id]: "" } : all));
   }, [list]);
   // The row whose Remove was pressed: one at a time.
   const [removing, setRemoving] = useState<string | null>(null);
@@ -2251,6 +2287,10 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
+  const chooseAI = useCallback((at: SignIn | null) => choice.change(at), [choice]);
+  useEffect(() => {
+    if (agent) agent.list.ai = model.split(" · ")[0]!;
+  }, [agent, model]);
 
   // Tasks are this window's tabs, so closing one completes it.
   useEffect(
@@ -2319,6 +2359,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           {link}
         </p>
       )}
+      <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
@@ -2342,6 +2383,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           />
         </Trouble>
       </WaitingNote>
+      </ChooseAI>
       <SettingsScreen
         settings={settings}
         ai={model.split(" · ")[0]}
