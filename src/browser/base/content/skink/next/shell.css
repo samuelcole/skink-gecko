@@ -2782,6 +2782,11 @@
         margin-inline-end: calc(76px + 40em / 17);
       }
 
+      /* At double size in a 320px window the hint takes three lines. */
+      &[data-bar="up"] .skink-field:has(:placeholder-shown) {
+        max-height: max(115px, 3lh);
+      }
+
       & .skink-under-reply {
         display: none;
       }
