@@ -781,11 +781,12 @@ export function connect(window) {
 
   // Only looks: the agent asks before it decides anything, and again before each step.
   // A task in the background may ask about its own page: the question waits, and
-  // nothing is pressed until that page is in front. One its own popup covers may not.
+  // nothing is pressed until that page is in front. One behind its own popup may not.
   async function describeTargets(session, { refs }, signal) {
     const page = () => {
       const browser = panes.get(session)?.browser;
-      return viewing === session ? visibleDocument(browser) : browser?.skinkCovered ? null : webDocument(browser);
+      if (viewing === session) return visibleDocument(browser);
+      return browser && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser ? webDocument(browser) : null;
     };
     const shown = page();
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {

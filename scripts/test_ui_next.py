@@ -16091,6 +16091,36 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: finished("Ready again."), "a fresh turn after the question closed")
         self.assertEqual((count(first), count(second)), before)
 
+        # In the background too: it mustn't call the person back to a question
+        # about the page behind its popup.
+        ready, proceed = threading.Event(), threading.Event()
+        self.addCleanup(proceed.set)
+
+        def later(messages):
+            ready.set()
+            proceed.wait(30)
+            return press("Press")(messages)
+
+        server.script = ["Hello."]
+        self.run_item(m, "Say hello.")
+        self.wait(lambda: finished("Hello."), "the other task")
+        row = lambda n: f":nth-child({n} of [data-testid=item]) [data-testid=item-open]"
+        self.real_click(m, row(1))
+        self.wait(lambda: showing() == second, "the first task, with its popup in front")
+        pressed = len(targets)
+        server.script = [snapshot, later, "Left alone."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it later." + Keys.ENTER)
+        self.wait(ready.is_set, "the look before the press")
+        self.real_click(m, row(2))
+        self.wait(lambda: finished("Hello."), "the other task on show")
+        proceed.set()
+        needs = lambda: "Needs your answer" in m.execute_script("return document.querySelector('[data-testid=list]').innerText")
+        self.wait(lambda: needs() or not server.script, "the background press to be asked about or refused")
+        time.sleep(1)
+        self.assertFalse(needs(), "it asked about a page behind its popup")
+        self.assertEqual(len(targets), pressed + 1, "it never tried")
+        self.assertEqual((count(first), count(second)), before)
+
     def test_an_online_model_sees_a_long_page_in_one_look(self):
         """It gets the whole outline at once, so it can press the last button on
         a long page straight away. Only its newest look is sent again."""
