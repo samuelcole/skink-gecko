@@ -13196,7 +13196,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=choice-cancel]")
 
         # Signed in here, and the task goes on by itself.
-        m.execute_script("window.signIn.isDefault = true; window.signIn.page = '/yes'")
+        m.execute_script("Object.assign(window.signIn, {isDefault: true, page: '/yes', outside: 0})")
         self.real_click(m, "[data-testid=item-run]")
         self.choose(m, "chatgpt")
         page_opens("signing-in-again")
