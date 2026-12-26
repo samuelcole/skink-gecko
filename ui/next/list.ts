@@ -148,7 +148,7 @@ export class TaskList {
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
-  #opening = new Set<string>();
+  #opening = new Map<string, symbol>();
   // Whether `run()` can proceed straight to the chain below; only
   // "loading" blocks, not a failed load.
   #modelReady: boolean;
@@ -999,15 +999,19 @@ export class TaskList {
     this.#set({ open: id, visiting, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;
     if (!session || this.#stores.has(session)) return;
-    this.#opening.add(session);
+    // A second open can already be queued when a failed load finishes.
+    const request = Symbol();
+    this.#opening.set(session, request);
     this.#set({});
     try {
       await this.#inTurn(async () => {
         if (this.#state.open === id && !this.#stores.has(session)) await this.#try(() => this.#load(session));
       });
     } finally {
-      this.#opening.delete(session);
-      this.#set({});
+      if (this.#opening.get(session) === request) {
+        this.#opening.delete(session);
+        this.#set({});
+      }
     }
   }
 }

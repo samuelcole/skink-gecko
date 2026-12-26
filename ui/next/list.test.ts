@@ -472,6 +472,19 @@ test("a conversation that failed to load is tried again when it's reopened", asy
   assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
 });
 
+test("a failed load doesn't clear a second open still in line", async () => {
+  const { list, failNext } = fakeAgent([{ text: "old", sessionId: "s9" }]);
+  await list.start();
+  failNext({ code: -32602, message: "unreadable" });
+  const first = list.show("i1");
+  const second = list.show("i1");
+  await first;
+  assert.equal(list.opening("s9"), true);
+  await second;
+  assert.equal(list.opening("s9"), false);
+  assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
+});
+
 test("a change's own error isn't replaced by the reread after it failing too", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();

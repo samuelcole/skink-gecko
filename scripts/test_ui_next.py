@@ -2400,6 +2400,12 @@ class UINext(unittest.TestCase):
         in this fresh window. Opening it while another task holds the turn
         says it's still opening, not blank; it shows its words once that
         other task is done."""
+        self.check_old_task_opening("say two")
+
+    def test_an_old_task_opens_while_another_needs_an_answer(self):
+        self.check_old_task_opening("ask me")
+
+    def check_old_task_opening(self, other):
         # Keep the first session's updates and don't reuse its item id on restart.
         agent = SCRIPTED_AGENT.replace('item_seq = 0', 'item_seq = len(items)').replace(
             'said = {}', 'said = json.load(open(data + "/said.json")) if items else {}',
@@ -2427,7 +2433,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.run_item(m, "say two")
+        self.run_item(m, other)
         self.wait((self.data_root / "held").exists, "the second task to hold the turn")
         self.columns_settled(m)
         click_open("say one")  # from before the restart: a session, no store.
@@ -2435,7 +2441,18 @@ class UINext(unittest.TestCase):
         self.wait(lambda: status() == "Still opening\u2026", "it to say it's opening, not look blank")
         self.screenshot(m, f"{self._testMethodName}-opening")
         self.assertEqual(said_text(), [], "nothing of its words yet")
-        (self.data_root / "go").touch()  # lets "say two" finish, and "say one" load.
+        (self.data_root / "go").touch()
+        if other == "ask me":
+            self.wait(lambda: any(row["name"] == other and row["status"] == "Needs your answer"
+                                  for row in self.rows(m)), "the other task's question")
+            self.assertEqual(status(), "Still opening…")
+            self.screenshot(m, f"{self._testMethodName}-waiting")
+            click_open(other)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-deny]')?.disabled === false"),
+                      "the question to be ready")
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait((self.data_root / "reply").exists, "the answer to reach the agent")
+            click_open("say one")
         self.wait(lambda: said_text() == ["one"] and status() != "Still opening…",
                   "its words instead of the opening status once its turn comes")
 
