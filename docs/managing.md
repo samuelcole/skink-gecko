@@ -14,6 +14,8 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## Opening a session
 
+If the maintainer chooses [Rex Fleet](../.agents/skills/start-session/fleet.md), keep one manager and one OpenCode tab per ticket. Include the current machine limits in the brief, with an end time or a pointer to the live rules. Keep those details private. Use Fleet mail for updates and the ticket for the handover. A model switch keeps the same ticket and session.
+
 Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything longer than a line in a file, and point the note at it. A good brief says:
 
 - the one question to answer, or the one thing to finish

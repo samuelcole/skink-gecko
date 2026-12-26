@@ -6,6 +6,8 @@ description: Resolve and claim one ready Skink Gecko task before building. Check
 
 # Start
 
+If this ticket was dispatched through Rex Fleet, follow the [ticket session instructions](../start-session/fleet.md#ticket-session) for sender checks and progress reports. All intake, claim and worktree steps below still apply. Other sessions skip Fleet.
+
 Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a task's scope, a worktree and a ledger, and records a claim in Linear. Then it invokes **orchestrate**.
 
 1. **Resolve the request.** Skink's tracker is team `SKK` in Mozilla's Linear workspace (`linear.app/mozillaorg`), through the `linear-server-mozilla` MCP server.
