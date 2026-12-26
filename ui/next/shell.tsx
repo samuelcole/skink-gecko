@@ -762,6 +762,8 @@ function Composer({
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
+  // The bar's hint can wrap at large text sizes. Size the field for it just like a draft.
+  const barHint = bar ? "Reply to Skink" : "";
   const mountedRef = useRef(false);
   useEffect(() => {
     // Only a box that was just opened may take the keyboard from another one
@@ -897,7 +899,7 @@ function Composer({
         </>
       )}
       <div className="skink-box-body">
-        <div ref={fieldRef} className="skink-field" data-text={draft || held} inert={away}>
+        <div ref={fieldRef} className="skink-field" data-text={draft || held || barHint} inert={away}>
           <textarea
             id={`skink-${testId}-input`}
             data-testid={`${testId}-input`}
@@ -905,7 +907,7 @@ function Composer({
             rows={1}
             value={showsAddress ? whole : draft || held}
             data-address={showsAddress || undefined}
-            placeholder={bar ? "Reply to Skink" : onDone ? undefined : label}
+            placeholder={barHint || (onDone ? undefined : label)}
             aria-describedby={address ? `skink-${testId}-address` : undefined}
             disabled={disabled}
             ref={inputRef}
