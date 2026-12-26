@@ -13523,13 +13523,13 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.chatgpt_failure("refuse-renewal", "ChatGPT needs you to sign in again.", "Sign in again")
 
     def test_chatgpt_limit(self):
-        self.chatgpt_failure(429, "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+        self.chatgpt_failure(429, "ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "Choose another AI")
 
     def test_chatgpt_renewal_limit(self):
-        self.chatgpt_failure("limit-renewal", "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+        self.chatgpt_failure("limit-renewal", "ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "Choose another AI")
 
     def test_chatgpt_discovery_limit(self):
-        self.chatgpt_failure("limit-discovery", "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+        self.chatgpt_failure("limit-discovery", "ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "Choose another AI")
 
     def test_chatgpt_renewal_forbidden(self):
         self.chatgpt_failure("forbid-renewal", "ChatGPT turned this down.", "Choose another AI")

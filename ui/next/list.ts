@@ -120,7 +120,7 @@ const MAX_TEXT_BYTES = 4096; // the agent's own limit
 function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
-    if (refusal === "limit") return `${ai || "The AI"} isn’t taking more requests from you right now. Try again later, or choose another AI.`;
+    if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
     if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
